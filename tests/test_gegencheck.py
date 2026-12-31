@@ -114,6 +114,8 @@ def test_6053_audit_ticket_geht_vor(tmp_path, monkeypatch, explizit):
         [("opencode", _GPT), ("opencode", _GLM)], "test", []))
     monkeypatch.setattr(gc, "_merke_kontingent_sperren", lambda *a, **kw: [])
     class Audit:
+        geheimnis, stoerung = False, ""  # wie AuditLauf: Durchsicht fand statt.
+
         def __init__(self, repo, ticket, *a, **kw):
             self.daten = {"ticket": ticket}
         def sichern(self, *a, **kw):
@@ -7509,3 +7511,379 @@ def test_bauer_frage4_satz_ohne_fuenfte_frage():
     frage23 = block.split("\n2. ", 1)[1].split("\n4. ", 1)[0]
     assert "Aufwand rechtfertigt keinen Ausschluss, harte Fakten tun es." in frage23
     assert "Rechnerlast" not in frage23
+
+
+@pytest.mark.parametrize('erreichbar', [True, False])
+def test_abbruch_pruefung_bricht_fern_auftraege_ab(tmp_path, monkeypatch, capsys, erreichbar):
+    """Register-Abbruch und Strg-C in run_adapter: nur die eigenen Fern-Auftraege."""
+    import subprocess
+    import psutil
+    import verteiler
+    subprocess.run(['git', 'init', '-q', str(tmp_path)], check=True,
+                   stdin=subprocess.DEVNULL, timeout=60)
+    config = tmp_path / 'config.json'
+    config.write_text(json.dumps({'an': True, 'protokoll_ausgaben': [], 'puls_abstand_s': 0.01}))
+    monkeypatch.setenv('KS_VERTEILER_CONFIG', str(config))
+    monkeypatch.delenv('KS_VERTEILER_WORKER', raising=False)
+    monkeypatch.chdir(tmp_path)
+    ordner = tmp_path / '_runtime' / 'verteiler'
+    ordner.mkdir(parents=True)
+    abgebrochen = []
+    eigen = [os.getpid(), psutil.Process().create_time()]
+
+    def lage(_auftrag):
+        if not erreichbar:
+            raise OSError('Liste weg')
+        return {'zustand': 'laeuft', 'rechner': 'r1'}
+
+    monkeypatch.setattr(verteiler, '_liste', lambda: types.SimpleNamespace(
+        lage=lage, abbrechen=abgebrochen.append, zuweisungen=lambda _a: []))
+
+    def akte(name, kennung):
+        (ordner / (name + '.json')).write_text(json.dumps({
+            'auftrag': name, 'ticket_ordner': str(tmp_path), 'zustand': 'offen',
+            'puls_abstand_s': 0.01, 'vertreter': [kennung]}),
+            encoding='utf-8')
+
+    akte('eigen', eigen)
+    akte('fremd', [1, 1.0])
+    proc = types.SimpleNamespace(pid=os.getpid())
+    register = gc._ProzessRegister(
+        popen=lambda *a, **kw: proc,
+        kill=lambda _p: gc.adapter_puls.KillErgebnis(True, True, 'attrappe'))
+    register.popen_fn_fuer('platz')(['unbenutzt'])
+    register.kille_alle()
+    err = capsys.readouterr().err
+    if erreichbar:
+        assert abgebrochen == ['eigen'] and 'Ende bestätigt' in err
+    else:
+        assert abgebrochen == [] and 'Fern-Auftrag läuft noch' in err
+        assert json.loads((ordner / 'eigen.json').read_text(encoding='utf-8'))['zustand'] == 'offen'
+
+    # Direkter Weg ohne Register: Strg-C im Warten.
+    akte('eigen', eigen)
+    abgebrochen.clear()
+
+    def strg_c(argv, puls_datei, *, popen_fn, kill_fn, **kw):
+        popen_fn(argv)  # kill_fn: ganzer Baum statt nur das direkte Kind.
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(gc.adapter_puls, 'warte_beobachtet', strg_c)
+    prompt = tmp_path / 'prompt.md'
+    prompt.write_text('x', encoding='utf-8')
+    with pytest.raises(KeyboardInterrupt):
+        gc.run_adapter('claude', 'testmodell', prompt, None, popen_fn=lambda *a, **kw: proc)
+    assert abgebrochen == (['eigen'] if erreichbar else [])
+    assert ('Ende bestätigt' if erreichbar else 'läuft noch') in capsys.readouterr().err
+
+
+@pytest.mark.parametrize('grund', ['auftragsliste_nicht_erreichbar', 'auftragsliste_http_fehler'])
+def test_liste_nicht_erreichbar_wechselt_pruefer_nicht(grund):
+    import eskalation
+    finding = {'cli': 'claude', 'model': 'testmodell', 'adapter_exit': 1, 'returncode': None,
+               'verdict': None, 'abbruch_grund': grund, 'note': grund,
+               'stderr_tail': grund + ': Status 429', 'run_status': 'run_error'}
+    assert gc._ist_ersetzbar(finding)[0] is False
+    assert gc.ist_anbieter_absage(finding)[0] is False
+    report = {'exit_code': gc.EX_RUN_ERROR, 'findings': [finding]}
+    ent = eskalation.entscheide({'pruefen_returncode': gc.EX_RUN_ERROR}, report, 'pruefung')
+    assert (ent.ziel, ent.achse, ent.abbruch) == ('ende', 'keine', True), ent.grund
+    assert grund in ent.grund and not ent.pruefer_override
+
+
+# --- SYS-RECHNERFREI-01 E3, Audit 3d700bedf602 -------------------------------
+
+import test_audit_code_review as tac  # noqa: E402
+
+werk, issue = tac.werk, tac.issue  # Fixtures der Code-Durchsicht.
+_ECHTER_AUDIT_START = gc._audit_start  # Die Datei-Fixture oben schaltet ihn ab.
+
+
+def test_abbruch_vor_dem_beobachten_beendet_den_vertreter(tmp_path, monkeypatch):
+    """Abbruch beim Start der Lese-Threads: erst endet der Baum, dann die Abmeldung."""
+    import subprocess
+    import verteiler
+    monkeypatch.chdir(tmp_path)
+    prompt = tmp_path / "prompt.md"
+    prompt.write_text("x", encoding="utf-8")
+    kinder, abmeldungen = [], []
+    echt_popen, echt_start = subprocess.Popen, threading.Thread.start
+
+    def popen(_argv, **kw):
+        kinder.append(echt_popen([sys.executable, "-c", "import time; time.sleep(60)"], **kw))
+        return kinder[-1]
+
+    def start(_thread):
+        monkeypatch.setattr(threading.Thread, "start", echt_start)  # nur der erste Start
+        raise KeyboardInterrupt
+
+    def abmelden(prozesse, ordner=None):
+        try:
+            kinder[0].wait(timeout=10)  # Test-Schutz; ohne Baum-Ende laeuft das Kind weiter.
+        except subprocess.TimeoutExpired:
+            abmeldungen.append("lebt")
+        else:
+            abmeldungen.append("tot")
+
+    monkeypatch.setattr(verteiler, "aktiv", lambda *a: True)
+    monkeypatch.setattr(verteiler, "kennung_falls_aktiv", lambda _p: [1, 2.0])
+    monkeypatch.setattr(verteiler, "vertreter_abbrechen_und_melden", abmelden)
+    try:
+        monkeypatch.setattr(threading.Thread, "start", start)
+        with pytest.raises(KeyboardInterrupt):
+            gc.run_adapter("claude", "testmodell", prompt, None, popen_fn=popen)
+        assert abmeldungen == ["tot"]
+    finally:
+        for p in kinder:
+            if p.poll() is None:
+                p.kill()
+                p.wait(timeout=60)
+
+
+@pytest.mark.parametrize("weg", ["pruefung", "bau"])
+def test_beendetes_kind_mit_nachkommen_wird_gemeldet(tmp_path, monkeypatch, capsys, weg):
+    """Die Huelle ist beim Abbruch schon beendet: das belegt nicht ihre Nachkommen."""
+    import subprocess
+    import build
+    import verteiler
+    monkeypatch.chdir(tmp_path)
+    prompt = tmp_path / "prompt.md"
+    prompt.write_text("x", encoding="utf-8")
+    kinder = []
+    echt_popen = subprocess.Popen
+
+    def huelle(_argv, **kw):
+        kinder.append(echt_popen([sys.executable, "-c", "pass"], **kw))
+        return kinder[-1]
+
+    def abbruch_nach_ende(argv, puls_datei, *, popen_fn, **kw):
+        popen_fn(argv, stdin=subprocess.DEVNULL)
+        kinder[-1].wait(timeout=60)  # Test-Schutz; die Huelle endet sofort.
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(verteiler, "aktiv", lambda *a: True)
+    monkeypatch.setattr(verteiler, "kennung_falls_aktiv", lambda _p: [1, 2.0])
+    monkeypatch.setattr(verteiler, "vertreter_abbrechen_und_melden", lambda *a, **kw: [])
+    monkeypatch.setattr(gc.adapter_puls, "warte_beobachtet", abbruch_nach_ende)
+    with pytest.raises(KeyboardInterrupt):
+        if weg == "pruefung":
+            gc.run_adapter("claude", "testmodell", prompt, None, popen_fn=huelle)
+        else:
+            # Ohne Windows-Job belegt nichts das Ende der Nachkommen.
+            def ohne_job():
+                raise OSError("kein Job")
+            monkeypatch.setattr(build, "_bau_job", ohne_job)
+            monkeypatch.setattr(build.lastsicht, "starte",
+                                lambda _popen, argv, **kw: huelle(argv, **kw))
+            build.run_adapter("claude", "synthetic", "unbenutzt.md", 0)
+    assert kinder[0].poll() == 0
+    assert capsys.readouterr().err.count("unbest\u00e4tigt") == 1
+
+
+@pytest.mark.parametrize("pruefer,ende,grund,erwartet", [
+    ("GO", 3, "Geheimnis-Treffer: x.py", "EX_SECRET"),
+    ("GO", 1, "auftragsliste_nicht_erreichbar: weg", "EX_RUN_ERROR"),
+    ("NO-GO", 1, "auftragsliste_nicht_erreichbar: weg", "EX_NO_GO")])
+def test_stoerung_und_geheimnis_erst_im_abschluss_bleiben_erhalten(
+        werk, issue, monkeypatch, capsys, pruefer, ende, grund, erwartet):
+    repo, _ = werk
+    echt = tac.cr.pruefen
+    monkeypatch.setattr(gc, "_audit_start", _ECHTER_AUDIT_START)
+    tac._gc_grenzen(monkeypatch, issue, pruefer, "erfolgreich")
+    aufrufe = tac._durchsicht_endet_mit(monkeypatch, echt, ende, grund)
+    # Die Quelle entsteht erst in abschliessen().
+    monkeypatch.setattr(tac.cr.AuditLauf, "gegenpruefen", lambda self, *a, **kw: None)
+    code = gc.cmd_check(tac._war8_args(repo))
+    report = json.loads(capsys.readouterr().out)
+    assert code == getattr(gc, erwartet) and len(aufrufe) == 1
+    assert report.get("abbruch_grund") == (None if ende == 3 else "auftragsliste_nicht_erreichbar")
+    assert not any(schritt["abgeschlossen"] for schritt in issue[1])
+
+
+@pytest.mark.parametrize("fehler", [OSError, KeyboardInterrupt])
+@pytest.mark.parametrize("weg", ["register", "bau", "bau_fehlerergebnis", "praxis", "aus"])
+def test_aufraeumfehler_verdraengt_die_ursache_nicht(tmp_path, monkeypatch, capsys, weg, fehler):
+    """Scheitert das oertliche Aufraeumen, zaehlt weiter die Ursache; die Abmeldung laeuft."""
+    import subprocess
+    import build
+    import verteiler
+    monkeypatch.chdir(tmp_path)
+    an = weg != "aus"
+    abgemeldet, kinder = [], []
+    echt_popen, echt_start = subprocess.Popen, threading.Thread.start
+    ursache = (OSError if weg == "bau_fehlerergebnis" else RuntimeError)("Ursache")
+
+    def scheitern(*_a, **_kw):
+        raise fehler("Aufraeumen")
+
+    def abmelden(prozesse, ordner=None):
+        abgemeldet.append(list(prozesse))
+        return []
+
+    monkeypatch.setattr(verteiler, "aktiv", lambda *a: an)
+    monkeypatch.setattr(verteiler, "kennung_falls_aktiv", lambda _p: [1, 2.0] if an else None)
+    monkeypatch.setattr(verteiler, "vertreter_abbrechen_und_melden", abmelden)
+    attrappe = types.SimpleNamespace(pid=os.getpid())
+    register = gc._ProzessRegister(popen=lambda *a, **kw: attrappe)
+    monkeypatch.setattr(register, "_kill_gepruef", scheitern)
+
+    class Gemerkt(echt_popen):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            kinder.append(self)
+
+    def erster_thread(_thread):
+        monkeypatch.setattr(threading.Thread, "start", echt_start)
+        raise ursache
+
+    def ohne_job():
+        raise OSError("kein Job")
+
+    def warten(argv, puls_datei, *, popen_fn, **kw):
+        popen_fn(argv, stdin=subprocess.DEVNULL)
+        raise ursache
+
+    def abbruch_im_register():
+        register.popen_fn_fuer("a")(["attrappe"])
+        register.popen_fn_fuer("b")(["attrappe"])
+        try:
+            raise ursache
+        except BaseException:
+            offen = register.kille_alle()[2]
+            assert [k for k, _ in offen] == ["a", "b"], "nicht beendet = offen"
+            raise
+
+    try:
+        if weg in ("register", "aus"):
+            # Ausgeschaltet: wie ohne Verteiler reist der Fehler des Aufraeumens.
+            with pytest.raises(RuntimeError if an else fehler):
+                abbruch_im_register()
+        elif weg.startswith("bau"):
+            monkeypatch.setattr(build, "_bau_job", ohne_job)
+            monkeypatch.setattr(build.lastsicht, "starte", lambda *a, **kw: attrappe)
+            monkeypatch.setattr(build, "_bau_aufraeumen", scheitern)
+            monkeypatch.setattr(build.adapter_puls, "warte_beobachtet", warten)
+            if weg == "bau":
+                with pytest.raises(RuntimeError) as info:
+                    build.run_adapter("claude", "synthetic", "unbenutzt.md", 0)
+                assert info.value is ursache
+            elif fehler is KeyboardInterrupt and an:
+                # Der Ergebnis-Weg reicht keine Ausnahme weiter: das Strg-C bleibt.
+                with pytest.raises(KeyboardInterrupt):
+                    build.run_adapter("claude", "synthetic", "unbenutzt.md", 0)
+            else:
+                res = build.run_adapter("claude", "synthetic", "unbenutzt.md", 0)
+                assert (res["adapter_exit"], res["error"]) == (1, "Ursache")
+        else:
+            from scripts import praxis_lauf as pl
+            monkeypatch.setattr(subprocess, "Popen", Gemerkt)
+            monkeypatch.setattr(threading.Thread, "start", erster_thread)
+            monkeypatch.setattr(pl, "kill_baum", scheitern)
+            with pytest.raises(RuntimeError) as info:
+                pl.fuehre_schritt(pl.Schritt("x", [sys.executable, "-c",
+                                                   "import time; time.sleep(60)"]))
+            assert info.value is ursache
+        assert [a for a in abgemeldet if any(a)] == ([[[1, 2.0]] * (2 if weg == "register" else 1)]
+                                                     if an else [])
+        assert capsys.readouterr().err.count("unbest\u00e4tigt") == (1 if an else 0)
+    finally:
+        monkeypatch.setattr(subprocess, "Popen", echt_popen)
+        for p in kinder:
+            if p.poll() is None:
+                p.kill()
+                p.wait(timeout=60)
+
+
+@pytest.mark.parametrize("weg", ["register", "spaetstarter", "register_erneut", "bau", "praxis"])
+def test_zweites_strg_c_verhindert_die_fern_abmeldung_nicht(tmp_path, monkeypatch, capsys, weg):
+    """Bricht ein zweites Strg-C das oertliche Aufraeumen ab, reist die Abmeldung trotzdem."""
+    import subprocess
+    import build
+    import verteiler
+    monkeypatch.chdir(tmp_path)
+    abgemeldet, kinder = [], []
+    echt_popen, echt_start = subprocess.Popen, threading.Thread.start
+
+    erste = KeyboardInterrupt("erste")
+
+    def strg_c(*_a, **_kw):
+        raise KeyboardInterrupt("zweite")
+
+    def abmelden(prozesse, ordner=None):
+        abgemeldet.append(list(prozesse))
+        if weg == "register_erneut" and len(abgemeldet) == 1:
+            raise KeyboardInterrupt  # Abbruch, bevor die Abmeldung gelaufen ist.
+        return []
+
+    monkeypatch.setattr(verteiler, "aktiv", lambda *a: True)
+    monkeypatch.setattr(verteiler, "kennung_falls_aktiv", lambda _p: [1, 2.0])
+    monkeypatch.setattr(verteiler, "vertreter_abbrechen_und_melden", abmelden)
+    attrappe = types.SimpleNamespace(pid=os.getpid())
+    tot = gc.adapter_puls.KillErgebnis(True, True, "attrappe")
+    register = gc._ProzessRegister(popen=lambda *a, **kw: attrappe,
+                                   kill=(lambda _p: tot) if weg == "register_erneut" else strg_c)
+
+    class Gemerkt(echt_popen):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            kinder.append(self)
+
+    def erster_thread(_thread):
+        monkeypatch.setattr(threading.Thread, "start", echt_start)
+        raise erste
+
+    def ohne_job():
+        raise OSError("kein Job")
+
+    try:
+        with pytest.raises(KeyboardInterrupt) as info:
+            if weg == "register_erneut":
+                register.popen_fn_fuer("platz")(["attrappe"])
+                register.kille_alle()
+            elif weg == "register":
+                register.popen_fn_fuer("platz")(["attrappe"])
+                try:
+                    raise erste
+                except BaseException:
+                    assert [k for k, _ in register.kille_alle()[2]] == ["platz"]
+                    raise
+            elif weg == "spaetstarter":
+                try:
+                    raise erste
+                except BaseException:
+                    register.kille_alle()
+                    assert register.popen_fn_fuer("platz")(["attrappe"]) is attrappe
+                    raise
+            elif weg == "bau":
+                def warten(argv, puls_datei, *, popen_fn, **kw):
+                    popen_fn(argv, stdin=subprocess.DEVNULL)
+                    raise erste
+                monkeypatch.setattr(build, "_bau_job", ohne_job)
+                monkeypatch.setattr(build.lastsicht, "starte", lambda *a, **kw: attrappe)
+                monkeypatch.setattr(build, "_bau_aufraeumen", strg_c)
+                monkeypatch.setattr(build.adapter_puls, "warte_beobachtet", warten)
+                build.run_adapter("claude", "synthetic", "unbenutzt.md", 0)
+            else:
+                from scripts import praxis_lauf as pl
+                monkeypatch.setattr(subprocess, "Popen", Gemerkt)
+                monkeypatch.setattr(threading.Thread, "start", erster_thread)
+                monkeypatch.setattr(pl, "kill_baum", strg_c)
+                pl.fuehre_schritt(pl.Schritt("x", [sys.executable, "-c",
+                                                   "import time; time.sleep(60)"]))
+        if weg != "register_erneut":
+            assert info.value is erste
+        if weg == "register_erneut":
+            register.austragen("platz")  # Der Worker ist inzwischen fertig.
+            register.kille_alle()
+            register.kille_alle()  # Abgemeldet: die Kennung ist jetzt frei.
+            assert abgemeldet[:2] == [[[1, 2.0]], [[1, 2.0]]]
+            assert not any(abgemeldet[2:])
+        else:
+            assert [a for a in abgemeldet if any(a)] == [[[1, 2.0]]]
+            assert capsys.readouterr().err.count("unbest\u00e4tigt") == 1
+    finally:
+        monkeypatch.setattr(subprocess, "Popen", echt_popen)
+        for p in kinder:
+            if p.poll() is None:
+                p.kill()
+                p.wait(timeout=60)

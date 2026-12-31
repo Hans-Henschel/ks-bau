@@ -33,6 +33,7 @@ Verbraucher: Kommandozeile und tests/test_gegenprobe_test_3646.py; keine Tor-Ver
 import argparse
 import ast
 import codecs
+import functools
 import json
 import os
 import re
@@ -170,31 +171,52 @@ def _lauf_sichtbar(argv, cwd, env=None, getrennt=False, ohne_passed=False, still
     herzschlag = adapter_puls.LaufEreignis(kind=adapter_puls.KIND_ACTIVITY)
     # eigene Prozessgruppe fuer kill_baum: POSIX start_new_session (= adapter_puls.prozessgruppe_kwargs());
     # unter Windows setzt `verborgen_kwargs()` die creationflags, das Dict bleibt unveraendert.
+    import verteiler  # Der Kindprozess kann ein Vertreter sein (verteilt).
+    verteilt = verteiler.aktiv()  # Ausgeschaltet: Verhalten und Meldungen wie ohne Verteiler.
+    kennung = None
+    beendet = False
     proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE if getrennt else subprocess.STDOUT,
                             start_new_session=(os.name != "nt"), **verborgen_kwargs())
-    aus, fehl = [], []
-    pumpen = [threading.Thread(target=_pumpe, args=(proc.stdout, aus, not getrennt, ohne_passed,
-                                                    lambda: puls.notiere_ereignis(herzschlag)))]
-    if getrennt:
-        pumpen.append(threading.Thread(target=_pumpe, args=(proc.stderr, fehl, True, False,
-                                                            lambda: puls.notiere_ereignis(herzschlag))))
-    for p in pumpen:
-        p.start()
-    takt = min(adapter_puls.PULS_INTERVALL, max(stille_s / 4, 0.05))
-    while True:
-        try:
-            returncode = proc.wait(timeout=takt)
-            break
-        except subprocess.TimeoutExpired:
+    try:  # Aufraeumschutz ab dem Start, auch fuer Abbruch beim Thread-Start.
+        kennung = verteiler.kennung_falls_aktiv(proc)
+        aus, fehl = [], []
+        pumpen = [threading.Thread(target=_pumpe, args=(proc.stdout, aus, not getrennt, ohne_passed,
+                                                        lambda: puls.notiere_ereignis(herzschlag)))]
+        if getrennt:
+            pumpen.append(threading.Thread(target=_pumpe, args=(proc.stderr, fehl, True, False,
+                                                                lambda: puls.notiere_ereignis(herzschlag))))
+        for p in pumpen:
+            p.start()
+        takt = min(adapter_puls.PULS_INTERVALL, max(stille_s / 4, 0.05))
+        while True:
+            try:
+                returncode = proc.wait(timeout=takt)
+                break
+            except subprocess.TimeoutExpired:
+                pass
+            # Ausserhalb des `except`: hier reist keine Ausnahme, ein Strg-C beim
+            # Baum-Ende muss den Lauf beenden.
             if puls.pruefe():
                 ruhe = puls.ruhe_s()
-                adapter_puls.kill_baum(proc)
+                (verteiler.baum_beenden if verteilt else adapter_puls.kill_baum)(proc)
+                beendet = True
                 for p in pumpen:
                     p.join(timeout=5)  # Aufraeumen nach dem Kill, keine Stoppuhr auf den Lauf
                 raise NotCheckable(f"still seit {ruhe:.0f} s (kein Byte Ausgabe, Schwelle "
                                    f"{stille_s:.0f} s aus adapter_puls): {' '.join(map(str, argv))[:120]}")
+    except BaseException:
+        # Erst oertlich, dann genau dessen Fern-Auftrag; ein oben schon beendeter
+        # Prozess wird nicht ein zweites Mal gemeldet.
+        if verteilt:
+            def oertlich():
+                if not beendet:
+                    verteiler.baum_beenden(proc)
+
+            verteiler.oertlich_dann_fern(oertlich, [kennung],
+                                         functools.partial(verteiler.akten_ordner, cwd))
+        raise
     for p in pumpen:
         p.join()
     return returncode, "".join(aus), "".join(fehl)

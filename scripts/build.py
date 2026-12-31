@@ -353,7 +353,11 @@ def _bau_job():
 
 
 def _bau_aufraeumen(proc, job):
-    """Nur eigener Job/eigene Session; nie Prozessnamen oder fremde PIDs."""
+    """Nur eigener Job/eigene Session; nie Prozessnamen oder fremde PIDs.
+
+    True nur, wenn der Job nach dem Beenden belegt leer ist.
+    """
+    belegt = False
     if job is not None:
         try:
             try:
@@ -369,6 +373,7 @@ def _bau_aufraeumen(proc, job):
                 # Folge: Ende wird bis zu einen vorhandenen Prueftakt spaeter erkannt.
                 while job.aktive():
                     time.sleep(adapter_puls.KILL_NACHPRUEF_TAKT_S)
+                belegt = True
             if anzahl:
                 sys.stderr.write("[build:cleanup] Eigener Job: %d Restprozesse beendet.\n" % anzahl)
             elif anzahl is None:
@@ -388,6 +393,7 @@ def _bau_aufraeumen(proc, job):
             pass  # Eigene Gruppe ist bereits leer.
         except OSError as exc:
             sys.stderr.write("[build:cleanup] INFRA: Prozessgruppe nicht beendet: %s\n" % exc)
+    return belegt
 
 
 def run_adapter(cli, model, prompt_file, timeout, effort=None,
@@ -500,7 +506,9 @@ def run_adapter(cli, model, prompt_file, timeout, effort=None,
     # adapter_puls.kill_baum als kill_fn durch. Das KillErgebnis wird
     # ausgewertet: ein NICHT bestaetigter Kill wird LAUT benannt (kein stiller
     # Ersatzlauf) — die Ausnahme selbst reist unveraendert weiter.
-    halter = {"proc": None, "kill_erg": None, "job": None}
+    halter = {"proc": None, "kill_erg": None, "job": None, "kennung": None,
+              "im_job": False}
+    import verteiler
 
     def _popen(popen_argv, **kw):
         if os.name == "nt":
@@ -518,26 +526,53 @@ def run_adapter(cli, model, prompt_file, timeout, effort=None,
                 kw["creationflags"] |= CREATE_SUSPENDED
         else:
             kw["start_new_session"] = True
-        # W-TESTGATE-LASTSICHT-1: eigener OS-Start (Adapter-Python); der innere
-        # Modell-Start zaehlt cli_adapter selbst — zwei echte Starts, keine Doppelung.
-        proc = lastsicht.starte(subprocess.Popen, popen_argv, **kw)
-        halter["proc"] = proc
-        if halter["job"] is not None:
-            try:
-                halter["job"].zuweisen(proc.pid)
-            except OSError as exc:
-                sys.stderr.write("[build:cleanup] INFRA: Job-Zuweisen fehlgeschlagen; "
-                                 "Bau ohne Job-Schutz: %s\n" % exc)
-                halter["job"].schliessen()
-                halter["job"] = None
-            try:
+        angehalten = halter["job"] is not None
+
+        def fabrik(args, **kwargs):
+            # Sofort merken: lastsicht bucht zwischen Start und Rueckkehr.
+            halter["proc"] = subprocess.Popen(args, **kwargs)
+            return halter["proc"]
+
+        try:
+            # W-TESTGATE-LASTSICHT-1: eigener OS-Start (Adapter-Python); der innere
+            # Modell-Start zaehlt cli_adapter selbst — zwei echte Starts, keine Doppelung.
+            proc = lastsicht.starte(fabrik, popen_argv, **kw)
+            halter["proc"] = proc
+            if angehalten:
+                try:
+                    halter["job"].zuweisen(proc.pid)
+                    halter["im_job"] = True
+                except OSError as exc:
+                    sys.stderr.write("[build:cleanup] INFRA: Job-Zuweisen fehlgeschlagen; "
+                                     "Bau ohne Job-Schutz: %s\n" % exc)
+                    halter["job"].schliessen()
+                    halter["job"] = None
+            halter["kennung"] = verteiler.kennung_falls_aktiv(proc)
+            if angehalten:
                 # Wie fenster_messen.im_job_starten: suspendiert zuweisen,
                 # erst dann fortsetzen. proc haelt den eigenen Prozessgriff.
                 psutil.Process(proc.pid).resume()
-            except (OSError, psutil.Error):
-                proc.kill()
-                proc.wait()
-                raise
+        except BaseException as ursache:
+            # Das noch angehaltene Kind endet ueber seinen eigenen Griff. Es lief
+            # nie und hat daher keine Nachkommen. Scheitert das, reist trotzdem
+            # die Ursache; `halter["proc"]` bleibt fuer das Aufraeumen stehen.
+            if angehalten and halter["proc"] is not None:
+                try:
+                    halter["proc"].kill()
+                    halter["proc"].wait()
+                    halter["proc"] = None
+                except BaseException as exc:
+                    try:
+                        sys.stderr.write("[build:cleanup] Angehaltenes Kind nicht beendet: "
+                                         "%s: %s\n" % (type(exc).__name__, exc))
+                    except (OSError, ValueError):
+                        pass  # Kaputter Kanal darf die Ursache nicht verdraengen.
+                    # Ein OSError wird unten zum Ergebnis-Dict: dann reist nichts
+                    # weiter, ein Strg-C darf darin nicht untergehen.
+                    if (isinstance(exc, (KeyboardInterrupt, SystemExit))
+                            and isinstance(ursache, OSError)):
+                        raise
+            raise
         # Systemgrenze stderr: ein geschlossener/defekter Ausgabekanal darf
         # weder Start noch Lauf abbrechen. Prozessgriff, Job und Resume stehen
         # vorher fest, damit die Startmeldung keinen Adapter verwaisen laesst.
@@ -553,12 +588,14 @@ def run_adapter(cli, model, prompt_file, timeout, effort=None,
         halter["kill_erg"] = erg
         return erg
 
+    irregulaer = False  # Vertreter nicht regulaer beendet -> Fern-Auftrag abbrechen.
     try:
         rc, stdout, stderr = adapter_puls.warte_beobachtet(
             argv, puls_datei,
             on_tick=adapter_puls.fortschritt_melder(praefix="[build:puls]"),
             popen_fn=_popen, kill_fn=_baum_kill)
     except OSError as exc:
+        irregulaer = True
         return {"cli": cli, "model": model, "adapter_exit": 1,
                 "raw_output": "", "returncode": None, "error": str(exc),
                 "abbruch_grund": None, "abbruch_beleg": "",
@@ -567,6 +604,7 @@ def run_adapter(cli, model, prompt_file, timeout, effort=None,
                 "strukturierter_fehler_text": "",
                 "strukturierter_fehler_art": ""}
     except BaseException:
+        irregulaer = True
         erg = halter.get("kill_erg")
         if erg is not None and not getattr(erg, "bestaetigt", False):
             # B4: unbestaetigtes Prozessende ist ein LAUTER STOP — kein stiller
@@ -579,8 +617,21 @@ def run_adapter(cli, model, prompt_file, timeout, effort=None,
                 pass
         raise
     finally:
-        _bau_aufraeumen(halter["proc"], halter["job"])
-        adapter_puls.loesche_puls(puls_datei)
+        def aufraeumen():
+            job_leer = _bau_aufraeumen(halter["proc"], halter["job"])
+            adapter_puls.loesche_puls(puls_datei)
+            # Ein beendetes direktes Kind belegt nichts ueber seine Nachkommen;
+            # ein leerer Job nur, wenn das Kind ihm zugewiesen war. Lief schon
+            # ein Baum-Kill (`kill_erg`), hat der Beobachter dessen Lage gemeldet.
+            if (irregulaer and verteiler.aktiv() and halter["proc"] is not None
+                    and halter["kill_erg"] is None
+                    and not (job_leer and halter["im_job"])):
+                verteiler.baum_beenden(halter["proc"])
+
+        if irregulaer:  # Erst oertlich, dann genau den eigenen Fern-Auftrag.
+            verteiler.oertlich_dann_fern(aufraeumen, [halter["kennung"]])
+        else:
+            aufraeumen()
 
     res = {"cli": cli, "model": model, "adapter_exit": rc,
            "raw_output": "", "returncode": None, "error": "",
@@ -2493,6 +2544,20 @@ def _cmd_build_inner_lauf(args, task_text, out_dir, welle_id, set_id, main_root,
                          "im zweiten Fall kann das Modell bereits geschrieben haben).\n%s\n"
                          % (res.get("error") or ""))
         return EX_SECRET
+    from verteiler import ist_transportstoerung
+    if adapter_exit != 0 and ist_transportstoerung(res.get("abbruch_grund")):
+        # Verteiler-/Listen-Stoerung: kein Modell-, Kontingent- oder Bauer-
+        # Ausfall. Die Zeile traegt den Grund zum Graphen (kein Neubau).
+        sys.stderr.write("FEHLER: Verteiler-Stoerung (%s) -> build.py hat nichts "
+                         "geschrieben; kein Ausfall des Bauers.\n%s\n"
+                         % (res.get("abbruch_grund"), res.get("abbruch_beleg") or ""))
+        print(json.dumps({
+            "adapter_exit": adapter_exit,
+            "abbruch_grund": res.get("abbruch_grund"),
+            "abbruch_beleg": res.get("abbruch_beleg"),
+            "cli": args.cli, "model": args.model,
+        }, ensure_ascii=False))
+        return EX_RUN_ERROR
     if adapter_exit in (1, 4):
         # W-KONT-4-INTEG B1: ein belegtes Kontingent-Ende ist eine Infra-Lage
         # und bekommt den eigenen Code 7 — VOR dem Lauf-Fehler-Ausgang.

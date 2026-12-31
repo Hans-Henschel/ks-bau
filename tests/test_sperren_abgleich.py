@@ -162,27 +162,14 @@ def test_pr_kopf_ohne_versioniertes_verzeichnis_verlangt_rebase(grund, tmp_path,
 
 @pytest.fixture
 def status_welt(welt):
-    """E3a: nur Wegwerf-Eingaben, E3b bleibt im echten Repo ausgeschaltet."""
+    """E3b: echte Status-Eintraege kopiert, keine doppelten Test-Eintraege."""
     root, index = welt
     daten = _lesen(root)
-    for regel in ('default', 'notweg'):
-        daten['job_bedingungen'].append({
-            'regel': regel, 'abschnitt': 'queue_conditions', 'job': 'ks-einordnung',
-            'art': 'status', 'datei': 'scripts/ticket_sitzung.py', 'symbol': 'cmd_einordnung()'})
-    # Der Status ist hier reines Inventar, keine Aenderung einer Sperre.
-    daten['blockt_ohne_sperre'].append({
-        'werkzeug': 'status-probe', 'haelt_an_bei': 'Teststatus', 'dateien': [], 'symbole': [],
-        'deny': [], 'jobs': ['ks-einordnung'], 'haken': []})
-    _schreiben(root, daten)
-    p = root / '.mergify.yml'
-    quelle = p.read_text(encoding='utf-8')
-    block = ('      - or:\n'
-             '          - check-success = ks-einordnung\n'
-             '          - label = weg:schlank\n'
-             '          - label = ks-burst\n')
-    quelle = quelle.replace('    merge_conditions:', block + '    merge_conditions:')
-    assert quelle.count('check-success = ks-einordnung') == 2
-    p.write_text(quelle, encoding='utf-8')
+    assert [(j['regel'], j['abschnitt']) for j in daten['job_bedingungen']
+            if j['job'] == 'ks-einordnung'] == [
+                ('default', 'queue_conditions'), ('notweg', 'queue_conditions')]
+    quelle = (root / '.mergify.yml').read_text(encoding='utf-8')
+    assert quelle.count('          - check-success = ks-einordnung\n') == 2
     assert 'scripts/ticket_sitzung.py' in index
     return root
 
@@ -218,7 +205,7 @@ def test_status_sorte_lehnt_workflow_job_ab(welt, capsys):
 def test_status_sorte_gruen(status_welt, capsys):
     """S01: zwei or/status-Paare lesbar; nicht die Mergify-Auswertung.
 
-    Nachbar test_echtes_repo_ist_gruen enthaelt keine status-Sorte.
+    Nachbar test_echtes_repo_ist_gruen prueft Zahlen, nicht beide Status-Paare.
     Plan E3: „eigene Sorte „Status von Skript“ (Setzer: Datei + Symbol)“.
     Betroffen: Abgleich/Form/Leser, Test und 3f-Doku; go_aenderungen leer.
     """
@@ -242,7 +229,9 @@ def test_status_sorte_fehlende_seite(status_welt, capsys, fehlt):
         p = status_welt / '.mergify.yml'
         p.write_text(p.read_text(encoding='utf-8').replace(
             '      - or:\n          - check-success = ks-einordnung\n'
-            '          - label = weg:schlank\n          - label = ks-burst\n', '', 1), encoding='utf-8')
+            '          - label = weg:schlank     # Antrag aus `landen`; E4 entfernt das\n'
+            '          - label = ks-burst        # Konfig-Antrag aus ks_burst.py, ohne Audit\n',
+            '', 1), encoding='utf-8')
     assert abgleich.main(['--wurzel', str(status_welt)]) == 1
     ausgabe = capsys.readouterr().out
     assert ('R1' if fehlt == 'block' else 'R2') + ' ks-einordnung:' in ausgabe
@@ -259,7 +248,8 @@ def test_status_sorte_verdrehte_bedingung(status_welt, capsys, mutation):
     p = status_welt / '.mergify.yml'
     text = p.read_text(encoding='utf-8')
     block = ('      - or:\n          - check-success = ks-einordnung\n'
-             '          - label = weg:schlank\n          - label = ks-burst\n')
+             '          - label = weg:schlank     # Antrag aus `landen`; E4 entfernt das\n'
+             '          - label = ks-burst        # Konfig-Antrag aus ks_burst.py, ohne Audit\n')
     if mutation in {'not', 'and'}:
         text = text.replace(block, block.replace('- or:', '- ' + mutation + ':'), 1)
     elif mutation == 'zweiter_check':

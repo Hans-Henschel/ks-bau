@@ -4252,3 +4252,499 @@ def test_auftrags_pruefung_gruen_oder_nicht_noetig(tmp_path, monkeypatch, capsys
     out = capsys.readouterr().out
     assert ("Auftrag: self-check OK." in out) == (modus == "bau")
     assert "interne gruene Detail-Ausgabe" not in out
+
+
+# --- SYS-RECHNERFREI-01 E3: stopp bricht auch verteilte Auftraege ab ----------
+
+def _fern_attrappe(monkeypatch, durchgaenge, ereignisse):
+    """`verteiler` an der Naht: je Aufruf die naechste Ergebnis-Liste."""
+    import verteiler
+    folge = iter(durchgaenge)
+
+    def abbrechen_ticket(nr, ordner, **optionen):
+        ereignisse.append("fern:" + nr)
+        return next(folge)
+
+    monkeypatch.setattr(verteiler, "abbrechen_ticket", abbrechen_ticket)
+    monkeypatch.setattr(gs, "_ticket_identitaet", lambda: ("9001", "ticket-9001"))
+
+
+def _fern(auftrag, bestaetigt, rechner="r1"):
+    return {"auftrag": auftrag, "rechner": rechner, "bestaetigt": bestaetigt,
+            "grund": "" if bestaetigt else "Auftragsliste nicht erreichbar"}
+
+
+@pytest.mark.skipif(os.name != "nt", reason="stopp beendet nur unter Windows")
+@pytest.mark.parametrize("zweiter_bestaetigt", [True, False])
+def test_stopp_bricht_auftraege_zuerst_und_nach_dem_kill_ab(tmp_path, monkeypatch, capsys,
+                                                            zweiter_bestaetigt):
+    ereignisse = []
+    # Zweimal dieselbe Kennung: das spaetere Ja darf das Nein nicht verdecken.
+    zweite = [_fern("neu", zweiter_bestaetigt, "r2")]
+    if not zweiter_bestaetigt:
+        zweite.append(_fern("neu", True))
+    _fern_attrappe(monkeypatch, [[_fern("alt", True)], zweite], ereignisse)
+    pk = gs._pk()
+    monkeypatch.setattr(pk, "_marker_target_status", lambda *a, **kw: "confirmed_same")
+
+    def kill(pid, started_at):
+        ereignisse.append("kill")
+        return {"ergebnis": "gestoppt", "grund": "", "beendet": [pid], "ueberlebt": [],
+                "verworfen": [], "grenze": "Grenze"}
+
+    monkeypatch.setattr(pk, "_stoppe_baum", kill)
+    pfad = _quittung_schreiben("ticket-9001", "fern", pid=600, log=str(tmp_path / "lauf.log"),
+                               started_at="2026-11-13T12:00:00.123456+00:00")
+    code = gs.main(["stopp",
+                    "--run-id", "fern"])
+    out = capsys.readouterr().out
+    assert ereignisse == ["fern:9001", "kill", "fern:9001"]
+    assert json.loads(Path(pfad).read_text(encoding="utf-8"))["stopp"]["beendet"] == [600]
+    if zweiter_bestaetigt:
+        assert code == 0 and "als tot belegt" in out
+    else:
+        assert code == 3 and "läuft noch auf r2" in out and "als tot belegt" not in out
+
+
+@pytest.mark.parametrize("fall", ["ohne_quittung", "graph_tot"])
+@pytest.mark.parametrize("bestaetigt", [True, False])
+def test_stopp_ohne_quittung_und_bei_totem_graphen(monkeypatch, capsys, fall, bestaetigt):
+    ereignisse = []
+    auftrag = "a1" if bestaetigt else "-"
+    _fern_attrappe(monkeypatch, [[_fern(auftrag, bestaetigt)]] * 2, ereignisse)
+    monkeypatch.setattr(gs, "os", types.SimpleNamespace(**{**vars(os), "name": "nt"}))
+    pk = gs._pk()
+    monkeypatch.setattr(pk, "_marker_target_status", lambda *a, **kw: "dead")
+    monkeypatch.setattr(pk, "_stoppe_baum", lambda *a: pytest.fail("Kein Kill"))
+    if fall == "graph_tot":
+        _quittung_schreiben("ticket-9001", "fern", pid=600,
+                            started_at="2026-11-13T12:00:00.123456+00:00")
+    code = gs.main(["stopp",
+                    "--run-id", "fern"])
+    out = capsys.readouterr().out
+    # Runde 5: auf jedem Weg folgt der zweite Durchgang.
+    assert ereignisse == ["fern:9001", "fern:9001"]
+    assert code == (3 if fall == "ohne_quittung" or not bestaetigt else 1)
+    assert ("läuft noch" in out) is (not bestaetigt)
+    assert ("Ende bestätigt" in out) is bestaetigt
+
+
+_STOPP_NUR_NT = pytest.mark.skipif(os.name != "nt", reason="stopp beendet nur unter Windows")
+
+
+def _stopp_welt(tmp_path, monkeypatch, ereignisse, welle="ticket-9001", ziel=None):
+    """Lebender Graph (Attrappe) mit Quittung; `kill` steht in `ereignisse`."""
+    pk = gs._pk()
+    zustand = {"ziel": "confirmed_same"}
+    monkeypatch.setattr(pk, "_marker_target_status",
+                        ziel or (lambda *a, **kw: zustand["ziel"]))
+
+    def kill(pid, started_at):
+        ereignisse.append("kill")
+        zustand["ziel"] = "dead"
+        return {"ergebnis": "gestoppt", "grund": "", "beendet": [pid], "ueberlebt": [],
+                "verworfen": [], "grenze": "Grenze"}
+
+    monkeypatch.setattr(pk, "_stoppe_baum", kill)
+    return _quittung_schreiben(welle, "fern", pid=600, log=str(tmp_path / "lauf.log"),
+                               set_id=welle,
+                               started_at="2026-11-13T12:00:00.123456+00:00")
+
+
+def _verteiler_an_der_naht(monkeypatch, lage, zuweisungen, abgebrochen):
+    """Echtes `verteiler.abbrechen_ticket`, nur die Auftragsliste ist ersetzt."""
+    import verteiler
+    monkeypatch.setattr(verteiler, "aktiv", lambda *a: True)
+    monkeypatch.setattr(verteiler, "einstellungen", lambda *a: {"puls_abstand_s": 0})
+    monkeypatch.setattr(verteiler, "auftraege", lambda nr: ["x"])
+    monkeypatch.setattr(verteiler, "lage", lage)
+    monkeypatch.setattr(verteiler, "abbrechen", abgebrochen.append)
+    monkeypatch.setattr(verteiler, "zuweisungen", zuweisungen)
+
+
+def _merk_namen():
+    return sorted(p.stem for p in Path(gs.REPO_ROOT).glob("_runtime/verteiler/*.unbestaetigt"))
+
+
+@_STOPP_NUR_NT
+def test_zweiter_stopp_raeumt_die_merkdatei_auf(tmp_path, monkeypatch, capsys):
+    """Fund 2: nach bestaetigtem zweitem stopp meldet status nichts Offenes mehr."""
+    stand = {"status": "lost"}
+    _verteiler_an_der_naht(monkeypatch, lambda a: {"zustand": "laeuft", "rechner": "r1"},
+                           lambda a: [{"rechner": "r1", "status": stand["status"]}], [])
+    monkeypatch.setattr(gs, "_ticket_identitaet", lambda: ("9001", "ticket-9001"))
+    _stopp_welt(tmp_path, monkeypatch, [])
+    assert gs.main(["stopp", "--run-id", "fern"]) == 3
+    assert _merk_namen() == ["x"]
+    assert gs.main(["status", "--run-id", "fern"]) == 3
+    assert "x.unbestaetigt" in capsys.readouterr().out
+    stand["status"] = "complete"
+    assert gs.main(["stopp", "--run-id", "fern"]) == 1
+    assert "bereits gestoppt" in capsys.readouterr().out
+    assert _merk_namen() == []
+    assert gs.main(["status", "--run-id", "fern"]) == 1
+    out = capsys.readouterr().out
+    assert "Zustand: gestoppt" in out and "unbestätigt" not in out
+
+
+@_STOPP_NUR_NT
+@pytest.mark.parametrize("wie", ["prozess_weg", "endmarke"])
+def test_stopp_fasst_nach_wenn_der_graph_selbst_endet(tmp_path, monkeypatch, capsys, wie):
+    """Fund 3: endet der Graph am ersten Abbruch, ist das ein Stopp, mit Nachfassen."""
+    import verteiler
+    ereignisse, stand, pfad = [], {"tot": False}, []
+
+    def abbrechen_ticket(nr, ordner, **optionen):
+        ereignisse.append("fern")
+        if not stand["tot"]:
+            stand["tot"] = True
+            if wie == "endmarke":
+                daten = json.loads(Path(pfad[0]).read_text(encoding="utf-8"))
+                daten["ende"] = {"run_id": "fern", "exit_code": 1, "finished_at": "x"}
+                gs._schreibe_json_atomar(pfad[0], daten)
+            return [dict(_fern("a", False), gesendet=True)]
+        return [_fern("a", True), _fern("spaet", True, "r2")]
+
+    monkeypatch.setattr(verteiler, "abbrechen_ticket", abbrechen_ticket)
+    monkeypatch.setattr(gs, "_ticket_identitaet", lambda: ("9001", "ticket-9001"))
+    pfad.append(_stopp_welt(
+        tmp_path, monkeypatch, ereignisse,
+        ziel=lambda *a, **kw: "dead" if stand["tot"] else "confirmed_same"))
+    code = gs.main(["stopp", "--run-id", "fern"])
+    out = capsys.readouterr().out
+    assert code == 0 and ereignisse == ["fern", "fern"], out
+    assert "spaet" in out and "nichts zu beenden" not in out
+    assert json.loads(Path(pfad[0]).read_text(encoding="utf-8"))["stopp"]["beendet"] == []
+    assert gs.main(["status", "--run-id", "fern"]) == 1
+    assert "Zustand: gestoppt" in capsys.readouterr().out
+
+
+@_STOPP_NUR_NT
+def test_stopp_beendet_oertlich_vor_dem_warten(tmp_path, monkeypatch, capsys):
+    """Fund 4: ein Auftrag, der nicht endet, darf den oertlichen Kill nicht aufhalten."""
+    ereignisse, abgebrochen = [], []
+
+    def zuweisungen(_auftrag):
+        if "kill" not in ereignisse:
+            pytest.fail("Warten auf das Fern-Ende vor dem oertlichen Kill")
+        ereignisse.append("frage")
+        status = "running" if ereignisse.count("frage") < 3 else "complete"
+        return [{"rechner": "r1", "status": status}]
+
+    _verteiler_an_der_naht(monkeypatch, lambda a: {"zustand": "laeuft", "rechner": "r1"},
+                           zuweisungen, abgebrochen)
+    monkeypatch.setattr(gs, "_ticket_identitaet", lambda: ("9001", "ticket-9001"))
+    _stopp_welt(tmp_path, monkeypatch, ereignisse)
+    assert gs.main(["stopp", "--run-id", "fern"]) == 0
+    out = capsys.readouterr().out
+    assert ereignisse == ["kill", "frage", "frage", "frage"]
+    assert abgebrochen == ["x", "x"]
+    assert out.count("Warte auf das Ende von Auftrag x auf r1") == 1
+
+
+@_STOPP_NUR_NT
+def test_stopp_vergisst_inzwischen_fertigen_auftrag(tmp_path, monkeypatch, capsys):
+    """Fund 5: was der zweite Durchgang nicht mehr meldet, ist erledigt."""
+    ereignisse = []
+
+    def lage(_auftrag):
+        if "kill" not in ereignisse:
+            raise OSError("Verbindung abgelehnt")
+        return {"zustand": "fertig", "rechner": "r1"}
+
+    _verteiler_an_der_naht(monkeypatch, lage, lambda a: [], [])
+    monkeypatch.setattr(gs, "_ticket_identitaet", lambda: ("9001", "ticket-9001"))
+    _stopp_welt(tmp_path, monkeypatch, ereignisse)
+    assert gs.main(["stopp", "--run-id", "fern"]) == 0
+    assert "läuft noch" not in capsys.readouterr().out
+    assert _merk_namen() == []
+
+
+@_STOPP_NUR_NT
+def test_stopp_ohne_ticketnummer_meldet_unbestaetigt(tmp_path, monkeypatch, capsys):
+    """Fund 6: ohne Ticket-Nummer wurde nichts nachgesehen; das ist kein Erfolg."""
+    import verteiler
+
+    def ohne():
+        raise gs.TicketOrdnerFehler("Zweig ohne Ticket")
+
+    monkeypatch.setattr(gs, "_ticket_identitaet", ohne)
+    monkeypatch.setattr(verteiler, "aktiv", lambda *a: True)
+    monkeypatch.setattr(verteiler, "abbrechen_ticket",
+                        lambda *a, **kw: pytest.fail("keine Nummer"))
+    ereignisse = []
+    _stopp_welt(tmp_path, monkeypatch, ereignisse, welle="welle-x")
+    # Ueber `stopp()` direkt: die Kommandozeile selbst kennt keine Kennungs-Schalter.
+    code = gs.stopp(types.SimpleNamespace(welle_id="welle-x", set_id="welle-x",
+                                          run_id="fern", checkpoint_db=None))
+    out = capsys.readouterr().out
+    assert code == 3 and ereignisse == ["kill"], out
+    assert "Ticket-Nummer nicht bestimmbar" in out and "als tot belegt" not in out
+
+
+# --- Audit ba9fd902d6d4 ------------------------------------------------------
+
+@_STOPP_NUR_NT
+@pytest.mark.parametrize("liste", ["ueberlebt", "verworfen"])
+def test_stopp_mit_ueberlebendem_kind_ist_kein_erfolg(tmp_path, monkeypatch, capsys, liste):
+    ereignisse = []
+    _fern_attrappe(monkeypatch, [[dict(_fern("a", False), gesendet=True)], [_fern("a", True)]],
+                   ereignisse)
+    pfad = _stopp_welt(tmp_path, monkeypatch, ereignisse)
+    pk = gs._pk()
+    tot = {"ja": False}
+    monkeypatch.setattr(pk, "_marker_target_status",
+                        lambda *a, **kw: "dead" if tot["ja"] else "confirmed_same")
+
+    def kill(pid, started_at):
+        tot["ja"] = True  # Die Wurzel stirbt, das Kind nicht nachweislich.
+        befund = {"ergebnis": "tod_nicht_nachweisbar", "grund": "Tod nicht nachweisbar",
+                  "beendet": [pid], "ueberlebt": [], "verworfen": [], "grenze": "Grenze"}
+        befund[liste] = [{"pid": 456, "grund": "lebt"}]
+        return befund
+
+    monkeypatch.setattr(pk, "_stoppe_baum", kill)
+    code = gs.main(["stopp", "--run-id", "fern"])
+    out = capsys.readouterr().out
+    assert code == 3, out
+    assert "PID 456" in out and "gestoppt —" not in out
+    assert "stopp" not in json.loads(Path(pfad).read_text(encoding="utf-8"))
+
+
+@_STOPP_NUR_NT
+@pytest.mark.parametrize("alt", ["lost", "complete"])
+def test_zweiter_stopp_prueft_gespeicherte_auftraege(tmp_path, monkeypatch, capsys, alt):
+    """Der Job ist `dead` und steht nicht mehr in der Liste, sein Ende ist gemerkt."""
+    import verteiler
+    ereignisse = []
+    pfad = _stopp_welt(tmp_path, monkeypatch, ereignisse)
+    daten = json.loads(Path(pfad).read_text(encoding="utf-8"))
+    daten["stopp"] = {"run_id": "fern", "stopped_at": "x", "beendet": [600], "ueberlebt": [],
+                      "verworfen": [], "grenze": "Grenze"}
+    gs._schreibe_json_atomar(pfad, daten)
+    merk = Path(gs.REPO_ROOT) / "_runtime/verteiler/x.unbestaetigt"
+    merk.parent.mkdir(parents=True)
+    merk.write_text(json.dumps({"auftrag": "x", "ticket_nr": "9001", "rechner": "r2"}),
+                    encoding="utf-8")
+    _verteiler_an_der_naht(monkeypatch, lambda a: {"zustand": "abgebrochen", "rechner": "r2"},
+                           lambda a: [{"rechner": "r2", "status": alt}], [])
+    monkeypatch.setattr(verteiler, "auftraege", lambda nr: [])
+    monkeypatch.setattr(gs, "_ticket_identitaet", lambda: ("9001", "ticket-9001"))
+    code = gs.main(["stopp", "--run-id", "fern"])
+    out = capsys.readouterr().out
+    if alt == "lost":
+        assert code == 3 and _merk_namen() == ["x"], out
+    else:
+        assert code == 1 and _merk_namen() == [], out
+
+
+@_STOPP_NUR_NT
+@pytest.mark.parametrize("wie", ["kill", "selbst"])
+def test_stopp_marke_steht_vor_dem_warten(tmp_path, monkeypatch, capsys, wie):
+    """Strg-C im Warten auf das Fern-Ende: der getoetete Lauf hat schon seine Marke."""
+    ereignisse, tot = [], {"ja": False}
+
+    def zuweisungen(_auftrag):
+        raise KeyboardInterrupt
+
+    def abbrechen(_auftrag):
+        tot["ja"] = wie == "selbst"
+
+    _verteiler_an_der_naht(monkeypatch, lambda a: {"zustand": "laeuft", "rechner": "r1"},
+                           zuweisungen, [])
+    import verteiler
+    monkeypatch.setattr(verteiler, "abbrechen", abbrechen)
+    monkeypatch.setattr(gs, "_ticket_identitaet", lambda: ("9001", "ticket-9001"))
+    pfad = _stopp_welt(
+        tmp_path, monkeypatch, ereignisse,
+        ziel=lambda *a, **kw: "dead" if tot["ja"] or "kill" in ereignisse else "confirmed_same")
+    with pytest.raises(KeyboardInterrupt):
+        gs.main(["stopp", "--run-id", "fern"])
+    marke = json.loads(Path(pfad).read_text(encoding="utf-8"))["stopp"]
+    assert _merk_namen() == ["x"]
+    assert marke["beendet"] == ([600] if wie == "kill" else [])
+    capsys.readouterr()
+    assert gs.main(["status", "--run-id", "fern"]) == 3
+
+
+@_STOPP_NUR_NT
+def test_stopp_selbst_beendet_ohne_erfolgssatz_bei_offenem_fernauftrag(tmp_path, monkeypatch,
+                                                                       capsys):
+    ereignisse, gefragt = [], []
+    _fern_attrappe(monkeypatch, [[dict(_fern("a", False), gesendet=True)], [_fern("a", False)]],
+                   ereignisse)
+    _stopp_welt(tmp_path, monkeypatch, ereignisse)
+
+    def ziel(*a, **kw):
+        gefragt.append(1)
+        return "confirmed_same" if len(gefragt) == 1 else "dead"
+
+    monkeypatch.setattr(gs._pk(), "_marker_target_status", ziel)
+    assert gs.main(["stopp", "--run-id", "fern"]) == 3
+    out = capsys.readouterr().out
+    assert "gestoppt —" not in out and "örtlich beendet" in out
+
+
+@_STOPP_NUR_NT
+def test_folge_stopp_merkt_neu_gefundenes_offenes_ende(tmp_path, monkeypatch, capsys):
+    """Runde 10: was erst ein Folge-Stopp findet, ueberlebt das Abraeumen des Jobs."""
+    import verteiler
+    stand = {"liste": "weg"}
+
+    def auftraege(_nr):
+        if stand["liste"] == "weg":
+            raise OSError("Verbindung abgelehnt")
+        return ["x"] if stand["liste"] == "x" else []
+
+    monkeypatch.setattr(verteiler, "aktiv", lambda *a: True)
+    monkeypatch.setattr(verteiler, "einstellungen", lambda *a: {"puls_abstand_s": 0})
+    monkeypatch.setattr(verteiler, "auftraege", auftraege)
+    monkeypatch.setattr(verteiler, "lage", lambda a: {
+        "zustand": "laeuft" if stand["liste"] == "x" else "unbekannt", "rechner": "r1"})
+    monkeypatch.setattr(verteiler, "abbrechen", lambda a: None)
+    monkeypatch.setattr(verteiler, "zuweisungen",
+                        lambda a: [{"rechner": "r1", "status": "lost"}])
+    monkeypatch.setattr(gs, "_ticket_identitaet", lambda: ("9001", "ticket-9001"))
+    _stopp_welt(tmp_path, monkeypatch, [])
+    assert gs.main(["stopp", "--run-id", "fern"]) == 3
+    stand["liste"] = "x"
+    assert gs.main(["stopp", "--run-id", "fern"]) == 3
+    stand["liste"] = "abgeraeumt"
+    capsys.readouterr()
+    assert gs.main(["stopp", "--run-id", "fern"]) == 3
+    out = capsys.readouterr().out
+    assert "Auftrag x" in out and "von Hand gelöscht" in out
+    assert gs.main(["status", "--run-id", "fern"]) == 3
+
+
+# --- Audit e4b9532b90e7 ------------------------------------------------------
+
+@_STOPP_NUR_NT
+def test_status_nennt_offenen_fern_teil_des_stopps(tmp_path, monkeypatch, capsys):
+    """Liste nicht erreichbar, keine Akte: ohne Datei darf nie "gestoppt" stehen."""
+    import verteiler
+    stand = {"liste": "weg"}
+
+    def auftraege(_nr):
+        if stand["liste"] == "weg":
+            raise OSError("Verbindung abgelehnt")
+        return []
+
+    monkeypatch.setattr(verteiler, "aktiv", lambda *a: True)
+    monkeypatch.setattr(verteiler, "einstellungen", lambda *a: {"puls_abstand_s": 0})
+    monkeypatch.setattr(verteiler, "auftraege", auftraege)
+    monkeypatch.setattr(gs, "_ticket_identitaet", lambda: ("9001", "ticket-9001"))
+    pfad = _stopp_welt(tmp_path, monkeypatch, [])
+
+    def marke():
+        return json.loads(Path(pfad).read_text(encoding="utf-8"))["stopp"]
+
+    assert gs.main(["stopp", "--run-id", "fern"]) == 3
+    assert _merk_namen() == []
+    capsys.readouterr()
+    assert gs.main(["status", "--run-id", "fern"]) == 3
+    assert "Zustand: gestoppt" not in capsys.readouterr().out
+    assert marke()["fern_bestaetigt"] is False
+    stand["liste"] = "leer"
+    assert gs.main(["stopp", "--run-id", "fern"]) == 1
+    assert marke()["fern_bestaetigt"] is True
+    assert gs.main(["status", "--run-id", "fern"]) == 1
+    # Ein spaeterer unbestaetigter Folge-Stopp nimmt das Ja zurueck.
+    stand["liste"] = "weg"
+    assert gs.main(["stopp", "--run-id", "fern"]) == 3
+    assert gs.main(["status", "--run-id", "fern"]) == 3
+    # Alte Marke ohne das Feld: wie bisher.
+    daten = json.loads(Path(pfad).read_text(encoding="utf-8"))
+    del daten["stopp"]["fern_bestaetigt"]
+    gs._schreibe_json_atomar(pfad, daten)
+    assert gs.main(["status", "--run-id", "fern"]) == 1
+
+
+@_STOPP_NUR_NT
+@pytest.mark.parametrize("wie", ["aus", "unlesbar"])
+def test_folge_stopp_bestaetigt_nur_nach_listen_abfrage(tmp_path, monkeypatch, capsys, wie):
+    """Ein Nein in der Marke wird auch ohne (lesbaren) Verteiler nie ungefragt Ja."""
+    import verteiler
+    stand, fragen = {"liste": "weg"}, []
+
+    def auftraege(_nr):
+        fragen.append(1)
+        if stand["liste"] == "weg":
+            raise OSError("Verbindung abgelehnt")
+        return []
+
+    monkeypatch.setattr(verteiler, "auftraege", auftraege)
+    monkeypatch.setattr(gs, "_ticket_identitaet", lambda: ("9001", "ticket-9001"))
+    pfad = _stopp_welt(tmp_path, monkeypatch, [])
+
+    def marke():
+        return json.loads(Path(pfad).read_text(encoding="utf-8"))["stopp"]
+
+    with monkeypatch.context() as an:
+        an.setattr(verteiler, "aktiv", lambda *a: True)
+        an.setattr(verteiler, "einstellungen", lambda *a: {"puls_abstand_s": 0})
+        assert gs.main(["stopp", "--run-id", "fern"]) == 3
+    assert marke()["fern_bestaetigt"] is False
+    config = tmp_path / "verteiler.json"
+    config.write_text('{"an": false}' if wie == "aus" else "{kaputt", encoding="utf-8")
+    monkeypatch.setenv("KS_VERTEILER_CONFIG", str(config))
+    fragen.clear()
+    capsys.readouterr()
+    assert gs.main(["stopp", "--run-id", "fern"]) == 3
+    assert fragen and marke()["fern_bestaetigt"] is False
+    assert "bereits gestoppt" not in capsys.readouterr().out
+    assert gs.main(["status", "--run-id", "fern"]) == 3
+    stand["liste"] = "leer"
+    assert gs.main(["stopp", "--run-id", "fern"]) == 1
+    assert marke()["fern_bestaetigt"] is True
+    # Ohne das Nein bleibt es ausgeschaltet ohne Netz-Aufruf.
+    fragen.clear()
+    assert gs.main(["stopp", "--run-id", "fern"]) == 1
+    assert fragen == []
+
+
+@_STOPP_NUR_NT
+@pytest.mark.parametrize("wie", ["verbindung", "strg_c"])
+def test_stopp_toetet_oertlich_trotz_stummer_liste(tmp_path, monkeypatch, capsys, wie):
+    ereignisse = []
+
+    def lage(auftrag):
+        if "kill" in ereignisse:
+            return {"zustand": "unbekannt", "rechner": "r1"}
+        ereignisse.append("netz:" + auftrag)
+        if wie == "strg_c":
+            raise KeyboardInterrupt
+        raise OSError("stumm")
+
+    _verteiler_an_der_naht(monkeypatch, lage, lambda a: [], [])
+    import verteiler
+    monkeypatch.setattr(verteiler, "auftraege", lambda nr: ["x", "y", "z"])
+    monkeypatch.setattr(gs, "_ticket_identitaet", lambda: ("9001", "ticket-9001"))
+    _stopp_welt(tmp_path, monkeypatch, ereignisse)
+    gs.main(["stopp", "--run-id", "fern"])
+    assert ereignisse == ["netz:x", "kill"], capsys.readouterr().out
+
+
+@_STOPP_NUR_NT
+@pytest.mark.parametrize("alt_zustand", ["abgebrochen", "laeuft"])
+def test_regulaeres_ende_bleibt_regulaer_trotz_altem_auftrag(tmp_path, monkeypatch, capsys,
+                                                             alt_zustand):
+    ereignisse, stand, pfad = [], {"tot": False}, []
+
+    def lage(_auftrag):
+        if not stand["tot"]:  # Der Graph endet regulaer, waehrend die Liste gefragt wird.
+            stand["tot"] = True
+            daten = json.loads(Path(pfad[0]).read_text(encoding="utf-8"))
+            daten["ende"] = {"run_id": "fern", "exit_code": 0, "finished_at": "x"}
+            gs._schreibe_json_atomar(pfad[0], daten)
+        return {"zustand": alt_zustand, "rechner": "r1"}
+
+    _verteiler_an_der_naht(monkeypatch, lage, lambda a: [{"rechner": "r1", "status": "lost"}], [])
+    monkeypatch.setattr(gs, "_ticket_identitaet", lambda: ("9001", "ticket-9001"))
+    pfad.append(_stopp_welt(
+        tmp_path, monkeypatch, ereignisse,
+        ziel=lambda *a, **kw: "dead" if stand["tot"] else "confirmed_same"))
+    assert gs.main(["stopp", "--run-id", "fern"]) == 3  # der lost-Auftrag bleibt offen
+    out = capsys.readouterr().out
+    assert "stopp" not in json.loads(Path(pfad[0]).read_text(encoding="utf-8")), out
+    assert "endete selbst" not in out

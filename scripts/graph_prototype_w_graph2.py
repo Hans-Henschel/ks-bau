@@ -2360,6 +2360,24 @@ def _parse_verdict(stdout: str, returncode: int) -> str:
     return mapping.get(returncode, f"UNBEKANNT({returncode})")
 
 
+def _verteiler_grund(befunde_liste) -> str:
+    """abbruch_grund einer Verteiler-/Listen-Stoerung unter den Befunden oder "".
+
+    Eine solche Stoerung wird nie wiederholt (keine neue Pruefer-Wahl) und nie
+    als Ausfall gezaehlt; die Vorfeld-Station endet mit benanntem Grund.
+    """
+    from verteiler import ist_transportstoerung
+    for f in befunde_liste if isinstance(befunde_liste, list) else []:
+        if isinstance(f, dict) and ist_transportstoerung(f.get("abbruch_grund")):
+            return f["abbruch_grund"]
+    return ""
+
+
+def _verteiler_block_text(station: str, grund: str) -> str:
+    return ("%s: %s (%s) — keine Wiederholung, kein Modell-Wechsel, kein Bau."
+            % (station, eskalation.VERTEILER_STOERUNG_ANFANG, grund))
+
+
 def _parse_report(stdout: str, returncode: int) -> dict:
     """Das volle Gegencheck-JSON (Format gegencheck.py:358-367) als Befund.
 
@@ -2641,18 +2659,36 @@ def pruefen_node(state: GraphState) -> dict:
     # Overrides kommen keine `--pruefer-override`/`--effort-slot`-Teile dazu.
     # 77-t1308: ausdrueckliche/Eskalations-Overrides gewinnen je Slot.
     overrides = state.get("pruefer_override") or []
+    pins = []
     if (state.get("pruefer_paar_fest")
             and state.get("pruefer_paar_bauer") == bau_modell):
         gesetzte_slots = {int(i) for i, _, _ in overrides}
-        for idx, cli, model in state.get("pruefer_paar_fest") or []:
-            if int(idx) not in gesetzte_slots:
-                cmd += ["--pruefer-override", "%d=%s:%s" % (int(idx), cli, model)]
-    for eintrag in overrides:
-        idx, cli, model = eintrag
+        pins.extend(e for e in state["pruefer_paar_fest"]
+                    if int(e[0]) not in gesetzte_slots)
+    pins.extend(overrides)
+    # #6084: Paar-Pins und Eskalations-/Denkstufen-Pins sind automatische
+    # Festlegungen. Nur die unveraenderten Vorgaben des Aufrufers sind Proben.
+    vorgaben = state.get("aufrufer_vorgaben")
+    ausdruecklich = {tuple(e) for e in vorgaben["pruefer_override"]} if vorgaben else set()
+    freie_slots = set()
+    if pins:
+        import pruefer_rotation
+        sperren = pruefer_rotation.lies_sperren()
+    for idx, cli, model in pins:
+        konto = gegencheck.konto(model, cli=cli)
+        if ((idx, cli, model) not in ausdruecklich
+                and sperren.get(konto, {}).get("grund") == pruefer_rotation.GRUND_GUTHABEN):
+            sys.stderr.write(
+                "[PRUEFEN] Konto %s: Guthaben leer (%s); "
+                "automatischer Pruefer-Platz %d wird frei gewaehlt.\n"
+                % (konto, pruefer_rotation.GRUND_GUTHABEN, int(idx)))
+            freie_slots.add(int(idx))
+            continue
         cmd += ["--pruefer-override", "%d=%s:%s" % (int(idx), cli, model)]
     for eintrag in state.get("effort_override") or []:
         idx, wert = eintrag
-        cmd += ["--effort-slot", "%d=%s" % (int(idx), wert)]
+        if int(idx) not in freie_slots:
+            cmd += ["--effort-slot", "%d=%s" % (int(idx), wert)]
     # W7/S7.1: die Chronik der Pruefer-Wechsel ins BEFUNDPAKET reichen. Rein
     # beschreibend — gesteuert wird ausschliesslich ueber --pruefer-override
     # zwei Zeilen darueber. Ohne Vermerke kommt kein `--wechsel-vermerk`-Teil
@@ -4939,6 +4975,8 @@ def _abbruch_anlass(situation, grund, *, nicht_pruefbar=None) -> str:
         return "geheimnis_riegel"
     if nicht_pruefbar == "kontingent":
         return "werkzeug_ausfall"
+    if grund.startswith(eskalation.VERTEILER_STOERUNG_ANFANG):
+        return "werkzeug_ausfall"
     if "liegt außerhalb des Teils" in grund:
         return grund
     # Gerissener Infra-Deckel = Werkzeug-Ausfall ohne Ausweg (5), unabhaengig von
@@ -6221,7 +6259,9 @@ def erstwahl(rolle, profil):
             sys.stderr.write("[ERSTWAHL] %s: Konto gebremst; kein freies Konto, "
                              "letzter Ausweg: %s\n"
                              % (rolle, ", ".join(sorted({k["konto"] for k in frei}))))
-    if statistik.get("kontingent_leer"):
+    if statistik.get("kontingent_leer") and (
+            not kand or any(e not in statistik.get("guthaben_leer", ())
+                            for e in statistik["kontingent_leer"])):
         # Sobald der Stand Konten entfernt hat, zaehlt wie bei der Bau-Wahl
         # zuerst ein Kandidat ohne Merker-Sperre als frei. Kurze Bremsen
         # bleiben als letzter Ausweg waehlbar.
@@ -7033,8 +7073,12 @@ def kontra_node(state: GraphState) -> dict:
                          "stdout": result.stdout, "stderr": result.stderr})
         if result.stderr:
             sys.stderr.write(result.stderr)
+        stoerung = ""
+        if result.returncode == 1:
+            teil = _parse_report(result.stdout, result.returncode).get("gegencheck")
+            stoerung = _verteiler_grund(teil.get("findings") if isinstance(teil, dict) else None)
         if (result.returncode != 1 or _docwacht_halt_zeilen(result)
-                or versuch == KONTRA_AUSFALL_WIEDERHOLUNGEN):
+                or stoerung or versuch == KONTRA_AUSFALL_WIEDERHOLUNGEN):
             break
         # Auch ein Exit 1 ohne JSON ist Ausfall; Rohtext beider Versuche bleibt
         # im Log, der letzte Befund zaehlt. Exit 3 gibt niemals Rohtext weiter.
@@ -7059,6 +7103,8 @@ def kontra_node(state: GraphState) -> dict:
         kontingent_text = _kontingent_ausfall_text(report.get("gegencheck"))
         if kontingent_text:
             grund += " " + kontingent_text
+        if stoerung:
+            grund = _verteiler_block_text("Kontra-Station", stoerung)
         sys.stderr.write("[VORFELD-KONTRA] Letzter Versuch: %s\n" % result.stdout)
         sys.stderr.write("[VORFELD-KONTRA] ⛔ %s\n" % grund)
         return {"vorfeld_block_grund": grund, "kontra_returncode": 1,
@@ -7367,6 +7413,15 @@ def treue_node(state: GraphState) -> dict:
             return {"vorfeld_block_grund": grund, "treue_returncode": rc}
         versuche.append({"returncode": rc, "report": report,
                          "stdout": result.stdout, "stderr": result.stderr})
+        stoerung = _verteiler_grund(report["pruefer"])
+        if stoerung:
+            grund = _verteiler_block_text("Treue-Station", stoerung)
+            try:
+                grund += " Berichte: %s" % _treue_bericht_ablegen(state, cmd, versuche)
+            except (OSError, UnicodeError) as exc:
+                grund += " Treue-Berichte nicht vollständig ablegbar: " + str(exc)
+            return _treue_halt(grund, treue_returncode=rc, treue_report=report,
+                               treue_geprueft_von=report["geprueft_von"])
         start_abbrueche = [p for p in report["pruefer"]
                           if p.get("adapter_exit") in (2, 5) and p.get("returncode") is None]
         if start_abbrueche:
@@ -7915,6 +7970,7 @@ def beispiel_node(state: GraphState) -> dict:
                 return {**block("Machbarkeits-Prüfung: " + "\n".join(dw)),
                         **_docwacht_halt_rueckgabe("Beispiel", dw, {})}
             laeufe.append({"returncode": result.returncode, "report": report})
+            stoerung = _verteiler_grund(report.get("findings"))
             kontingent_text = _kontingent_ausfall_text(report) or kontingent_text
             if report.get("familien_gelockert"):
                 gelockert[gegencheck.familien_zeile(report["familien_gelockert"])] = None
@@ -7933,13 +7989,18 @@ def beispiel_node(state: GraphState) -> dict:
                 else:
                     ausfaelle[key] = "%s/%s — %s" % (*key[:2], finding.get("error")
                         or finding.get("adapter_status") or finding.get("raw_output") or "Lauf-Fehler")
+            text_urteile = [u for u in werte["router_urteil"]
+                            if u not in werte["parser_nogo"]]
+            # Eine Stoerung blockt nur, wenn nach Zusammenzaehlen beider
+            # Versuche noch ein Urteil fehlt; dann ohne (weitere) Wiederholung.
+            # Ein bindendes oder begruendetes NO-GO geht vor der Stoerung.
+            if stoerung and len(sauber) < 2 and not (werte["bindend"] or text_urteile):
+                return block(_verteiler_block_text("Machbarkeits-Prüfung", stoerung))
             # Nur ein NO-GO MIT Text (bzw. `bindend`) beendet den Versuch;
             # ein reines Parser-NO-GO haelt die Wiederholung zur Gewinnung
             # des zweiten Urteils NICHT an (SYS-GRAPH-PFLEGE-01 E7, Audit
             # Runde 1 bindender Einwand: sonst entfaellt die zweite Messung,
             # wenn der andere Pruefer ausfaellt).
-            text_urteile = [u for u in werte["router_urteil"]
-                            if u not in werte["parser_nogo"]]
             if len(sauber) >= 2 or werte["bindend"] or text_urteile:
                 break
         bericht = datei(json.dumps({"laeufe": laeufe}, ensure_ascii=False, indent=2),
@@ -8011,9 +8072,12 @@ def _urteil_halt_frage(state) -> dict:
     Zeigt den Wortlaut je Pruefer UNGEKUERZT; antworten muss das Set
     (WFB-PLAN-01). Kein Schreiben, keine Nebenwirkung (der Knoten laeuft beim
     Fortsetzen von vorn an)."""
+    vermerk = str(state.get("plan_gc_ausfall_vermerk") or "")
+    if eskalation.VERTEILER_STOERUNG_ANFANG not in vermerk:
+        vermerk = ""
     return {
         "anlass": URTEIL_HALT_ANLASS,
-        "frage": ("NO-GO mit Begründungstext oder ohne Begründung im Befund — "
+        "frage": ((vermerk + " " if vermerk else "") + "NO-GO mit Begründungstext oder ohne Begründung im Befund — "
                   "Router-Urteil nötig (WFB-PLAN-01): benennt der Text eine "
                   "falsche Aussage, bindet er (Plan überarbeiten, Neulauf); "
                   "verlangt er nur Detailtiefe — oder fehlt jede Begründung "
@@ -9064,6 +9128,8 @@ def gegencheck_node(state: GraphState) -> dict:
     bindend_alle = []
     bilanz_alle = []
     router_urteil = []
+    parser_nogo = []
+    stoerung_nogo = []
     geheimnis = False
     laeufe = []
     for doc in docs:
@@ -9121,8 +9187,9 @@ def gegencheck_node(state: GraphState) -> dict:
         # (Mischfall): liegt ein begruendetes NO-GO vor, fuehrt DER Einwand —
         # keine Wiederholung.
         wiederholung = None
+        verteiler_stoerung = _verteiler_grund(report.get("findings"))
         if (not werte["geheimnis"] and werte["bindend"] is None
-                and werte["ausgefallen"]):
+                and werte["ausgefallen"] and not verteiler_stoerung):
             # Die Wiederholung liest exakt denselben Auftrag inklusive Ticket-Spur.
             if pruefspur:
                 with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".md",
@@ -9157,8 +9224,17 @@ def gegencheck_node(state: GraphState) -> dict:
             werte["ausgefallen"] = [
                 z for z in werte["ausgefallen"]
                 if z.split(":", 1)[0] not in geheilt]
+            verteiler_stoerung = _verteiler_grund(report2.get("findings"))
+            # Wer schon im ersten Lauf geurteilt hat, fehlt durch eine Stoerung
+            # im zweiten nicht.
+            geurteilt = ({"%s/%s" % (f.get("cli"), f.get("model"))
+                          for f in report.get("findings") or []
+                          if f.get("adapter_exit") == 0 and f.get("returncode") == 0
+                          and f.get("verdict") in ("GO", "NO-GO")}
+                         if verteiler_stoerung else set())
             werte["ausgefallen"] += [
-                "%s (Wiederholungslauf)" % z for z in werte2["ausgefallen"]]
+                "%s (Wiederholungslauf)" % z for z in werte2["ausgefallen"]
+                if z.split(":", 1)[0] not in geurteilt]
             werte["geheimnis"] = werte["geheimnis"] or werte2["geheimnis"]
         lauf_eintrag["wiederholung"] = wiederholung
         urteile = set()
@@ -9182,8 +9258,10 @@ def gegencheck_node(state: GraphState) -> dict:
         # NO-GO mit Begruendungstext aus beiden Versuchen, Reihenfolge erhalten
         # (W-GRAPH-NOGO-LESER-1; der Wiederholungs-Block oben bleibt unberuehrt).
         router_urteil += werte["router_urteil"]
+        parser_nogo += werte["parser_nogo"]
         if wiederholung is not None:
             router_urteil += werte2["router_urteil"]
+            parser_nogo += werte2["parser_nogo"]
         ausfaelle = list(werte["ausgefallen"])
         # Geheilte Kontingent-Ausfaelle sperren die Freigabe nicht erneut.
         # Fehlen noch Pflichturteile, gilt die letzte Kontingent-Meldung;
@@ -9199,6 +9277,21 @@ def gegencheck_node(state: GraphState) -> dict:
         lauf_eintrag["ausfaelle"] = ausfaelle
         if geheimnis:
             break  # fail-closed: ein zweites Doc prueft den Riegel nicht weg
+        if (verteiler_stoerung and bindend is None
+                and len(urteile) < _pruef_stufe.PRUEFER_ZAHL[
+                    state.get("pruef_stufe") or "schwer"]):
+            # Ein NO-GO mit Begruendungstext geht vor der Stoerung: weiter wie
+            # bei jedem fehlenden Pflichturteil (Vermerk, keine Freigabe).
+            stoerung_nogo = [u for u in router_urteil if u not in parser_nogo]
+            if stoerung_nogo:
+                ausfaelle.append("%s (%s), nicht vollstaendig geprueft" % (
+                    eskalation.VERTEILER_STOERUNG_ANFANG, verteiler_stoerung))
+                break
+            grund = _verteiler_block_text("Plan-Gegencheck", verteiler_stoerung)
+            sys.stderr.write("[VORFELD-PLAN-GC] ⛔ %s\n" % grund)
+            return {"vorfeld_block_grund": grund, "plan_gc_report":
+                    {"laeufe": laeufe}, "plan_gc_bindend": None,
+                    "unter_schwelle": _plan_unter_schwelle(state, laeufe)}
 
     if geheimnis:
         grund = ("Plan-Gegencheck: Geheimnis-Riegel (gegencheck.py Exit 3, "
@@ -9262,6 +9355,9 @@ def gegencheck_node(state: GraphState) -> dict:
             "Ausfallgrund woertlich: %s" % (erwartete_zahl, "; ".join(alle_ausfaelle)))
     if ausfall_vermerk is not None:
         grund_vier.append(ausfall_vermerk)
+    if stoerung_nogo:
+        grund_vier.append("NO-GO mit Begründungstext liegt vor: "
+                          + " || ".join(stoerung_nogo))
     treue_stand = state.get("treue_geprueft_von")
     treue_entfaellt_grund = state.get("treue_entfaellt_grund")
     treue_entfaellt = (treue_stand is None

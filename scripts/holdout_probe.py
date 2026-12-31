@@ -649,7 +649,8 @@ def _adapter_lauf(prompt, *, kandidat, rolle, arbeit, schluessel,
         argv += ["--effort", kandidat["denkstufe"]]
     modell = "%s/%s" % (cli, model)
     start = time.monotonic()
-    cp = subprocess.run(argv, cwd=str(arbeit), capture_output=True, text=True,
+    import verteiler
+    cp = verteiler.lauf_vertreter(argv, cwd=str(arbeit), capture_output=True, text=True,
                         encoding="utf-8", errors="replace")
     dauer = round(time.monotonic() - start, 1)
     huelle = _json_mit_schluessel(cp.stdout, "raw_output")

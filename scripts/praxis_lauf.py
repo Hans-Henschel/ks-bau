@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import codecs
 import fnmatch
+import functools
 import json
 import os
 import queue
@@ -289,7 +290,7 @@ _CLAUDE_LIMIT = re.compile(r"You['\u2019]ve hit your (?:[\w-]+ ){0,2}limit\b")
 _KONTO = r"[a-z][a-z0-9_-]{0,30}"
 _UHR = (r"(?:[A-Z][a-z]{2} \d{1,2}(?:, \d{4})?, )?\d{1,2}(?::\d{2})?(?:am|pm)")
 _ZONE = r"[A-Za-z_]{1,20}/[A-Za-z_]{1,20}"
-_ZEIT = rf"(?:\d{{4}}-\d{{2}}-\d{{2}} \d{{2}}:\d{{2}}|{_UHR}(?: {_ZONE})?)"
+_ZEIT = rf"(?:\d{{4}}-\d{{2}}-\d{{2}} \d{{2}}:\d{{2}}(?: (?:UTC|CET|CEST))?|{_UHR}(?: {_ZONE})?)"
 _RESETS = re.compile(rf"\bresets ({_UHR})(?: \(({_ZONE})\))?")
 _LEER = rf"{_KONTO} \(frei (?:unbekannt|{_ZEIT})\)"
 _AUSFAELLE = (rf"(?: · Konto leer: {_LEER}(?:, {_LEER})*)?"
@@ -299,7 +300,9 @@ MELDUNG_NICHT_PRUEFBAR = re.compile(
     r"- (?:gegencheck|cli_pong) · exit -?\d+ · \d+\.\d{3} s · "
     r"nicht pruefbar: (?:Kontingent|Anbieter-Stoerung)"
     rf"({_AUSFAELLE} · neuer Versuch: (?:ab {_ZEIT}|Freigabezeit unbekannt)"
-    r"(?:, Guthaben aufladen)?)")
+    rf"(?:, Guthaben aufladen|(?:, (?:automatische Wiederwahl "
+    rf"ab {_ZEIT}|Wiederwahl nach Anbieterzeit))?"
+    r" oder anderen freigegebenen Weg nutzen)?)")
 
 
 # Anmelde- oder Rechte-Fehler ist nie ein leeres Konto. Nur gegen getypten
@@ -447,7 +450,17 @@ def _nicht_pruefbar_text(art, leer, gestoert, befunde=()) -> str:
     zeit = min(datiert) if datiert else (zeiten[0] if zeiten else "")
     rat = f"ab {zeit}" if zeit else "Freigabezeit unbekannt"
     if any(_guthaben_leer(f) for f in befunde):
-        rat += ", Guthaben aufladen"
+        guthaben = [f for f in befunde if _guthaben_leer(f)
+                    and "insufficient credits" in str(
+                        f.get("strukturierter_fehler_text") or "").lower()]
+        if guthaben:
+            wiederwahl = [str(f["guthaben_wiederwahl"]) for f in guthaben
+                          if f.get("guthaben_wiederwahl")]
+            if wiederwahl:
+                rat += ", automatische Wiederwahl ab " + min(wiederwahl)
+        else:
+            rat += ", Wiederwahl nach Anbieterzeit"
+        rat += " oder anderen freigegebenen Weg nutzen"
     return f"{art}{_ausfall_text(leer, gestoert)} · neuer Versuch: {rat}"
 
 
@@ -691,6 +704,51 @@ def _fuehre_schritt(schritt, *, stille_max, ressourcen, befund) -> SchrittErgebn
         else:
             ressourcen.callback(job.schliessen)
             gruppenflags |= CREATE_SUSPENDED
+    import verteiler  # Ein Adapter-Schritt kann verteilt laufen.
+    # Alles Vorbereitende VOR dem Start: zwischen Popen und Aufraeumschutz darf
+    # kein Aufruf liegen, in dem ein Abbruch das Kind liegen liesse.
+    ordner = functools.partial(verteiler.akten_ordner, schritt.cwd)  # erst beim Abbruch
+    kennung = None
+    ereignisse = queue.Queue()
+    letzte = [start]
+    sperre = threading.Lock()
+
+    def lesen(rohr, nummer):
+        try:
+            while block := os.read(rohr.fileno(), 4096):
+                with sperre:
+                    letzte[0] = time.monotonic()
+                ereignisse.put((nummer, block))
+        finally:
+            rohr.close()
+            ereignisse.put((nummer, None))
+
+    threads = []
+    ende = set()
+    reste = ["", ""]
+    traceback = False
+    still = False
+    kill_grund = ""
+    ausgabe = [[], []]
+    weiterleitung = queue.Queue()
+    weiter_fertig = threading.Event()
+    weiter_aktiv = threading.Event()
+    weiter_fehler = []
+    # Die Systemgrenze stdout darf die Lebenszeichen-Pruefung nicht blockieren.
+    ziel = sys.stdout
+
+    def weiterleiten():
+        try:
+            while (text := weiterleitung.get()) is not None:
+                weiter_aktiv.set()
+                ziel.write(text)
+                ziel.flush()
+                weiter_aktiv.clear()
+        except Exception as exc:  # noqa: BLE001 -- stdout-Systemgrenze; Fehler wird ROT
+            weiter_fehler.append(f"Ausgabe: {type(exc).__name__}: {exc}")
+        finally:
+            weiter_fertig.set()
+
     try:
         proc = subprocess.Popen(
             schritt.argv, cwd=schritt.cwd, stdin=subprocess.DEVNULL,
@@ -726,56 +784,23 @@ def _fuehre_schritt(schritt, *, stille_max, ressourcen, befund) -> SchrittErgebn
         try:
             proc.kill()  # eigener Popen-Griff, keine erneut geoeffnete PID
             proc.wait()
+        except BaseException as exc:  # melden, die Ursache reist weiter
+            print(f"[praxis-lauf] Angehaltenes Kind nicht beendet: {type(exc).__name__}: {exc}",
+                  file=sys.stderr, flush=True)
         finally:
             proc.stdout.close()
             proc.stderr.close()
         raise
-    ereignisse = queue.Queue()
-    letzte = [start]
-    sperre = threading.Lock()
-
-    def lesen(rohr, nummer):
-        try:
-            while block := os.read(rohr.fileno(), 4096):
-                with sperre:
-                    letzte[0] = time.monotonic()
-                ereignisse.put((nummer, block))
-        finally:
-            rohr.close()
-            ereignisse.put((nummer, None))
-
-    threads = [threading.Thread(target=lesen, args=(rohr, i), daemon=True)
-               for i, rohr in enumerate((proc.stdout, proc.stderr))]
-    for thread in threads:
-        thread.start()
-    decoder = [codecs.getincrementaldecoder("utf-8")("replace") for _ in threads]
-    ende = set()
-    reste = ["", ""]
-    traceback = False
-    still = False
-    kill_grund = ""
-    ausgabe = [[], []]
-    weiterleitung = queue.Queue()
-    weiter_fertig = threading.Event()
-    weiter_aktiv = threading.Event()
-    weiter_fehler = []
-    # Die Systemgrenze stdout darf die Lebenszeichen-Pruefung nicht blockieren.
-    ziel = sys.stdout
-
-    def weiterleiten():
-        try:
-            while (text := weiterleitung.get()) is not None:
-                weiter_aktiv.set()
-                ziel.write(text)
-                ziel.flush()
-                weiter_aktiv.clear()
-        except Exception as exc:  # noqa: BLE001 -- stdout-Systemgrenze; Fehler wird ROT
-            weiter_fehler.append(f"Ausgabe: {type(exc).__name__}: {exc}")
-        finally:
-            weiter_fertig.set()
-
-    threading.Thread(target=weiterleiten, daemon=True).start()
+    # Aufraeumschutz ab dem Start: auch ein Abbruch beim Thread-Start beendet
+    # den Baum und den Fern-Auftrag.
     try:
+        kennung = verteiler.kennung_falls_aktiv(proc)
+        threads = [threading.Thread(target=lesen, args=(rohr, i), daemon=True)
+                   for i, rohr in enumerate((proc.stdout, proc.stderr))]
+        for thread in threads:
+            thread.start()
+        decoder = [codecs.getincrementaldecoder("utf-8")("replace") for _ in threads]
+        threading.Thread(target=weiterleiten, daemon=True).start()
         while len(ende) < 2 or proc.poll() is None or not weiter_fertig.is_set():
             if not auftraggeber_lebt():
                 raise AuftraggeberTot(f"Auftraggeber {_ag_text()} beendet")
@@ -784,6 +809,10 @@ def _fuehre_schritt(schritt, *, stille_max, ressourcen, befund) -> SchrittErgebn
             try:
                 nummer, block = ereignisse.get(timeout=max(0, min(rest, 0.1)))
             except queue.Empty:
+                nummer = None
+            # Ausserhalb des `except`: die Abmeldung unten reicht keine Ausnahme
+            # weiter, ein Strg-C dort muss den Lauf beenden.
+            if nummer is None:
                 with sperre:
                     still = time.monotonic() - letzte[0] >= stille_max
                 if still:
@@ -791,6 +820,8 @@ def _fuehre_schritt(schritt, *, stille_max, ressourcen, befund) -> SchrittErgebn
                         quittung = kill_baum(proc, job=job)
                         if not quittung.voll_bestaetigt:
                             kill_grund = f"; Prozessbaum-Ende unbestaetigt: {quittung.grund}"
+                        if kennung:
+                            verteiler.vertreter_abbrechen_und_melden([kennung], ordner)
                     if weiter_aktiv.is_set():
                         kill_grund += "; Ausgabe-Weiterleitung nicht abgeschlossen"
                     break
@@ -810,9 +841,18 @@ def _fuehre_schritt(schritt, *, stille_max, ressourcen, befund) -> SchrittErgebn
         if not still:
             proc.wait()
     except BaseException as exc:
-        quittung = kill_baum(proc, job=job)
+        quittungen = []
+        verteiler.oertlich_dann_fern(
+            lambda: quittungen.append(kill_baum(proc, job=job)), [kennung], ordner)
+        if not quittungen:  # Abschuss scheiterte, schon gemeldet: die Ursache bleibt.
+            raise
+        quittung = quittungen[0]
         if not quittung.voll_bestaetigt:
-            raise RuntimeError(f"{exc}; Prozessbaum-Ende unbestaetigt: {quittung.grund}") from exc
+            if not isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                raise RuntimeError(f"{exc}; Prozessbaum-Ende unbestaetigt: {quittung.grund}") from exc
+            # Ein Abbruch bleibt ein Abbruch; das offene Ende wird nur genannt.
+            print(f"[praxis-lauf] Prozessbaum-Ende unbestaetigt: {quittung.grund}",
+                  file=sys.stderr, flush=True)
         raise
     finally:
         weiterleitung.put(None)

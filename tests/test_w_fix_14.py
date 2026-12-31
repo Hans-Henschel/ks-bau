@@ -826,6 +826,131 @@ def test_datenzeile_stoert_gegenpruefung_nicht(audit_welt, fundtext):
         fundtext.split())
 
 
+@pytest.mark.parametrize("setzen_fehlt", [False, True])
+def test_einordnung_nimmt_alte_gruene_marke_zurueck(befehl, monkeypatch, capsys, setzen_fehlt):
+    """V01: nach neuem Fund darf die alte gruene Marke nicht bleiben.
+
+    Nachbar Beispiel 3 beginnt ohne Marke; nur hier erst Erfolg, dann Mangel.
+    Faengt nicht: Statuswechsel zwischen Lesen und Setzen.
+    Plan BAUPLAN_SYS-FIXDIENST-01_W-FIX-14.md, E2 Schritt 4:
+    „Sonst wird nichts gesetzt; Exit 2 mit allen Mängeln.“
+    E3b praezisiert dies fuer eine alte gruene Marke.
+    Betroffen: cmd_einordnung(), dieses Blatt; Abhaengigkeiten _code_ordner,
+    _gh, _audit_funde_maengel echt, nur Status-API ersetzt. Sonstige leer.
+    """
+    befehl.antrag(eingeordnet=befehl.IDS)
+    code, ausgabe = befehl.einordnung(capsys)
+    assert code == 0, ausgabe
+    befehl.assert_genau_ein_status()
+    echt = ts._gh
+    lesungen, ruecknahmen = [], []
+
+    def gh(*args, **kwargs):
+        if args == ("api", f"repos/{ex.BAU_REPO}/commits/{befehl.kopf}/status?per_page=100"):
+            lesungen.append(args)
+            return json.dumps({"statuses": [{"context": "ks-einordnung", "state": "success"}]})
+        if "state=failure" in args:
+            ruecknahmen.append(args)
+            if setzen_fehlt:
+                raise ts.GitHubAbfrageFehler("ABBRUCH: Ruecknahme fehlgeschlagen", {})
+        return echt(*args, **kwargs)
+
+    monkeypatch.setattr(ts, "_gh", gh)
+    befehl.antrag(eingeordnet=[])
+    code, ausgabe = befehl.einordnung(capsys)
+    assert code == 2
+    for kennung in befehl.IDS:
+        assert kennung in ausgabe
+    assert len(lesungen) == 1
+    assert ruecknahmen == [("api", "-X", "POST", f"repos/{ex.BAU_REPO}/statuses/{befehl.kopf}",
+                           "-f", "state=failure", "-f", "context=ks-einordnung", "-f",
+                           f"description=Ticket #{ex.NR}: Pruef-Funde nicht vollstaendig eingeordnet")]
+    if setzen_fehlt:
+        assert ausgabe.index(befehl.IDS[-1]) < ausgabe.index("ABBRUCH: Ruecknahme fehlgeschlagen")
+        befehl.assert_genau_ein_status()  # fehlgeschlagene Ruecknahme kam nicht beim Fake an
+    else:
+        assert "ABBRUCH:" not in ausgabe
+        assert len(befehl.status_aufrufe()) == 2
+        assert "state=failure" in befehl.status_aufrufe()[-1]
+    assert "ks-einordnung gesetzt" not in ausgabe
+
+
+@pytest.mark.parametrize("zustand", ["leer", "fremd", "failure", "pending", "lesefehler", "jsonfehler"])
+def test_einordnung_ohne_gruene_marke_setzt_nichts(befehl, monkeypatch, capsys, zustand):
+    """V02: Maengel ohne eigene gruene Marke duerfen keinen Status setzen.
+
+    Nachbar U05 prueft Fehler vor der Maengelliste, nicht deren Erhalt beim
+    Status-Lesefehler; Beispiel 3 hat weder fremde noch rote/pending Marke.
+    Faengt nicht: echtes Schreibrecht.
+    Plan BAUPLAN_SYS-FIXDIENST-01_W-FIX-14.md, E2 Schritt 4:
+    „Sonst wird nichts gesetzt; Exit 2 mit allen Mängeln.“
+    """
+    befehl.antrag(eingeordnet=[])
+    echt = ts._gh
+    lesungen = []
+
+    def gh(*args, **kwargs):
+        if args == ("api", f"repos/{ex.BAU_REPO}/commits/{befehl.kopf}/status?per_page=100"):
+            lesungen.append(args)
+            if zustand == "lesefehler":
+                raise ts.GitHubAbfrageFehler("ABBRUCH: Status nicht lesbar", {})
+            if zustand == "jsonfehler":
+                return "kein JSON"
+            status = [] if zustand == "leer" else [{
+                "context": "fremder-check" if zustand == "fremd" else "ks-einordnung",
+                "state": "success" if zustand == "fremd" else zustand}]
+            return json.dumps({"state": "success", "statuses": status})
+        return echt(*args, **kwargs)
+
+    monkeypatch.setattr(ts, "_gh", gh)
+    code, ausgabe = befehl.einordnung(capsys)
+    assert code == 2
+    assert len(lesungen) == 1
+    assert befehl.status_aufrufe() == []
+    for kennung in befehl.IDS:
+        assert kennung in ausgabe
+    if zustand in ("lesefehler", "jsonfehler"):
+        assert ausgabe.index(befehl.IDS[-1]) < ausgabe.index("ABBRUCH:")
+    else:
+        assert "ABBRUCH:" not in ausgabe
+    assert "ks-einordnung gesetzt" not in ausgabe
+
+
+@pytest.mark.parametrize("lage", ["neu", "explizit", "doppelt"])
+def test_einordnung_findet_neuen_ordner_ort(befehl, monkeypatch, capsys, tmp_path, lage):
+    """V03: neuer Ort wird gefunden, ausdrueckliches Dach gilt allein.
+
+    Nachbar U07 faehrt nur das explizite alte Dach, nicht echte Ortssuche
+    oder deren WurzelFehler bei zwei Orten. Faengt nicht: weitere Orte.
+    Plan BAUPLAN_SYS-FIXDIENST-01_W-FIX-14.md, Aufruf aus einem kalter-stern-Ordner:
+    „Deshalb prüft Schritt 2 den `origin`.“
+    """
+    ort = tmp_path / "system"
+    alt = ort / "Bau_System.worktrees"
+    neu = ort / "ks-bau" / ex.NR
+    neu.parent.mkdir(parents=True)
+    befehl.ordner.rename(neu)
+    befehl.ordner = neu
+    monkeypatch.setenv("KS_SYSTEM_ORT", str(ort))
+    monkeypatch.setenv("KS_TICKET_WORKTREES", str(alt))
+    befehl.antrag(eingeordnet=befehl.IDS)
+    argv = ["einordnung", ex.NR, "--pr", "7"]
+    if lage == "explizit":
+        argv += ["--worktrees-dir", str(alt)]
+    elif lage == "doppelt":
+        (alt / ex.NR).mkdir(parents=True)
+    code = ts.main(argv)
+    ausgabe = capsys.readouterr()
+    if lage == "neu":
+        assert code == 0, ausgabe.out + ausgabe.err
+        befehl.assert_genau_ein_status()
+    else:
+        assert code == 2
+        assert "ABBRUCH:" in ausgabe.err
+        assert ("Ordner fehlt" if lage == "explizit" else "an beiden Orten") in ausgabe.err
+        assert befehl.status_aufrufe() == []
+
+
 def test_einordnung_unterordner_sieht_ganzen_antrag(befehl, capsys):
     """U15: Unterordner darf den Code ausserhalb nicht verstecken.
 

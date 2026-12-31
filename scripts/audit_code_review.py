@@ -32,6 +32,8 @@ import start_hilfe
 
 # E8 und E9.0 Runde 2; ein expliziter Aufruf, kein Modellwechsel.
 REVIEW_MODELL = "claude-opus-5-6"  # Opus 5.5 raus, 5.6 rein: Hans 2026-12-21 (#5277)
+# `verteiler.ohne_modell_lauf`: kein Pruefer-Ausfall; `akte` bleibt nichtleer (Zeilen-Vertrag).
+KEINE_AKTE_OHNE_LAUF = "keine Ausfall-Akte (kein Modell-Lauf): "
 REVIEW_STUFE = "medium"
 QUELLBEREICH = ["."]  # gesamtes Werkstueck, Markdown im Baum ausgenommen
 
@@ -84,7 +86,9 @@ def atomic_write_text(*args, **kwargs):
 
 
 def _lauf(repo, argv):
-    return subprocess.run(argv, cwd=str(repo), stdin=subprocess.DEVNULL,
+    # Abbruch (Strg-C, SystemExit) beendet auch den Fern-Auftrag des Adapters.
+    import verteiler
+    return verteiler.lauf_vertreter(argv, cwd=str(repo), stdin=subprocess.DEVNULL,
                           capture_output=True, text=True, encoding="utf-8",
                           errors="strict", check=False, **start_hilfe.verborgen_kwargs())
 
@@ -604,6 +608,7 @@ def pruefen(repo, daten, *, runner=_lauf, einwaende=None, auftrag=None,
             "--lauf-rolle", "pruefer-audit", "--model", REVIEW_MODELL,
             "--prompt-file", str(prompt), "--claude-setting-sources", "user",
             "--workspace-root", str(repo), "--claude-code-review"]
+    abbruch_grund = None
     ausgabe_gesperrt = False
     rohausgabe = None
     try:
@@ -616,6 +621,8 @@ def pruefen(repo, daten, *, runner=_lauf, einwaende=None, auftrag=None,
             raise ValueError("gesperrte Ausgabe: Secret-Muster; Text zurueckgehalten")
         envelope = json.loads(res.stdout)
         meta = envelope["meta"]
+        if isinstance(meta, dict):  # Adapter-Grenze: nur dann gibt es den Grund.
+            abbruch_grund = meta.get("abbruch_grund")
         if res.returncode != 0 or meta["returncode"] != 0 or meta["run_status"] != "ok":
             raise ValueError(_mit_ursache(
                 "Adapter-/Prozessausfall: %s/%s/%s"
@@ -720,7 +727,16 @@ def pruefen(repo, daten, *, runner=_lauf, einwaende=None, auftrag=None,
         quelle.update(status="ausfall", fund_ids=[], grund=grund)
     if quelle["status"] == "ausfall":
         grund = quelle["grund"]
-        akte = _ausfall(repo, daten["ticket"], grund, roh, runner)
+        from scripts.verteiler import ohne_modell_lauf
+        if ohne_modell_lauf(abbruch_grund):
+            akte = KEINE_AKTE_OHNE_LAUF + abbruch_grund
+            # Der Exit 3 muss bis zum Riegel des Graphen, die Stoerung als solche.
+            if abbruch_grund == "geheimnis_riegel":
+                quelle["geheimnis"] = True
+            else:
+                quelle["abbruch_grund"] = abbruch_grund
+        else:
+            akte = _ausfall(repo, daten["ticket"], grund, roh, runner)
         if secret_scan.scan_text(akte, immer_fenster=True):
             akte = "Ausfall-Akte: Ausgabe gesperrt (Secret-Muster)"
         quelle.update(status="ausfall", grund=grund, akte=akte)
@@ -864,8 +880,13 @@ def fremde_quelle(repo, daten, finding, nummer):
              bericht=pfad.relative_to(repo).as_posix(), fund_ids=ids)
     if not erfolgreich:
         # Der Pflichtpruefer sperrt weiterhin ueber den bestehenden Exit-Vertrag.
-        akte = _ausfall(repo, daten["ticket"], grund, pfad, _lauf,
-                        modell=finding["model"], quelle=quelle)
+        from scripts.verteiler import ohne_modell_lauf
+        abbruch_grund = finding.get("abbruch_grund")
+        if ohne_modell_lauf(abbruch_grund):
+            akte = KEINE_AKTE_OHNE_LAUF + abbruch_grund
+        else:
+            akte = _ausfall(repo, daten["ticket"], grund, pfad, _lauf,
+                            modell=finding["model"], quelle=quelle)
         if secret_scan.scan_text(akte, immer_fenster=True):
             raise pruef_zeilen.PruefZeilenFehler("fremdes Audit: Aktenausgabe gesperrt (Secret)")
         q.update(grund=grund, akte=akte)
@@ -876,6 +897,22 @@ def fremde_quelle(repo, daten, finding, nummer):
 
 class AuditLauf:
     """Ein gemeinsamer Abschluss fuer Graph/Hand, Versand ab erster Quelle."""
+
+    #: abbruch_grund, wenn die Code-Durchsicht an einer Verteiler-Stoerung hing.
+    stoerung = ""
+    #: True, wenn die Code-Durchsicht am Geheimnis-Riegel des Verteilers endete.
+    geheimnis = False
+
+    def _durchsicht_uebernehmen(self, quelle):
+        """Stoerung und Geheimnis sind keine Durchsicht: nicht ins Inventar, nie abschliessen."""
+        if quelle.get("geheimnis"):
+            self.geheimnis = True
+            return
+        if quelle.get("abbruch_grund"):
+            self.stoerung = quelle["abbruch_grund"]
+            return
+        self.daten["quellen"]["code-review"] = quelle
+        self._sichern()
 
     def __init__(self, repo, ticket, lauf, plan_docs, *, plan_wurzel=None):
         self.repo = Path(repo).resolve()
@@ -1162,9 +1199,8 @@ class AuditLauf:
                                  nicht_gesendet=ohne_rohtext)
             else:
                 quelle = pruefen(self.repo, self.daten)
-            self.daten["quellen"]["code-review"] = quelle
-            self._sichern()
-        quelle = self.daten["quellen"]["code-review"]
+            self._durchsicht_uebernehmen(quelle)
+        quelle = self.daten["quellen"].get("code-review", {})
         urteile = {}
         if (quelle.get("status") == "erfolgreich"
                 and not _gleiches_basismodell(bau_modell)
@@ -1176,8 +1212,12 @@ class AuditLauf:
         if self.kommentar_id is None:
             raise pruef_zeilen.PruefZeilenFehler("Audit ohne geliefertes Quell-Inventar")
         if "code-review" not in self.daten["quellen"]:
-            self.daten["quellen"]["code-review"] = pruefen(self.repo, self.daten)
-            self._sichern()
+            self._durchsicht_uebernehmen(pruefen(self.repo, self.daten))
+        if self.geheimnis:
+            raise pruef_zeilen.PruefZeilenFehler("Audit ohne Code-Durchsicht, Geheimnis-Riegel")
+        if self.stoerung:
+            raise pruef_zeilen.PruefZeilenFehler(
+                "Audit ohne Code-Durchsicht, Verteiler-Störung: " + self.stoerung)
         if not self.daten["abgeschlossen"]:
             self.daten["abgeschlossen"] = True
             self._sichern()

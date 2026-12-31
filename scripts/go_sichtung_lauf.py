@@ -154,6 +154,12 @@ def gruppe_sichten(nr, faelle, modell, zaehler, repos=None):
                 stille_max=gn.STILLE_MAX, anlauf_stille_max=gn.ANLAUF_STILLE_MAX,
                 pruefung_id=lauf_id, pruef_runde=1, pruef_platz=0, pruef_versuch=versuch,
                 popen_fn=register.popen_fn_fuer(slot), pid_melder=register.pid_melder_fuer(slot))
+            from verteiler import ist_transportstoerung
+            if ist_transportstoerung(res.get("abbruch_grund")):
+                # Verteiler-Stoerung: keine Ausfall-Akte, kein zweiter Versuch.
+                melden("Gruppe bleibt offen: Verteiler-Stoerung " + res["abbruch_grund"])
+                zaehler["ausfall"] += len(offen)
+                return
             proof = res["lese_nachweis"]
             if (res["adapter_exit"] != 0 or res["returncode"] != 0 or res["run_status"] != "ok"
                     or proof["zustand"] != "belegt_ohne_fremd" or proof["fremd_gelesen"]):

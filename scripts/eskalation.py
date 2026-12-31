@@ -948,7 +948,10 @@ def kandidaten(rolle, ausschluss_familien=(), *, kandidaten_fn=None,
     import kontingent_stand                                  # noqa: PLC0415
     stand = kontingent_stand.stand_wert(kontingent)
     stand_lesbar = bool(stand and stand.get("lesbar"))
+    import pruefer_rotation
+    sperren = pruefer_rotation.lies_sperren(rotation_pfad)
     kontingent_leer = []
+    guthaben_leer = []
     kontingent_gemeldet = set()
     roh, unbelegt, ohne_bau = [], [], []
     if rolle == "pruefer":
@@ -1005,13 +1008,33 @@ def kandidaten(rolle, ausschluss_familien=(), *, kandidaten_fn=None,
             kontingent_wert = kontingent_stand.bewerte(stand, cli, model, kto)
             if kontingent_wert["status"] == "leer":
                 bis = kontingent_stand.zeitpunkt(kontingent_wert)
+                if sperren.get(kto, {}).get("grund") == pruefer_rotation.GRUND_GUTHABEN:
+                    bis = kontingent_stand.zeit_wahl([
+                        bis, kontingent_stand.merker_zeit(sperren[kto]["bis"])],
+                        spaeteste=True)
                 if kto not in kontingent_gemeldet:
                     kontingent_gemeldet.add(kto)
-                    melder(kontingent_stand.uebersprungen_meldung(kontingent_wert))
+                    melder(kontingent_stand.uebersprungen_meldung(
+                        dict(kontingent_wert, bis=bis.isoformat())))
+                    melder("[eskalation] Konto %s: Wiederwahl ab %s (Stand und Merker)."
+                           % (kto, kontingent_stand.bis_kurz(bis)))
                 kontingent_leer.append((cli, model, fam, bis))
                 ausgeschlossen.append((cli, model, "Kontingent bis %s (laut Stand leer)"
                                        % kontingent_stand.bis_kurz(bis)))
                 continue
+        if (kontingent is not False
+                and sperren.get(kto, {}).get("grund") == pruefer_rotation.GRUND_GUTHABEN):
+            bis = kontingent_stand.merker_zeit(sperren[kto]["bis"])
+            if kto not in kontingent_gemeldet:
+                kontingent_gemeldet.add(kto)
+                melder("[eskalation] Konto %s: Guthaben leer; Wiederwahl ab %s."
+                       % (kto, kontingent_stand.bis_kurz(bis)))
+            eintrag = (cli, model, fam, bis)
+            kontingent_leer.append(eintrag)
+            guthaben_leer.append(eintrag)
+            ausgeschlossen.append((cli, model, "Kontingent bis %s (Guthaben leer)"
+                                   % kontingent_stand.bis_kurz(bis)))
+            continue
         eintrag = {
             "cli": cli,
             "model": model,
@@ -1032,6 +1055,7 @@ def kandidaten(rolle, ausschluss_familien=(), *, kandidaten_fn=None,
         roh.append(eintrag)
     if statistik is not None:
         statistik["kontingent_leer"] = list(kontingent_leer)
+        statistik["guthaben_leer"] = list(guthaben_leer)
 
     if unbelegt:
         gezeigt = ", ".join(sorted(unbelegt)[:RECHERCHE_MELDUNG_MAX])
@@ -1071,17 +1095,18 @@ def kandidaten(rolle, ausschluss_familien=(), *, kandidaten_fn=None,
     # nie nach hinten rutschte. Analog zum direkten Pruef-Weg (gegencheck.py:
     # 571/:579): die Sperre lesen und als `gesperrt=` durchreichen. Fail-soft —
     # faellt der Vermerk aus, ist die Menge leer und alles bleibt wie vorher
-    # (der MERKER ist kein Ausschluss, nur ein Rang-Merkmal; die Stand-Bewertung
-    # `kontingent_stand` dagegen ueberspringt leere Konten schon oben).
-    sperren = pruefer_rotation.lies_sperren(rotation_pfad)
-    if sperren:
+    # (ausser Guthaben bleibt der Merker ein Rang-Merkmal; Guthaben und
+    # laut Stand leere Konten sind bereits oben ausgeschlossen).
+    hinten = {k: v for k, v in sperren.items()
+              if v.get("grund") != pruefer_rotation.GRUND_GUTHABEN}
+    if hinten:
         # P0 "keine stillen Limits": wer nach hinten sortiert, sagt es laut.
         gebremst = pruefer_rotation.nur_gebremste_konten(sperren)
         melder("[eskalation] HINWEIS: %d Konto/Route(n) "
                "stehen HINTEN, nicht draussen: %s"
-               % (len(sperren), ", ".join(
+               % (len(hinten), ", ".join(
                    "%s (%s)" % (k, "gebremst" if k in gebremst else "Kontingent-Sperre")
-                   for k in sorted(sperren))))
+                   for k in sorted(hinten))))
     geordnet = pruefer_rotation.sortiere(roh, rolle=rolle, gesperrt=sperren)
     import modell_hinweise                                    # noqa: PLC0415
     # Reserve wird von gegencheck.kandidaten_pruefer neu sortiert und dort angezeigt.
@@ -1329,7 +1354,10 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
         geeignet = pr.reihum(geeignet, zuletzt)
     frei = []
     for k in geeignet:
-        if merker_ausschliessen and k["konto"] in leer_sperren:
+        # #6084: Leeres Guthaben schliesst immer aus, auch wo ein Leer-Merker
+        # sonst nur nach hinten stellt (Nachpruefer, Holdout).
+        if k["konto"] in leer_sperren and (merker_ausschliessen
+                or sperren[k["konto"]].get("grund") == pr.GRUND_GUTHABEN):
             aus.append((k["cli"], k["model"], "Kontingent-Sperr-Merker"))
         else:
             frei.append(k)
@@ -1356,6 +1384,7 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
             if grund_dagegen(k, rueckkehr=True) is None:
                 merker = (ks.merker_zeit(sperren[k["konto"]]["bis"])
                           if k["konto"] in leer_sperren and (merker_ausschliessen
+                              or sperren[k["konto"]].get("grund") == pr.GRUND_GUTHABEN
                               or (konten_hart and k["konto"] in gesperrte_konten)) else None)
                 rueckkehr.append(ks.zeit_wahl([zeit, merker], spaeteste=True))
         bis = ks.zeit_wahl(rueckkehr)
@@ -2001,6 +2030,9 @@ def classify(state, pruef_report=None, quelle="pruefung"):
         # NICHT trennen -> fail-closed UNBEKANNT statt geraten.
         if report.get("parse_fehler"):
             return Situation.UNBEKANNT
+        # Wie Plan- und Beispiel-Stationen: das NO-GO geht vor der Stoerung.
+        if _nogo_neben_stoerung(report):
+            return Situation.PRUEF_NO_GO
         exits = _adapter_exits(report)
         # W7b §D: an evidenced provider account refusal beats a timeout.
         # W7's exporter filter is reused, not relaxed. Plain model prose
@@ -2412,6 +2444,47 @@ def e3_laufzeit_hinweis(state, policy, jetzt):
             % (policy["max_laufzeit_s"], laufzeit))
 
 
+#: Wortanfang des Abbruch-Grunds; der Graph ordnet daran den Halt-Anlass zu.
+VERTEILER_STOERUNG_ANFANG = "Verteiler-Störung"
+
+
+def _nogo_neben_stoerung(report):
+    """True: belegtes NO-GO, und jeder Ausfall daneben ist eine Verteiler-Stoerung."""
+    from verteiler import ist_transportstoerung
+    findings = [f for f in report.get("findings") or [] if isinstance(f, dict)]
+    ausfaelle = [f for f in findings if _ist_fehlschlag(f)]
+    if not all(ist_transportstoerung(f.get("abbruch_grund")) for f in ausfaelle):
+        return False
+    if not (ausfaelle or ist_transportstoerung(report.get("abbruch_grund"))):
+        return False
+    return any(f.get("verdict") == "NO-GO" and not _ist_fehlschlag(f) and _nogo_belegt(f)
+               for f in findings)
+
+
+def _verteiler_stoerung(state, pruef_report, quelle):
+    """Abbruch-Grund einer Verteiler-Stoerung dieser Runde oder ""."""
+    from verteiler import ist_transportstoerung
+    if quelle in ("bau", "test"):
+        grund = state.get("bau_adapter_abbruch")
+        if (state.get("build_returncode") == BAU_EX_RUN_ERROR
+                and ist_transportstoerung(grund)):
+            return grund
+        return ""
+    report = pruef_report if isinstance(pruef_report, dict) else {}
+    # Nur wo der Lauf an einem Ausfall haengt; ein echtes Urteil eines anderen
+    # Pruefers (Exit NO-GO) laeuft den normalen Weg.
+    if _exit_code(state, report) != gegencheck.EX_RUN_ERROR:
+        return ""
+    # Stoerung der Code-Durchsicht: sie steht nicht unter den findings.
+    if ist_transportstoerung(report.get("abbruch_grund")):
+        return report["abbruch_grund"]
+    for f in report.get("findings") or []:
+        if (isinstance(f, dict) and _ist_fehlschlag(f)
+                and ist_transportstoerung(f.get("abbruch_grund"))):
+            return f["abbruch_grund"]
+    return ""
+
+
 def _entscheide_kern(state, pruef_report=None, quelle="pruefung", policy=None,
                      *, jetzt=None):
     """Zustand -> Entscheidung. Rein, ohne Nebenwirkung.
@@ -2444,6 +2517,19 @@ def _entscheide_kern(state, pruef_report=None, quelle="pruefung", policy=None,
                    "--eskalation off / KS_ESKALATION=off). Situation waere %s; der "
                    "Ablauf laeuft wie ohne Eskalation weiter." % sit.value),
         )
+
+    # SYS-RECHNERFREI-01 E3: Verteiler-/Listen-Stoerung ist weder Bauer- noch
+    # Pruefer-Ausfall -> benanntes Ende, kein Neubau, kein Modell-Wechsel.
+    if sit not in (Situation.BAU_SECRET, Situation.PRUEF_SECRET,
+                   Situation.PRUEF_NO_GO):
+        stoerung = _verteiler_stoerung(state, pruef_report, quelle)
+        if stoerung:
+            return _ent(
+                ziel="ende", achse="keine", neue_stufe=stufe, fingerprint=fp,
+                situation=sit, abbruch=True,
+                grund="%s (%s): kein Neubau, kein Modell-Wechsel; Ursache beheben "
+                      "und erneut starten." % (VERTEILER_STOERUNG_ANFANG, stoerung),
+            )
 
     # --- A1.8 Rueckstufung nach Erfolg --------------------------------------
     if sit is Situation.GRUEN:
@@ -2968,8 +3054,9 @@ def _entscheide_kern(state, pruef_report=None, quelle="pruefung", policy=None,
             # gegengerechnet (kein neuer Abruf, keine Reservierung). Ergaebe sie
             # dann einen brauchbaren Ersatz, ist Kontingent der Grund: kein Zen-Griff.
             gegen = []
-            if stand["lesbar"] and (stat_norm.get("kontingent_leer")
-                                      or stat_norm.get("kontingent_ausgeschlossen")):
+            if ((stand["lesbar"] or stat_norm.get("kontingent_leer"))
+                    and (stat_norm.get("kontingent_leer")
+                         or stat_norm.get("kontingent_ausgeschlossen"))):
                 stat_gegen = {}
                 gegen = [k for k in _brauchbar(_pruef_kandidaten(
                     kontingent_wert=False, stat=stat_gegen,
@@ -2984,7 +3071,8 @@ def _entscheide_kern(state, pruef_report=None, quelle="pruefung", policy=None,
                     (k["cli"], model_registry.startname(k["model"])) for k in gegen}
                 passend_leer = any(
                     (cli, model_registry.startname(model)) in erlaubte_paare
-                    for cli, model, _fam, _bis in stat_norm.get("kontingent_leer") or [])
+                    for cli, model, _fam, _bis in stat_norm.get("kontingent_leer") or []
+                    if (cli, model, _fam, _bis) not in (stat_norm.get("guthaben_leer") or []))
                 if passend_leer and bis is not None:
                     # #6085: erst auffuellen (ohne Zen), dann erst das Ende.
                     abbruch, ersatz, hinweis = _familien_ersatz(mit_zen=False)
@@ -3026,9 +3114,9 @@ def _entscheide_kern(state, pruef_report=None, quelle="pruefung", policy=None,
                     basis_grund += hinweis
                     if ersatz:
                         kand = [ersatz]
-                    elif stand["lesbar"]:
-                        # Ohne lesbaren Stand gilt der bisherige Merker-Weg, auch
-                        # fuer Grund und Entscheidungsfelder: keine Gegenrechnung.
+                    elif stand["lesbar"] or stat_reserve.get("kontingent_leer"):
+                        # #6084: belegtes Guthaben erklaert die Rueckkehr auch ohne
+                        # lesbaren Stand. Andere Merker behalten den bisherigen Weg.
                         gegen_r = []
                         if (stat_reserve.get("kontingent_leer")
                                 or stat_reserve.get("kontingent_ausgeschlossen")):

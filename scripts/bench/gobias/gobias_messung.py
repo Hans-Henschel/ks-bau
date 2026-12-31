@@ -3926,8 +3926,9 @@ def pr2_rufe_modell(cli, modell, prompt_text, *, claude_freigabe=None, prompt_or
         argv = langstack_probe.adapter_argv(cli, modell, pfad, **adapter_optionen)
         for regel in claude_freigabe:
             argv += ["--claude-freigabe", regel]
-        cp = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8",
-                            errors="replace")
+        import verteiler
+        cp = verteiler.lauf_vertreter(argv, capture_output=True, text=True, encoding="utf-8",
+                                      errors="replace")
     finally:
         try:
             os.unlink(pfad)

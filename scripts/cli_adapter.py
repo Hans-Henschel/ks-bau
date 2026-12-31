@@ -5983,7 +5983,11 @@ def _verteiler_befehl(args, ticket):
 def _verteiler_abbruch(args, code, stderr):
     """Transportfehler ohne Worker-Envelope: gleicher Fehlervertrag wie lokal."""
     grund = stderr.partition(":")[0]
-    if not grund.startswith(("verteiler_", "auftragsliste_")):
+    if code == EX_SECRET:
+        # Eigener Grund ausserhalb der Stoerungs-Vorsilben (ist_transportstoerung):
+        # der Geheimnis-Riegel ist kein Ausfall der Liste.
+        grund = "geheimnis_riegel"
+    elif not grund.startswith(("verteiler_", "auftragsliste_")):
         grund = "verteiler_abbruch"
     meta = {"duration_s": 0.0, "returncode": None, "run_status": "run_error",
             "abbruch_grund": grund, "abbruch_beleg": stderr, "stderr_tail": stderr}
@@ -5997,7 +6001,12 @@ def _verteiler_abbruch(args, code, stderr):
 def cmd_run(args):
     import verteiler
     verteiler_an = verteiler.aktiv()
-    if verteiler_an:
+    pruef_art = getattr(args, "pruef_art", None)
+    if verteiler_an and pruef_art in ("go_nachpruefung", "go_sichtung"):
+        # E3-Reissleine: diese Pruef-Art bleibt oertlich, bis der Befund behoben ist.
+        sys.stderr.write("[verteiler] Pruef-Art %s: oertlicher Lauf, der Geheimnis-Riegel weist den "
+                         "mitreisenden Commit-Stand ab; Adapter holt Einlass.\n" % pruef_art)
+    elif verteiler_an:
         _LETZTER_LAUF.clear()
         try:
             # Nur der eingeschaltete Weg braucht Git. Auch aus Unterordnern
@@ -6016,9 +6025,15 @@ def cmd_run(args):
                     verteiler.projekt_ticket(befehl, ticket)):
                 sys.stderr.write("[verteiler] Projekt-Ordner: bis E4 oertlicher Lauf; Adapter holt Einlass.\n")
             else:
-                ergebnis = verteiler.vertreten(
-                    befehl, ticket_ordner=ticket,
-                    puls_datei=getattr(args, "puls_datei", None))
+                try:
+                    ergebnis = verteiler.vertreten(
+                        befehl, ticket_ordner=ticket,
+                        puls_datei=getattr(args, "puls_datei", None))
+                except (KeyboardInterrupt, SystemExit):
+                    # Strg-C am Vertreter selbst: nur seinen eigenen Auftrag.
+                    verteiler.vertreter_abbrechen_und_melden(
+                        [verteiler.prozess_kennung(os.getpid())], [ticket])
+                    raise
                 code, stdout, stderr = ergebnis
                 if code and not isinstance(ergebnis, verteiler.ModellErgebnis):
                     return _verteiler_abbruch(args, code, stderr)
@@ -6026,7 +6041,10 @@ def cmd_run(args):
                 sys.stderr.write(stderr)
                 return code
         except (verteiler.VerteilerFehler, OSError, ValueError) as exc:
-            return _verteiler_abbruch(args, EX_RUN_ERROR, "verteiler_abbruch: " + str(exc))
+            code = EX_RUN_ERROR
+            if isinstance(exc, verteiler.VerteilerFehler) and exc.exit_code == EX_SECRET:
+                code = EX_SECRET
+            return _verteiler_abbruch(args, code, "verteiler_abbruch: " + str(exc))
     # S1a-1: der Uebergabe-Slot gehoert diesem Lauf. Er wird HIER geleert und
     # nicht nur in der Trace-Huelle — sonst koennte ein direkter cmd_run-Aufruf
     # (Tests/Fixtures) die Werte eines frueheren Laufs stehen lassen und ein

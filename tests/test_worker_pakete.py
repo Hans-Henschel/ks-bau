@@ -6,8 +6,10 @@ aus tests/fixtures/worker_pakete/ liefern. Beispiele 1 bis 17 des Plans; Beispie
 """
 import copy
 import datetime
+import importlib.util
 import io
 import json
+import subprocess
 import sys
 import urllib.error
 from pathlib import Path
@@ -466,6 +468,39 @@ def test_b16_fehlende_datei_in_origin_main_nennt_die_datei():
     texte = {CI: "anyio==4.14.1\n", STACK: "", LOCK: ""}          # ADAPTER fehlt
     rc, out, err = starten(Fake(texte=texte, baum=texte, npm=False), "--json")
     assert rc == 1 and out == "" and wp.LISTEN[3] in err
+
+
+def _wegwerf_repo(ort, dateien):
+    """Git-Repo mit den Dateien in `origin/main` (nur der Ref, ohne Gegenstelle)."""
+    for rel, text in dateien.items():
+        pfad = ort / rel
+        pfad.parent.mkdir(parents=True, exist_ok=True)
+        pfad.write_text(text, encoding="utf-8")
+    for argv in (["init", "-q"], ["add", "-A"],
+                 ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
+                  "commit", "-q", "-m", "t"],
+                 ["update-ref", "refs/remotes/origin/main", "HEAD"]):
+        subprocess.run(["git", *argv], cwd=ort, check=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+
+
+def test_listen_kommen_aus_dem_repo_des_skripts(monkeypatch, tmp_path):
+    werkzeug, auftrags_ort = tmp_path / "werkzeug", tmp_path / "auftrag"
+    skript = werkzeug / "scripts" / "worker_pakete.py"
+    _wegwerf_repo(werkzeug, {"scripts/worker_pakete.py": Path(wp.__file__).read_text(encoding="utf-8"),
+                             EINGABE: "anyio==4.14.1\n", wp.AUFTRAG_REL: "Werkzeug\n"})
+    _wegwerf_repo(auftrags_ort, {wp.AUFTRAG_REL: "Auftrag\n", "nur-auftrag.txt": "x==1\n"})
+    monkeypatch.setenv("KS_AUFTRAG_ORT", str(auftrags_ort))
+    monkeypatch.setattr(sys, "path", list(sys.path))              # das Skript traegt seinen Ordner ein
+    spec = importlib.util.spec_from_file_location("_wp_aus_werkzeug", skript)
+    modul = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, modul)
+    spec.loader.exec_module(modul)
+    aussen = modul.Aussen()
+    for aus_baum in (False, True):
+        assert aussen.lesen(EINGABE, aus_baum) == "anyio==4.14.1\n"
+        assert aussen.lesen(wp.AUFTRAG_REL, aus_baum) == "Auftrag\n"
+        with pytest.raises(modul.Abbruch, match="nur-auftrag.txt"):     # kein Rueckfall auf den Auftrags-Ort
+            aussen.lesen("nur-auftrag.txt", aus_baum)
 
 
 def test_lesen_ohne_datei_im_arbeitsbaum_nennt_die_datei(tmp_path):

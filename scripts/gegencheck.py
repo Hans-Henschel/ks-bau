@@ -580,9 +580,11 @@ def konto(model, cli=None):
     (`model_registry.konto`) fuer die realistischen Faelle, statt ein divergentes
     nacktes `<cli>` zu liefern.
 
-    Der MERKER (`lies_sperren`) ist fail-soft und sortiert nur nach hinten
+    Der MERKER (`lies_sperren`) ist fail-soft und sortiert sonst nur nach hinten
     (`rang_gesperrt`) bzw. ueberspringt einen Slot in der Ersatz-Kette (der
     Kandidat BLEIBT in der Reserve; Ausnahme `smoke` in `kandidaten_pruefer`).
+    Ausnahme Guthaben: ein aktiver Guthaben-Grund schliesst das ganze Konto
+    aus der automatischen Wahl aus, auch als letzten Ausweg.
     Die Stand-Bewertung (`kontingent_stand`, E3) schliesst ein als `leer`
     bewertetes Konto dagegen aus der Wahl aus; `ungewiss`+`hinten` bleibt
     waehlbar (`kontingent_hinten`). Weicht ein
@@ -860,7 +862,8 @@ def kandidaten_pruefer(native_key, kandidaten_fn=None, zuletzt=None, melder=None
                        sortier_fn=None, rotation_pfad=None, bau_modell=None,
                        karte_fn=None, statistik=None, freigabe=STANDARD_FREIGABE,
                        cli_filter=None, pruef_art=None, freigabe_fn=None,
-                       kontingent=None, kontingent_gegenrechnung=False):
+                       kontingent=None, kontingent_gegenrechnung=False,
+                       _sperren=None):
     """Geordnete Pruefer-Kandidaten fuer diesen Native (bester zuerst).
 
     Drei Schritte, jeder mit eigener Begruendung:
@@ -918,14 +921,17 @@ def kandidaten_pruefer(native_key, kandidaten_fn=None, zuletzt=None, melder=None
     stand_lesbar = bool(stand and stand.get("lesbar"))
     # SYS-KONTINGENT-SPERRE-01: die Sperren werden gelesen, bevor die Kandidaten
     # laufen — smoke schliesst nur leere Konten aus, keine kurze Bremse
-    # (#6187); fuer alle anderen Arten sortieren sie nur (nach dem Loop).
-    sperren = pruefer_rotation.lies_sperren(rotation_pfad)
+    # (#6187). #6084: belegtes Guthaben schliesst bei jeder automatischen Art
+    # aus; reine Gegenrechnung startet keinen Kandidaten.
+    sperren = (pruefer_rotation.lies_sperren(rotation_pfad)
+               if _sperren is None else _sperren)
     gebremst = pruefer_rotation.nur_gebremste_konten(sperren)
     # Die reine Gegenrechnung hebt nur Kontingent-Filter auf, keine Freigabe.
     smoke_ausschluss = (pruef_art == "smoke" and bool(sperren)
                        and not kontingent_gegenrechnung)
     kontingent_aus = []          # (cli, model, familie, bis) der ausgeschlossenen
     kontingent_leer = []         # (cli, model, familie, bis) der Stand-Ausgeschlossenen
+    guthaben_leer = []           # Teilmenge: nur wegen Guthaben ausgeschlossen (#6084)
     kontingent_gemeldet = set()
     erlaubte_clis = _erlaubte_lese_clis(pruef_art, cli_filter, wahl=True)
     sperr_nr = {}
@@ -983,17 +989,33 @@ def kandidaten_pruefer(native_key, kandidaten_fn=None, zuletzt=None, melder=None
             kontingent_wert = kontingent_stand.bewerte(stand, cli, model, kto)
             if kontingent_wert["status"] == "leer":
                 bis = kontingent_stand.zeitpunkt(kontingent_wert)
-                if smoke_ausschluss and kto in sperren and kto not in gebremst:
-                    # Frei erst nach BEIDEN Leer-Sperren; eine Bremse zaehlt nicht.
+                if (kto in sperren and kto not in gebremst
+                        and (smoke_ausschluss or sperren[kto].get("grund")
+                             == pruefer_rotation.GRUND_GUTHABEN)):
                     merker_bis = kontingent_stand.merker_zeit(sperren[kto].get("bis"))
                     bis = kontingent_stand.zeit_wahl([bis, merker_bis], spaeteste=True)
                 if kto not in kontingent_gemeldet:
                     kontingent_gemeldet.add(kto)
-                    melder(kontingent_stand.uebersprungen_meldung(kontingent_wert))
+                    melder(kontingent_stand.uebersprungen_meldung(
+                        dict(kontingent_wert, bis=bis.isoformat())))
+                    melder("[gegencheck] Konto %s: Wiederwahl ab %s (Stand und Merker)."
+                           % (kto, kontingent_stand.bis_kurz(bis)))
                 ausgeschlossen.append((cli, model, "Kontingent bis %s (laut Stand leer)"
                                        % kontingent_stand.bis_kurz(bis)))
                 kontingent_leer.append((cli, model, fam, bis))
                 continue
+        if (kontingent is not False and not kontingent_gegenrechnung
+                and sperren.get(kto, {}).get("grund") == pruefer_rotation.GRUND_GUTHABEN):
+            bis = kontingent_stand.merker_zeit(sperren[kto]["bis"])
+            if kto not in kontingent_gemeldet:
+                kontingent_gemeldet.add(kto)
+                melder("[gegencheck] Konto %s: Guthaben leer; Wiederwahl ab %s."
+                       % (kto, kontingent_stand.bis_kurz(bis)))
+            kontingent_leer.append((cli, model, fam, bis))
+            guthaben_leer.append((cli, model, fam, bis))
+            ausgeschlossen.append((cli, model, "Kontingent bis %s (Guthaben leer)"
+                                   % kontingent_stand.bis_kurz(bis)))
+            continue
         if smoke_ausschluss:
             # #3839 E10b: der Praxis-Lauf (smoke) zieht kein Konto mit
             # unabgelaufener Kontingent-Sperre — ein Lauf auf ein nachweislich
@@ -1043,6 +1065,7 @@ def kandidaten_pruefer(native_key, kandidaten_fn=None, zuletzt=None, melder=None
         # `nicht_pruefbar` im Bericht.
         statistik["kontingent_ausgeschlossen"] = list(kontingent_aus)
         statistik["kontingent_leer"] = list(kontingent_leer)
+        statistik["guthaben_leer"] = list(guthaben_leer)
 
     if unbelegt:
         gezeigt = ", ".join(sorted(unbelegt)[:RECHERCHE_MELDUNG_MAX])
@@ -1060,9 +1083,12 @@ def kandidaten_pruefer(native_key, kandidaten_fn=None, zuletzt=None, melder=None
     # BENANNTE AUSNAHME (#3839 E10b): bei `pruef_art == "smoke"` (Praxis-Lauf, kein
     # Urteil ueber Code) schliesst die Wahl leere, nicht nur gebremste Konten aus;
     # das Ergebnis ist dann sichtbar NICHT-PRUEFBAR und gibt das Schliessen nie frei,
-    # es wird also keine Pflichtpruefung verhindert. plan und audit bleiben beim Sortieren.
+    # es wird also keine Pflichtpruefung verhindert. #6084: Guthaben ist bereits
+    # fuer alle Arten entfernt und darf nicht als "nur hinten" gemeldet werden.
     hinten = {k: v for k, v in sperren.items()
-              if not (smoke_ausschluss and any(
+              if (kontingent is False or kontingent_gegenrechnung
+                  or v.get("grund") != pruefer_rotation.GRUND_GUTHABEN)
+              and not (smoke_ausschluss and any(
                   konto(m, cli=c) == k for c, m, _f, _b in kontingent_aus))}
     if hinten:
         melder("[gegencheck] HINWEIS: %d Konto/Route(n) stehen HINTEN, nicht draussen: %s"
@@ -1436,6 +1462,7 @@ def waehle_pairing(key, pruefer_override=None, kandidaten_fn=None,
     # Schloss. Beide Zuege (Normal-Topf und Zen-Reserve) nutzen denselben Stand.
     import kontingent_stand                                  # noqa: PLC0415
     stand = kontingent_stand.lies()
+    sperren = pruefer_rotation.lies_sperren(rotation_pfad)
     # `quelle_container` haelt die aktuelle Kandidatenquelle: normal `roh`, im
     # E3-Notfall `roh + ZEN_RESERVE` (unten). `_waehle` liest sie indirekt, damit
     # die Reserve-Wiederholung DIESELBE Auswahl-Mechanik unter demselben Schloss
@@ -1475,7 +1502,8 @@ def waehle_pairing(key, pruefer_override=None, kandidaten_fn=None,
                                        freigabe=freigabe, bau_modell=bau_modell,
                                        cli_filter=cli_filter, pruef_art=pruef_art,
                                        freigabe_fn=freigabe_fn, kontingent=kontingent_wert,
-                                       kontingent_gegenrechnung=gegenrechnung)
+                                       kontingent_gegenrechnung=gegenrechnung,
+                                       _sperren=sperren)
         ausgenommen = _einzelpruefer_familiensperren(
             key, pruef_art, pruef_stufe, bau_modell)
         if ausgenommen:
@@ -1543,8 +1571,18 @@ def waehle_pairing(key, pruefer_override=None, kandidaten_fn=None,
     # E3: ein ausdruecklich gesetzter Pruefer ist keine Wahl — er startet auch
     # auf einem leeren Konto, mit lautem Hinweis samt Rueckkehr-Zeit.
     for _platz, (o_cli, o_model) in (pruefer_override or {}).items():
-        wert = kontingent_stand.bewerte(
-            stand, o_cli, o_model, konto(o_model, cli=o_cli))
+        o_konto = konto(o_model, cli=o_cli)
+        wert = kontingent_stand.bewerte(stand, o_cli, o_model, o_konto)
+        if sperren.get(o_konto, {}).get("grund") == pruefer_rotation.GRUND_GUTHABEN:
+            bis = kontingent_stand.zeit_wahl([
+                kontingent_stand.merker_zeit(sperren[o_konto]["bis"]),
+                kontingent_stand.zeitpunkt(wert) if wert["status"] == "leer" else None],
+                spaeteste=True)
+            auswahl_melder("[gegencheck] Override: Konto %s: Guthaben leer; "
+                           "automatische Wiederwahl ab %s; bewusste Probe startet."
+                            % (o_konto, kontingent_stand.bis_kurz(bis)))
+            if wert["status"] == "leer":
+                wert = dict(wert, bis=bis.isoformat())
         if wert["status"] == "leer":
             auswahl_melder(kontingent_stand.override_meldung(wert))
 
@@ -1577,7 +1615,8 @@ def waehle_pairing(key, pruefer_override=None, kandidaten_fn=None,
         # ein Smoke-Merker der fehlenden Familie allein verhindert Zen nicht.
         passend_leer = any(
             fam not in (statistik.get("familien") or ())
-            for _cli, _model, fam, _bis in statistik.get("kontingent_leer") or [])
+            for _cli, _model, fam, _bis in statistik.get("kontingent_leer") or []
+            if (_cli, _model, fam, _bis) not in (statistik.get("guthaben_leer") or []))
         if passend_leer and kontingent_bis is not None:
             melder("[gegencheck] HINWEIS: Kontingent ist der Grund — leere "
                    "Konten uebersprungen, frei ab %s; die Zen-Notfall-Reserve "
@@ -2644,7 +2683,7 @@ Nachweis fuer neu gebaute Faehigkeiten. Den Vergleichslauf eines Werkzeug-
 Ausschlusses fordern beide; ein fehlender Lauf ist ein einziges NO-GO, nicht zwei.
 Ein begruendetes NO-GO zu Frage 3 bindet wie jeder Einwand nach WFB-PLAN-01
 Regel 4/5.
-4. Ist das ein angemessener Weg zum Ziel? Das gilt ausdruecklich auch fuer Bauweisen, die Auftrag oder Router selbst vorgeben. Pruefe beide Richtungen mit gleichem Gewicht: zu viel (Ueberbau, Verkopfen, unnoetige Abstraktionen, Abhaengigkeiten oder Parallelwege, Vorhandenes ohne Grund neu gebaut) oder zu knapp (Abkuerzung, Weglassen, bruechige Vereinfachung, Schwaches weitergetragen). Weniger ist kein Ziel und nicht besser. Ein Einwand „zu viel“ oder „zu knapp“ mit konkret benanntem angemesseneren Weg (was entfaellt oder was hinzukommen muss) ist ein begruendeter Einwand der Klasse Pflichtfrage und bindet wie jeder andere Einwand nach WFB-PLAN-01 Regel 4/5; ohne benannten Weg ist es kein Einwand. Der Plan muss die Frage seines Anlasses treffen und darf keine Voraussetzung des Anlasses unbelegt als gegeben nehmen; ein Einwand dazu ist begruendet (Klasse Pflichtfrage), wenn er bei verfehlter Frage die Anlassfrage, die Abweichung und den Schaden nennt, bei unbelegter Voraussetzung diese, den fehlenden Beleg und den Schaden. Rechnerlast und Zeit ergaenzen „zu viel“, sie ersetzen nichts und schwaechen „zu knapp“ nicht (ein „zu knapp“ mit benannter notwendiger Ergaenzung bleibt bindend): Traegt der Plan fuer seinen Weg und fuer jede Bau-Etappe die Zeile `Rechnerlast/Zeit` (Wert, Quelle, Konsequenz oder entfaellt mit Grund), und gibt es einen leichteren Weg zum selben Ziel? Das betrifft das Gewicht des eigenen Baus und die Zahl der Laeufe, nicht den Ausschluss einer Fremdloesung; dafuer gilt Frage 2/3 unveraendert. Kein Grenzwert; ein Einwand „zu viel“ zaehlt nur mit konkret benanntem leichteren Weg und gleich erreichtem Ziel (Klasse Pflichtfrage).
+4. Ist das ein angemessener Weg zum Ziel? Das gilt ausdruecklich auch fuer Bauweisen, die Auftrag oder Router selbst vorgeben. Pruefe beide Richtungen mit gleichem Gewicht: zu viel (Ueberbau, Verkopfen, unnoetige Abstraktionen, Abhaengigkeiten oder Parallelwege, Vorhandenes ohne Grund neu gebaut) oder zu knapp (Abkuerzung, Weglassen, bruechige Vereinfachung, Schwaches weitergetragen). Weniger ist kein Ziel und nicht besser. Ein Einwand „zu viel“ oder „zu knapp“ mit konkret benanntem angemesseneren Weg (was entfaellt oder was hinzukommen muss) ist ein begruendeter Einwand der Klasse Pflichtfrage und bindet wie jeder andere Einwand nach WFB-PLAN-01 Regel 4/5; ohne benannten Weg ist es kein Einwand. Der Plan muss die Frage seines Anlasses treffen und darf keine Voraussetzung des Anlasses unbelegt als gegeben nehmen; ein Einwand dazu ist begruendet (Klasse Pflichtfrage), wenn er bei verfehlter Frage die Anlassfrage, die Abweichung und den Schaden nennt, bei unbelegter Voraussetzung diese, den fehlenden Beleg und den Schaden. Rechnerlast und Zeit ergaenzen „zu viel“, sie ersetzen nichts und schwaechen „zu knapp“ nicht (ein „zu knapp“ mit benannter notwendiger Ergaenzung bleibt bindend): Traegt der Plan fuer seinen Weg und fuer jede Bau-Etappe die Zeile `Rechnerlast/Zeit` (Wert, Quelle, Konsequenz oder entfaellt mit Grund), und gibt es einen leichteren Weg zum selben Ziel? Das betrifft das Gewicht des eigenen Baus und die Zahl der Laeufe, nicht den Ausschluss einer Fremdloesung; dafuer gilt Frage 2/3 unveraendert. Kein Grenzwert; ein Einwand „zu viel“ zaehlt nur mit konkret benanntem leichteren Weg und gleich erreichtem Ziel (Klasse Pflichtfrage). Zu Frage 4 gehoert: Wo liegen die Daten und der Arbeitsstand, die der Weg braucht oder erzeugt, und laeuft er auf jedem vorgesehenen Rechner? Massstab: Faellt ein Rechner mitten in der Arbeit aus, geht hoechstens der laufende Schritt verloren; Zugaenge und schwere Arbeit duerfen an benannten Rechnern haengen. Ein Satz im Plan genuegt, auch „entfaellt“ mit Grund. Ein Einwand zaehlt nur, wenn er den verlorenen oder festhaengenden Stand und einen angemesseneren Weg benennt, zuerst aus Vorhandenem; eine fehlende Zeile allein ist keiner (Klasse Pflichtfrage).
 """
 
 
@@ -3216,8 +3255,57 @@ def run_adapter(cli, model, prompt_file, timeout, effort=None, popen_fn=None,
                 if pid:
                     pid_melder(pid)
 
-        rc, stdout, stderr = adapter_puls.warte_beobachtet(
-            argv, puls_datei, on_tick=_tick, popen_fn=popen_fn)
+        # Fern-Auftrag dieses Vertreters merken: ein Abbruch beendet oertlich
+        # nur ihn. Mit `popen_fn` eines Registers merkt zusaetzlich das Register
+        # (der Haupt-Thread bricht dort ab).
+        import verteiler
+        kennungen = []
+        starter = popen_fn
+        kill_fn = {}
+        gestartet = []
+        gekillt = []  # Prozesse, deren Kill-Lage der Beobachter schon gemeldet hat.
+        if verteiler.aktiv():
+
+            def baum_kill():
+                ende = adapter_puls.kill_baum(gestartet[-1])
+                gekillt.append(gestartet[-1])
+                return ende
+
+            def merkender_popen(popen_argv, **kw):
+                kw.update(adapter_puls.prozessgruppe_kwargs())
+                proc = (popen_fn or subprocess.Popen)(popen_argv, **kw)
+                # Scheitert ab hier etwas, raeumt der Block um den Beobachter auf.
+                gestartet.append(proc)
+                kennungen.append(verteiler.kennung_falls_aktiv(proc))
+                return proc
+
+            starter = merkender_popen
+            # Erst den ganzen Baum beenden, dann die Akten absuchen.
+            kill_fn = {"kill_fn": baum_kill}
+
+        # Der Beobachter schuetzt seinen Start nicht ganz: erst den Baum
+        # beenden, sonst reicht der Vertreter noch nach dem Abbruch ein.
+        # Ein beendetes direktes Kind belegt nichts ueber seine Nachkommen.
+        # Attrappen aus `popen_fn` ohne `poll` sind kein echter Prozess.
+        def oertlich():
+            if (gestartet and hasattr(gestartet[-1], "poll")
+                    and gestartet[-1] not in gekillt):
+                verteiler.baum_beenden(gestartet[-1])
+
+        startfehler = None
+        try:
+            rc, stdout, stderr = adapter_puls.warte_beobachtet(
+                argv, puls_datei, on_tick=_tick, popen_fn=starter, **kill_fn)
+        except OSError as exc:
+            startfehler = exc
+        except BaseException:
+            verteiler.oertlich_dann_fern(oertlich, kennungen)
+            raise
+        if startfehler is not None:
+            # Wird unten zum Ergebnis, reicht also nichts weiter: ausserhalb des
+            # `except`, damit ein Strg-C beim Aufraeumen nicht untergeht.
+            verteiler.oertlich_dann_fern(oertlich, kennungen)
+            raise startfehler
     except OSError as exc:
         return {"cli": cli, "model": model, "adapter_exit": 1,
                 "raw_output": "", "returncode": None, "error": str(exc),
@@ -4189,8 +4277,8 @@ def ausfall_statistik(findings):
     W-PRF-ABLAUF/pruefer_messung.py existiert noch nicht; diese Zahlen sind die
     additive Uebergabe an dessen spaeteren S1-S6-Konsumenten, kein neues Urteil.
     """
-    from verteiler import ist_transportstoerung
-    findings = [f for f in findings if not ist_transportstoerung(f.get('abbruch_grund'), f.get('note'))]
+    from verteiler import ohne_modell_lauf
+    findings = [f for f in findings if not ohne_modell_lauf(f.get('abbruch_grund'), f.get('note'))]
     wertbar = [f for f in findings
                if not (ist_anbieter_absage(f)[0] or ist_anbieter_stoerung(f)[0])]
     n = len(wertbar)
@@ -4218,7 +4306,7 @@ def _ausfall_akten(findings, verworfen=None, set_id=None, lauf_id=None, melder=N
     from datetime import date
 
     melder = melder or (lambda text: sys.stderr.write(text + "\n"))
-    from verteiler import ist_transportstoerung
+    from verteiler import ohne_modell_lauf
     with contextlib.ExitStack() as akten:
         try:
             import befunde
@@ -4229,7 +4317,7 @@ def _ausfall_akten(findings, verworfen=None, set_id=None, lauf_id=None, melder=N
             melder("[gegencheck] WARNUNG: Ausfall-Akte nicht geschrieben: %s" % exc)
             return
         for i, f in enumerate(list(findings) + list(verworfen or [])):
-            if ist_transportstoerung(f.get('abbruch_grund'), f.get('note')):
+            if ohne_modell_lauf(f.get('abbruch_grund'), f.get('note')):
                 continue
             if (f.get("adapter_exit") == 0 and f.get("returncode") == 0
                     and f.get("verdict") is not None):
@@ -4291,14 +4379,15 @@ def _merke_kontingent_sperren(findings, verworfen=None, pfad=None, melder=None,
         melder("[gegencheck] WARNUNG: Kontingent-Sperre nicht setzbar (%s: %s) — "
                "Verhalten wie bisher." % (type(exc).__name__, exc))
         return []
-    meldungen, gesehen = [], {}
+    meldungen, gesehen, weiche_meldungen = [], {}, []
+    befunde = list(findings or []) + list(verworfen or [])
     # Die ganze Schleife unter EINEM Schirm (Audit-Beobachtung 2026-08-13,
     # gpt-5.4/deepseek): die aufgerufenen Funktionen werfen im Normalbetrieb
     # nicht, aber der Merker ist eine Verbesserung der Reihenfolge — er darf
     # unter KEINEN Umstaenden einen fertigen Befund kosten. Ohne diesen Schirm
     # waere die Zusicherung "kostet nie einen Befund" nur fast wahr.
     try:
-        for f in list(findings or []) + list(verworfen or []):
+        for f in befunde:
             # Vor dem Kontingent-Etikett pruefen: selbst ein falsch gesetztes
             # `kontingent_erschoepft` darf aus der Bremse kein Limit machen.
             if ist_gleichzeitig_bremse(f):
@@ -4310,9 +4399,9 @@ def _merke_kontingent_sperren(findings, verworfen=None, pfad=None, melder=None,
                         dauer_s=pruefer_rotation.BREMSE_S, pfad=pfad,
                         melder=melder, jetzt=jetzt)
                     if ok:
-                        melder("[gegencheck] Konto %s gleichzeitig gebremst; "
-                               "hinten bis %s (laengere Sperre geht vor, kein Ausschluss)."
-                               % (kto, _iso_kurz(bis)))
+                        weiche_meldungen.append((kto, "[gegencheck] Konto %s gleichzeitig gebremst; "
+                                "hinten bis %s (laengere Sperre geht vor, kein Ausschluss)."
+                                % (kto, _iso_kurz(bis)), False))
                 continue
             ja, beleg = ist_anbieter_absage(f)
             if not ja:
@@ -4324,19 +4413,30 @@ def _merke_kontingent_sperren(findings, verworfen=None, pfad=None, melder=None,
             kto = konto(f.get("model"), cli=f.get("cli"))
             if not kto:
                 continue
-            if kto in gesehen:
-                f.update(gesehen[kto])
-                continue
-            info = {}
             # Fuer die Dauer den UNGEKUERZTEN belegten Kanal verwenden; die
             # vorhandene Absage-Funktion liefert absichtlich nur 400 Zeichen.
             text = "\n".join(_anbieter_zeilen(f))
             if (f.get("strukturierter_fehler_art") == "provider"
                     and (f.get("strukturierter_fehler_text") or "").startswith(beleg)):
                 text += "\n" + f["strukturierter_fehler_text"]
-            dauer = adapter_puls.reset_dauer_s(text)
+            import eskalation                                # noqa: PLC0415
+            # #6084: Beleg und Bremse je Zeile pruefen. Ein anderer belegter
+            # Limit-Text macht eine daneben zitierte Bremse nicht zu Guthaben.
+            guthaben_zeile = next(
+                (z for z in text.splitlines()
+                 if "insufficient credits" in z.lower()
+                 and not eskalation._MUSTER_ABSAGE_GLEICHZEITIG.search(z)), None)
+            guthaben = guthaben_zeile is not None
+            if kto in gesehen and (not guthaben or gesehen[kto].get("guthaben_wiederwahl")):
+                f.update(gesehen[kto])
+                continue
+            if guthaben:
+                beleg = guthaben_zeile.strip()[:400]
+            info = {}
+            dauer = None if guthaben else adapter_puls.reset_dauer_s(text)
             ok, bis = pruefer_rotation.merke_sperre(
-                kto, grund="kontingent_erschoepft", beleg=beleg,
+                kto, grund=(pruefer_rotation.GRUND_GUTHABEN if guthaben
+                            else "kontingent_erschoepft"), beleg=beleg,
                 dauer_s=dauer, pfad=pfad, melder=melder, jetzt=jetzt,
                 limit_info=info,
                 fenster_toleranz_s=(pruefer_rotation.FENSTER_TOLERANZ_TAG_S
@@ -4347,9 +4447,22 @@ def _merke_kontingent_sperren(findings, verworfen=None, pfad=None, melder=None,
                 f.update(ausfall_art="Limit", limit_konto=kto,
                          fenster_ende=_iso_kurz(ende) if ende != "unbekannt" else ende)
                 gesehen[kto] = {k: f[k] for k in ("ausfall_art", "limit_konto", "fenster_ende")}
+                if guthaben:
+                    import kontingent_stand
+                    f["guthaben_wiederwahl"] = kontingent_stand.bis_kurz(
+                        kontingent_stand.merker_zeit(bis))
+                    gesehen[kto]["guthaben_wiederwahl"] = f["guthaben_wiederwahl"]
+                    zeile = ("[gegencheck] Konto %s: Guthaben leer; automatische "
+                             "Wiederwahl ab %s (eigene Zurueckstellung, Anbieter-Reset unbekannt)."
+                             % (kto, f["guthaben_wiederwahl"]))
+                    melder(zeile)
+                    if info.get("neu"):
+                        meldungen.append(zeile)
+                    continue
                 if not info.get("neu"):
-                    melder("[gegencheck] Konto %s steht hinten bis %s (kein Ausschluss)."
-                           % (kto, _iso_kurz(bis)))
+                    weiche_meldungen.append((kto,
+                        "[gegencheck] Konto %s steht hinten bis %s (kein Ausschluss)."
+                        % (kto, _iso_kurz(bis)), False))
                     continue
                 fenster = ("bis %s (Quelle: Anbieter-Text)" % _iso_kurz(ende)
                            if ende != "unbekannt" else
@@ -4358,8 +4471,28 @@ def _merke_kontingent_sperren(findings, verworfen=None, pfad=None, melder=None,
                           "Wiederversuch nach der Zurueckstellung bis %s; "
                           "die Prueferwahl weicht auf andere freigegebene Wege aus "
                           "(kein Ausschluss)." % (kto, fenster, _iso_kurz(bis)))
+                weiche_meldungen.append((kto, zeile, True))
+        # #6084: erst der Endstand des Kontos gilt fuer ALLE Befunde dieses
+        # Laufs. Fruehere weiche Absagen duerfen keine zu fruehe Rueckkehr melden.
+        aktive = pruefer_rotation.lies_sperren(pfad, jetzt=jetzt)
+        guthaben = {k: v for k, v in aktive.items()
+                    if v.get("grund") == pruefer_rotation.GRUND_GUTHABEN}
+        import kontingent_stand
+        for f in befunde:
+            kto = konto(f.get("model"), cli=f.get("cli"))
+            if kto in guthaben and (ist_anbieter_absage(f)[0] or ist_gleichzeitig_bremse(f)):
+                eintrag = guthaben[kto]
+                f.update(ausfall_art="Limit", limit_konto=kto,
+                         fenster_ende=(_iso_kurz(eintrag["fenster_ende"])
+                                      if eintrag.get("fenster_ende", "unbekannt") != "unbekannt"
+                                      else "unbekannt"),
+                         guthaben_wiederwahl=kontingent_stand.bis_kurz(
+                             kontingent_stand.merker_zeit(eintrag["bis"])))
+        for kto, zeile, berichten in weiche_meldungen:
+            if kto not in guthaben:
                 melder(zeile)
-                meldungen.append(zeile)
+                if berichten:
+                    meldungen.append(zeile)
     except Exception as exc:                                 # noqa: BLE001
         melder("[gegencheck] WARNUNG: Kontingent-Sperre abgebrochen (%s: %s) — "
                "der Befund bleibt unberuehrt, das Verhalten ist wie bisher."
@@ -4419,8 +4552,15 @@ def _nicht_pruefbar_nach_lauf(findings):
                and (ist_anbieter_absage(f)[0] or ist_anbieter_stoerung(f)[0])
                for f in gescheitert):
         return None
-    bis = [str(f.get("fenster_ende")) for f in gescheitert
-           if f.get("fenster_ende") not in (None, "", "unbekannt")]
+    # Eigene Wiederwahl bleibt getrennt vom unbelegten Anbieterfenster im
+    # Finding; kontingent_bis behaelt sein bestehendes Zeitformat.
+    bis = [str(f["guthaben_wiederwahl"])
+           for f in gescheitert if f.get("guthaben_wiederwahl")]
+    # #6084: ein anderes Anbieterfenster bleibt als Beleg erhalten, verkuerzt
+    # aber nicht die aktive Guthaben-Zurueckstellung desselben Befunds.
+    bis += [str(f.get("fenster_ende")) for f in gescheitert
+            if not f.get("guthaben_wiederwahl")
+            and f.get("fenster_ende") not in (None, "", "unbekannt")]
     return min(bis) if bis else "unbekannt"
 
 
@@ -4777,6 +4917,8 @@ class _ProzessRegister:
         self._procs = {}
         # schluessel -> PID des FREMD-CLI (Enkel). Aus dem Puls gemeldet.
         self._fremd_pids = {}
+        # schluessel -> [pid, Startzeit] des Vertreters (nur bei Verteiler an).
+        self._kennungen = {}
         self._abbruch_laeuft = False
 
     def pid_melder_fuer(self, schluessel):
@@ -4798,12 +4940,24 @@ class _ProzessRegister:
             kw = dict(kw)
             # Eigene Prozessgruppe: ohne sie ist der Baum-Kill unten zahnlos.
             kw.update(adapter_puls.prozessgruppe_kwargs())
+            import verteiler
+            kennung = None
             proc = self._popen(popen_argv, **kw)
-            with self._sperre:
-                spaetstarter = self._abbruch_laeuft
-                if not spaetstarter:
-                    self._procs[schluessel] = proc
-            if spaetstarter:
+            try:  # Bis zum Register-Eintrag kennt nur diese Stelle den Prozess.
+                kennung = verteiler.kennung_falls_aktiv(proc)
+                with self._sperre:
+                    spaetstarter = self._abbruch_laeuft
+                    if not spaetstarter:
+                        self._procs[schluessel] = proc
+                        self._kennungen[schluessel] = kennung
+            except BaseException:
+                verteiler.oertlich_dann_fern(
+                    lambda: verteiler.baum_beenden(proc), [kennung])
+                raise
+            if not spaetstarter:
+                return proc
+
+            def abschiessen():
                 # Der Abbruch war schneller als der Eintrag -> dieser Prozess
                 # wird gar nicht erst gefuehrt, sondern sofort gekillt. Kill
                 # bewusst AUSSERHALB der Sperre.
@@ -4828,6 +4982,8 @@ class _ProzessRegister:
                                      "ihm mehr zu; er kann sein Modell-Kontingent "
                                      "weiter besetzen und den Shutdown haengen "
                                      "lassen.\n" % (schluessel, erg.text()))
+
+            verteiler.oertlich_dann_fern(abschiessen, [kennung])
             return proc
         return _popen
 
@@ -4862,6 +5018,9 @@ class _ProzessRegister:
     def austragen(self, schluessel):
         with self._sperre:
             self._procs.pop(schluessel, None)
+            # Im Abbruch gibt erst `kille_alle()` die Kennung frei.
+            if not self._abbruch_laeuft:
+                self._kennungen.pop(schluessel, None)
 
     def abbruch_laeuft(self):
         """True, sobald `kille_alle()` einmal lief (wird nie zurueckgenommen)."""
@@ -4896,17 +5055,32 @@ class _ProzessRegister:
             self._abbruch_laeuft = True
             eingetragen = list(self._procs.items())
             pids = dict(self._fremd_pids)
+            # Auch die eines frueher abgebrochenen Aufrufs.
+            kennungen = dict(self._kennungen)
             self._procs.clear()
         bestaetigt, kind_tot, offen = [], [], []
-        for schluessel, proc in eingetragen:
-            enkel = [p for p in [pids.get(schluessel)] if p]
-            erg = self._kill_gepruef(proc, enkel)
-            if erg.voll_bestaetigt:
-                bestaetigt.append((schluessel, erg.text()))
-            elif erg.bestaetigt:
-                kind_tot.append((schluessel, erg.text()))
-            else:
-                offen.append((schluessel, erg.text()))
+
+        def abschiessen():
+            for schluessel, proc in eingetragen:
+                enkel = [p for p in [pids.get(schluessel)] if p]
+                erg = self._kill_gepruef(proc, enkel)
+                if erg.voll_bestaetigt:
+                    bestaetigt.append((schluessel, erg.text()))
+                elif erg.bestaetigt:
+                    kind_tot.append((schluessel, erg.text()))
+                else:
+                    offen.append((schluessel, erg.text()))
+
+        # Erst oertlich, dann fern: genau die Auftraege der getoeteten Vertreter.
+        import verteiler
+        verteiler.oertlich_dann_fern(abschiessen, list(kennungen.values()))
+        # Brach das Aufraeumen ab, ist der Rest nicht belegt beendet.
+        gemeldet = {k for k, _ in bestaetigt + kind_tot + offen}
+        offen += [(s, "Abschuss abgebrochen, Ende nicht belegt")
+                  for s, _p in eingetragen if s not in gemeldet]
+        with self._sperre:  # Abgemeldet ist abgemeldet: jetzt freigeben.
+            for schluessel in kennungen:
+                self._kennungen.pop(schluessel, None)
         return bestaetigt, kind_tot, offen
 
     def __len__(self):
@@ -6057,6 +6231,31 @@ def cmd_check(args, register=None):
     # Gescheiterte Gegenpruefung ist Lauf-Fehler; nur der Geheimnis-Riegel geht vor.
     if gegenpruefung_gescheitert and code != EX_SECRET:
         code = EX_RUN_ERROR
+    # Geheimnis-Riegel der Code-Durchsicht geht wie bei jedem Pruefer vor.
+    durchsicht_geheimnis = audit_lauf is not None and audit_lauf.geheimnis
+    if durchsicht_geheimnis:
+        code = EX_SECRET
+    # Verteiler-Stoerung der Code-Durchsicht: ohne Urteil kein Neubau. Ein
+    # bindendes NO-GO der Pruefer bleibt wirksam (ohne Gegenpruefung bindet es).
+    durchsicht_stoerung = "" if audit_lauf is None else audit_lauf.stoerung
+    # Abschluss vor dem Exit-Code: auch er kann die Durchsicht erst fahren und
+    # dabei am Geheimnis-Riegel oder an einer Stoerung enden.
+    abschluss, abschluss_gescheitert = {}, False
+    if (audit_lauf is not None and not gegenpruefung_gescheitert
+            and not durchsicht_geheimnis and not durchsicht_stoerung):
+        try:
+            abschluss = audit_lauf.abschliessen()
+        except (pruef_zeilen.PruefZeilenFehler, OSError, ValueError, SystemExit,
+                subprocess.SubprocessError) as exc:
+            durchsicht_geheimnis = audit_lauf.geheimnis
+            durchsicht_stoerung = audit_lauf.stoerung
+            if durchsicht_geheimnis:
+                code = EX_SECRET
+            elif not durchsicht_stoerung:
+                sys.stderr.write("FEHLER (Audit-Abschluss): %s\n" % exc)
+                abschluss_gescheitert = True
+    if durchsicht_stoerung and code not in (EX_SECRET, EX_NO_GO):
+        code = EX_RUN_ERROR
     if runden_buch is not None:
         try:
             runden_buch.beenden(code, findings)
@@ -6064,6 +6263,8 @@ def cmd_check(args, register=None):
             pruef_runden.ausfall(exc)
     if gegenpruefung_gescheitert:
         return code
+    if abschluss_gescheitert:
+        return EX_RUN_ERROR
     label = EXIT_VERDICT_LABEL[code]
     # SYS-URTEIL-HINWEIS-01 W1 (Audit-Tor-Riegel): ein GO, das nicht-bindende
     # Hinweise traegt, wird dem Router VORGELEGT statt still als Exit 0
@@ -6123,13 +6324,12 @@ def cmd_check(args, register=None):
         # E23 T5: war der Rueckverfolgungs-Zusatz im Auftrag? Immer vorhanden (true/false).
         "rueckverfolgung_zusatz": mit_rueckverfolgung,
     }
-    if audit_lauf is not None:
-        try:
-            report.update(audit_lauf.abschliessen())
-        except (pruef_zeilen.PruefZeilenFehler, OSError, ValueError, SystemExit,
-                subprocess.SubprocessError) as exc:
-            sys.stderr.write("FEHLER (Audit-Abschluss): %s\n" % exc)
-            return EX_RUN_ERROR
+    if durchsicht_stoerung:
+        report["abbruch_grund"] = durchsicht_stoerung
+        sys.stderr.write("[gegencheck] Verteiler-Störung in der Code-Durchsicht (%s): "
+                         "Audit nicht abgeschlossen.\n" % durchsicht_stoerung)
+    elif audit_lauf is not None and not durchsicht_geheimnis:
+        report.update(abschluss)
         report["router_lektuere_noetig"] = bool(
             router_lektuere_noetig or any(
                 q["fund_ids"] for q in report["audit_inventar"]["quellen"].values()))
@@ -6147,7 +6347,7 @@ def cmd_check(args, register=None):
     # #3839 E10b: Kontingent-Mangel maschinenlesbar vom echten Fehler trennen —
     # nur wenn JEDER gescheiterte Pruefer ein Konto-Kontingent-Ausfall ist und die
     # Ersatz-Kette ihn nicht heilen konnte. Exit-Code bleibt unveraendert.
-    if code == EX_RUN_ERROR:
+    if code == EX_RUN_ERROR and not durchsicht_stoerung:
         kontingent_bis = _nicht_pruefbar_nach_lauf(findings)
         if kontingent_bis is not None:
             if any(ist_anbieter_stoerung(f)[0] for f in findings):
@@ -6270,7 +6470,8 @@ def cmd_check(args, register=None):
                 % (w.get("herkunft") or "unbekannt",
                    w["ersetzt"]["cli"], w["ersetzt"]["model"],
                    w["ersatz"]["cli"], w["ersatz"]["model"], w["grund"]))
-    if audit_lauf is not None:
+    # Stoerung und Geheimnis sind keine Durchsicht: dann gibt es keine Quelle.
+    if audit_lauf is not None and not durchsicht_stoerung and not durchsicht_geheimnis:
         quelle = report["code_review"]
         if quelle["status"] == "ausfall":
             _befund(f"  [code-review] AUSFALL: {quelle['grund']} · {quelle['akte']}\n")
