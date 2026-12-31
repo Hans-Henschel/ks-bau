@@ -384,15 +384,20 @@ def test_python_fehlt(tmp_path):
 
 
 def _sh_ohne_werkzeuge(tmp_path, *, common="", env_extra=None):
-    """Quellt die echte .sh ohne Python/git; git/dirname/basename/date sind
-    Shell-Funktionen. So ist der Rueckfall-Pfad der .sh ohne Systemdateien pruefbar."""
+    """Quellt die echte .sh ohne Python/git; dirname/basename/date sind Shell-Funktionen, git ist ein
+    Schein-Programm (die Huelle startet git ueber das Zeitprogramm, das keine Funktionen startet).
+    So ist der Rueckfall-Pfad der .sh ohne Systemdateien pruefbar."""
     env = {k: v for k, v in os.environ.items()
            if k not in ("KS_EINORDNUNG_WAECHTER_PROTOKOLL", "CLAUDE_PROJECT_DIR")}
     env["FAKE_COMMON"] = common
-    env["PATH"] = ""  # kein python, kein echtes git; die Funktionen unten ersetzen sie.
+    schein = tmp_path / "schein_bin"
+    schein.mkdir(exist_ok=True)
+    (schein / "git").write_text('#!/bin/sh\n[ -n "$FAKE_COMMON" ] || exit 1\nprintf "%s\\n" "$FAKE_COMMON"\n',
+                                encoding="utf-8", newline="\n")
+    (schein / "git").chmod(0o755)
+    env["PATH"] = str(schein)  # kein python, kein echtes git.
     env.update(env_extra or {})
     skript = (
-        'git() { if [ -n "$FAKE_COMMON" ]; then printf "%s\\n" "$FAKE_COMMON"; return 0; fi; return 1; }; '
         'dirname() { [ "$1" = "--" ] && shift; printf "%s\\n" "${1%/*}"; }; '
         'basename() { [ "$1" = "--" ] && shift; printf "%s\\n" "${1##*/}"; }; '
         'tr() { while IFS= read -r z; do printf "%s\\n" "$z"; done; }; '
@@ -736,6 +741,30 @@ def test_rb_e11_kern_pfad_folgt_der_halte_tafel(waechter, monkeypatch, tmp_path,
         assert "Halt (4)" in _deny(aus)["permissionDecisionReason"]
     else:
         assert aus == ""
+
+
+@pytest.mark.parametrize("dauer,ticket_zeit", [(5.0, 3.0), (7.5, None)])
+def test_tafel_lesungen_teilen_ein_zeitbudget(waechter, monkeypatch, tmp_path, dauer, ticket_zeit):
+    # Die Tafel-Lesung braucht `dauer`; die Ticket-Lesung bekommt nur den Rest, unter 1 s wird nicht gelesen (= `an`).
+    _tafel_attrappe(monkeypatch, _stellung("aus"))
+    import halte_tafel
+    uhr, zeiten = [1000.0], []
+
+    def tafel_lesen(zeit):
+        uhr[0] += dauer
+        return {"comments": []}, None
+
+    def ticket_lesen(nr, zeit):
+        zeiten.append(zeit)
+        return _stellung("aus")
+
+    monkeypatch.setattr(halte_tafel, "tafel_lesen", tafel_lesen)
+    monkeypatch.setattr(halte_tafel, "ticket_lesen", ticket_lesen)
+    monkeypatch.setattr(waechter.time, "monotonic", lambda: uhr[0])
+    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, "ticket/4711-probe", KERN_EDIT, "Edit")
+    assert zeiten == ([] if ticket_zeit is None else [ticket_zeit])
+    assert zeile["lage"]["sperre"] == ("gesperrt" if ticket_zeit is None else "nur_protokoll")
+    assert (aus == "") is (ticket_zeit is not None)
 
 
 def test_rb_e11_feste_halte_sperren_trotz_tafel_aus(waechter, monkeypatch, tmp_path):

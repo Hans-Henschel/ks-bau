@@ -1,7 +1,7 @@
 #!/bin/sh
 # #5640 W13-B1: gesundes Urteil unveraendert; eigener Ausfall laut auf stdout.
 # Loeschen bzw. Stash wird nur im Ausfall durch den Bordmittel-Filter gesperrt.
-# Gesund: ein Python-Start plus cat zum Puffern, sonst nur Shell-Bordmittel.
+# Gesund: ein Python-Start ueber das Zeitprogramm plus cat zum Puffern, sonst nur Shell-Bordmittel.
 # stdout erst nach Exit pruefen; keine Dateien. stderr verwerfen.
 # Exit 49/126/127: naechster Interpreter. Harness-Zeitgrenze unveraendert.
 # Begleit-Skript neben dieser Huelle: kein git/dirname-Prozess zum Aufloesen.
@@ -32,7 +32,7 @@ if [ "$EINGABE_RC" = 0 ] && [ -f "$SCRIPT" ]; then
     for cand in python3 python py; do
         if command -v "$cand" >/dev/null 2>&1; then
             PYBIN=$cand
-            # Fester Pfad; fehlt das Programm, laeuft Python ohne innere Grenze.
+            # Fester Pfad. Ist das Zeitprogramm nicht vorhanden, meldet die Huelle das.
             if [ -x "$ZEITPROG" ]; then set -- "$ZEITPROG" -s KILL "$GRENZE"; else set --; fi
             AUS="$(printf '%s' "$EINGABE" | "$@" "$PYBIN" "$SCRIPT" 2>/dev/null)"; RC=$?
             case "$RC" in
@@ -61,7 +61,10 @@ if [ "${KS_EINORDNUNG_WAECHTER_PROTOKOLL+x}" = x ]; then
 else
     PROTOKOLL=""
     if [ -n "$SCRIPT_DIR" ]; then
-        COMMON="$(git -C "$SCRIPT_DIR" rev-parse --path-format=absolute --git-common-dir 2>/dev/null | tr -d '\r')"
+        # Grenze der Ortssuche 0,3 s | Quelle: ein gesundes git antwortet deutlich darunter | Folge:
+        # ohne Antwort gilt der Ersatzort aus CLAUDE_PROJECT_DIR, sonst entfaellt die Mitschrift.
+        if [ -x "$ZEITPROG" ]; then set -- "$ZEITPROG" -s KILL 0.3; else set --; fi
+        COMMON="$("$@" git -C "$SCRIPT_DIR" rev-parse --path-format=absolute --git-common-dir 2>/dev/null | tr -d '\r')"
         # Nur absolute Orte: ein relatives ".git" (altes Git) darf nie zu
         # einem Protokoll im jeweiligen cwd werden.
         case "$COMMON" in
