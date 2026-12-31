@@ -1,7 +1,7 @@
 #!/bin/sh
 # #5640 W13-B1: gesundes Urteil unveraendert; eigener Ausfall laut auf stdout.
 # Loeschen bzw. Stash wird nur im Ausfall durch den Bordmittel-Filter gesperrt.
-# Gesund: ein Python-Start plus cat zum Puffern, sonst nur Shell-Bordmittel.
+# Gesund: ein Python-Start ueber das Zeitprogramm plus cat zum Puffern, sonst nur Shell-Bordmittel.
 # stdout erst nach Exit pruefen; keine Dateien. stderr verwerfen.
 # Exit 49/126/127: naechster Interpreter. Harness-Zeitgrenze unveraendert.
 # Begleit-Skript neben dieser Huelle: kein git/dirname-Prozess zum Aufloesen.
@@ -11,6 +11,10 @@ case "$0" in
 esac
 SCRIPT="$SCRIPT_DIR/einordnung_waechter.py"
 WAECHTER=einordnung_waechter
+# Innere Zeitgrenze 8 s: Werkzeug-Grenze 10 s (.claude/settings.json), 2 s bleiben fuer
+# Huelle und Ausfallweg. Antwortet die Pruefung nicht (137), gilt der Ausfallweg.
+GRENZE=8
+ZEITPROG=/usr/bin/timeout
 # cat puffert grosse Edit-Inhalte zuegig; ohne PATH bleibt POSIX-read.
 EINGABE_RC=0
 if command -v cat >/dev/null 2>&1; then
@@ -28,9 +32,18 @@ if [ "$EINGABE_RC" = 0 ] && [ -f "$SCRIPT" ]; then
     for cand in python3 python py; do
         if command -v "$cand" >/dev/null 2>&1; then
             PYBIN=$cand
-            AUS="$(printf '%s' "$EINGABE" | "$PYBIN" "$SCRIPT" 2>/dev/null)"; RC=$?
+            # Fester Pfad. Ist das Zeitprogramm nicht vorhanden, meldet die Huelle das.
+            if [ -x "$ZEITPROG" ]; then set -- "$ZEITPROG" -s KILL "$GRENZE"; else set --; fi
+            AUS="$(printf '%s' "$EINGABE" | "$@" "$PYBIN" "$SCRIPT" 2>/dev/null)"; RC=$?
             case "$RC" in
-                0) [ -z "$AUS" ] || printf '%s\n' "$AUS"; exit 0 ;;
+                0)
+                    if [ -n "$AUS" ]; then
+                        printf '%s\n' "$AUS"
+                    elif [ "$#" = 0 ]; then
+                        TEXT="$WAECHTER: Hilfsprogramm nicht gefunden: $ZEITPROG. Git-Installation pr\u00fcfen."
+                        printf '{"systemMessage":"%s","hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":"%s"}}\n' "$TEXT" "$TEXT"
+                    fi
+                    exit 0 ;;
                 49|126|127) continue ;;
                 *) break ;;
             esac
@@ -48,7 +61,10 @@ if [ "${KS_EINORDNUNG_WAECHTER_PROTOKOLL+x}" = x ]; then
 else
     PROTOKOLL=""
     if [ -n "$SCRIPT_DIR" ]; then
-        COMMON="$(git -C "$SCRIPT_DIR" rev-parse --path-format=absolute --git-common-dir 2>/dev/null | tr -d '\r')"
+        # Grenze der Ortssuche 1 s | Quelle: die 2 s zwischen innerer Grenze 8 s und Werkzeug-Grenze
+        # 10 s | Folge: ohne Antwort gilt der Ersatzort aus CLAUDE_PROJECT_DIR.
+        if [ -x "$ZEITPROG" ]; then set -- "$ZEITPROG" -s KILL 1; else set --; fi
+        COMMON="$("$@" git -C "$SCRIPT_DIR" rev-parse --path-format=absolute --git-common-dir 2>/dev/null | tr -d '\r')"
         # Nur absolute Orte: ein relatives ".git" (altes Git) darf nie zu
         # einem Protokoll im jeweiligen cwd werden.
         case "$COMMON" in
