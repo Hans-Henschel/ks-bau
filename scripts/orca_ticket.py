@@ -41,6 +41,7 @@ import os
 import re
 import shlex
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -8031,7 +8032,7 @@ def arbeitende_sitzungen(naht, ordner, *, zeit=None, beleg=None):
     return arbeitend
 
 
-def sitzungen_teilen(naht, ordner, ignorieren=()):
+def sitzungen_teilen(naht, ordner, ignorieren=(), *, lokaler_beleg=None):
     """Einwand 1: `orca agent list` fuehrt beendete Sitzungen als `done` weiter (gemessen
     2026-11-21, Befund `e7_10_durchsicht_lebenszyklus`); jede
     gelistete Sitzung als "laeuft" zu lesen sperrt den Ordner fuer immer.
@@ -8047,7 +8048,7 @@ def sitzungen_teilen(naht, ordner, ignorieren=()):
     dann gilt die Sitzung als erreichbar, damit nie doppelt gestartet wird, und die Meldung
     nennt den Grund. Unbekannter Zustand ist ein Schema-Fehler: kein Start auf ungepruefter
     Grundlage statt einer geratenen Einordnung."""
-    eintraege = naht.sitzungen_im(ordner)
+    eintraege = naht.sitzungen_im(ordner, **({} if lokaler_beleg is None else {"lokaler_beleg": lokaler_beleg}))
     neustart_done_pruefen(eintraege, ignorieren)
     erreichbar, beendet = [], []
     for sitzung in eintraege:
@@ -11179,7 +11180,7 @@ class WegWechsel:
     """Vor jeder Wirkung gelesener Stand des Wechsels: je Seite `(Zweig, Zielkopf)` und schon stehende Ordner."""
     code: tuple | None
     code_lokal: bool
-    code_da: bool
+    code_ordner: Path | None
     papier: tuple | None
     papier_lokal: bool
     papier_ordner: Path | None
@@ -11232,11 +11233,11 @@ def weg_wechsel_pruefen(naht, args):
                 return repo
         return None
 
-    code_da, papier_ordner = False, None
+    code_ordner, papier_ordner = None, None
     fremd, austragen = [], []
     for k, pfad in funde.items():
         if k in code_norm and passt(code_liste.get(k)) and weg_erkennen(naht, nr, pfad) == "ks-bau":
-            code_da = True
+            code_ordner = Path(pfad)
         elif k in papier_norm and passt(papier_liste.get(k)):
             papier_ordner = Path(pfad)
         else:
@@ -11252,24 +11253,102 @@ def weg_wechsel_pruefen(naht, args):
                       f"Wechsels; es steht oder ist bei Git noch gefuehrt: {', '.join(sorted(fremd))}. Denselben "
                       f"Befehl ohne --weg wiederholen oder zuerst "
                       f"`python scripts/orca_ticket.py ruhen --ticket {nr} --hans-wort ...`; nichts geaendert")
-    return WegWechsel(code, code_lokal, code_da, papier, papier_lokal, papier_ordner)
+    return WegWechsel(code, code_lokal, code_ordner, papier, papier_lokal, papier_ordner)
+
+
+class SitzungUnlesbar(Abbruch):
+    """Der Sitzungs-Stand eines stehenden Ordners ist nicht lesbar: nie dasselbe wie "keine Sitzung"."""
+
+
+def _wechsel_belegt(naht, nr, stand):
+    """Erreichbare Sitzungen (Einordnung wie beim Start) als `(im_weg, nur_papier)`: `im_weg` stehen dem noch
+    offenen Wechsel im Weg; `nur_papier` sind die bei fertigem Endzustand allein im Papier-Ordner erreichbaren
+    (die Sitzungs-Pruefung beim Start liest sie nicht). Kennt Orca einen stehenden Ordner noch nicht
+    (`selector_not_found`), entscheidet die vollstaendige, auf den Ordner gefilterte Liste (`lokaler_beleg`:
+    der Ordner steht hier)."""
+    seiten = [(ordner, seite) for ordner, seite in ((stand.code_ordner, stand.code),
+                                                    (stand.papier_ordner, stand.papier)) if ordner is not None]
+    gefunden, im_code = [], False
+    for ordner, _seite in seiten:
+        try:
+            try:
+                erreichbar, _beendet = sitzungen_teilen(naht, ordner)
+            except OrcaAusfall as exc:
+                if orca_fehler_code(str(exc)) != "selector_not_found":
+                    raise
+                erreichbar, _beendet = sitzungen_teilen(naht, ordner, lokaler_beleg=True)
+        except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
+            raise SitzungUnlesbar(f"Ticket #{nr}: Sitzungs-Stand im Ordner {ordner} nicht lesbar; nichts angelegt, "
+                                  f"nichts vorgezogen: {exc}") from exc
+        gefunden += [f"Sitzung {a.get('orcaSessionId') or 'ohne Id'} ({a.get('state')}) im Ordner {ordner}"
+                     for a in erreichbar]
+        im_code = im_code or (ordner == stand.code_ordner and bool(erreichbar))
+    if not gefunden:
+        return [], []
+    fertig = (stand.code_ordner is not None                  # Endzustand: ohne Papier-Zweig der Code-Ordner allein
+              and (stand.papier is None or stand.papier_ordner is not None)
+              and all(seite is None or naht.git("merge-base", "--is-ancestor", seite[1], "HEAD", cwd=ordner,
+                                                erlaubt=(0, 1)).returncode == 0
+                      for ordner, seite in seiten))
+    if not fertig:
+        return gefunden, []
+    return [], [] if im_code else gefunden
+
+
+def _wechsel_vorpruefung(naht, args, gilt=lambda stand: True):
+    """Die EINE lesende Vorpruefung des Wechsels (Ordner, Zweige, Sitzungen) fuer den Befehl mit `--weg` und
+    jeden Hinweis, der ihn nennt. Rueckgabe `(Stand, im_weg, nur_papier)` wie `_wechsel_belegt`; passt der
+    Stand nicht zu `gilt`, ohne Sitzungs-Lesung `(Stand, None, None)`."""
+    stand = weg_wechsel_pruefen(naht, args)
+    return (stand, *(_wechsel_belegt(naht, args.nr, stand) if gilt(stand) else (None, None)))
+
+
+def _hinweis_vorpruefung(naht, args, exc, gilt, unlesbar=lambda exc, grund: Abbruch(f"{exc}\n{grund}")):
+    """Fuer einen Hinweis ohne `--weg`: `(Stand, Wegweisung, None)`, wenn der Befehl hier weiterfuehrt (ggf.
+    erst nach dem Beenden einer Sitzung), sonst `(None, None, Meldung)` mit dem urspruenglichen Abbruch, bei
+    unlesbarem Sitzungs-Stand mit `unlesbar(exc, grund)`."""
+    mit_weg = SimpleNamespace(**{**vars(args), "weg": "ks-bau"})
+    try:
+        stand, belegt, _nur_papier = _wechsel_vorpruefung(naht, mit_weg, gilt)
+    except SitzungUnlesbar as grund:
+        return None, None, unlesbar(exc, grund)
+    except (Abbruch, OSError):
+        return None, None, exc                   # der urspruengliche Abbruch bleibt, nur ohne Zusatz
+    if belegt is None:
+        return None, None, exc
+    weiter = f"weiter mit `{_auf_wiederholungsbefehl(args.nr, mit_weg)}`"
+    if belegt:
+        weiter = f"erreichbar: {'; '.join(belegt)}; Sitzung beenden, dann {weiter}"
+    if args.ohne_start:                          # `--weg` geht nicht mit `--rechner`: nur an diesem Rechner
+        weiter += f" (an diesem Rechner ausfuehren: {socket.gethostname()})"
+    return stand, weiter, None
+
+
+def _papier_wechsel_hinweis(naht, args, exc):
+    """Halber Wechsel ohne `--weg`, der Papier-Zweig steht lokal ohne Ordner: `ruhen` fuehrt hier nicht weiter.
+    Fuehrt `--weg` weiter (dieselbe Vorpruefung), nennt die Meldung diesen Befehl; sonst bleibt `exc`. Bei
+    unlesbarem Sitzungs-Stand faellt `exc` weg: auch `ruhen` braeche daran ab."""
+    stand, weiter, meldung = _hinweis_vorpruefung(
+        naht, args, exc, lambda s: s.code_ordner is not None and s.papier_lokal and s.papier_ordner is None,
+        unlesbar=lambda _exc, grund: Abbruch(f"{grund}\nErst muss der Sitzungs-Stand lesbar sein, dann denselben "
+                                             "Befehl wiederholen."))
+    if meldung is not None:
+        return meldung
+    return Abbruch(f"Ticket #{args.nr}: halber Wechsel, Papier-Zweig {stand.papier[0]} steht lokal ohne Ordner; "
+                   f"nichts angelegt; {weiter}")
 
 
 def _weg_wechsel_hinweis(naht, args, exc):
     """Gemischte Lage ohne `--weg`: die Meldung nennt den Wechsel als Weg weiter, wenn er hier auch weiterfuehrt
-    (dieselbe lesende Pruefung wie mit `--weg`)."""
+    (dieselbe Vorpruefung wie mit `--weg`)."""
     from ticket_sitzung import WegGemischt
     if not isinstance(exc.__cause__, WegGemischt):
         return exc
-    mit_weg = SimpleNamespace(**{**vars(args), "weg": "ks-bau"})
-    try:
-        stand = weg_wechsel_pruefen(naht, mit_weg)
-    except (Abbruch, OSError):
-        return exc                               # der urspruengliche Abbruch bleibt, nur ohne Zusatz
-    if stand.code is None or stand.papier is None:
-        return exc
-    befehl = _auf_wiederholungsbefehl(args.nr, mit_weg)
-    return Abbruch(f"{exc}\nSoll das Ticket auf den ks-bau-Weg: weiter mit `{befehl}`")
+    _stand, weiter, meldung = _hinweis_vorpruefung(
+        naht, args, exc, lambda s: s.code is not None and s.papier is not None)
+    if meldung is not None:
+        return meldung
+    return Abbruch(f"{exc}\nSoll das Ticket auf den ks-bau-Weg: {weiter}")
 
 
 def _wechsel_code_ordner(naht, nr, bau_klon, stand):
@@ -11277,7 +11356,7 @@ def _wechsel_code_ordner(naht, nr, bau_klon, stand):
     Steht der Code-Zweig lokal ohne Ordner, entsteht der Ordner auf genau diesem Zweig (`orca worktree create`
     legte einen zweiten Zweig mit Zahl-Suffix an); sonst legt ihn der gewohnte Weg ueber Orca an."""
     naht.repo_sichtbar(naht.repo_id(bau_klon, anlegen=True))
-    if stand.code_lokal and not stand.code_da:
+    if stand.code_lokal and stand.code_ordner is None:
         naht.git("worktree", "add", str(soll_ordner(nr, "ks-bau", naht.basis())), stand.code[0], cwd=bau_klon)
 
 
@@ -11435,7 +11514,20 @@ def starten(naht, args):
             raise Abbruch(manager_anlage_sperre(naht))
     wechsel = getattr(args, "weg", None)         # nur `auf` kennt `--weg`; andere Aufrufer bauen `args` ohne
     # B'8.2p: vor der Weg-Erkennung und jeder Wirkung; bei jedem Aufruf mit `--weg`, ohne Abkuerzung "fertig".
-    wstand = weg_wechsel_pruefen(naht, args) if wechsel else None
+    # Unter einer erreichbaren Sitzung wird nichts angelegt und nichts vorgezogen; steht der Endzustand schon,
+    # meldet der gewohnte Weg die Sitzung im Code-Ordner. Eine Sitzung allein im Papier-Ordner saehe er nicht
+    # und startete eine zweite: sie wird hier gemeldet.
+    wstand, belegt, nur_papier = _wechsel_vorpruefung(naht, args) if wechsel else (None, [], [])
+    if nur_papier:
+        meldung = (f"Ticket #{args.nr}: erreichbar: {'; '.join(nur_papier)}; nichts gestartet"
+                   + (", Rolle nicht geaendert" if args.rolle else ""))
+        if worker:                                   # wie im Code-Ordner: Exit 1, niemand startet danach
+            raise Abbruch(meldung)
+        return meldung
+    if belegt:
+        raise Abbruch(f"Ticket #{args.nr}: erreichbar: {'; '.join(belegt)}; der Wechsel ist noch nicht fertig, "
+                      "nichts angelegt, nichts vorgezogen. Sitzung beenden, dann denselben Befehl wiederholen: "
+                      f"`{_auf_wiederholungsbefehl(args.nr, args)}`")
     # B'7.3b (V4): ein bestehendes Ticket traegt seinen Weg (Ordner-Herkunft, Zweig, Ruhe-Vermerk); nur ein neues
     # (`--titel`) oder wegloses Ticket nimmt den Schalter. Ein unklarer Fall endet laut vor jeder Wirkung.
     weg = None
@@ -11699,7 +11791,10 @@ def starten(naht, args):
             if ruhe_vorhanden:
                 ruhe_ordner_pruefen(naht, str(nr), ordner, zweig, weiter)     # E4 (d)
             if weg == "ks-bau" and wstand is None:                            # Runde 2 (gc-s1-v0-2): Papier-Seite unabhaengig vom Code-Ordner
-                papier_gesichert = _papier_gesichert_suchen(naht, str(nr), weiter, ordner)
+                try:
+                    papier_gesichert = _papier_gesichert_suchen(naht, str(nr), weiter, ordner)
+                except Abbruch as exc:
+                    raise _papier_wechsel_hinweis(naht, args, exc)
                 if papier_gesichert is not None and papier_gesichert[0] != zweig:
                     raise Abbruch(f"Ticket #{nr}: der gesicherte Papier-Zweig {papier_gesichert[0]} heisst anders als der "
                                   f"Zweig des Code-Ordners ({zweig}); nichts angelegt{weiter('Ordner stand schon')}")
