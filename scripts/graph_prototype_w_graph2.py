@@ -2021,13 +2021,8 @@ def build_node(state: GraphState) -> dict:
     # Ohne gesetzte Marke bleibt die Rueckgabe fuer Alt-Aufrufer unveraendert.
     if state.get("einwaende_entschieden"):
         marke_updates["einwaende_entschieden"] = False
-    # Ohne Plan-Dokumente gibt es weder Papier zu suchen noch zu binden.
-    # Insbesondere ist ein Bau-Unterprozess-Ergebnis kein Git-Wurzel-Beleg.
-    if state.get("plan_docs"):
-        fp, grund, _anzeige = _plan_pruefwert(plan_wurzel(state), state["plan_docs"])
-    else:
-        fp, grund = None, "keine Plan-Papiere"
-    marke_updates["plan_fp_bau"] = fp
+    fp, grund, _anzeige = _plan_pruefwert(plan_wurzel(state), state.get("plan_docs"))
+    marke_updates["plan_fp_bau"] = fp if state.get("plan_docs") else None
     if not marke_updates["plan_fp_bau"]:
         sys.stderr.write("[BAU] Plan-Stand nicht vergleichbar: %s; plan_fp_bau=None\n"
                          % (grund or "keine Plan-Papiere"))
@@ -2610,7 +2605,7 @@ def _auftrag_mit_diff(prompt_file: str, wurzel: str,
 def _bau_bericht_pruefen(wurzel, bau_bericht):
     """Gemeinsame Berichtsuche; separate Naht fuer hermetische Graph-Tests."""
     from pruef_unterlagen import bau_bericht_pruefen
-    return bau_bericht_pruefen(wurzel, bau_bericht)
+    return bau_bericht_pruefen(wurzel, bau_bericht, graph_einlass=True)
 
 
 def pruefen_node(state: GraphState) -> dict:
@@ -3800,7 +3795,10 @@ def commit_node(state: GraphState) -> dict:
                     and jetzt_head is not None and jetzt_head == start_head
                     and eskalation.classify(state, quelle="bau")
                     == eskalation.Situation.BAU_MELDUNG
-                    and not eskalation.nachbau_leer_lage(state)):
+                    # Der Wiederholungs-Test liegt noch vor uns. Seine Werte
+                    # der Vorrunde duerfen den leeren Nachbau nicht sperren.
+                    and not eskalation.nachbau_leer_lage(
+                        dict(state, test_returncode=0, test_gate_ok=True))):
                 return {"letzte_quelle": "bau", "bau_meldung_ohne_ergebnis": True}
             if runde == 1 and state.get("build_returncode") == 0:
                 return block("Bau hat nichts geändert")
@@ -4943,9 +4941,10 @@ def abbruch_node(state: GraphState) -> dict:
     sys.stderr.write("[ESKALATION-ABBRUCH] %s\n" % substanz)
     if not _ist_test_welle(state["welle_id"]):
         _halt_spur_schreiben(state, grund, substanz,
-                             anlass=_abbruch_anlass(
-                                 letzter.get("situation"), grund,
-                                 nicht_pruefbar=letzter.get("nicht_pruefbar")))
+                             anlass=("Bau-Bericht fehlt" if state.get("pruef_bericht_fehlt")
+                                     else _abbruch_anlass(
+                                         letzter.get("situation"), grund,
+                                         nicht_pruefbar=letzter.get("nicht_pruefbar"))))
     return {"abbruch_grund": grund}
 
 
@@ -10933,14 +10932,9 @@ def main(argv: Optional[list] = None) -> int:
     if fehler:
         print("[BEISPIEL] ⛔ %s — Lauf nicht gestartet." % fehler)
         return 1
-    # Ohne Dokumente kann kein Beispiel-Block gefunden werden. Ein expliziter
-    # Beispiel-Auftrag ohne Dokument wurde oben bereits abgewiesen.
-    if initial_state["plan_docs"]:
-        initial_state["beispiel_lauf"] = _beispiel_lauf_erkennen(
-            plan_wurzel(initial_state), initial_state["plan_docs"], args.beispiel_auftrag,
-            initial_state["welle_id"], test_basis=plan_test_basis(initial_state))
-    else:
-        initial_state["beispiel_lauf"] = False
+    initial_state["beispiel_lauf"] = _beispiel_lauf_erkennen(
+        plan_wurzel(initial_state), initial_state["plan_docs"], args.beispiel_auftrag,
+        initial_state["welle_id"], test_basis=plan_test_basis(initial_state))
 
     # W-GRAPH-B7: --plan-auftrag wird VOR dem Lauf geprueft — ein von vornherein
     # ungueltiger Aufruf darf keinen Schreib-Lauf kosten und nie still ignoriert
