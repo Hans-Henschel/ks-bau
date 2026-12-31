@@ -120,14 +120,26 @@ def _ist_ps1(argv):
     return any(str(a).replace("\\", "/").endswith("scripts/temp_aufraeumen.ps1") for a in argv)
 
 
+def _ist_sperre(argv):
+    return any(str(a).replace("\\", "/").endswith("scripts/kommentar_sperre.py") for a in argv)
+
+
+_SPERRE_OK = (0, json.dumps({"routine": "kommentar-sperre", "ausfuehren": True, "ergebnis": "reicht",
+                             "text": "Sperre reicht", "gueltig_bis": "2027-06-28T10:26:17Z"}), "")
+
+
 class Kind:
-    """Naht: ps1-Aufrufe liefern `ps1_antwort` (rc, stdout, stderr), `wegwerf`-Aufrufe den O1-JSON."""
+    """Naht: ps1-Aufrufe liefern `ps1_antwort` (rc, stdout, stderr), `wegwerf`-Aufrufe den O1-JSON.
+
+    `aufrufe` zählt nur die Räum-Kinder; das Sperren-Kind (FS-6) bekommt eine gesunde Antwort."""
 
     def __init__(self, ps1_antwort=None):
         self.aufrufe = []
         self.ps1_antwort = ps1_antwort
 
     def __call__(self, argv):
+        if _ist_sperre(argv):
+            return _SPERRE_OK
         self.aufrufe.append(list(argv))
         if _ist_ps1(argv):
             if self.ps1_antwort is not None:
@@ -355,6 +367,8 @@ def test_b8_beispiel8_ps1_tmp_baum(monkeypatch, tmp_path, capsys, ausfuehren):
     aufrufe = []
 
     def kind(argv):
+        if _ist_sperre(argv):
+            return _SPERRE_OK       # FS-6: kein GitHub-Zugriff aus dem Test
         # Test-Naht (nicht Produktiv-Code): Verlauf-Wurzel und Protokoll auf tmp_path lenken.
         argv = list(argv) + ["-VerlaufWurzeln", str(tmp_path / "verlauf" / "*"), "-Protokoll", str(log)]
         aufrufe.append(argv)
