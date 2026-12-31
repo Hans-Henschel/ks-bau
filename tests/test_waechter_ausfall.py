@@ -577,18 +577,17 @@ def test_haenger_laesst_harmloses_laut_durch(tmp_path):
 
 
 def test_zeitgrenze_kleiner_als_werkzeug_grenze():
+    # Nur die Zahlenwerte; dass die Grenze wirkt, zeigen die Haenger-Tests am Verhalten.
     grenzen = {}
     for name in WAECHTER:
         text = (HOOKS / (name + ".sh")).read_text(encoding="utf-8")
-        treffer = re.search(r"(?m)^GRENZE=(\d+)$", text)
+        treffer = re.search(r"(?m)^GRENZE=([0-9.]+)", text)
         assert treffer, f"{name}: keine innere Grenze"
-        grenzen[name] = int(treffer.group(1))
+        grenzen[name] = float(treffer.group(1))
         assert 0 < grenzen[name] < _werkzeug_grenze(name), name
-        assert re.search(r"(?m)^ZEITPROG=/usr/bin/timeout$", text), name
-        assert '"$ZEITPROG" -s KILL "$GRENZE"' in text, name
     # Das eigene Zeitbudget des Einordnungs-Waechters passt unter seine Grenze.
     quelle = (HOOKS / "einordnung_waechter.py").read_text(encoding="utf-8")
-    budget = int(re.search(r"(?m)^GESAMT_ZEIT = (\d+)", quelle).group(1))
+    budget = float(re.search(r"(?m)^GESAMT_ZEIT = ([0-9.]+)", quelle).group(1))
     assert grenzen["einordnung_waechter"] > budget
     assert subprocess.run([SH, "-c", "[ -x /usr/bin/timeout ]"], check=False,
                           stdin=subprocess.DEVNULL, timeout=20,
@@ -605,7 +604,7 @@ def test_ohne_timeout_programm_meldet_die_huelle(tmp_path):
         h = obj["hookSpecificOutput"]
         assert h["hookEventName"] == "PreToolUse" and "permissionDecision" not in h
         assert obj["systemMessage"] == h["additionalContext"]
-        assert obj["systemMessage"] == f"{name}: innere Zeitgrenze fehlt, Pfad {fehlt}"
+        assert name in obj["systemMessage"] and fehlt in obj["systemMessage"]
 
 
 def test_ohne_timeout_programm_bleiben_urteile(tmp_path):

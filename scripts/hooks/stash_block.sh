@@ -15,6 +15,8 @@ WAECHTER=stash_block
 # Huelle und Ausfallweg. Antwortet die Pruefung nicht (137), gilt der Ausfallweg.
 GRENZE=50
 ZEITPROG=/usr/bin/timeout
+# Schaltet das Zeitbudget der Git-Aufrufe in checks/git_verwerfen.py ein (liegt unter GRENZE).
+export KS_VERWERFEN_GIT_BUDGET=1
 # cat puffert grosse Edit-Inhalte zuegig; ohne PATH bleibt POSIX-read.
 EINGABE_RC=0
 if command -v cat >/dev/null 2>&1; then
@@ -41,7 +43,7 @@ if [ "$EINGABE_RC" = 0 ] && [ -f "$SCRIPT" ]; then
                     if [ -n "$AUS" ]; then
                         printf '%s\n' "$AUS"
                     elif [ "$#" = 0 ]; then
-                        TEXT="$WAECHTER: innere Zeitgrenze fehlt, Pfad $ZEITPROG"
+                        TEXT="$WAECHTER: Hilfsprogramm nicht gefunden: $ZEITPROG. Git-Installation pr\u00fcfen."
                         printf '{"systemMessage":"%s","hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":"%s"}}\n' "$TEXT" "$TEXT"
                     fi
                     exit 0 ;;

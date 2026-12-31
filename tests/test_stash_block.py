@@ -12,6 +12,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import runpy
 import shutil
 import subprocess
@@ -23,6 +24,8 @@ from unittest.mock import patch
 import pytest
 
 from scripts.hooks.checks.git_stash import evaluate, uses_git_stash
+from scripts.start_hilfe import verborgen_kwargs
+from tests._warten import warte_bis
 
 pytestmark = pytest.mark.schwer(
     warum_nicht_leichter="Echte Git-Zustaende und echter Haken sichern die Verlustpruefung ab.",
@@ -1608,3 +1611,51 @@ def test_namens_beendigung_vor_git_pruefung(monkeypatch, capsys, tmp_path, verwe
         reason = output["hookSpecificOutput"]["permissionDecisionReason"]
         assert "Verwerfen ungesicherter Arbeit" in reason
         assert "Prozess-Ende-Pruefung ausgefallen" in reason
+
+
+def test_haengendes_git_meldet_ungepruefte_verwerfen_pruefung(tmp_path, monkeypatch):
+    # Antwortet git nicht, meldet die Huelle die Verwerfen-Pruefung innerhalb des Budgets als ausgefallen.
+    root = Path(__file__).resolve().parents[1]
+    hooks = tmp_path / "hooks"
+    shutil.copytree(root / "scripts/hooks", hooks, ignore=shutil.ignore_patterns("__pycache__", "tests"))
+    flagge, gestartet, fertig = (tmp_path / name for name in ("haengt", "gestartet", "fertig"))
+    flagge.write_text("", encoding="utf-8")
+    # Schein-git mit eigenem Kindprozess, der die Ausgabe offen haelt; beide enden mit der Flagge.
+    enkel = ("import os, time\n"
+             f"open({str(gestartet)!r}, 'w').close()\n"
+             "ende = time.monotonic() + 15\n"
+             f"while os.path.exists({str(flagge)!r}) and time.monotonic() < ende: time.sleep(0.05)\n"
+             f"open({str(fertig)!r}, 'w').close()\n")
+    schein = ("import subprocess, sys\n"
+              f"subprocess.run([sys.executable, '-c', {enkel!r}], stdout=sys.stdout, stderr=sys.stderr)\n")
+    kern = hooks / "checks/git_verwerfen.py"
+    text = kern.read_text(encoding="utf-8")
+    assert text.count('["git", "-c",') == 1
+    text = text.replace('["git", "-c",', f'[{sys.executable!r}, "-c", {schein!r}, "-c",')
+    kern.write_text(re.sub(r"(?m)^GIT_GESAMT_ZEIT = .*$", "GIT_GESAMT_ZEIT = 1", text), encoding="utf-8")
+    payload = json.dumps({"tool_name": "Bash", "cwd": str(tmp_path),
+                          "tool_input": {"command": "git reset --hard"}})
+    env = {k: v for k, v in os.environ.items() if k != "KS_VERWERFEN_GIT_BUDGET"}
+    try:
+        start = time.perf_counter()
+        p = subprocess.run([shutil.which("sh"), (hooks / "stash_block.sh").as_posix()], input=payload.encode(),
+                           capture_output=True, env=env, timeout=40, check=False, **verborgen_kwargs())
+        dauer = time.perf_counter() - start
+    finally:
+        flagge.unlink()
+        if gestartet.exists():
+            warte_bis(fertig.exists, 20, "Kindprozess des Schein-git laeuft noch")
+    assert dauer < 10, f"{dauer:.3f} s"
+    assert p.returncode == 0, p.stderr
+    obj = json.loads(p.stdout)
+    assert "Verwerfen-Pruefung ausgefallen" in obj["systemMessage"]
+    assert obj["systemMessage"] == obj["hookSpecificOutput"]["additionalContext"]
+    assert "permissionDecision" not in obj["hookSpecificOutput"]
+    # Das Budget liegt unter der inneren Grenze der Huelle.
+    huelle = (root / "scripts/hooks/stash_block.sh").read_text(encoding="utf-8")
+    from scripts.hooks.checks import git_verwerfen as core
+    assert core.GIT_GESAMT_ZEIT < float(re.search(r"(?m)^GRENZE=([0-9.]+)", huelle).group(1))
+    # Ohne den Schalter der Huelle gilt fuer andere Aufrufer kein Budget.
+    monkeypatch.delenv("KS_VERWERFEN_GIT_BUDGET", raising=False)
+    monkeypatch.setattr(core, "GIT_GESAMT_ZEIT", 0)
+    assert core.git_result(str(tmp_path), "--version").returncode == 0

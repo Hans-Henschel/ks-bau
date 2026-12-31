@@ -11,9 +11,9 @@ case "$0" in
 esac
 SCRIPT="$SCRIPT_DIR/einordnung_waechter.py"
 WAECHTER=einordnung_waechter
-# Innere Zeitgrenze 9 s: Werkzeug-Grenze 10 s (.claude/settings.json), 1 s bleibt fuer
+# Innere Zeitgrenze 8 s: Werkzeug-Grenze 10 s (.claude/settings.json), 2 s bleiben fuer
 # Huelle und Ausfallweg. Antwortet die Pruefung nicht (137), gilt der Ausfallweg.
-GRENZE=9
+GRENZE=8
 ZEITPROG=/usr/bin/timeout
 # cat puffert grosse Edit-Inhalte zuegig; ohne PATH bleibt POSIX-read.
 EINGABE_RC=0
@@ -40,7 +40,7 @@ if [ "$EINGABE_RC" = 0 ] && [ -f "$SCRIPT" ]; then
                     if [ -n "$AUS" ]; then
                         printf '%s\n' "$AUS"
                     elif [ "$#" = 0 ]; then
-                        TEXT="$WAECHTER: innere Zeitgrenze fehlt, Pfad $ZEITPROG"
+                        TEXT="$WAECHTER: Hilfsprogramm nicht gefunden: $ZEITPROG. Git-Installation pr\u00fcfen."
                         printf '{"systemMessage":"%s","hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":"%s"}}\n' "$TEXT" "$TEXT"
                     fi
                     exit 0 ;;
