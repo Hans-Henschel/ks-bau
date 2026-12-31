@@ -158,9 +158,10 @@ FEHLERTEXT_ZURUECK = "(Fehlertext zurückgehalten: Geheimnis-Prüfung nicht mög
 # Aussen-Huelle (alles, was Netz, Prozess oder Modell beruehrt)
 # --------------------------------------------------------------------------- #
 def _lauf(argv, cwd, eingabe=None, *, env=None):
+    import verteiler  # `adapter()` startet hierueber: Abbruch auch fern.
     try:
-        p = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", cwd=str(cwd), input=eingabe, env=env)
+        p = verteiler.lauf_vertreter(argv, capture_output=True, text=True, encoding="utf-8",
+                                     errors="replace", cwd=str(cwd), input=eingabe, env=env)
     except FileNotFoundError as exc:
         raise WorkerFehler("Programm nicht gefunden: %s" % argv[0]) from exc
     return p

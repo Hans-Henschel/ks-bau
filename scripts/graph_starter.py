@@ -3158,8 +3158,78 @@ def _eigene_stopp_marke(quittung):
     return marke
 
 
+def _fern_fehler(grund) -> list:
+    return [{"auftrag": "-", "rechner": "unbekannt", "bestaetigt": False,
+             "grund": grund}]
+
+
+def _fern_ziel(args, q):
+    """(Ticket-Nummer oder None, Grund dafuer, Ordner mit den Akten)."""
+    treffer = re.match(r"ticket-(\d+)", str(args.welle_id or ""))
+    nr, nr_grund = (treffer.group(1), "") if treffer else (None, "")
+    if nr is None:
+        try:
+            nr = _ticket_identitaet()[0]
+        except (TicketOrdnerFehler, SyntaxError, ImportError, OSError) as exc:
+            nr_grund = type(exc).__name__ + ": " + str(exc)
+    ordner = [Path(REPO_ROOT).resolve()]
+    angaben = q.get("start_angaben") if q else None
+    if isinstance(angaben, list):
+        wurzel = _wert_nach_schalter(angaben, "--workspace-root")
+        if wurzel and Path(wurzel).resolve() not in ordner:
+            ordner.append(Path(wurzel).resolve())
+    return nr, nr_grund, ordner
+
+
+def _fern_abbrechen(args, q, **optionen) -> list:
+    """Verteilte Auftraege des Tickets abbrechen -> [ergebnis, ...].
+
+    Eine Liste: mehrere Ergebnisse duerfen dieselbe Kennung tragen (etwa "-").
+
+    Braucht keine Lauf-Quittung (nach einem Neustart ist der Graph tot, der
+    Auftrag lebt). Nichts verteilt und Verteiler aus: leer, ohne Netz-Aufruf.
+    Sagt die Stopp-Marke `fern_bestaetigt: false`, wird die Liste immer gefragt.
+    """
+    nr, nr_grund, ordner = _fern_ziel(args, q)
+    marke = _eigene_stopp_marke(q) if q else None
+    if marke and marke.get("fern_bestaetigt") is False:
+        optionen["immer_fragen"] = True
+    try:
+        import verteiler
+        if nr is None:
+            if not (optionen.get("immer_fragen") or verteiler.aktiv()
+                    or verteiler.offene_akten(ordner)):
+                return []
+            return _fern_fehler("Ticket-Nummer nicht bestimmbar (" + nr_grund + ")")
+        return list(verteiler.abbrechen_ticket(nr, ordner, **optionen))
+    except Exception as exc:  # Grenze: der oertliche Stopp muss trotzdem laufen
+        return _fern_fehler("Abbruch-Fehler: " + type(exc).__name__)
+
+
+def _fern_offen(fern) -> bool:
+    return any(not e["bestaetigt"] for e in fern)
+
+
+def _lauf_lebt(q) -> bool:
+    """Lebte der Graph dieses Laufs, bevor der Stopp etwas angefasst hat?"""
+    if (os.name != "nt" or not q or not q.get("pid") or _eigene_stopp_marke(q)
+            or _eigene_endmarke(q)):
+        return False
+    try:
+        return _pk()._marker_target_status(
+            q["pid"], q.get("started_at"),
+            tolerance_seconds=_STATUS_STARTZEIT_TOLERANZ_S) == "confirmed_same"
+    except (SyntaxError, ImportError, OSError):
+        return False
+
+
 def stopp(args) -> int:
     """Bewusster harter Abbruch; kein Datei-Rückbau.
+
+    Verteilte Auftraege zuerst (vor jedem frueheren Ruecksprung) nur abbrechen,
+    ohne zu warten; dann der oertliche Teil; dann auf jedem Weg der zweite
+    Durchgang, der auf das gemeldete Ende wartet. Nur sein Ergebnis zaehlt:
+    bleibt darin etwas unbestaetigt, immer Exit 3.
 
     Nur Windows: Der Graph läuft nur dort; der POSIX-Stopp (Prozessgruppe,
     PID-Rennen zwischen Prüfung und `killpg`) ist geparkt in Ticket #2023.
@@ -3167,10 +3237,125 @@ def stopp(args) -> int:
     und Kill. Exit 3 = „nicht sicher bestimmbar / nichts beendet“, wie die
     übrigen Nicht-Stopp-Fälle dieses Befehls.
     """
+    q = _lade_quittung(args.welle_id, args.set_id, args.run_id)
+    lief = _lauf_lebt(q)
+    try:
+        erste = _fern_abbrechen(args, q, warten=False)
+    except KeyboardInterrupt:
+        # Strg-C im Netz-Teil darf den oertlichen Stopp nicht verhindern.
+        erste = _fern_fehler("Strg-C im ersten Durchgang")
+        _status_zeile("Strg-C im Fern-Abbruch; der örtliche Stopp folgt sofort")
+    zweite = []
+
+    def nachfassen() -> list:
+        if not zweite:
+            zweite.append(_fern_abbrechen(args, q, melden=_status_zeile))
+        return zweite[0]
+
     if os.name != "nt":
         _status_zeile(_STOPP_POSIX_MELDUNG)
+        code = 3
+    else:
+        gesendet = any(e.get("gesendet") for e in erste)
+        code = _stopp_oertlich(args, q, nachfassen, lief and gesendet)
+    fern = nachfassen()
+    _fern_stand_vermerken(args, q, not _fern_offen(fern))
+    if fern:
+        import verteiler
+        for zeile in verteiler.abbruch_zeilen(fern):
+            _status_zeile(zeile)
+    if _fern_offen(fern):
+        _status_zeile("nicht sicher bestimmbar — Fern-Auftrag unbestätigt; "
+                      "stopp erneut aufrufen")
         return 3
-    q = _lade_quittung(args.welle_id, args.set_id, args.run_id)
+    return code
+
+
+def _ohne_fern_teil(args, q) -> bool:
+    """Ohne Verteiler und ohne offene Akten gibt es nichts zu bestaetigen."""
+    try:
+        import verteiler
+        return not (verteiler.aktiv()
+                    or verteiler.offene_akten(_fern_ziel(args, q)[2]))
+    except Exception:  # Grenze wie in _fern_abbrechen: im Zweifel unbestaetigt
+        return False
+
+
+def _fern_stand_vermerken(args, q, bestaetigt) -> None:
+    """Ja/Nein in der Stopp-Marke: ist der Fern-Teil des Stopps bestaetigt?
+
+    Eine alte Marke ohne das Feld bleibt bei Ja unveraendert.
+    """
+    if not q or not q.get("run_id"):
+        return
+    frisch = _lade_quittung(args.welle_id, args.set_id, q["run_id"])
+    marke = _eigene_stopp_marke(frisch)
+    if (not marke or marke.get("fern_bestaetigt") is bestaetigt
+            or (bestaetigt and "fern_bestaetigt" not in marke)):
+        return
+    try:
+        with open(frisch["log"], "a", encoding="utf-8") as log:
+            _quittung_aktualisieren(frisch["_pfad"], log,
+                                    stopp=dict(marke, fern_bestaetigt=bestaetigt))
+    except (OSError, KeyError) as exc:
+        _status_zeile(f"Fern-Stand nicht in der Stopp-Marke vermerkt: {exc}")
+
+
+def _stopp_marke_schreiben(args, q, marke, meldung) -> bool:
+    marke["fern_bestaetigt"] = _ohne_fern_teil(args, q)
+    try:
+        with open(q["log"], "a", encoding="utf-8") as log:
+            _quittung_aktualisieren(q["_pfad"], log, stopp=marke)
+            kontrolle = _lade_quittung(args.welle_id, args.set_id, q["run_id"])
+            if not kontrolle or _eigene_stopp_marke(kontrolle) != marke:
+                _status_zeile("Stopp-Marke nicht geschrieben; Meldungsdatei ansehen")
+                return False
+            print(f"[graph-starter] {meldung}", file=log, flush=True)
+    except (OSError, KeyError) as exc:
+        _status_zeile(f"Stopp nicht vollständig protokolliert: {exc}")
+        return False
+    return True
+
+
+def _neue_stopp_marke(q, befund) -> dict:
+    return {"run_id": q["run_id"],
+            "stopped_at": datetime.now(timezone.utc).isoformat(),
+            "root_pid": q["pid"], "beendet": befund["beendet"],
+            "ueberlebt": befund["ueberlebt"], "verworfen": befund["verworfen"],
+            "grenze": befund["grenze"]}
+
+
+def _stopp_selbst_beendet(args, q, nachfassen) -> int:
+    """Der Graph lebte und endete selbst wegen des ersten Abbruchs: gestoppt."""
+    frisch = _lade_quittung(args.welle_id, args.set_id, q["run_id"])
+    if not frisch or frisch.get("_pfad") != q.get("_pfad"):
+        _status_zeile("Quittung nach dem Stopp nicht sicher lesbar; keine Stopp-Marke")
+        return 3
+    ende = _eigene_endmarke(frisch)
+    if ende and ende.get("exit_code") == 0:
+        _status_zeile("nichts zu beenden — Lauf endete regulär (Exit 0); Zustand: status")
+        return 1
+    grenze = ("Der Graph endete selbst nach dem Abbruch seiner Fern-Aufträge; "
+              "örtlich nichts beendet")
+    marke = _neue_stopp_marke(q, {"beendet": [], "ueberlebt": [], "verworfen": [],
+                                  "grenze": grenze})
+    marke["graph_selbst_beendet"] = True
+    if not _stopp_marke_schreiben(args, q, marke, "Stopp: " + grenze):
+        return 3
+    if _fern_offen(nachfassen()):
+        _status_zeile("örtlich beendet — " + grenze)
+        return 3
+    _status_zeile("gestoppt — " + grenze)
+    return 0
+
+
+def _stopp_oertlich(args, q, nachfassen, selbst) -> int:
+    """Der oertliche Teil von `stopp`.
+
+    `nachfassen()` ist der zweite Fern-Durchgang (nach dem oertlichen Ende); die
+    Stopp-Marke steht, bevor er wartet. `selbst`: der Graph lebte und bekam im
+    ersten Durchgang einen Abbruch.
+    """
     if not q:
         _status_zeile("nicht sicher bestimmbar — keine Lauf-Quittung gefunden")
         return 3
@@ -3180,7 +3365,12 @@ def stopp(args) -> int:
         return 3
     marke = _eigene_stopp_marke(q)
     if marke:
-        _status_zeile(f"bereits gestoppt am {marke.get('stopped_at')}")
+        if "fern_bestaetigt" in marke and not _ohne_fern_teil(args, q):
+            # Vor dem Warten: Strg-C dort laesst kein altes Ja stehen.
+            _fern_stand_vermerken(args, q, False)
+        _status_zeile(f"örtlicher Lauf seit {marke.get('stopped_at')} beendet"
+                      if _fern_offen(nachfassen())
+                      else f"bereits gestoppt am {marke.get('stopped_at')}")
         return 1
     ende = _eigene_endmarke(q)
     if ende:
@@ -3193,6 +3383,8 @@ def stopp(args) -> int:
     ziel = pk._marker_target_status(
         pid, q.get("started_at"), tolerance_seconds=_STATUS_STARTZEIT_TOLERANZ_S)
     if ziel == "dead":
+        if selbst:
+            return _stopp_selbst_beendet(args, q, nachfassen)
         _status_zeile("Prozess nicht mehr vorhanden — nichts zu beenden")
         return 1
     if pk._exakte_stopp_startzeit(q.get("started_at")) is None:
@@ -3209,6 +3401,12 @@ def stopp(args) -> int:
         for prozess in befund[name]:
             _status_zeile(f"{name}: PID {prozess['pid']} — {prozess['grund']}")
     if befund["ergebnis"] != "gestoppt":
+        # Nie ein Erfolg, solange ein Prozess ueberlebt oder verworfen ist.
+        if (selbst and not befund["ueberlebt"] and not befund["verworfen"]
+                and pk._marker_target_status(
+                    pid, q["started_at"],
+                    tolerance_seconds=_STATUS_STARTZEIT_TOLERANZ_S) == "dead"):
+            return _stopp_selbst_beendet(args, q, nachfassen)
         _status_zeile(f"nicht sicher bestimmbar — {befund['grund']}; "
                       f"beendet: {befund['beendet']}; keine Stopp-Marke")
         return 3
@@ -3218,7 +3416,8 @@ def stopp(args) -> int:
     if not frisch or frisch.get("_pfad") != q.get("_pfad"):
         _status_zeile("Quittung nach dem Stopp nicht sicher lesbar; keine Stopp-Marke")
         return 3
-    if _eigene_endmarke(frisch):
+    ende = _eigene_endmarke(frisch)
+    if ende and (not selbst or ende.get("exit_code") == 0):
         _status_zeile("Lauf endete im selben Moment regulär; keine Stopp-Marke")
         return 1
     if _eigene_stopp_marke(frisch):
@@ -3227,22 +3426,15 @@ def stopp(args) -> int:
     if frisch.get("pid") != pid or frisch.get("started_at") != q["started_at"]:
         _status_zeile("Quittungs-Identität änderte sich; keine Stopp-Marke")
         return 3
-    marke = {"run_id": q["run_id"],
-             "stopped_at": datetime.now(timezone.utc).isoformat(),
-             "root_pid": pid, "beendet": befund["beendet"],
-             "ueberlebt": befund["ueberlebt"], "verworfen": befund["verworfen"],
-             "grenze": befund["grenze"]}
-    try:
-        with open(q["log"], "a", encoding="utf-8") as log:
-            _quittung_aktualisieren(q["_pfad"], log, stopp=marke)
-            kontrolle = _lade_quittung(args.welle_id, args.set_id, q["run_id"])
-            if not kontrolle or _eigene_stopp_marke(kontrolle) != marke:
-                _status_zeile("Stopp-Marke nicht geschrieben; Meldungsdatei ansehen")
-                return 3
-            print(f"[graph-starter] Stopp: {len(befund['beendet'])} gefundene "
-                  f"Prozesse beendet; {befund['grenze']}", file=log, flush=True)
-    except (OSError, KeyError) as exc:
-        _status_zeile(f"Stopp nicht vollständig protokolliert: {exc}")
+    marke = _neue_stopp_marke(q, befund)
+    if _eigene_endmarke(frisch):
+        marke["graph_selbst_beendet"] = True
+    if not _stopp_marke_schreiben(
+            args, q, marke, f"Stopp: {len(befund['beendet'])} gefundene "
+                            f"Prozesse beendet; {befund['grenze']}"):
+        return 3
+    if _fern_offen(nachfassen()):
+        _status_zeile(f"örtlich beendet: {befund['beendet']}; {befund['grenze']}")
         return 3
     _status_zeile(f"{len(befund['beendet'])} gefundene Prozesse beendet und als tot "
                   f"belegt: {befund['beendet']}")
@@ -3324,7 +3516,17 @@ def status(args) -> int:
         pid, started_at, tolerance_seconds=_STATUS_STARTZEIT_TOLERANZ_S)
     stopp_marke = _eigene_stopp_marke(quittung)
     if (ziel in ("dead", "unsafe") and stopp_marke
-            and not _eigene_endmarke(quittung)):
+            and (stopp_marke.get("graph_selbst_beendet")
+                 or not _eigene_endmarke(quittung))):
+        import verteiler
+        nr, _, ordner = _fern_ziel(args, quittung)
+        offen = list(verteiler.gemerkt(ordner, nr))
+        # Marken ohne das Feld (vor dieser Aenderung) zaehlen nur die Dateien.
+        if offen or stopp_marke.get("fern_bestaetigt") is False:
+            _status_zeile("Zustand: nicht sicher bestimmbar — örtlich beendet, ein Fern-Auftrag "
+                          "ist unbestätigt (stopp erneut aufrufen)"
+                          + (": " + ", ".join(str(p) for p in offen) if offen else ""))
+            return 3
         _status_zeile("Zustand: gestoppt "
                       f"({len(stopp_marke['beendet'])} gefundene Prozesse beendet; "
                       "nicht gefundene Waisen möglich)")

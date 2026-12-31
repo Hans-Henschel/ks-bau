@@ -452,6 +452,12 @@ def fall_pruefen(fall, register, pool_hole=None, konten=None, repos=None):
                 pruefung_id=lauf_id, pruef_runde=1, pruef_platz=0, pruef_versuch=nr,
                 popen_fn=register.popen_fn_fuer(slot), pid_melder=register.pid_melder_fuer(slot))
             dauer = time.monotonic() - start
+            from verteiler import ist_transportstoerung
+            if ist_transportstoerung(res.get("abbruch_grund")):
+                # Verteiler-Stoerung: kein Modell-Ausfall, kein Modellwechsel.
+                melden("OHNE WERT Fall %s: Verteiler-Stoerung %s; kein Modellwechsel" %
+                       (pid, res["abbruch_grund"]))
+                return False
             if (res["adapter_exit"] != 0 or res["returncode"] != 0
                     or res["run_status"] != "ok"):
                 # Vor dem Ausfall-raise: nur die Konto-Achse merken (Kontingent),

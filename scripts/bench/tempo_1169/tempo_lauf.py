@@ -592,8 +592,9 @@ def vram_mib(run=subprocess.run):
 def adapter_ausfuehren(argv):
     """Adapter starten; Wanduhrzeit drumherum. Kein Timeout (Hans D1)."""
     t0 = time.monotonic()
-    cp = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8",
-                        errors="replace", cwd=str(REPO))
+    import verteiler
+    cp = verteiler.lauf_vertreter(argv, capture_output=True, text=True, encoding="utf-8",
+                                  errors="replace", cwd=str(REPO))
     dauer = time.monotonic() - t0
     envelope = None
     for zeile in reversed(cp.stdout.splitlines()):

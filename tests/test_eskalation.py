@@ -2478,3 +2478,84 @@ def test_bau_ergebnis_andere_abbrueche_zaehlen_nicht(grund):
                  bau_commits_vor_runde=0, bau_commits=1)
     assert es.bau_ergebnis_trotz_stille(state) is False
     assert es.bau_ergebnis_vorhanden(state) is False
+
+
+def _verteiler_gestoert(finding):
+    finding.update(adapter_exit=1, returncode=None, verdict=None,
+                   abbruch_grund="auftragsliste_nicht_erreichbar")
+    return finding
+
+
+@pytest.mark.parametrize("station", ["gegencheck", "beispiel"])
+def test_stoerung_im_zweiten_lauf_zaehlt_vorhandene_urteile(tmp_path, monkeypatch, station):
+    """Fund 8: beide Urteile liegen ueber zwei Laeufe vor; die Stoerung blockt nicht."""
+    monkeypatch.setattr(sys, "path", [str(Path(__file__).resolve().parent), *sys.path])
+    import graph_prototype_w_graph2 as gp
+    import test_graph_beispiel_kette as bk
+    from test_graph_prototype_w_graph2 import (FakeCompletedProcess, _wb3_finding,
+                                               _wb3_gc_stdout, _wb3_state)
+    (tmp_path / "plan" / "_runtime").mkdir(parents=True)
+    monkeypatch.setattr(gp, "REPO_ROOT", tmp_path)
+    if station == "beispiel":
+        erster = {"rc": 1, "findings": [bk._finding("m1"),
+                                        bk._finding("m2", ausgefallen=True)]}
+        zweiter = {"rc": 1, "findings": [_verteiler_gestoert(bk._finding("m1")),
+                                         bk._finding("m2")]}
+        stubs = bk.Stubs(tmp_path, reports=[erster, zweiter])
+        st, erg = bk._lauf(monkeypatch, tmp_path, stubs)
+        assert stubs.arten.count("pruefer") == 2
+        assert not erg.get("beispiel_block_grund"), erg.get("beispiel_block_grund")
+        assert erg["beispiel_geprueft_von"] == 2
+        return
+    laeufe = [[_wb3_finding("m1", "GO"), _wb3_finding("m2", sauber=False)],
+              [_verteiler_gestoert(_wb3_finding("m1")), _wb3_finding("m2", "GO")]]
+    calls = []
+
+    def fake_run(cmd, *a, **k):
+        calls.append(cmd)
+        return FakeCompletedProcess(1, _wb3_gc_stdout(laeufe[len(calls) - 1], "LAUF-FEHLER"))
+
+    monkeypatch.setattr(gp.subprocess, "run", fake_run)
+    out = gp.gegencheck_node(_wb3_state())
+    assert len(calls) == 2
+    assert not out.get("vorfeld_block_grund"), out.get("vorfeld_block_grund")
+    assert not out.get("plan_gc_ausfall_vermerk"), json.dumps(out, default=str)[:600]
+
+
+def test_no_go_bleibt_trotz_stoerung_wirksam(tmp_path, monkeypatch):
+    """Machbarkeits-Pruefung: ein begruendetes NO-GO geht vor der Stoerung des Zweiten."""
+    monkeypatch.setattr(sys, "path", [str(Path(__file__).resolve().parent), *sys.path])
+    import graph_prototype_w_graph2 as gp
+    import test_graph_beispiel_kette as bk
+    (tmp_path / "plan" / "_runtime").mkdir(parents=True)
+    monkeypatch.setattr(gp, "REPO_ROOT", tmp_path)
+    nogo = bk.NOGO_BLOCKER["findings"][0]
+    report = {"rc": 1, "findings": [dict(nogo), _verteiler_gestoert(bk._finding("m2"))]}
+    stubs = bk.Stubs(tmp_path, reports=[report])
+    st, erg = bk._lauf(monkeypatch, tmp_path, stubs)
+    grund = str(erg.get("beispiel_block_grund") or "")
+    assert "Verteiler-Störung" not in grund, grund
+    assert "Test prueft nichts" in json.dumps(erg, default=str, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("fall", ["findings", "durchsicht", "unbelegt", "echter_ausfall"])
+def test_no_go_neben_stoerung_erreicht_den_nachbau(fall):
+    """Exit 1 wegen Stoerung des Zweiten: das begruendete NO-GO des Ersten baut nach."""
+    nogo = dict(cli="claude", model="m1", adapter_exit=0, returncode=0, verdict="NO-GO",
+                einwaende=["Test prueft nichts"], bindend=True, raw_output="")
+    zweiter = dict(cli="claude", model="m2", adapter_exit=1, returncode=None, verdict=None,
+                   abbruch_grund="auftragsliste_nicht_erreichbar")
+    report = {"exit_code": es.gegencheck.EX_RUN_ERROR, "findings": [nogo, zweiter]}
+    if fall == "durchsicht":
+        report.update(findings=[nogo], abbruch_grund="verteiler_abgebrochen")
+    elif fall == "unbelegt":
+        nogo.update(einwaende=[])
+    elif fall == "echter_ausfall":
+        report["findings"].append(dict(zweiter, abbruch_grund=None))
+    ent = es.entscheide({"pruefen_returncode": report["exit_code"]}, report, "pruefung")
+    if fall in ("findings", "durchsicht"):
+        assert ent.situation == es.Situation.PRUEF_NO_GO, ent.grund
+        assert not ent.abbruch and ent.ziel != "ende", ent.grund
+    else:
+        assert ent.situation != es.Situation.PRUEF_NO_GO, ent.grund
+        assert ent.grund.startswith(es.VERTEILER_STOERUNG_ANFANG), ent.grund
