@@ -1,0 +1,260 @@
+"""E4: echte Git-Rundlaeufe mit Listen-Attrappe, keine Nomad-Probe.
+V1: Worker-Prozess ist Pruefziel; main wird im Prozess aufgerufen.
+V5: Lastprobe mit test_startkoordination_anbindung.py, -n auto am ci-Einlass.
+60 s Kindschutz aus welt, keine Produktfrist.
+"""
+import importlib
+import json
+import os
+import subprocess
+import sys
+import pytest
+from scripts import verteiler as v
+from tests import test_verteiler as vt, test_rot_tor as rt
+
+welt = vt.welt
+tor = rt.tor
+git = vt.git
+schreiben = vt.schreiben
+_landen_setup = rt._landen_setup
+
+pytestmark = [pytest.mark.rot_tor_echt, pytest.mark.schwer(
+    warum_nicht_leichter='Git-Transport, echter pytest und eigener Worker sind das Pruefziel',
+    zustaendig='SYS-RECHNERFREI-01 E4 #5548')]
+
+
+def _main(cmd, *ziele):
+    return v.main(['lauf', *[a for p in ziele for a in ('--ergebnis', str(p))], '--', *cmd])
+
+
+def test_roter_test_wortgleich_und_bericht_am_ort(welt, monkeypatch, capsys):
+    ticket = welt['ticket']
+    schreiben(ticket / 'test_rot.py',
+              b'from pathlib import Path\ndef test_rot():\n'
+              b'    assert False, str(Path(__file__).resolve())\n')
+    monkeypatch.delenv('PYTEST_ADDOPTS', raising=False)
+    bericht = welt['tmp'] / 'ausserhalb' / 'rot.xml'
+    bericht.parent.mkdir()
+    bericht.touch()
+    cmd = [sys.executable, '-m', 'pytest', str(ticket / 'test_rot.py') + '::test_rot', '-q', '--tb=short',
+           '--color=no', '--junitxml=' + str(bericht)]
+    lokal = subprocess.run(cmd, capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+    lokal_xml = bericht.read_bytes()
+    bericht.write_bytes(b'')
+    assert _main(cmd, bericht) == lokal.returncode == 1
+    aus = capsys.readouterr()
+    fehler = lambda text: [z for z in text.splitlines() if z.startswith(('FAILED ', 'E '))]
+    assert fehler(aus.out) == fehler(lokal.stdout.decode('utf-8'))
+    assert any(str(ticket / 'test_rot.py') in z for z in fehler(aus.out))
+    import xml.etree.ElementTree as ET
+    vorher = ET.fromstring(lokal_xml).find('testsuite')
+    nachher = ET.parse(bericht).getroot().find('testsuite')
+    assert (vorher.attrib['tests'], vorher.attrib['failures']) == ('1', '1')
+    assert (nachher.attrib['tests'], nachher.attrib['failures']) == ('1', '1')
+    assert nachher.find('testcase').attrib['name'] == 'test_rot'
+    a = v.packen(v.LaufBefehl(cmd, [bericht], ticket), ticket_ordner=ticket)
+    zweiter = bericht.with_name('neuer-zufallsname.xml')
+    cmd2 = [arg.replace(str(bericht), str(zweiter)) for arg in cmd]
+    b = v.packen(v.LaufBefehl(cmd2, [zweiter], ticket), ticket_ordner=ticket)
+    assert a['fingerabdruck'] == b['fingerabdruck']
+
+
+def test_lauf_unterscheidet_stoerung_von_rotem_test(monkeypatch, capsys):
+    """Listen-/Transportfehler sind keine roten Tests, auch bei Befehl-Exit 78."""
+    monkeypatch.setattr(v, 'ticket_ordner_hier', lambda: v.ROOT)
+    for grund in ('auftragsliste_nicht_erreichbar', 'verteiler_konflikt', 'Geheimnis-Treffer'):
+        monkeypatch.setattr(v, 'vertreten', lambda *a, **k: (1, '', grund))
+        assert _main(['python', '-c', 'pass']) == 78
+        assert v.lauf_stoerung(78, capsys.readouterr().err) == grund
+    monkeypatch.setattr(v, 'vertreten', lambda *a, **k: v.ModellErgebnis((78, b'', b'Testfehler')))
+    assert _main(['python', '-c', 'pass']) == 78
+    assert v.lauf_stoerung(78, capsys.readouterr().err) is None
+
+
+@pytest.mark.parametrize('code', [78, 4294963248] if os.name == 'nt' else [78])
+def test_lauf_reicht_bytes_und_exit_durch(welt, code):
+    schreiben(welt['ticket'] / 'bytes.py',
+              b'import sys; sys.stdout.buffer.write(bytes([195,164,13,10,255])); '
+              b'sys.stderr.buffer.write(bytes([195,182,13,10,254])); '
+              b'sys.stdout.flush(); sys.stderr.flush(); '
+              b'code=int(sys.argv[1]); '
+              b'exec("import ctypes; ctypes.windll.kernel32.ExitProcess(ctypes.c_uint32(code))") '
+              b'if code>2147483647 else sys.exit(code)\n')
+    # V1: ein Hüllen-Test des CLI fuer CRLF an echten Standardstroemen.
+    cp = subprocess.run([sys.executable, str(v.ROOT / 'scripts/verteiler.py'),
+                         'lauf', '--', sys.executable, 'bytes.py', str(code)],
+                        capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+    assert cp.returncode == code
+    assert cp.stdout == bytes([195, 164, 13, 10, 255])
+    assert cp.stderr.endswith(bytes([195, 182, 13, 10, 254]))
+    assert v.LAUF_STOERUNG.encode() not in cp.stderr
+
+
+@pytest.mark.parametrize('wert', [None, '-q'])
+def test_umgebung_des_testlaufs_reist_mit(welt, monkeypatch, capsys, wert):
+    for name in v.LAUF_UMGEBUNG:
+        if wert is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, '1' if name == 'PYTHONDONTWRITEBYTECODE' else wert)
+    schreiben(welt['ticket'] / 'env.py',
+              b'import os,json; print(json.dumps({k:os.environ.get(k) for k in '
+              b'["PYTHONDONTWRITEBYTECODE","PYTEST_ADDOPTS","KS_VERTEILER_WORKER"]}))\n')
+    assert _main([sys.executable, 'env.py']) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        'PYTHONDONTWRITEBYTECODE': None if wert is None else '1',
+        'PYTEST_ADDOPTS': wert, 'KS_VERTEILER_WORKER': '1'}
+
+
+def test_worker_haelt_platz_als_graph_pytest(welt, capsys):
+    schreiben(welt['ticket'] / 'platz.py',
+              b'import os,pathlib,json; p=pathlib.Path(os.environ["KS_START_DIR"]); '
+              b'print(json.dumps([json.loads(f.read_text())["stelle"] for f in p.glob("nr_*.json")]))\n')
+    assert _main([sys.executable, 'platz.py']) == 0
+    assert json.loads(capsys.readouterr().out) == ['graph_pytest']
+    assert not list((welt['tmp'] / 'queue').glob('nr_*.json'))
+
+
+def test_rot_vergleich_gegen_head_des_tickets(welt, monkeypatch, tor):
+    ticket = welt['ticket']
+    basis = git(ticket, 'rev-parse', 'HEAD')
+    git(ticket, 'update-ref', 'refs/remotes/origin/main', basis)
+    schreiben(ticket / 'app.py', b'value = 1\n')
+    git(ticket, 'add', 'app.py')
+    git(ticket, '-c', 'core.hooksPath=NUL', 'commit', '-qm', 'Ticket-Aenderung')
+    head = git(ticket, 'rev-parse', 'HEAD')
+    # Reprocheck-Grenze: Ersatz prueft echte Git-Geschichte, nicht Node.
+    schreiben(ticket / 'scripts/rot_vor_gruen.py', (
+        'import json,subprocess,sys\n'
+        'def git(*a):\n'
+        ' return subprocess.check_output(["git",*a], stdin=subprocess.DEVNULL).decode().strip()\n'
+        'a=sys.argv; head=a[a.index("--head")+1]; base=a[a.index("--base")+1]\n'
+        'info={"head":head,"base":base,"worker_head":git("rev-parse","HEAD"),'
+        '"fork":git("merge-base","origin/main","HEAD"),'
+        '"shallow":git("rev-parse","--is-shallow-repository")}\n'
+        'print(json.dumps({"exit_code":0,"message":json.dumps(info)}))\n').encode())
+    monkeypatch.setattr(tor, '__file__', str(ticket / 'scripts/rot_tor.py'))
+    # Fixture-Repos sind winzig; der Worker-Klon kennt die Basis absichtlich nicht.
+    schreiben(ticket / 'config/verteiler.json', b'{"an":false}\n')
+    ausgaben = []
+    echt_run = tor._run
+
+    def beobachten(cmd, repo):
+        cp = echt_run(cmd, repo)
+        if 'lauf' in cmd:
+            ausgaben.append(cp)
+        return cp
+
+    monkeypatch.setattr(tor, '_run', beobachten)
+    result = tor.rot_tor_graph(ticket, 'HEAD', {'test_returncode': 0})
+    assert result['rot_tor_exit'] == 0
+    assert len(ausgaben) == 1
+    info = json.loads(json.loads(ausgaben[0].stdout)['message'])
+    assert info == {'head': head, 'base': basis, 'worker_head': head,
+                    'fork': basis, 'shallow': 'false'}
+
+
+def _graph_test(monkeypatch, tmp_path, ausgang):
+    g = importlib.import_module('graph_prototype_w_graph2')
+    monkeypatch.setattr(g, '_require_test_welle', lambda *a, **k: None)
+    monkeypatch.setattr(g, '_current_head_sha', lambda *a: 'ticket-head')
+    monkeypatch.setattr(g, 'arbeits_wurzel', lambda state: str(tmp_path))
+    aufrufe = []
+
+    def run(cmd, **kw):
+        aufrufe.append(cmd)
+        return subprocess.CompletedProcess(cmd, *ausgang)
+
+    monkeypatch.setattr(g.subprocess, 'run', run)
+    return g, aufrufe
+
+
+def test_knoten_unveraendert_bei_schalter_aus(tmp_path, monkeypatch):
+    kanon = importlib.import_module('verteiler')
+    monkeypatch.setattr(kanon, 'aktiv', lambda: False)
+    monkeypatch.setattr(kanon, 'ticket_ordner_hier', lambda *a: pytest.fail('Git bei aus'))
+    befehl = ['python', '-m', 'pytest', 'tests']
+    assert kanon.lauf_befehl(befehl, tmp_path) is befehl
+    g, aufrufe = _graph_test(monkeypatch, tmp_path, (1, 'FAILED tests/a.py::test_a', ''))
+    result = g.test_node({'welle_id': 'TEST-E4', 'test_path': 'tests'})
+    assert result['test_returncode'] == 1
+    assert aufrufe[0][:3] == [sys.executable, '-m', 'pytest']
+    assert 'lauf' not in aufrufe[0]
+    from tests import test_graph_beispiel_kette as bk
+    monkeypatch.setattr(bk.gp, 'REPO_ROOT', tmp_path)
+    stubs = bk.Stubs(tmp_path)
+    _, result = bk._lauf(monkeypatch, tmp_path, stubs)
+    assert not result.get('beispiel_block_grund')
+    assert stubs.arten == ['schreiber', 'pytest', 'pruefer']
+    assert next(cmd for art, cmd in stubs.calls if art == 'pytest')[1:3] == ['-m', 'pytest']
+
+
+def test_knoten_meldet_stoerung_als_infrastruktur(tmp_path, monkeypatch, capsys):
+    kanon = importlib.import_module('verteiler')
+    monkeypatch.setattr(kanon, 'verteiler_ticket', lambda *a: tmp_path)
+    grund = 'auftragsliste_nicht_erreichbar'
+    ausgang = (78, '', v.LAUF_STOERUNG + grund + '\n')
+    g, aufrufe = _graph_test(monkeypatch, tmp_path, ausgang)
+    result = g.test_node({'welle_id': 'TEST-E4', 'test_path': 'tests',
+                          'uebernahme_tor_scharf': True})
+    assert result['rot_tor_exit'] == result['test_returncode'] == 3
+    assert result['test_rot_namen'] == []
+    assert grund in '\n'.join(result['test_rot_block'])
+    assert grund in capsys.readouterr().err
+    assert 'lauf' in aufrufe[0] and '--ergebnis' in aufrufe[0]
+    from tests import test_graph_beispiel_kette as bk
+    monkeypatch.setattr(bk.gp, 'REPO_ROOT', tmp_path)
+    stubs = bk.Stubs(tmp_path)
+
+    def beispiel_run(cmd, **kw):
+        if 'lauf' in cmd:
+            assert '--ergebnis' in cmd
+            return subprocess.CompletedProcess(cmd, *ausgang)
+        return stubs(cmd, **kw)
+
+    _, result = bk._lauf(monkeypatch, tmp_path, beispiel_run)
+    assert grund in result['beispiel_block_grund']
+    assert 'Infrastruktur' in result['beispiel_block_grund']
+    assert stubs.arten == ['schreiber']
+
+
+def test_einlass_graph_pytest_frei_nur_wenn_verteilt(tmp_path, monkeypatch):
+    sk = importlib.import_module('startkoordination')
+    kanon = importlib.import_module('verteiler')
+    anfragen, freigaben = [], []
+    monkeypatch.setattr(kanon, 'aktiv', lambda: True)
+    monkeypatch.setattr(sk, 'ordner', lambda: tmp_path)
+    monkeypatch.setattr(sk, 'anfragen', lambda stelle, *_a, **_kw: anfragen.append(stelle) or stelle)
+    monkeypatch.setattr(sk, 'freigeben', lambda t, _v: freigaben.append(t))
+    with sk.einlass('graph_pytest', 'test'):
+        assert anfragen == []
+    with sk.einlass('graph_pytest', 'test', oertlich=True):
+        assert anfragen == ['graph_pytest']
+    monkeypatch.setattr(kanon, 'aktiv', lambda: False)
+    with sk.einlass('graph_pytest', 'worker'):
+        assert anfragen == ['graph_pytest', 'graph_pytest']
+    assert freigaben == anfragen
+
+
+def test_landen_ruft_rot_tor_ohne_verteiler(tmp_path, monkeypatch, tor):
+    ts, args, events = _landen_setup(monkeypatch, tmp_path)
+    kanon = importlib.import_module('verteiler')
+    monkeypatch.setattr(kanon, 'aktiv', lambda: True)
+    monkeypatch.setattr(kanon, 'lauf_befehl', lambda *a, **kw: pytest.fail('Landung verteilt'))
+    calls = []
+
+    def run(cmd, repo):
+        calls.append(cmd)
+        assert events == ['rebase']
+        if cmd[:2] == ['git', 'merge-base']:
+            return subprocess.CompletedProcess(cmd, 0, 'basis\n', '')
+        if cmd[:2] == ['git', 'diff']:
+            return subprocess.CompletedProcess(cmd, 0, 'app.py\0', '')
+        return subprocess.CompletedProcess(cmd, 2, json.dumps(
+            {'exit_code': 2, 'message': 'kein neuer Test'}), '')
+
+    monkeypatch.setattr(tor, '_run', run)
+    assert ts.cmd_landen(args) == 2  # Rot-Beleg fehlt, nicht Liste/Infrastruktur.
+    assert len(calls) == 3
+    assert calls[-1][calls[-1].index('--head') + 1] == 'HEAD'
+

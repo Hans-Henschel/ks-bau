@@ -1021,6 +1021,16 @@ def _pfadwert(wert):
     return p.resolve()
 
 
+def _lauf_pfadwert(wert):
+    """Freie Argumente koennen pytest-IDs, Schalter oder gar keine Pfade sein."""
+    schalter, gleich, inhalt = wert.partition('=')
+    kandidat = inhalt if gleich and schalter.startswith('-') else wert
+    try:
+        return _pfadwert(kandidat.split('::', 1)[0])
+    except (OSError, ValueError):
+        return None  # Betriebssystem-Grenze: freier Befehlstext, kein Pfad.
+
+
 def _beigabe(pfad, blind, geheim):
     if geheim(str(pfad)):
         raise VerteilerFehler('Geheimnis-Dateiname: ' + pfad.name, 3)
@@ -1198,10 +1208,10 @@ def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetze
             befehl.append('@python')
             norm.append('@python')
         else:
-            pfad = _pfadwert(argv[i])
+            pfad = _pfadwert(argv[i]) if lauf is None else _lauf_pfadwert(argv[i])
             befehl.append(argv[i])
             norm.append(w.ersetzen(argv[i], {ticket.as_posix(): '@ticket'}) if lauf is not None else argv[i])
-            if pfad.is_relative_to(ticket):
+            if pfad is not None and pfad.is_relative_to(ticket):
                 rel = pfad.relative_to(ticket).as_posix()
                 if rel.startswith('_runtime/'):
                     runtime_ziele.add(rel)
@@ -1273,7 +1283,9 @@ def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetze
     for arg in befehl[1:]:
         if arg.startswith('-') or arg == ticket.as_posix():
             continue
-        voll = _pfadwert(arg)
+        voll = _pfadwert(arg) if lauf is None else _lauf_pfadwert(arg)
+        if voll is None:
+            continue
         if voll.exists() and voll.is_file() and voll.is_relative_to(ticket):
             rel = voll.relative_to(ticket).as_posix()
             if rel not in daten:
@@ -1726,11 +1738,16 @@ def uebernehmen(a, *, pause=time.sleep, puls_datei=None):
         # Zielpfad des Tickets. Erst NACH der Pfaduebersetzung anhaengen.
         stderr += '; Rechner: ' + ergebnis['rechner'] + '; erhaltene Kopie: ' + ergebnis['kopie']
     if 'lauf' in a and not ergebnis['grund']:
-        roh_stderr = base64.b64decode(ergebnis['stderr_bytes'])
+        def rueck_bytes(feld):
+            # surrogateescape erhaelt auch ungueltiges UTF-8 bytegenau; nur
+            # Pfade werden wie bei Adapter-Ausgaben in einem Durchgang ersetzt.
+            text = base64.b64decode(ergebnis[feld]).decode('utf-8', 'surrogateescape')
+            return w.ersetzen(text, rueckkarte).encode('utf-8', 'surrogateescape')
+
+        roh_stderr = rueck_bytes('stderr_bytes')
         if meldungen:
             roh_stderr += ('\n' + '\n'.join(meldungen)).encode('utf-8')
-        return ModellErgebnis((ergebnis['exit_code'],
-                               base64.b64decode(ergebnis['stdout_bytes']), roh_stderr))
+        return ModellErgebnis((ergebnis['exit_code'], rueck_bytes('stdout_bytes'), roh_stderr))
     rueckgabe = (ergebnis['exit_code'], w.ersetzen(ergebnis['stdout'], rueckkarte), stderr)
     if not ergebnis['grund']:
         return ModellErgebnis(rueckgabe)
@@ -1946,4 +1963,11 @@ def vertreten(argv, *, ticket_ordner, puls_datei):
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    code = main()
+    if os.name == 'nt' and code > 0x7fffffff:
+        # sys.exit konvertiert ueber signed C-int; Windows-Prozesscodes sind DWORD.
+        import ctypes
+        sys.stdout.flush()
+        sys.stderr.flush()
+        ctypes.windll.kernel32.ExitProcess(ctypes.c_uint32(code))
+    sys.exit(code)

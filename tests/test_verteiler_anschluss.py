@@ -241,7 +241,7 @@ def test_projekt_ordner_laeuft_oertlich_mit_meldung(anschluss, monkeypatch, quel
     assert res['adapter_exit'] == 0, res
     assert (projekt / 'ziel.txt').read_text() == 'gebaut\n'
     assert not (anschluss['ticket'] / '_runtime/verteiler').exists()
-    assert '[verteiler] Projekt-Ordner: bis E4 oertlicher Lauf' in res['stderr_tail']
+    assert '[verteiler] Projekt-Ordner: oertlicher Lauf' in res['stderr_tail']
 
 
 @pytest.mark.parametrize('zielart', ['extern', 'intern', 'relativ_extern', 'aus'])
@@ -284,7 +284,7 @@ def test_bauziel_ausserhalb_des_tickets_laeuft_oertlich(anschluss, monkeypatch, 
         assert akte(anschluss)['zustand'] == 'abgeholt'
     else:
         assert not (t / '_runtime/verteiler').exists()
-        assert ('[verteiler] Projekt-Ordner: bis E4 oertlicher Lauf' in
+        assert ('[verteiler] Projekt-Ordner: oertlicher Lauf' in
                 ergebnisse[0]['stderr_tail']) == (zielart != 'aus')
 
 
@@ -385,7 +385,7 @@ def test_fremdes_repo_ohne_schalter_laeuft_oertlich(anschluss, monkeypatch):
                             control_root=str(t))
     assert res['adapter_exit'] == 0, res
     assert (projekt / 'ziel.txt').read_text() == 'gebaut\n'
-    assert '[verteiler] Projekt-Ordner: bis E4 oertlicher Lauf' in res['stderr_tail']
+    assert '[verteiler] Projekt-Ordner: oertlicher Lauf' in res['stderr_tail']
     assert not (projekt / '_runtime/verteiler').exists()
 
 
@@ -398,7 +398,7 @@ def test_ordner_ohne_git_laeuft_oertlich(anschluss, monkeypatch):
                             control_root=str(anschluss['ticket']))
     assert res['adapter_exit'] == 0, res
     assert (projekt / 'ziel.txt').read_text() == 'gebaut\n'
-    assert '[verteiler] Projekt-Ordner: bis E4 oertlicher Lauf' in res['stderr_tail']
+    assert '[verteiler] Projekt-Ordner: oertlicher Lauf' in res['stderr_tail']
     assert not (projekt / '_runtime/verteiler').exists()
 
 

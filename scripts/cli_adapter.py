@@ -7290,7 +7290,7 @@ def main(argv=None):
     # Vorrang-Kette gibt und nicht hier eine zweite entsteht.
     pr.add_argument("--out-dir", default=None,
                     help="OPTIONAL: Schreibziel des Bau-Aufrufs; ausserhalb des Tickets "
-                         "bis E4 oertlicher Lauf. Aendert nicht das Arbeitsverzeichnis.")
+                         "oertlicher Lauf. Aendert nicht das Arbeitsverzeichnis.")
     pr.add_argument("--workspace-root", default=None,
                     help="OPTIONAL (S1-1): Verzeichnis, in dem der Lauf "
                          "ARBEITEN soll. Wirkt dreifach: `cwd` des Kindes, "
