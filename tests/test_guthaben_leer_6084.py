@@ -6,15 +6,19 @@ die Uhr ist ein gesetztes `time.time`.
 
 Beispiel 1 -> test_leer_auch_ohne_zweites_haus
     Faengt: das leere Konto steht nur hinten und wird gezogen, wenn sonst
-    niemand passt. Faengt nicht: ob der Anbieter wirklich so antwortet.
+    niemand passt; ein Wahl-Weg schliesst still aus (keine Meldung mit Konto,
+    "Guthaben" und Rueckkehr). Faengt nicht: ob der Anbieter wirklich so
+    antwortet; `eskalation.waehle`.
 Beispiel 2 -> test_ablauf_und_neue_absage
     Faengt: Ausschluss kuerzer als 24 Stunden, ewiger Ausschluss, neue Absage
     setzt keine neuen 24 Stunden. Faengt nicht: wann der Anbieter auffuellt.
 Beispiel 3 -> test_andere_limits_und_bremse_bleiben_weich
     Faengt: ein anderes Limit oder die Bremse wird hart ausgeschlossen oder
-    haelt laenger als bisher. Faengt nicht: Anbieterzeiten und andere Anbieter.
+    haelt kuerzer oder laenger als bisher (3 Stunden, Anbieterzeit, 30 Minuten;
+    je 60 s um die Grenze). Faengt nicht: andere Anbieter und Zeit-Wortlaute.
     Absicherung: darf schon vor dem Bau gruen sein.
 """
+from datetime import datetime, timezone
 from pathlib import Path
 import sys
 import time
@@ -43,6 +47,7 @@ BREMSE: str = ("You have insufficient credits to make this request while your ot
                "requests are still running. Please wait for them to finish or purchase "
                "more credits to continue using the service.")
 GO_LIMIT: str = "402: Your OpenCode Go limit is used up"
+GO_LIMIT_MIT_ZEIT: str = GO_LIMIT + ". Resets in 5hr 30min"
 
 A: tuple[str, str] = ("opencode", "commandcode/deepseek/x")
 A_PI: tuple[str, str] = ("pi", "commandcode/qwen/y")
@@ -99,7 +104,7 @@ def merke(welt, paar, text):
 
 
 def wahlen(welt, pool, ausschliessen=False):
-    """{weg: (geordnete Paare, statistik)} ueber die echten Wahl-Wege.
+    """{weg: (geordnete Paare, statistik, meldungen)} ueber die echten Wahl-Wege.
 
     `ausschliessen` nimmt B (andere Familie) auf jedem Weg aus der Wahl.
     """
@@ -108,19 +113,22 @@ def wahlen(welt, pool, ausschliessen=False):
 
     ergebnis = {}
     statistik: dict = {}
+    meldungen: list[str] = []
     liste = gc.kandidaten_pruefer(
         "claude", kandidaten_fn=quelle, rotation_pfad=welt["pfad"],
         bau_modell=B[1] if ausschliessen else None,
-        statistik=statistik, melder=lambda t: None)
-    ergebnis["pruefer-wahl"] = ([(k["cli"], k["model"]) for k in liste], statistik)
+        statistik=statistik, melder=meldungen.append)
+    ergebnis["pruefer-wahl"] = ([(k["cli"], k["model"]) for k in liste],
+                                statistik, meldungen)
     for rolle in ("pruefer", "bauer"):
         statistik = {}
+        meldungen = []
         liste = es.kandidaten(
             rolle, ("openai",) if ausschliessen else (), kandidaten_fn=quelle,
             rotation_pfad=welt["pfad"], freigabe_fn=lambda *a: (True, ""),
-            statistik=statistik, melder=lambda t: None)
+            statistik=statistik, melder=meldungen.append)
         ergebnis["eskalation-" + rolle] = ([(k["cli"], k["model"]) for k in liste],
-                                           statistik)
+                                           statistik, meldungen)
     return ergebnis
 
 
@@ -128,10 +136,11 @@ def test_leer_auch_ohne_zweites_haus(welt):
     """Beispiel 1: auch ohne zweites freies Haus wird das leere Konto nicht gezogen."""
     pool: list[tuple[str, str]] = [A, A_PI, B]
     # Gegenprobe: ohne Absage sind beide Zugaenge des Kontos auf jedem Weg waehlbar.
-    for weg, (paare, _) in wahlen(welt, pool).items():
+    for weg, (paare, _, _) in wahlen(welt, pool).items():
         assert {A, A_PI} <= set(paare), weg
 
     merke(welt, A, LEER)
+    zurueck: str = ks.bis_kurz(datetime.fromtimestamp(START + TAG, timezone.utc))
 
     for stunden in (1, 4, 23):
         welt["uhr"]["t"] = START + stunden * STUNDE
@@ -139,9 +148,12 @@ def test_leer_auch_ohne_zweites_haus(welt):
             welt["stand"]["art"] = art
             for ausschliessen in (False, True):
                 erwartet: set = set() if ausschliessen else {B}
-                for weg, (paare, statistik) in wahlen(welt, pool, ausschliessen).items():
+                for weg, (paare, statistik, meldungen) in wahlen(
+                        welt, pool, ausschliessen).items():
                     lage = (stunden, art, ausschliessen, weg)
                     assert set(paare) == erwartet, lage
+                    assert any(KONTO in m and "guthaben" in m.lower() and zurueck in m
+                               for m in meldungen), (lage, meldungen)
                     leer = [e for e in statistik.get("kontingent_leer", ())
                             if gc.konto(e[1], cli=e[0]) == KONTO]
                     assert {(e[0], e[1]) for e in leer} == {A, A_PI}, lage
@@ -160,26 +172,27 @@ def test_ablauf_und_neue_absage(welt):
         merke(welt, A, LEER)
 
         welt["uhr"]["t"] = beginn + TAG - 60
-        for weg, (paare, _) in wahlen(welt, pool).items():
+        for weg, (paare, _, _) in wahlen(welt, pool).items():
             assert paare == [], (runde, weg, "eine Minute vor Ablauf")
 
         welt["uhr"]["t"] = beginn + TAG + 60
-        for weg, (paare, statistik) in wahlen(welt, pool).items():
+        for weg, (paare, statistik, _) in wahlen(welt, pool).items():
             assert set(paare) == {A, A_PI}, (runde, weg, "eine Minute nach Ablauf")
             assert not statistik.get("kontingent_leer"), (runde, weg)
         beginn += TAG + 60
 
 
 @pytest.mark.parametrize("paar,text,nachbar,hinten_s,frei_s", [
-    (G, GO_LIMIT, F, STUNDE, 4 * STUNDE),
-    (A, BREMSE, F, 10 * 60, 31 * 60),
-], ids=["opencode-go-limit", "commandcode-bremse"])
+    (G, GO_LIMIT, F, 3 * STUNDE - 60, 3 * STUNDE + 60),
+    (G, GO_LIMIT_MIT_ZEIT, F, 5 * STUNDE + 29 * 60, 5 * STUNDE + 31 * 60),
+    (A, BREMSE, F, 29 * 60, 31 * 60),
+], ids=["opencode-go-limit", "opencode-go-anbieterzeit", "commandcode-bremse"])
 def test_andere_limits_und_bremse_bleiben_weich(welt, paar, text, nachbar,
                                                 hinten_s, frei_s):
     """Beispiel 3: hinten, aber waehlbar, danach frei. Heute schon gruen (Absicherung)."""
     pool: list[tuple[str, str]] = [paar, nachbar]
     # Gegenprobe: ohne Merker steht das Paar vorn, "hinten" ist also messbar.
-    for weg, (paare, _) in wahlen(welt, pool).items():
+    for weg, (paare, _, _) in wahlen(welt, pool).items():
         assert paare == [paar, nachbar], weg
 
     merke(welt, paar, text)
@@ -187,12 +200,12 @@ def test_andere_limits_und_bremse_bleiben_weich(welt, paar, text, nachbar,
     assert konto in pr.lies_sperren(welt["pfad"])
 
     welt["uhr"]["t"] = START + hinten_s
-    for weg, (paare, _) in wahlen(welt, pool).items():
+    for weg, (paare, _, _) in wahlen(welt, pool).items():
         assert paare == [nachbar, paar], (weg, "hinten")
-    for weg, (paare, _) in wahlen(welt, [paar]).items():
+    for weg, (paare, _, _) in wahlen(welt, [paar]).items():
         assert paare == [paar], (weg, "sonst passt niemand")
 
     welt["uhr"]["t"] = START + frei_s
     assert konto not in pr.lies_sperren(welt["pfad"])
-    for weg, (paare, _) in wahlen(welt, pool).items():
+    for weg, (paare, _, _) in wahlen(welt, pool).items():
         assert paare == [paar, nachbar], (weg, "frei")
