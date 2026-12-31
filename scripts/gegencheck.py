@@ -316,12 +316,14 @@ permission:
   edit: deny
   bash: deny
   webfetch: deny
+  websearch: deny
 tools:
   write: false
   edit: false
   patch: false
   bash: false
   webfetch: false
+  websearch: false
   read: false
   grep: false
   glob: false

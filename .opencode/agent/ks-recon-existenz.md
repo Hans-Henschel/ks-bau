@@ -6,12 +6,14 @@ permission:
   edit: deny
   bash: deny
   webfetch: deny
+  websearch: deny
 tools:
   write: false
   edit: false
   patch: false
   bash: false
   webfetch: false
+  websearch: false
 ---
 
 # ks-recon-existenz — Existenz-Scout (Fütter-Fleet, SYS-RECON-01)
