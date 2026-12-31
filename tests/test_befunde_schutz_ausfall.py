@@ -38,14 +38,14 @@ def test_check_formfehler_vor_marker_ausfall(monkeypatch, capsys, mit_fund):
     """W13-C2 E4: Formfehler gehen vor Marker-Ausfall; ohne Fund bleibt Exit 3."""
     import argparse
     import befunde
-    def form(fehler, hinweise):
+    def form(fehler, hinweise, **kwargs):
         if mit_fund:
             fehler.append("Probe FORMFEHLER")
-    def kaputt(*a):
+    def kaputt(*a, **kwargs):
         raise OSError("Marker nicht lesbar")
     monkeypatch.setattr(befunde, "pruefe_ausfaelle", form)
-    monkeypatch.setattr(befunde, "pruefe_fehlerbilder", lambda *a: None)
-    monkeypatch.setattr(befunde, "pruefe_graph", lambda *a: None)
+    monkeypatch.setattr(befunde, "pruefe_fehlerbilder", lambda *a, **kwargs: None)
+    monkeypatch.setattr(befunde, "pruefe_graph", lambda *a, **kwargs: None)
     monkeypatch.setattr(befunde, "marker_fehler", kaputt)
     assert befunde.cmd_check(argparse.Namespace(max_hinweise=10)) == (2 if mit_fund else 3)
     aus = capsys.readouterr()
@@ -73,15 +73,15 @@ def test_check_pruefschritte_sammeln_ausfaelle(monkeypatch, capsys, station, feh
         if name == station:
             raise exception("Ausfall " + name)
 
-    monkeypatch.setattr(befunde, "pruefe_ausfaelle", lambda f, h: pruefen("ausfaelle", f))
-    monkeypatch.setattr(befunde, "pruefe_fehlerbilder", lambda f, h: pruefen("fehlerbilder", f))
+    monkeypatch.setattr(befunde, "pruefe_ausfaelle", lambda f, h, **kwargs: pruefen("ausfaelle", f))
+    monkeypatch.setattr(befunde, "pruefe_fehlerbilder", lambda f, h, **kwargs: pruefen("fehlerbilder", f))
 
-    def graph(f, h, akte=None):
+    def graph(f, h, akte=None, **kwargs):
         name = ("ticketweg" if akte is befunde.TICKETWEG_AKTE else
                 "fremdrepo" if akte is befunde.FREMDREPO_AKTE else "graph")
         pruefen(name, f)
 
-    def marker(basis):
+    def marker(basis, **kwargs):
         f = []
         pruefen("marker", f)
         return f
@@ -99,6 +99,82 @@ def test_check_pruefschritte_sammeln_ausfaelle(monkeypatch, capsys, station, feh
             assert "Formfund " + name in aus.out
         if station != "marker":
             assert "Formfund marker" in aus.out
+
+
+@pytest.mark.parametrize("station", ["marker", "ausfall", "fehlerbilder", "graph"])
+@pytest.mark.parametrize("umgekehrt", [False, True])
+@pytest.mark.parametrize("haupt_ausfall", [False, True])
+def test_unlesbare_akte_verdeckt_keinen_fund(tmp_path, monkeypatch, capsys, station,
+                                           umgekehrt, haupt_ausfall):
+    """W13-C2 E4/R6: echte Einzeldateien behalten Funde neben UTF-8-Ausfall.
+
+    Auch ohne lesbare Hauptdatei bleiben eigenstaendige Formfehler beweisbar.
+    """
+    import argparse
+    import befunde
+
+    monkeypatch.setattr(befunde, "MARKER_BASIS", tmp_path)
+    for name in ("AUSFALL", "FEHLERBILDER", "GRAPH", "TICKETWEG", "FREMDREPO"):
+        pfad = tmp_path / (name + ".md")
+        monkeypatch.setattr(befunde, name, pfad)
+        if name == "AUSFALL":
+            text = ("## Die bekannten Fehlerbilder\n\n**A · Probe.**\n\n## Die Reihe\n\n"
+                    "| Datum | Set | Modell | Bild | Ausfallgrund |\n|---|---|---|---|---|\n")
+        elif name == "FEHLERBILDER":
+            text = "## 1 · Probe\n"
+        else:
+            akte = befunde.ABSCHNITTS_AKTEN[name.lower()]
+            text = akte.register_kopf + "\n\n**A · Probe.**\n"
+        pfad.write_text(text, encoding="utf-8")
+
+    ordner = tmp_path / ("marker" if station == "marker" else
+                           befunde.EINZEL_ORDNER[station][1])
+    ordner.mkdir()
+    namen = ["probe_20261230T010000Z_aaaaaa.md", "probe_20261230T020000Z_bbbbbb.md"]
+    if umgekehrt:
+        namen.reverse()
+    fund = ordner / namen[0]
+    kaputt = ordner / namen[1]
+    texte = {
+        "marker": "<!-- befunde:probe -->\n",
+        "ausfall": "Keine Tabelle\n",
+        "fehlerbilder": "Kein Bauart-Kopf und kein Belegfall\n",
+        "graph": "Keine Befund-Ueberschrift\n",
+    }
+    fund.write_text(texte[station], encoding="utf-8")
+    kaputt.write_bytes(b"\xff")
+    if haupt_ausfall and station != "marker":
+        getattr(befunde, befunde.EINZEL_ORDNER[station][0]).write_bytes(b"\xff")
+
+    assert befunde.cmd_check(argparse.Namespace(max_hinweise=10)) == 2
+    aus = capsys.readouterr()
+    assert str(fund).replace("\\", "/") in aus.out.replace("\\", "/")
+    assert "FORMFEHLER" in aus.out
+    assert "ABBRUCH" in aus.err
+    assert str(kaputt).replace("\\", "/") in aus.err.replace("\\", "/")
+    assert "Form ok" not in aus.out
+    if station == "marker":
+        with pytest.raises(UnicodeError):
+            befunde.marker_fehler(tmp_path)
+
+    # Gegenprobe: kein Fund aus einem unbekannten Katalog/Register ableiten.
+    typ = "Z" if haupt_ausfall else "A"
+    sauber = {
+        "marker": "Kein Marker\n",
+        "ausfall": ("| Datum | Set | Modell | Bild | Ausfallgrund |\n|---|---|---|---|---|\n"
+                    f"| 2026-12-30 | ticket-6065 | Probe | {typ} | Grund |\n"),
+        "fehlerbilder": (f"**Bauart:** {99 if haupt_ausfall else 1}\n"
+                         "**Belegfall 1 — 2026-12-30:** Probe in `probe.py:1`.\n"),
+        "graph": ("## 48-probe · Probe\n\n"
+                  "**Datum 2026-12-30 · Set ticket-6065 · Welle W13-C2**\n\n"
+                  f"**Typ:** {typ}\n\n"
+                  "**Befund (Technik):** Probe.\n\n**Befund (Laie):** Probe.\n"),
+    }
+    fund.write_text(sauber[station], encoding="utf-8")
+    assert befunde.cmd_check(argparse.Namespace(max_hinweise=10)) == 3
+    aus = capsys.readouterr()
+    assert "FORMFEHLER" not in aus.out
+    assert "ABBRUCH" in aus.err and str(kaputt) in aus.err
 
 
 def test_formfund_vor_pfad_ausfall(monkeypatch, capsys):

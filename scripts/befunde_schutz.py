@@ -26,6 +26,8 @@ Ausgabe (letzte Zeile `befunde_schutz=...`) und Exit:
 Die Tests laufen auch nach Formfund oder Ausfall; ihre Codes 1/2 gehen vor 3/4.
 Ein bewiesener Formfund (4) geht vor einem gleichzeitigen Pfad-Ausfall (3).
   befunde_schutz=gruen-ohne-tests   Exit 0  nur mit --ohne-tests: check gruen, Befund-Tests bewusst nicht gestartet
+  befunde_schutz=ausfall-ohne-tests Exit 3  nur mit --ohne-tests: Form-/Pfad-Pruefung ausgefallen
+  befunde_schutz=formfund-ohne-tests Exit 4 nur mit --ohne-tests: Formfund (geht vor Ausfall)
 Zwischenzeile `befunde_schutz=noetig` steht vor dem Lauf von check und Tests.
 Kein stiller Fallback: jeder Fehlerweg ist laut.
 """
