@@ -11179,7 +11179,7 @@ class WegWechsel:
     """Vor jeder Wirkung gelesener Stand des Wechsels: je Seite `(Zweig, Zielkopf)` und schon stehende Ordner."""
     code: tuple | None
     code_lokal: bool
-    code_da: bool
+    code_ordner: Path | None
     papier: tuple | None
     papier_lokal: bool
     papier_ordner: Path | None
@@ -11232,11 +11232,11 @@ def weg_wechsel_pruefen(naht, args):
                 return repo
         return None
 
-    code_da, papier_ordner = False, None
+    code_ordner, papier_ordner = None, None
     fremd, austragen = [], []
     for k, pfad in funde.items():
         if k in code_norm and passt(code_liste.get(k)) and weg_erkennen(naht, nr, pfad) == "ks-bau":
-            code_da = True
+            code_ordner = Path(pfad)
         elif k in papier_norm and passt(papier_liste.get(k)):
             papier_ordner = Path(pfad)
         else:
@@ -11252,7 +11252,48 @@ def weg_wechsel_pruefen(naht, args):
                       f"Wechsels; es steht oder ist bei Git noch gefuehrt: {', '.join(sorted(fremd))}. Denselben "
                       f"Befehl ohne --weg wiederholen oder zuerst "
                       f"`python scripts/orca_ticket.py ruhen --ticket {nr} --hans-wort ...`; nichts geaendert")
-    return WegWechsel(code, code_lokal, code_da, papier, papier_lokal, papier_ordner)
+    return WegWechsel(code, code_lokal, code_ordner, papier, papier_lokal, papier_ordner)
+
+
+def _wechsel_sitzung_pruefen(naht, args, stand):
+    """Unter einer erreichbaren Sitzung (Einordnung wie beim Start) wird nichts angelegt und nichts vorgezogen:
+    fehlt am Endzustand noch etwas, Abbruch vor jeder Wirkung. Ist er da, meldet der gewohnte Weg die Sitzung.
+    Ein nicht lesbarer Sitzungs-Stand ist nie "keine Sitzung"."""
+    seiten = [(ordner, seite) for ordner, seite in ((stand.code_ordner, stand.code),
+                                                    (stand.papier_ordner, stand.papier)) if ordner is not None]
+    gefunden = []
+    for ordner, _seite in seiten:
+        try:
+            erreichbar, _beendet = sitzungen_teilen(naht, ordner)
+        except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
+            raise Abbruch(f"Ticket #{args.nr}: Sitzungs-Stand im Ordner {ordner} nicht lesbar; nichts angelegt, "
+                          f"nichts vorgezogen: {exc}") from exc
+        gefunden += [f"Sitzung {a.get('orcaSessionId') or 'ohne Id'} ({a.get('state')}) im Ordner {ordner}"
+                     for a in erreichbar]
+    if not gefunden:
+        return
+    fertig = len(seiten) == 2 and all(                       # Endzustand: beide Ordner, je auf dem Zielkopf
+        seite is None or naht.git("merge-base", "--is-ancestor", seite[1], "HEAD", cwd=ordner,
+                                  erlaubt=(0, 1)).returncode == 0
+        for ordner, seite in seiten)
+    if not fertig:
+        raise Abbruch(f"Ticket #{args.nr}: erreichbar: {'; '.join(gefunden)}; der Wechsel ist noch nicht fertig, "
+                      "nichts angelegt, nichts vorgezogen. Sitzung beenden, dann denselben Befehl wiederholen: "
+                      f"`{_auf_wiederholungsbefehl(args.nr, args)}`")
+
+
+def _papier_wechsel_hinweis(naht, args, exc):
+    """Halber Wechsel ohne `--weg`, der Papier-Zweig steht lokal ohne Ordner: `ruhen` fuehrt hier nicht weiter.
+    Fuehrt `--weg` weiter (dieselbe lesende Pruefung), nennt die Meldung diesen Befehl; sonst bleibt `exc`."""
+    mit_weg = SimpleNamespace(**{**vars(args), "weg": "ks-bau"})
+    try:
+        stand = weg_wechsel_pruefen(naht, mit_weg)
+    except (Abbruch, OSError):
+        return exc                               # der urspruengliche Abbruch bleibt
+    if stand.code_ordner is None or not stand.papier_lokal or stand.papier_ordner is not None:
+        return exc
+    return Abbruch(f"Ticket #{args.nr}: halber Wechsel, Papier-Zweig {stand.papier[0]} steht lokal ohne Ordner; "
+                   f"nichts angelegt; weiter mit `{_auf_wiederholungsbefehl(args.nr, mit_weg)}`")
 
 
 def _weg_wechsel_hinweis(naht, args, exc):
@@ -11277,7 +11318,7 @@ def _wechsel_code_ordner(naht, nr, bau_klon, stand):
     Steht der Code-Zweig lokal ohne Ordner, entsteht der Ordner auf genau diesem Zweig (`orca worktree create`
     legte einen zweiten Zweig mit Zahl-Suffix an); sonst legt ihn der gewohnte Weg ueber Orca an."""
     naht.repo_sichtbar(naht.repo_id(bau_klon, anlegen=True))
-    if stand.code_lokal and not stand.code_da:
+    if stand.code_lokal and stand.code_ordner is None:
         naht.git("worktree", "add", str(soll_ordner(nr, "ks-bau", naht.basis())), stand.code[0], cwd=bau_klon)
 
 
@@ -11436,6 +11477,8 @@ def starten(naht, args):
     wechsel = getattr(args, "weg", None)         # nur `auf` kennt `--weg`; andere Aufrufer bauen `args` ohne
     # B'8.2p: vor der Weg-Erkennung und jeder Wirkung; bei jedem Aufruf mit `--weg`, ohne Abkuerzung "fertig".
     wstand = weg_wechsel_pruefen(naht, args) if wechsel else None
+    if wstand is not None:
+        _wechsel_sitzung_pruefen(naht, args, wstand)
     # B'7.3b (V4): ein bestehendes Ticket traegt seinen Weg (Ordner-Herkunft, Zweig, Ruhe-Vermerk); nur ein neues
     # (`--titel`) oder wegloses Ticket nimmt den Schalter. Ein unklarer Fall endet laut vor jeder Wirkung.
     weg = None
@@ -11699,7 +11742,10 @@ def starten(naht, args):
             if ruhe_vorhanden:
                 ruhe_ordner_pruefen(naht, str(nr), ordner, zweig, weiter)     # E4 (d)
             if weg == "ks-bau" and wstand is None:                            # Runde 2 (gc-s1-v0-2): Papier-Seite unabhaengig vom Code-Ordner
-                papier_gesichert = _papier_gesichert_suchen(naht, str(nr), weiter, ordner)
+                try:
+                    papier_gesichert = _papier_gesichert_suchen(naht, str(nr), weiter, ordner)
+                except Abbruch as exc:
+                    raise _papier_wechsel_hinweis(naht, args, exc)
                 if papier_gesichert is not None and papier_gesichert[0] != zweig:
                     raise Abbruch(f"Ticket #{nr}: der gesicherte Papier-Zweig {papier_gesichert[0]} heisst anders als der "
                                   f"Zweig des Code-Ordners ({zweig}); nichts angelegt{weiter('Ordner stand schon')}")
