@@ -11,7 +11,7 @@ Anmeldung, auch ohne Netz). `stop` ist unverändert; `ensure` ist nur um den Feh
 | Abfrage: richtiger Dienst | Nummer in die PID-Datei |
 | Abfrage: andere Einstellungsdatei, oder Datei jünger als der Prozess | prüfen (`validate`), sanft beenden, neu starten |
 | Abfrage: kein Dienst | prüfen, aus der Kopie starten |
-| Abfrage gescheitert, mehrere Dienste, `LF_BASIC` fehlt, Datei ungültig, Zustandsordner oder Log nicht beschreibbar, PID-Datei nicht entfernbar | nichts beenden, nichts starten |
+| Abfrage gescheitert, mehrere Dienste, `LF_BASIC` fehlt, `LANGFUSE_BASE_URL` fehlt beim Ersetzen, Datei ungültig, Zustandsordner oder Log nicht beschreibbar, PID-Datei nicht entfernbar | nichts beenden, nichts starten |
 
 **Sanftes Beenden:** Ein Hilfsprozess hängt sich an die Konsole des Dienstes und sendet `CTRL_BREAK`, nur wenn
 dort allein Dienst und Helfer hängen. Das Ende wird am Prozess belegt. Läuft er nach 30 s noch (Messung
@@ -39,9 +39,10 @@ Protokoll.
 
 **Protokoll** (`herzschlag_runner.jsonl`, nur bei Anlass): `dienst_gestartet`, `dienst_ersetzt` (Grund
 „Dienst mit fremder Einstellung ersetzt“ bzw. „… geaenderter Einstellung …“), `dienst_fehler` mit Grund.
-Fehlt `LANGFUSE_BASE_URL`, wenn `abgleichen` einen Dienst startet oder ersetzt, steht zusätzlich `dienst_hinweis` im
-Protokoll: Der Dienst sendet dann an den Vorgabewert aus der Einstellung. Kein Hindernis (auf dem Rechner mit eigenem
-Langfuse ist der Vorgabewert richtig); protokolliert wird nur der Name der Variable, nie ihr Wert.
+**Ohne `LANGFUSE_BASE_URL`** sendet ein neuer Dienst an den Vorgabewert aus der Einstellung. Würde ein laufender Dienst
+ersetzt, ist das ein Hindernis vor dem Beenden (`dienst_fehler`, der alte läuft weiter). Beim Erststart ohne laufenden
+Dienst wird gestartet und zusätzlich `dienst_hinweis` geschrieben. Protokolliert wird nur der Name der Variable, nie
+ihr Wert. Ein **relativer** `--config`-Pfad eines laufenden Dienstes gilt als fremde Einstellung.
 Von Hand: `python scripts/otel_collector.py abgleichen` (Exit 0 Dienst passt oder wurde gestartet, sonst 1).
 
 **Werte:** Prozess-Abfrage und `validate` je höchstens 30 s. Die Abfrage kostet rund 1,1 s (Messung

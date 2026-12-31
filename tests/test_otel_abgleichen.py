@@ -54,7 +54,8 @@ class Welt:
         zeile = None if self.zeile_unlesbar else 'otelcol-contrib.exe --config "%s"' % self.pfad
         return (*self.lebend[pid], zeile)
 
-    def abfragen_(self):
+    def abfragen_(self, *name):
+        self.gesucht = name
         self.abfragen += 1
         if self.abfrage_scheitert:
             return None
@@ -226,6 +227,7 @@ def test_prozessname_kommt_aus_dem_programm(welt, tmp_path, monkeypatch, lage):
         welt.pfad = tmp_path / "alt.yaml"
     assert oc.abgleichen()["zustand"] == {"passt": "passt", "ersatz": "ersetzt"}[lage]
     assert welt.abfragen == (0 if lage == "passt" else 1)
+    assert lage == "passt" or welt.gesucht == ("otelcol",)
 
 
 # Audit 5543765a4d51, cr-6. Nachbar: test_prozessname_kommt_aus_dem_programm.
@@ -239,7 +241,7 @@ def test_abfrage_sucht_den_programmnamen(monkeypatch):
     monkeypatch.setattr(oc, "_exe", lambda: r"C:\werkzeug\OtelCol.exe")
     monkeypatch.setattr(oc, "os", types.SimpleNamespace(**{**vars(os), "name": "nt"}))
     monkeypatch.setattr(oc.subprocess, "run", run)
-    assert oc._dienste_abfragen() == []
+    assert oc._dienste_abfragen(oc._prozess_name()) == []
     assert "Name='otelcol.exe'" in befehle[0]
 
 
@@ -377,7 +379,15 @@ def test_fehlende_adresse_steht_im_protokoll(welt, tmp_path, monkeypatch, lage, 
         welt.lebend.clear()
     else:
         welt.pfad = tmp_path / "alt.yaml"
-    assert oc.abgleichen()["zustand"] == {"start": "gestartet", "ersatz": "ersetzt"}[lage]
+    blockiert = lage == "ersatz" and not adresse  # ein laufender Dienst wird dann nicht ersetzt
+    erwartet = "nichts_getan" if blockiert else {"start": "gestartet", "ersatz": "ersetzt"}[lage]
+    assert oc.abgleichen()["zustand"] == erwartet
+    if blockiert:
+        assert welt.signale == [] and welt.starts == [] and PID in welt.lebend
+        (zeile,) = welt.protokoll()
+        assert zeile["ereignis"] == "dienst_fehler"
+        assert "LANGFUSE_BASE_URL fehlt" in zeile["grund"] and "laeuft weiter" in zeile["grund"]
+        return
     hinweise = [z["grund"] for z in welt.protokoll() if z["ereignis"] == "dienst_hinweis"]
     if adresse:
         assert hinweise == [] and adresse not in json.dumps(welt.protokoll())
@@ -545,3 +555,13 @@ def test_nachfolger_binnen_einer_sekunde_ist_nicht_derselbe(welt, tmp_path, monk
     assert oc.abgleichen()["zustand"] == "nichts_getan"
     assert not welt.pid_datei.exists() and welt.starts == []
     assert "PID-Datei nicht zurueckgeschrieben" in welt.protokoll()[-1]["grund"]
+
+
+# Audit 22bbc35bc46c (relativer --config-Pfad). Nachbar: test_abweichung_loest_abfrage_aus.
+def test_relativer_config_pfad_ist_fremd(welt, monkeypatch):
+    monkeypatch.chdir(welt.config.parent)  # hier zeigte der Text zufaellig auf unsere Datei
+    welt.pfad = Path(welt.config.name)
+    pid_schreiben(welt, f"{PID}\n")
+    assert oc.abgleichen()["zustand"] == "ersetzt"
+    assert welt.abfragen == 1 and welt.signale == [PID]
+    assert welt.protokoll()[-1]["grund"] == oc.FREMD_ERSETZT

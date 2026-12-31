@@ -329,8 +329,8 @@ def _laufende_konfiguration():
     return None
 
 
-def _dienste_abfragen():
-    """Alle Prozesse mit dem Programmnamen aus `_exe()` als [(PID, Konfigurationspfad|None, Startzeit|None)].
+def _dienste_abfragen(programm="otelcol-contrib"):
+    """Alle Prozesse mit dem Namen `programm` (`abgleichen`: `_prozess_name()`) als [(PID, Konfigurationspfad|None, Startzeit|None)].
 
     [] heisst: Abfrage gelungen, es laeuft keiner. None heisst: nicht feststellbar
     (Abfrage gescheitert, unbrauchbare Ausgabe, andere Plattform).
@@ -342,7 +342,7 @@ def _dienste_abfragen():
     import json
     from datetime import datetime
     # Fuer WQL (') und die PowerShell-Zeichenkette (` $) maskiert; " gibt es in Dateinamen nicht.
-    name = (_prozess_name() + ".exe").replace("'", "\\'").replace("`", "``").replace("$", "`$")
+    name = (programm + ".exe").replace("'", "\\'").replace("`", "``").replace("$", "`$")
     befehl = ("$ErrorActionPreference='Stop'; ConvertTo-Json -Compress -InputObject "
               '@(Get-CimInstance Win32_Process -Filter '
               f'"Name=\'{name}\'" | ForEach-Object {{ '
@@ -911,6 +911,12 @@ def _prozess_stand(pid):
         k.CloseHandle(handle)
 
 
+def _ist_unsere_einstellung(pfad):
+    """Nennt ein Dienst CONFIG_PATH? Ein relativer Pfad gilt als fremd: er zaehlt ab seinem
+    Arbeitsordner, nicht ab unserem."""
+    return Path(pfad).is_absolute() and _gleicher_pfad(pfad, CONFIG_PATH)
+
+
 def _pid_datei_passt():
     """Billige Pruefung ohne PowerShell: die PID-Datei nennt einen lebenden Dienst mit
     CONFIG_PATH als Einstellung, gestartet nach deren letzter Aenderung, und der Empfaenger
@@ -919,7 +925,7 @@ def _pid_datei_passt():
     if stand is None or stand[0] != _prozess_name() or not stand[2]:
         return False
     pfad = _config_aus_kommandozeile(stand[2])
-    if not pfad or not _gleicher_pfad(pfad, CONFIG_PATH):
+    if not pfad or not _ist_unsere_einstellung(pfad):
         return False
     try:
         geaendert = CONFIG_PATH.stat().st_mtime
@@ -1080,7 +1086,7 @@ def _abgleich_schritt():
     """(Zustand, Grund, Protokoll-Ereignis oder None)."""
     if _pid_datei_passt():
         return "passt", None, None
-    dienste = _dienste_abfragen()
+    dienste = _dienste_abfragen(_prozess_name())
     if dienste is None:
         return "nicht_feststellbar", "Prozess-Abfrage gescheitert", "dienst_fehler"
     if len(dienste) > 1:
@@ -1090,14 +1096,19 @@ def _abgleich_schritt():
         pid, pfad, gestartet = dienste[0]
         if not pid or pfad is None or gestartet is None:
             return "nicht_feststellbar", "Angaben zum laufenden Dienst unlesbar", "dienst_fehler"
-        fremd = not _gleicher_pfad(pfad, CONFIG_PATH)
+        fremd = not _ist_unsere_einstellung(pfad)
         if not fremd and gestartet > CONFIG_PATH.stat().st_mtime:
             _merken(pid)
             if not erreichbar():
                 return "stumm", "Dienst PID %d antwortet nicht" % pid, "dienst_fehler"
             return "bestaetigt", None, None
         ersetzt = FREMD_ERSETZT if fremd else "Dienst mit geaenderter Einstellung ersetzt"
+    ohne_adresse = not os.environ.get("LANGFUSE_BASE_URL", "").strip()
     hindernis = _start_hindernis()
+    if not hindernis and dienste and ohne_adresse:
+        # Ein laufender Dienst kennt vielleicht die richtige Adresse; der Ersatz nicht sicher.
+        hindernis = ("LANGFUSE_BASE_URL fehlt in der Umgebung: der Ersatz wuerde an den Vorgabewert "
+                     "aus der Einstellung senden; der alte Dienst laeuft weiter")
     if hindernis:
         return "nichts_getan", hindernis, "dienst_fehler"
     # Vor dem Beenden: eine alte Nummer koennte spaeter einem fremden Programm gehoeren, und
@@ -1123,8 +1134,8 @@ def _abgleich_schritt():
     start = starte_dienst()
     # Gestartet ist auch der Dienst, dessen PID-Datei scheiterte (`fehlschlag` mit Nummer).
     neu = start["zustand"] in ("gestartet", "fehlschlag") and start["pid"]
-    if neu and not os.environ.get("LANGFUSE_BASE_URL", "").strip():
-        # Kein Hindernis: mit eigenem Langfuse auf dem Rechner ist der Vorgabewert richtig.
+    if neu and ohne_adresse:
+        # Nur beim Erststart, kein Hindernis: mit eigenem Langfuse ist der Vorgabewert richtig.
         from herzschlag_nachzug import _protokoll
         _protokoll("dienst_hinweis", grund="LANGFUSE_BASE_URL fehlt in der Umgebung: der Dienst "
                                            "sendet an den Vorgabewert aus der Einstellung")

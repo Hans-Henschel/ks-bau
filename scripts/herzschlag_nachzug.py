@@ -6,8 +6,8 @@ kann None sein). Endet immer mit 0, damit ein Fehler hier `anmelden` nicht aufha
 Der Klon leitet sich aus `__file__` ab. Zeilen in `herzschlag_runner.jsonl`:
 `nachzug_start`, dann `nachzug_neu`, `nachzug_unveraendert` oder `nachzug_fehler`.
 Danach (#5849) `otel_collector.abgleichen()`; nur bei Anlass folgt eine Zeile
-`dienst_gestartet`, `dienst_ersetzt` oder `dienst_fehler`, dazu `dienst_hinweis`, wenn ein Dienst
-ohne `LANGFUSE_BASE_URL` gestartet wurde.
+`dienst_gestartet`, `dienst_ersetzt` oder `dienst_fehler`, dazu `dienst_hinweis` beim
+Erststart ohne `LANGFUSE_BASE_URL` (ein laufender Dienst wird ohne sie nicht ersetzt: `dienst_fehler`).
 
 Oben nur Standardbibliothek: Ein kaputtes Repo-Modul muss als `nachzug_fehler` im
 Protokoll landen, nicht als Absturz beim Laden.
