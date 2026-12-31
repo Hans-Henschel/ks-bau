@@ -1,0 +1,131 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Vorlage fuer KS_cockpit_uebersetzer (#5209); keine automatische Anmeldung.
+  Wert | Quelle | Folge:
+  15 Minuten (PT15M) | Hans' Ja vom 2026-12-31, Kommentar 8257098244 |
+    ohne neue Eintraege kein Modellaufruf; nach technischen Fehlern Pause
+    von 1, 2, 4, 8, danach jeweils 16 Laeufen (bis zu 4 Stunden, ⚠ BAUCH).
+  Startminute 13 | rund 4 Minuten nach dem Sammler, ⚠ BAUCH |
+    versetzter Start statt gleichzeitigem Takt.
+  PT0S | der Adapter endet ueber Lebenszeichen | keine Stoppuhr.
+  IgnoreNew | Doppelstart-Schutz der Aufgabe | dazu die Sperre uebersetzer.lock.
+
+  Vor dem Anlegen muss die Aufgabe in der Routinen-Karte der Werkstatt stehen
+  (docs/worker/routinen_ausserhalb.json, gelesen von scripts/routinen_karte.py),
+  sonst meldet das Cockpit sie als unbekannt.
+  Anlegen bleibt Handgriff, diese Vorlage meldet nichts automatisch an:
+  1. Den gelandeten ks-bau-Klon nachziehen und diese Vorlage direkt daraus
+     lesen. ks_ort_abgleich.py erzeugen mit Schalter repo auf den ks-bau-Klon
+     bricht derzeit ab: dort fehlt docs/worker/zeitplan.json.
+  2. In PowerShell nur XML-Werte ersetzen und pruefen, nicht diesen Kommentar:
+    $klon = '<ks-bau-Klon>'
+    [xml]$task = Get-Content -Raw -Encoding UTF8 (Join-Path $klon 'docs\worker\cockpit_uebersetzer.task.xml')
+    if ([string]::IsNullOrWhiteSpace($env:KS_SYSTEM_ORT)) { throw 'KS_SYSTEM_ORT fehlt.' }
+    $task.FirstChild.Encoding = 'UTF-16'
+    $pythonExe = (Get-Command python -CommandType Application -All -ErrorAction SilentlyContinue |
+      Where-Object { $_.Source -notlike '*\WindowsApps\*' } | Select-Object -First 1).Source
+    if (-not $pythonExe) { throw 'Keine echte python.exe im PATH.' }
+    $pythonwExe = Join-Path (Split-Path $pythonExe) 'pythonw.exe'
+    if (-not (Test-Path -LiteralPath $pythonwExe)) { throw "pythonw.exe fehlt neben $pythonExe." }
+    $ort = '{KS_' + 'SYSTEM_ORT}'
+    $exec = $task.Task.Actions.Exec
+    $exec.Command = [string]$pythonwExe
+    $exec.WorkingDirectory = $exec.WorkingDirectory.Replace($ort, $env:KS_SYSTEM_ORT)
+    $task.Task.Principals.Principal.UserId = "$env:USERDOMAIN\$env:USERNAME"
+    foreach ($wert in $task.SelectNodes('//*[not(*)]')) {
+      if ($wert.InnerText -match ('KS_CURRENT_USER_PLACEHOLDER|' + [regex]::Escape($ort))) {
+        throw 'Platzhalter in XML-Werten nicht ersetzt.'
+      }
+    }
+    Register-ScheduledTask -TaskName 'KS_cockpit_uebersetzer' -Xml $task.OuterXml -ErrorAction Stop
+  3. Abgleich nach Regel-Bedingung 2 (gleiche PowerShell, nach Anmeldung):
+    $angemeldet = Get-ScheduledTask -TaskName 'KS_cockpit_uebersetzer' -ErrorAction Stop
+    if (@($angemeldet.Triggers).Count -ne 1) { throw 'Aufgabe weicht ab: Triggers.Count' }
+    if (@($angemeldet.Actions).Count -ne 1) { throw 'Aufgabe weicht ab: Actions.Count' }
+    $trigger = $angemeldet.Triggers[0]
+    $aktion = $angemeldet.Actions[0]
+    $sid = { param([string]$konto)
+      if ($konto -match '^S-\d-') { return ([Security.Principal.SecurityIdentifier]$konto).Value }
+      return ([Security.Principal.NTAccount]$konto).Translate([Security.Principal.SecurityIdentifier]).Value
+    }
+    $soll = @{
+      Description = [string]$task.Task.RegistrationInfo.Description
+      'Trigger.Enabled' = $true
+      StartBoundary = [string]$task.Task.Triggers.TimeTrigger.StartBoundary
+      'Repetition.Interval' = 'PT15M'
+      'Repetition.Duration' = ''
+      'Repetition.StopAtDurationEnd' = $false
+      'Settings.Enabled' = $true
+      MultipleInstances = 'IgnoreNew'
+      ExecutionTimeLimit = 'PT0S'
+      DisallowStartIfOnBatteries = $false
+      StopIfGoingOnBatteries = $false
+      LogonType = 'Interactive'
+      RunLevel = 'Limited'
+      UserId = & $sid $task.Task.Principals.Principal.UserId
+      Execute = [string]$task.Task.Actions.Exec.Command
+      Arguments = [string]$task.Task.Actions.Exec.Arguments
+      WorkingDirectory = [string]$task.Task.Actions.Exec.WorkingDirectory
+    }
+    $ist = @{
+      Description = [string]$angemeldet.Description
+      'Trigger.Enabled' = $trigger.Enabled
+      StartBoundary = [string]$trigger.StartBoundary
+      'Repetition.Interval' = [string]$trigger.Repetition.Interval
+      'Repetition.Duration' = [string]$trigger.Repetition.Duration
+      'Repetition.StopAtDurationEnd' = $trigger.Repetition.StopAtDurationEnd
+      'Settings.Enabled' = $angemeldet.Settings.Enabled
+      MultipleInstances = [string]$angemeldet.Settings.MultipleInstances
+      ExecutionTimeLimit = [string]$angemeldet.Settings.ExecutionTimeLimit
+      DisallowStartIfOnBatteries = $angemeldet.Settings.DisallowStartIfOnBatteries
+      StopIfGoingOnBatteries = $angemeldet.Settings.StopIfGoingOnBatteries
+      LogonType = [string]$angemeldet.Principal.LogonType
+      RunLevel = [string]$angemeldet.Principal.RunLevel
+      UserId = & $sid $angemeldet.Principal.UserId
+      Execute = [string]$aktion.Execute
+      Arguments = [string]$aktion.Arguments
+      WorkingDirectory = [string]$aktion.WorkingDirectory
+    }
+    foreach ($feld in $soll.Keys) {
+      if ($ist[$feld] -cne $soll[$feld]) { throw "Aufgabe weicht ab: $feld" }
+    }
+    'Aufgabe entspricht der Vorlage'
+  schtasks mit /xml scheitert an der UTF-8-Kopfzeile; pythonw.exe ohne vollen
+  Pfad wird von der Aufgabe nicht gefunden (0x80070002). Die Werte unten bleiben.
+-->
+<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>KS Cockpit-Uebersetzer: alle 15 Minuten Kurztexte aktualisieren (#5209)</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <TimeTrigger>
+      <Enabled>true</Enabled>
+      <StartBoundary>2026-12-01T00:13:00</StartBoundary>
+      <Repetition>
+        <Interval>PT15M</Interval>
+        <StopAtDurationEnd>false</StopAtDurationEnd>
+      </Repetition>
+    </TimeTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>KS_CURRENT_USER_PLACEHOLDER</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Enabled>true</Enabled>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>pythonw.exe</Command>
+      <Arguments>-B scripts\cockpit_uebersetzer_start.py</Arguments>
+      <WorkingDirectory>{KS_SYSTEM_ORT}\Bau_System.fremd\ks-bau\_haupt</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>
