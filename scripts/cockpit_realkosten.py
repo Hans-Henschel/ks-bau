@@ -6,7 +6,6 @@ Datenvertrag und Befehle: BAUPLAN_SYS-COCKPIT-01_W13, Entscheid 2.
 from __future__ import annotations
 
 from calendar import monthrange
-from collections import Counter
 from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
 import json
@@ -457,7 +456,10 @@ def verhaeltnis(liste, anbieter, gegenwert_usd, fenster, fehlende_orca_tage=(),
         belastbarkeit.append("Indiz nicht abrufbar")
     if anbieter != "Claude" and auffaellige_tage:
         belastbarkeit.append("Indiz auffällig " + _tagesbereiche(auffaellige_tage))
-    if aufladbar and not ladungen and not keine_aufladung(liste, anbieter, fenster):
+    gemeldete_monate = {'keine_aufladung': [
+        *liste.get('keine_aufladung', []),
+        *({'anbieter': z['anbieter'], 'monat': z['datum'][:7]} for z in liste['aufladungen'])]}
+    if aufladbar and not ladungen and not keine_aufladung(gemeldete_monate, anbieter, fenster):
         belastbarkeit.append("Aufladungen unbekannt")
     if (aufladbar and aktive_tage
             and len(aktive_tage) < (fenster[LETZTER_INDEX] - fenster[ERSTER_INDEX]).days + INKLUSIV_TAG):
@@ -697,15 +699,19 @@ def _preis_setzen(eintraege, betrag, ab, heute):
     if not treffer:
         raise EingabeAbgewiesen('An diesem Tag lief das Abo nicht')
     alt = treffer[0]
-    # Nur die zusammenhaengende Abo-Laufzeit, keine spaetere Wiederaufnahme.
     weg = []
-    ende = alt['bis']
+    neu = {**alt, 'betrag': betrag, 'ab': ab}
+    ersetzt = [neu]
+    # Zusammenhaengende Segmente verschmelzen, Luecken aber erhalten.
     for a in reihe[reihe.index(alt) + 1:]:
-        if a['ab'] > heute or (ende is not None and _datum(a['ab']) != _datum(ende) + VORTAG):
+        if a['ab'] > heute:
             break
         weg.append(a)
-        ende = a['bis']
-    neu = {**alt, 'betrag': betrag, 'ab': ab, 'bis': ende}
+        ende = ersetzt[-1]['bis']
+        if ende is not None and _datum(a['ab']) == _datum(ende) + VORTAG:
+            ersetzt[-1]['bis'] = a['bis']
+        else:
+            ersetzt.append({**a, 'betrag': betrag})
     rest = [a for a in reihe if a is not alt and a not in weg]
     if (alt['ab'] or '') < ab:
         try:
@@ -715,127 +721,100 @@ def _preis_setzen(eintraege, betrag, ab, heute):
         rest.append({**alt, 'bis': bis})
     else:
         neu['ab'] = alt['ab']
-    return sorted([*rest, neu], key=lambda a: a['ab'] or ''), ab
+    return sorted([*rest, *ersetzt], key=lambda a: a['ab'] or ''), ab
 
 
-def _teile(daten):
-    """Unabhaengige Teile fuer gezielte Ruecknahme, Zahlungen separat als Multimenge."""
-    teile = {}
-    for a in daten['abos']:
-        teile.setdefault(('abo', a['anbieter'], a['bezeichnung']), []).append(a)
-    for name in daten['aufladbar']:
-        teile['aufladbar', name] = True
-    for f in daten.get('keine_aufladung', []):
-        teile['keine', f['anbieter'], f['monat']] = True
-    if daten['kurs'] is not None:
-        teile['kurs',] = daten['kurs']
-    return teile
+def _wirksame_eingaben(journal):
+    """Rueckwaerts auswerten: nur wirksame Ruecknahmen sperren ihre Ziele."""
+    stellen = {}
+    for i, z in enumerate(journal):
+        if z['zeit'] in stellen:
+            raise EingabeAbgewiesen('Diese Kennung ist nicht eindeutig')
+        stellen[z['zeit']] = i
+    gesperrt = set()
+    wirksam = set()
+    for i in reversed(range(len(journal))):
+        argv = journal[i]['eingabe']
+        if i not in gesperrt:
+            wirksam.add(i)
+            if argv[0] == 'zuruecknehmen':
+                if len(argv) != 2 or argv[1] not in stellen or stellen[argv[1]] >= i:
+                    raise EingabeAbgewiesen('Ruecknahme im Journal hat kein eindeutiges frueheres Ziel')
+                gesperrt.add(stellen[argv[1]])
+    return wirksam
 
 
-def _zahlungen(daten):
-    return Counter((z['anbieter'], z['datum'], z['betrag']) for z in daten['aufladungen'])
+def _preisstelle(argv):
+    if argv[0] in {'abo', 'preis', 'ende', 'weiter'}:
+        return ('abo', *argv[1:3])
+    if argv[0] == 'kurs':
+        return ('kurs',)
+    return None
 
 
-def _geaenderte_teile(a, b):
-    return {t for t in {*a, *b} if a.get(t) != b.get(t)}
+def _vergleichsstand(daten):
+    stand = _stand(daten)
+    for feld in ('abos', 'aufladungen'):
+        stand[feld].sort(key=lambda x: json.dumps(x, sort_keys=True))
+    return stand
+
+
+def _neu_abspielen(journal, wirksam, start):
+    neu = {**deepcopy(journal[start]['vorher']), 'journal': []}
+    for i in range(start, len(journal)):
+        z = journal[i]
+        if i not in wirksam or z['eingabe'][0] == 'zuruecknehmen':
+            continue
+        try:
+            zeitpunkt = datetime.fromisoformat(z['zeit'])
+            if zeitpunkt.utcoffset() is None:
+                raise ValueError('Zeitzone fehlt')
+            tag = zeitpunkt.astimezone(ANZEIGE_ZONE).date()
+        except (ValueError, OverflowError) as exc:
+            raise EingabeAbgewiesen('Datum der Journal-Eingabe nicht bestimmbar: ' + z['zeit']) from exc
+        try:
+            _anwenden(neu, z['eingabe'], heute=tag, journalisieren=False)
+        except EingabeAbgewiesen as exc:
+            raise EingabeAbgewiesen('Eine spätere Eingabe baut darauf auf: '
+                + ' '.join(z['eingabe']) + '. Bitte zuerst diese zurücknehmen.') from exc
+    return _stand(neu)
 
 
 def _zuruecknehmen(daten, zeit):
-    stellen = [i for i, z in enumerate(daten['journal']) if z['zeit'] == zeit]
+    journal = daten['journal']
+    stellen = [i for i, z in enumerate(journal) if z['zeit'] == zeit]
     if not stellen:
         raise EingabeAbgewiesen('Diese Eingabe gibt es nicht mehr')
     if len(stellen) != 1:
         raise EingabeAbgewiesen('Diese Kennung ist nicht eindeutig')
-    if any(z['eingabe'] == ['zuruecknehmen', zeit] for z in daten['journal']):
+    alt = _wirksame_eingaben(journal)
+    if stellen[0] not in alt:
         raise EingabeAbgewiesen('Diese Eingabe ist schon zurueckgenommen')
-    i = stellen[0]
-    vor = daten['journal'][i]['vorher']
-    nach = daten['journal'][i + 1]['vorher'] if i + 1 < len(daten['journal']) else daten
-    a, b, jetzt = _teile(vor), _teile(nach), _teile(daten)
-    teile = _geaenderte_teile(a, b)
-    staende = [z['vorher'] for z in daten['journal'][i + 1:]] + [daten]
-    for links, rechts in zip(staende, staende[1:]):
-        if teile & _geaenderte_teile(_teile(links), _teile(rechts)):
+    # Die virtuelle Ruecknahme benoetigt noch keine neue Zeit-Kennung.
+    # Ihre Wirkung entspricht einem weiteren rueckwaerts ausgewerteten Sperr-Pfeil.
+    neu_journal = [*journal, {'zeit': None, 'eingabe': ['zuruecknehmen', zeit]}]
+    neu = _wirksame_eingaben(neu_journal) - {len(journal)}
+    unwirksam = set(range(len(journal))) - (alt & neu)
+    start = min(unwirksam)
+    try:
+        bisher = _neu_abspielen(journal, alt, start)
+    except EingabeAbgewiesen as exc:
+        raise EingabeAbgewiesen('Abspielen ergibt nicht den heutigen Zustand: ' + str(exc)) from exc
+    if _vergleichsstand(bisher) != _vergleichsstand(daten):
+        raise EingabeAbgewiesen('Abspielen ergibt nicht den heutigen Zustand; nichts zurueckgenommen')
+    for i in sorted(alt ^ neu):
+        stelle = _preisstelle(journal[i]['eingabe'])
+        if stelle is not None and any(
+                j > i and _preisstelle(journal[j]['eingabe']) == stelle for j in neu):
             raise EingabeAbgewiesen('Danach wurde an derselben Stelle etwas geaendert')
-    for teil in teile:
-        if jetzt.get(teil) != b.get(teil):
-            raise EingabeAbgewiesen('Danach wurde an derselben Stelle etwas geaendert')
-    # Gleiche Zahlungen bleiben einzeln zaehlbar; spaetere andere Zahlungen bleiben.
-    delta = _zahlungen(nach)
-    delta.subtract(_zahlungen(vor))
-    zahl = _zahlungen(daten)
-    zahl.subtract(delta)
-    if min(zahl.values(), default=0) < 0:
-        raise EingabeAbgewiesen('Danach wurde an derselben Stelle etwas geaendert')
-    # Erst die resultierenden Zahlungen bestimmen: Marken und aufladbar
-    # haengen vom Ergebnis ab, nicht von der zufaelligen Reihenfolge der Teile.
-    rest = []
-    for z in daten['aufladungen']:
-        schluessel = (z['anbieter'], z['datum'], z['betrag'])
-        if zahl[schluessel] > 0:
-            rest.append(z)
-            zahl[schluessel] -= 1
-    rest.extend({'anbieter': n, 'datum': d, 'betrag': b} for n, d, b in zahl.elements())
-    zahlmonate = {(z['anbieter'], z['datum'][:7]) for z in rest}
-    for marke in daten.get('keine_aufladung', []):
-        schluessel = (marke['anbieter'], marke['monat'])
-        if schluessel in zahlmonate and ('keine', *schluessel) not in teile:
-            # Eine nachtraegliche Marke darf durch restaurierte Zahlungen
-            # weder widerspruechlich werden noch still verschwinden.
-            raise EingabeAbgewiesen('Danach wurde an derselben Stelle etwas geaendert')
-    daten['aufladungen'] = rest
-    meldungen = []
-    aufladbar_entfernen = []
-    for teil in sorted(teile):
-        art = teil[0]
-        if art == 'abo':
-            passend = [x for x in daten['abos'] if (x['anbieter'], x['bezeichnung']) == teil[1:]]
-            platz = daten['abos'].index(passend[0]) if passend else len(daten['abos'])
-            rest = [x for x in daten['abos'] if x not in passend]
-            daten['abos'] = rest[:platz] + deepcopy(a.get(teil, [])) + rest[platz:]
-        elif art == 'aufladbar':
-            if teil in a:
-                if teil[1] not in daten['aufladbar']:
-                    daten['aufladbar'].append(teil[1])
-            else:
-                aufladbar_entfernen.append(teil[1])
-        elif art == 'keine':
-            marken = [f for f in daten.get('keine_aufladung', [])
-                      if (f['anbieter'], f['monat']) != teil[1:]]
-            if teil in a:
-                if teil[1:] in zahlmonate:
-                    meldungen.append(f'Nicht wiederhergestellt: keine Aufladung {teil[1]} {teil[2]} (Zahlung bleibt)')
-                else:
-                    marken.append({'anbieter': teil[1], 'monat': teil[2]})
-            if marken:
-                daten['keine_aufladung'] = marken
-            else:
-                daten.pop('keine_aufladung', None)
-        elif art == 'kurs':
-            daten['kurs'] = deepcopy(a.get(teil))
-        else:
-            raise EingabeAbgewiesen(f'Unbekannte Teil-Art bei Ruecknahme: {art}')
-    for name in aufladbar_entfernen:
-        spaeter_gesetzt = any(
-            z['eingabe'][:2] == ['abo', name] and 'aufladbar' in z['eingabe'][4:]
-            for z in daten['journal'][i + 1:])
-        abhaengig = (spaeter_gesetzt
-                     or any(z['anbieter'] == name for z in daten['aufladungen'])
-                     or any(m['anbieter'] == name for m in daten.get('keine_aufladung', [])))
-        if abhaengig:
-            meldungen.append(f'Behalten: aufladbar {name} (spaetere Eingabe, Zahlung oder Marke bleibt)')
-        else:
-            daten['aufladbar'] = [n for n in daten['aufladbar'] if n != name]
-    # Auch restaurierte Zahlungen/Marken brauchen das Merkmal. Eine spaetere
-    # Entfernung darf Ruecknahme der Ruecknahme nicht still rueckgaengig machen.
-    abhaengige_anbieter = {z['anbieter'] for z in daten['aufladungen']}
-    abhaengige_anbieter.update(m['anbieter'] for m in daten.get('keine_aufladung', []))
-    if abhaengige_anbieter - set(daten['aufladbar']):
-        raise EingabeAbgewiesen('Danach wurde aufladbar an derselben Stelle entfernt')
-    return meldungen
+    ergebnis = _neu_abspielen(journal, neu, start)
+    for feld in OPTIONALE_DATENFELDER - ergebnis.keys():
+        daten.pop(feld, None)
+    daten.update(ergebnis)
+    return []
 
 
-def _anwenden(daten, argv):
+def _anwenden(daten, argv, *, heute=None, journalisieren=True):
     if argv == ["zurueck"]:
         if not daten["journal"]:
             raise EingabeAbgewiesen("Journal ist leer")
@@ -844,6 +823,8 @@ def _anwenden(daten, argv):
             daten.pop(feld, None)
         daten.update(deepcopy(vorher))
         return
+    if heute is None:
+        heute = _heute()
     vorher = _stand(daten)
     meldungen = []
     match argv:
@@ -870,10 +851,10 @@ def _anwenden(daten, argv):
             if passend:
                 alt = max(passend, key=lambda a: a["ab"] or "")
                 if beginn is None:
-                    heute = _heute().isoformat()
+                    tag = heute.isoformat()
                     laufend = [a for a in passend
-                               if (a["ab"] is None or a["ab"] <= heute)
-                               and (a["bis"] is None or a["bis"] >= heute)]
+                               if (a["ab"] is None or a["ab"] <= tag)
+                               and (a["bis"] is None or a["bis"] >= tag)]
                     if not laufend:
                         raise EingabeAbgewiesen("Kein laufender Eintrag; nutze abo mit ab <Datum>")
                     laufend[ERSTER_INDEX]["betrag"] = betrag
@@ -923,7 +904,7 @@ def _anwenden(daten, argv):
                        if (a['anbieter'], a['bezeichnung']) == (anbieter, bezeichnung)]
             if not passend:
                 raise EingabeAbgewiesen('Abo nicht gefunden')
-            neu, ab = _preis_setzen(passend, _eingabe_betrag(betrag), _datum(datum).isoformat(), _heute().isoformat())
+            neu, ab = _preis_setzen(passend, _eingabe_betrag(betrag), _datum(datum).isoformat(), heute.isoformat())
             # Jedes Segment am bisherigen Platz ersetzen; fremde Abos nicht umsortieren.
             zuordnung = {id(a): [n for n in neu if n['ab'] == a['ab']] for a in passend}
             neue_segmente = [n for n in neu if not any(n['ab'] == a['ab'] for a in passend)]
@@ -944,8 +925,9 @@ def _anwenden(daten, argv):
             if any(z['anbieter'] == anbieter and z['datum'][:7] == monat for z in daten['aufladungen']):
                 raise EingabeAbgewiesen('In diesem Monat ist schon eine Aufladung eingetragen')
             marke = {'anbieter': anbieter, 'monat': monat}
-            if marke not in daten.get('keine_aufladung', []):
-                daten.setdefault('keine_aufladung', []).append(marke)
+            if marke in daten.get('keine_aufladung', []):
+                raise EingabeAbgewiesen('Dieser Monat ist schon so eingetragen')
+            daten.setdefault('keine_aufladung', []).append(marke)
         case ['zuruecknehmen', zeit]:
             meldungen = _zuruecknehmen(daten, zeit)
         case ["kurs", wert, einheit, datum]:
@@ -958,6 +940,8 @@ def _anwenden(daten, argv):
         case _:
             raise EingabeAbgewiesen("Unbekannter Unterbefehl oder falsche Argumentzahl")
     _daten_pruefen(_stand(daten))
+    if not journalisieren:
+        return meldungen
     zeit = _jetzt()
     kennungen = {z['zeit'] for z in daten['journal']}
     # Alte Kennungen bleiben Text laut Journal-Vertrag, nur die eigene Zeit wird gerechnet.
@@ -1034,8 +1018,9 @@ def ausfuehren(argv: list[str], erwartete_zeit=None, *, ablage_meldungen=None, v
                         gleicher_beginn_ersetzt = (
                             argv[ERSTER_INDEX] == "preis"
                             and (abo['anbieter'], abo['bezeichnung']) == tuple(argv[1:3])
-                            and abo['ab'] == daten['journal'][-1]['eingabe'][-1]
-                            and abo not in daten['abos'])
+                            and any(alt['ab'] == abo['ab'] and alt['betrag'] != abo['betrag']
+                                    for alt in daten['abos']
+                                    if (alt['anbieter'], alt['bezeichnung']) == tuple(argv[1:3])))
                         if gleicher_beginn_ersetzt or not any(all(alt[feld] == abo[feld]
                                        for feld in ("anbieter", "bezeichnung", "ab"))
                                    for alt in daten["abos"]):

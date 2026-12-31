@@ -370,6 +370,7 @@ def e13_markenwort_soll(roh):
     woerter = {'wartet-auf-hans': 'wartet auf Dich', 'laeuft': 'läuft',
         'halte-offen': 'Halt offen', 'geparkt': 'geparkt', 'idee': 'Idee',
         'dauer': 'Dauerticket', 'antrag-an-bot': 'Antrag an den Review-Bot',
+        'rolle:planer': 'Rolle: Planer',
         'queued': 'in der Warteschlange', 'dequeued': 'aus der Warteschlange',
         'ks-burst': 'Vorrang in der Warteschlange',
         'dringlichkeit:d1': 'Dringlichkeit: eilt (D1)',

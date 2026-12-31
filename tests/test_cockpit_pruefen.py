@@ -29,6 +29,17 @@ def pruefer():
     return mod
 
 
+def test_w16_rolle_planer_im_soll(pruefer):
+    # W13/51: Nachbar test_e16_ci_links_zeigen_auf_baupruefung prueft nur Links.
+    # Der echte Detail-Pruefpfad muss dieselbe sichtbare Marke erwarten wie die Seite.
+    daten = {'zuletzt': [{'nr': 7, 'titel': 'Probe', 'marken': ['rolle:planer']}]}
+    widget = {'options': {'teil': 'ti_zuletzt'}, 'url': 'tickets.json'}
+    soll, _ = pruefer.w8_zeilen_soll(widget, {'tickets': {'daten': daten}}, alle=True)
+    assert 'Rolle: Planer' in str(soll)
+    assert 'rolle:planer' not in str(soll)
+    assert pruefer.e13_markenwort_soll('unbekannt') == 'unbekannt'
+
+
 def test_e16_direkt_bindet_projekt_ablauf_und_papier(pruefer, tmp_path, monkeypatch):
     import cockpit_quellen as cq
     for rel in ('scripts', 'papier/docs/worker', 'papier/docs/vorhaben'):

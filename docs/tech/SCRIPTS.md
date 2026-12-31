@@ -60,39 +60,46 @@ liefert weiter Code, Ausgabe- und Fehlerzeilen; `ablage_meldungen` erhält
 Ablage-Hinweise separat fürs Fenster. `verworfene_abos` erhält nur bei Erfolg
 die unter dem Schloss entfernten Preis-Einträge für die lesbare Ergebnismeldung. Die CLI-Ausgabe von
 `cockpit_realkosten.main()` bleibt bei Code 0/2/3 unverändert.
-E8c-1 erweitert `scripts/cockpit_realkosten.py` um diese CLI-Befehle:
+Tests setzen `KS_ABLAGE_ORDNER` auf Wegwerf-Ablagen; keine echte Preisliste.
+Rückweg der Einrichtung: eigene Umgebung und Symbol nach Freigabe entfernen,
+keine Änderung am Takt-Python. Echter Doppelklick und Bedienprobe bleiben E8b-5.
+
+### Speicher-Befehle (E8c-1)
+
+`scripts/cockpit_realkosten.py` bietet zusätzlich:
 
 - `preis <Anbieter> <Name> <Betrag> ab <JJJJ-MM-TT>` ersetzt ab diesem Tag
-  schon wirksame Preise; geplante Preise bleiben. Abo-Beginn und Ende bleiben,
-  ein Tag vor Beginn wird auf den wirklichen Beginn begrenzt und so ausgegeben.
-  Entfernte wirksame Preise erscheinen als `Verworfen:` und in
-  `verworfene_abos`, ebenso ein ersetzter Preis mit gleichem Beginn.
-  Ein nur am Ende gekuerztes, weiter vorhandenes Segment gilt nicht als verworfen.
+  schon wirksame Preise, auch hinter einer Laufzeit-Lücke; die Lücke, ein Ende
+  und geplante Preise bleiben. Ein Tag vor Beginn wird auf den wirklichen
+  Beginn begrenzt und so ausgegeben. Ersetzte Beträge erscheinen als
+  `Verworfen:` und in `verworfene_abos`. Ein nur am Ende gekürztes, weiter
+  vorhandenes Segment gilt nicht als verworfen.
 - `weiter <Anbieter> <Name>` entfernt nur das Ende des jüngsten beendeten
   Abo-Eintrags; verworfene geplante Preise kommen dadurch nicht zurück.
 - `keine-aufladung <Anbieter> <JJJJ-MM>` meldet den Monat vollständig ohne
-  Aufladung. Das optionale Feld `keine_aufladung` fehlt bis zur ersten Marke;
-  Lesen füllt weder Liste noch Journal auf. Eine Aufladung löst die Marke im
-  selben Monat ab; ohne Marken verschwindet das Feld wieder. Das Verhältnis
-  wird nur bei Meldung für jeden berührten Monat vollständig. Älterer Code
-  lehnt Listen ab der ersten Marke laut ab, statt sie umzuschreiben.
+  Aufladung. Eine doppelte Marke wird ohne Journal-Eintrag abgewiesen
+  („ist schon so eingetragen“). Das optionale Feld `keine_aufladung` fehlt
+  bis zur ersten Marke; Lesen füllt nichts auf. Eine Aufladung löst die Marke
+  im selben Monat ab; ohne Marken verschwindet das Feld wieder. Im Verhältnis
+  zählt jeder berührte Monat mit Marke oder eingetragener Zahlung als gemeldet,
+  auch bei Zahlung außerhalb des Fensters; Zahlungen ergeben höchstens einen
+  Schätzwert. Älterer Code lehnt Listen ab der ersten Marke laut ab.
 - `zuruecknehmen <Zeit>` nimmt gezielt eine Journal-Eingabe zurück und nennt
-  sie in der Ausgabe. Fremde Änderungen an anderen Teilen bleiben, spätere
-  Änderungen am selben Teil und doppelte Rücknahme werden abgewiesen.
-  Gleiche Zahlungen werden einzeln gezählt; auch Kurse werden zurückgestellt.
-  `aufladbar` bleibt erhalten, wenn eine spätere Abo-Eingabe es für denselben
-  Anbieter setzt oder eine Zahlung bzw. Monatsmarke dieses Anbieters bleibt;
-  die Ausgabe nennt `Behalten: aufladbar …`, die übrigen Teile werden zurückgenommen.
-  Eine Marke wird bei verbliebener Zahlung desselben Anbieters im selben Monat
-  nicht wiederhergestellt, mit `Nicht wiederhergestellt:` in der Ausgabe.
-  Das gilt auch beim Zurücknehmen einer Rücknahme. Würde umgekehrt eine Zahlung
-  neben einer später gesetzten Marke wiederhergestellt, wird die Rücknahme
-  als Änderung an derselben Stelle abgewiesen; die spätere Marke bleibt unangetastet.
-  Ebenso wird die Wiederherstellung von Zahlungen oder Marken abgewiesen, wenn
-  ihr Anbieter inzwischen nicht mehr `aufladbar` ist; das Merkmal wird nicht
-  still wieder eingeführt.
-  Unbekannte Teil-Arten werden laut abgewiesen, nie still übergangen.
-  Zeit-Kennungen sind unter dem Schloss eindeutig; die Form des Journals bleibt gleich.
+  sie in der Ausgabe. Wirksam ist ein Eintrag, solange keine wirksame spätere
+  Rücknahme auf ihn zeigt; eine Rücknahme ist selbst rücknehmbar. Der Speicher
+  spielt alle wirksamen Befehle ab dem Snapshot vor dem frühesten vorher oder
+  nachher unwirksamen Eintrag neu ab, mit dem jeweiligen Eingabedatum in
+  `ANZEIGE_ZONE`, nicht dem heutigen Tag. Zuerst muss das Abspielen der bisher
+  wirksamen Eingaben den heutigen Zustand ergeben (Abo-/Zahlungs-Reihenfolge
+  zählt beim Vergleich nicht), sonst wird ohne Schreiben abgewiesen.
+  Eine spätere wirksame Änderung desselben Abo-Preises oder Kurses sperrt die
+  Rücknahme wie bisher. Für Zahlungen, Marken und `aufladbar` gelten allein die
+  normalen Befehlsregeln beim Abspielen. Braucht eine spätere Eingabe die
+  zurückgenommene, lautet die Abweisung: „Eine spätere Eingabe baut darauf auf:
+  <Eingabe>. Bitte zuerst diese zurücknehmen.“ Ein nicht bestimmbares
+  Journal-Datum wird laut abgewiesen, nie durch heute ersetzt. Bestehende Listen
+  bleiben lesbar. Zeit-Kennungen sind unter dem Schloss eindeutig; Journal-Form
+  und `zurueck` bleiben unverändert.
 
 `vorpruefung(daten)` ist wahlfrei und läuft unter dem Schreibschloss auf dem
 frischen Stand vor der Änderung. Sie kann mit `EingabeAbgewiesen` abbrechen
@@ -100,9 +107,6 @@ frischen Stand vor der Änderung. Sie kann mit `EingabeAbgewiesen` abbrechen
 Ohne Vorprüfung bleibt der Set-Befehl ohne Nachfrage. `abo`, `ende`, `zurueck`
 und der Vergleich `erwartete_zeit` bleiben bestehen. Das alte Fenster zeigt
 neue Journal-Aktionen neutral als „Eingabe im Cockpit“.
-Tests setzen `KS_ABLAGE_ORDNER` auf Wegwerf-Ablagen; keine echte Preisliste.
-Rückweg der Einrichtung: eigene Umgebung und Symbol nach Freigabe entfernen,
-keine Änderung am Takt-Python. Echter Doppelklick und Bedienprobe bleiben E8b-5.
 
 ### Fremdtext-Lizenz der Eingabe-Sprache
 
