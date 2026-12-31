@@ -64,12 +64,66 @@ Tests setzen `KS_ABLAGE_ORDNER` auf Wegwerf-Ablagen; keine echte Preisliste.
 Rückweg der Einrichtung: eigene Umgebung und Symbol nach Freigabe entfernen,
 keine Änderung am Takt-Python. Echter Doppelklick und Bedienprobe bleiben E8b-5.
 
+### Windows-Aufgabe für den Abo-Dienst (E8c-4)
+
+`tools/cockpit/abo_dienst_einrichten.ps1` richtet ausschließlich die Aufgabe
+`\KS_cockpit_abo` für das aktuelle interaktive Windows-Konto ein. Pfade kommen
+aus dem Skriptort, nicht aus dem Arbeitsordner. `pythonw.exe` muss im PATH liegen;
+sein benachbartes `python.exe` löst Ausgabeort und Ports über den bestehenden
+Sammler-Vertrag auf. Kein Dienststart während dieser Auflösung, kein Zugriff
+auf die Preisliste. Vor der echten Einrichtung die Preisliste sichern.
+
+```powershell
+# Vorschau: keine Aufgabenänderung, kein Start, keine HTTP-Anfrage
+& ./tools/cockpit/abo_dienst_einrichten.ps1 -NurZeigen
+# Einrichten und starten; anschließend Antwort prüfen
+& ./tools/cockpit/abo_dienst_einrichten.ps1
+# Nur vorhandene Aufgabe und Dienstantwort prüfen, nichts starten
+& ./tools/cockpit/abo_dienst_einrichten.ps1 -Pruefen
+# Nur diese Aufgabe stoppen und entfernen, andere Aufgaben bleiben bestehen
+& ./tools/cockpit/abo_dienst_einrichten.ps1 -Entfernen
+```
+
+Start bei Anmeldung und jede **Minute**, `IgnoreNew` verhindert zweite Instanzen,
+`Limited` statt erhöhter Rechte, interaktive Anmeldung, **0 Sekunden**
+Laufzeitgrenze bedeutet unbegrenzt. Quelle: geprüfter Plan E8c-4 und Muster
+Ideen-Eingang. **1.440 Startversuche pro Tag**, bei laufendem Dienst verworfen;
+die Last wird erst bei der echten Einrichtung gemessen. Keine Kopie von
+Zugangsdaten in Aufgabenargumente, Skript oder Protokoll.
+
+Nach Registrierung folgt `Start-ScheduledTask`, dann `GET /stand` mit dem
+passenden `Origin` für den konfigurierten Glance-Port. Nur HTTP 200 mit einem
+nichtleeren Dienstmerkmal gilt als Antwort; dessen Wert wird nie ausgegeben.
+**AntwortFristSekunden = 20** wie im Muster `tools/ideen_eingang/einrichten.ps1`;
+**ProbeTaktMillisekunden = 100** (BAUCH, begrenzt erneute HTTP-Proben).
+PowerShell 5.1 rundet die verbleibende HTTP-Frist auf ganze Sekunden auf,
+also weniger als eine Sekunde Überhang. Keine Antwort: Exit **1** mit
+Protokollort, keine Erfolgsmeldung. Die Aufgabe bleibt zur Fehlersuche bestehen.
+Protokoll: `<Ausgabeort>/abo_dienst_<JJJJ-MM>.jsonl`, je UTC-Monat;
+Ausgabeort über `cockpit_erzeuger.ausgabeort()` wie beim Dienst.
+
+Langfuse-Status nennt ausschließlich **gesetzt** oder **nicht gesetzt**:
+Geprüft werden nur registrierte Variablennamen der Benutzer-/Maschinenumgebung
+(`LANGFUSE_BASE_URL`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`), niemals
+Werte. Beide Cockpit-Aufgaben müssen unter demselben Konto laufen. Die Präsenz
+von Namen beweist weder nichtleere Werte noch die bereits vom Aufgabenplaner
+geerbte Umgebung; reine Terminal-Variablen reichen nicht. Bei der echten
+Einrichtung deshalb die Umgebung gegenüber `KS_cockpit_takt`, Langfuse-Nachlauf,
+bytegleiche Preisliste und Rückkehr nach Dienstende prüfen/messen. Das ist
+hier nicht durchgeführt. Entfernen stoppt zuerst die eigene Aufgabe; die Seite
+bleibt als Leseansicht mit Ausfallhinweis erhalten. Fehlende Aufgabe beim
+Prüfen/Entfernen ergibt einen Fehler statt stillen Erfolg.
+
+Tests: `python -m pytest tests/test_cockpit_abo_einrichten.py --durations=10`.
+Der echte PowerShell-Kontrollfluss läuft mit ersetzter Aufgabenplaner- und
+HTTP-Grenze; kein Test legt Aufgaben an oder startet den Dienst dauerhaft.
+
 ### Lokaler Abo-Dienst (E8c-2)
 
 - Zweck: `scripts/cockpit_abo_dienst.py` liefert den Stand für „Was Du zahlst“
   und nimmt genau acht feste Aktionen an. Schreiben der Liste ausschließlich
   über `cockpit_realkosten.ausfuehren()`. Der vollständige JSON-Vertrag steht
-  im Modul-Kopf; Browser-Seite siehe E8c-3 unten. Windows-Aufgabe (E8c-4) folgt separat.
+  im Modul-Kopf; Browser-Seite siehe E8c-3 unten. Windows-Aufgabe siehe E8c-4.
 - Start: `python scripts/cockpit_abo_dienst.py` (auch `pythonw` möglich).
   Ausgabeort wie der Sammler über `KS_COCKPIT_ORDNER`, Preisliste über den
   vorhandenen Ablagevertrag (`KS_ABLAGE_ORDNER` nur in Tests umlenken).
