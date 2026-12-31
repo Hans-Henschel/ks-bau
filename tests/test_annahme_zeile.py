@@ -26,7 +26,7 @@ def huelle(i, start=0, dauer=10, **meta):
 
 
 def pr(nr=41, merge=100, number=1):
-    return dict(number=number, headRefName=f'ticket/{nr}-beispiel', mergedAt=stamp(merge))
+    return dict(number=number, headRefName=f'ticket/{nr}-beispiel', mergedAt=stamp(merge), updatedAt=stamp(merge))
 
 
 @pytest.fixture
@@ -72,6 +72,136 @@ def welt(monkeypatch, capsys):
         assert rc == 0, ausgabe
         return json.loads(ausgabe) if json_ausgabe else ausgabe
     return h, preise, prs, anfragen, run
+
+
+def test_platzhalter_unbekannt_macht_keinen_lauf_zur_pruefung(welt):
+    """Fehler: echter Platzhalter macht Bau zu Pruefung; alter Postentest hat ihn nicht."""
+    h, _, _, _, run = welt
+    h.extend([huelle('bau', anlass='bau', rolle='test-schreiber', pruef_art='unbekannt'),
+              huelle('plan', anlass='bau', rolle='planer', pruef_art='unbekannt'),
+              huelle('paket', anlass='sitzung', pruef_art='unbekannt'),
+              huelle('audit', rolle='pruefer-audit', anlass='unbekannt', pruef_art='unbekannt'),
+              huelle('smoke', pruef_art='smoke')])
+    # Vorab gefangener Fehler: bool('unbekannt') zaehlt diesen Bau als Pruefung.
+    assert az.lauf(h[0], {})['posten'] == 'Bau'
+    # Ein echter Collector-Wert gewinnt gegen den direkten Platzhalter.
+    h[0]['metadata']['attributes.langsmith.metadata.pruef_art'] = 'unbekannt'
+    h[0]['metadata']['attributes.langsmith.metadata.konto'] = 'unbekannt'
+    h[1]['metadata']['anlass'] = 'unbekannt'
+    h[1]['metadata']['attributes.langsmith.metadata.anlass'] = 'bau'
+    z = run('41')['auftraege'][0]
+    rs = {r['id']: r for r in z['laeufe']}
+    assert rs['bau']['posten'] == 'Bau' and not rs['bau']['pruefung']
+    assert rs['plan']['posten'] == 'Planung' and rs['plan']['bau']
+    assert not rs['paket']['pruefung']
+    assert rs['audit']['posten'] == 'Prüfung' and rs['audit']['pruef_art'] is None
+    assert rs['smoke']['posten'] == 'Übriges' and not rs['smoke']['pruefung']
+    assert z['pruefungen_ohne_kennung'] == z['pruefungen_ohne_art'] == 1
+    assert az.merkmal(dict(metadata={'konto': 'unbekannt',
+        'attributes.langsmith.metadata.konto': 'erfunden'}), 'konto') == 'erfunden'
+
+
+def test_ausgabe_ist_kurz_und_gerundet_einzelne_laeufe_nur_auf_wunsch(welt):
+    """Fehler: Lauf-Flut, None und Rohpraezision; alter Abo-Test prueft nur Kostenart."""
+    h, preise, _, _, run = welt
+    h.extend([huelle('winzig', dauer=74.163925724987, anlass='bau'),
+              huelle('paket', anlass='sitzung')])
+    preise['spur-winzig'] = 0.001234567
+    s = run('41', json_ausgabe=False)
+    assert 'Lauf winzig' not in s and 'Lauf paket' not in s
+    assert 'None' not in s and '74.163925724987' not in s
+    assert 'unter 0,01 Dollar' in s and '1,2 min' in s
+    assert '10:01:40' not in s and '2026-12-01 10:01' in s
+    for name in ('Planung', 'Bau', 'Prüfung', 'Fehlversuche', 'Hochstufen'):
+        assert name+':' in s
+    assert 'Planung: keine' in s and 'Abo' in s and 'Rest ungewiss' in s
+    details = run('41', '--laeufe', json_ausgabe=False)
+    assert 'Lauf winzig' in details and 'Lauf paket' in details and 'None' not in details
+    assert run('41')['auftraege'][0]['listenpreis_usd'] == 0.001234567
+
+
+def test_kontingent_steht_je_auftrag_mit_mindestwert_und_rest(welt):
+    """Fehler: nur Laufanteile statt Auftrag; alter Reset-Test summiert nicht."""
+    h, preise, _, _, run = welt
+    for i, start, p0, p1, reset in [('a', 0, 0, 2, 1000), ('b', 10, 2, 5, 1001),
+                                   ('c', 30, 0, 0.04, 2000)]:
+        r = huelle(i, start, 10, kontingent_start=stand(p0, start, reset))
+        r['output'] = json.dumps(dict(run_status='ok', duration_s=10,
+                                      kontingent_ende=stand(p1, start+10, reset)))
+        h.append(r)
+        preise[r['traceId']] = 1
+    h.append(huelle('ohne', 60, 10))
+    z = run('41')['auftraege'][0]
+    q = z['kontingent_summe']
+    assert [a['prozentpunkte'] for a in q['anteile']] == pytest.approx([5, 0.04])
+    assert len({a['reset'] for a in q['anteile']}) == 2
+    assert q['rest_ungewiss_laeufe'] == 1
+    assert q['gruende'] == {'Stand fehlt oder ist unlesbar': 1}
+    s = run('41', json_ausgabe=False)
+    assert 'mindestens 5,0 Prozentpunkte' in s and 'mindestens unter 0,1 Prozentpunkte' in s
+    assert 'Rest ungewiss: 1' in s and 'Stand fehlt oder ist unlesbar: 1' in s
+
+
+def test_ausgangswert_hat_median_auch_bei_laeufen_ohne_listenpreis(welt):
+    """Fehler: ein fehlender Preis vernichtet Median; alter Baseline-Test hat nur volle Preise."""
+    h, preise, prs, _, run = welt
+    prs['code'] = [pr(41), pr(42, number=2), pr(43, number=3)]
+    h.extend([huelle('a', anlass='bau'), huelle('agya'),
+              huelle('b', set_id='42', anlass='bau'), huelle('agyb', set_id='42'),
+              huelle('c', set_id='43'),
+              huelle('audit', 20, set_id='42', pruef_art='audit', pruefung_id='r'),
+              huelle('nach', 40, set_id='42', anlass='bau')])
+    preise.update({'spur-a': 2, 'spur-b': 6})
+    b = run('--ausgangswert', '--von', '2026-12-01', '--bis', '2026-12-01')
+    a = b['ausgangswert']
+    assert a['listenpreis_median_usd'] == 4 and a['listenpreis_summe_usd'] == 8
+    assert a['auftraege_mit_unvollstaendigem_preis'] == 3
+    assert a['auftraege_ganz_ohne_preis'] == 1
+    assert a['median_nacharbeit'] == 1 and a['nacharbeit_unbekannt'] == 2
+    s = run('--ausgangswert', '--von', '2026-12-01', '--bis', '2026-12-01', json_ausgabe=False)
+    assert 'Median Listenpreis: mindestens 4,00 Dollar' in s
+    assert 'Summe Listenpreis: mindestens 8,00 Dollar' in s
+    assert 'Nacharbeit: Median 1' in s and 'unbekannt 2' in s
+    assert 'Befehl:' in s and 'Stand' in s and 'Ausgangswert: {' not in s
+
+
+@pytest.mark.parametrize('modus', ['juengste', 'fenster'])
+def test_juengste_beendet_die_pr_abfrage_sobald_nichts_neueres_kommen_kann(monkeypatch, modus):
+    """Fehler: Vollhistorie oder Abbruch nach PR- statt Ticketzahl; alter Cursortest prueft nur Fehler."""
+    graph, gesucht = [], []
+    # Viele kuerzlich geaenderte alte PRs sind KEINE jungen Landungen.
+    seiten = [[dict(pr(41, 90, 1), updatedAt=stamp(300)),
+               dict(pr(41, 80, 2), updatedAt=stamp(290))],
+              [dict(pr(99, 10, 3), updatedAt=stamp(280)),
+               dict(pr(42, 100, 4), updatedAt=stamp(200))],
+              [dict(pr(43, 40, 5), updatedAt=stamp(50))]]
+    def gh(args, cwd):
+        repo = args[args.index('--repo')+1] if '--repo' in args else None
+        if args[:2] == ['pr', 'list']:
+            nr = int(args[args.index('--search')+1].split('/')[1].split('-')[0])
+            gesucht.append((repo, nr))
+            return ([pr(nr, 100 if nr == 42 else 90, nr), pr(nr, -100, nr+100)]
+                    if repo.endswith('/code') else []), ''
+        assert 'orderBy:{field:UPDATED_AT,direction:DESC}' in next(a for a in args if a.startswith('query='))
+        name = next(a for a in args if a.startswith('name='))
+        if name.endswith('papier'):
+            rows, more, cursor = [], False, None
+        else:
+            after = next((a for a in args if a.startswith('after=')), None)
+            index = 0 if after is None else int(after.split('=')[1])
+            assert index < 3, 'Abfrage haette schon enden muessen'
+            graph.append(index)
+            rows, more, cursor = seiten[index], True, str(index+1)
+        return {'data': {'repository': {'pullRequests': {'nodes': rows, 'pageInfo': {
+            'hasNextPage': more, 'endCursor': cursor}}}}}, ''
+    monkeypatch.setattr(az, '_gh_json', gh)
+    monkeypatch.setattr(az, '_projekt_repo', lambda p: 'erfunden/'+('code' if p == az.WERKZEUG_PROJEKT else 'papier'))
+    von = az.zeit(stamp(60)) if modus == 'fenster' else None
+    ts = az.auftraege_holen([], 2, von, az.zeit(stamp(150)) if von else None)
+    assert [t['nr'] for t in ts] == [42, 41]
+    assert graph == [0, 1, 2]
+    assert all(len(t['prs']) == 2 for t in ts)
+    assert set(gesucht) == {(f'erfunden/{repo}', nr) for repo in ('code', 'papier') for nr in (41, 42)}
 
 
 def test_abgeschnittene_abfrage_ist_fehler_statt_kleiner_summe(monkeypatch):
