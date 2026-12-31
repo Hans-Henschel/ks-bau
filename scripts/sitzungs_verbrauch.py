@@ -440,8 +440,16 @@ def _steuer_ordner(nr):
     vorhandene Ordner sind ein Fehler."""
     import wurzeln
     try:
-        orte = [p for p in wurzeln.ticket_orte(wurzeln.CODE_ORDNERNAME, nr,
-                                               wurzeln.systemorte().arbeitsordner_dach) if p]
+        try:
+            dach = wurzeln.systemorte().arbeitsordner_dach
+        except wurzeln.WurzelFehler:
+            # `systemorte()` prueft auch Orte, die fuer den Ticket-Ordner nichts bedeuten: wie `_eigene_orte()` haengt
+            # das abgeleitete Dach allein am Systemort. Ein ausdrueckliches Dach wird nie uebergangen.
+            dach = (None if any(os.environ.get(n, "").strip() for n in wurzeln.ENV_ARBEITSORDNER_DACH)
+                    else wurzeln.neues_dach(wurzeln.HAUPTORDNER_NAME + wurzeln.DACH_ENDUNG))
+            if dach is None:
+                raise
+        orte = [p for p in wurzeln.ticket_orte(wurzeln.CODE_ORDNERNAME, nr, dach) if p]
         treffer = [p for p in orte if wurzeln.pfad_steht(p)]
     except wurzeln.WurzelFehler as exc:
         raise OrtNichtPruefbar(str(exc)) from exc

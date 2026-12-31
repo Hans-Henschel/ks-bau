@@ -291,6 +291,15 @@ def _weg_herkunft(adresse):
     return {"ks-bau": "ks-bau", "kalter-stern": "alt"}.get(name)
 
 
+class WegGemischt(SystemExit):
+    """`weg_von()`: Zweig `ticket/<nr>-*` in beiden Repos, Ruhe-Vermerk ohne ks-bau-Paar. Kennzeichen fuer den
+    Hinweis auf `auf --weg ks-bau`; Exit-Vertrag wie jeder andere Abbruch."""
+
+    def __init__(self, text, nr):
+        super().__init__(text)
+        self.nr = nr
+
+
 def weg_von(nr, ordner=None, *, git_fn=None, gh_fn=None, klon=None, papier_repo=None,
              papier_ordner=None):
     """Weg eines BESTEHENDEN Tickets: `"ks-bau"`, `"alt"` oder `None` (kein Ordner, kein Zweig: Ticket ohne
@@ -395,7 +404,8 @@ def weg_von(nr, ordner=None, *, git_fn=None, gh_fn=None, klon=None, papier_repo=
     sicht = vermerke()
     if klon_hat:
         if sicht - {"ks-bau"}:                                         # (2d) beide Repos, Vermerk widerspricht (jede gemischte Lage)
-            sys.exit("ABBRUCH: Weg von #%s nicht eindeutig: %s, Ruhe-Vermerk ohne ks-bau-Paar; nichts geaendert" % (nr, fundorte))
+            raise WegGemischt("ABBRUCH: Weg von #%s nicht eindeutig: %s, Ruhe-Vermerk ohne ks-bau-Paar; nichts geaendert"
+                              % (nr, fundorte), nr)
         return "ks-bau"
     if sicht == {"alt"}:
         return "alt"                                                   # (2c)

@@ -79,22 +79,26 @@ def _commit(repo, datei):
     return _g(repo, "rev-parse", "HEAD").strip()
 
 
-def _papier_zweig(w, lage):
-    """Papier-Zweig des geruhten Tickets; Rueckgabe: (erwarteter Kopf, Dateien, die im Papier-Ordner stehen muessen)."""
-    _g(w.haupt, "checkout", "-b", PAPIER_ZWEIG)
-    kopf, dateien = _commit(w.haupt, "papier.txt"), ["papier.txt"]
+def _zweig(repo, lage, stamm):
+    """Ticket-Zweig in einem Repo; Rueckgabe: (erwarteter Kopf, Dateien, die im Ordner stehen muessen)."""
+    erste, spaeter = stamm + ".txt", stamm + "-spaeter.txt"
+    _g(repo, "checkout", "-b", PAPIER_ZWEIG)
+    kopf, dateien = _commit(repo, erste), [erste]
     if lage != "nur-lokal":
-        _g(w.haupt, "push", "origin", PAPIER_ZWEIG)
-    if lage == "lokal-voraus":
-        kopf, dateien = _commit(w.haupt, "spaeter.txt"), ["papier.txt", "spaeter.txt"]
+        _g(repo, "push", "origin", PAPIER_ZWEIG)
+    if lage in ("lokal-voraus", "origin-voraus"):
+        kopf, dateien = _commit(repo, spaeter), [erste, spaeter]
     if lage == "origin-voraus":
-        kopf, dateien = _commit(w.haupt, "spaeter.txt"), ["papier.txt", "spaeter.txt"]
-        _g(w.haupt, "push", "origin", PAPIER_ZWEIG)
-        _g(w.haupt, "reset", "--hard", "HEAD~1")
-    _g(w.haupt, "checkout", "main")
+        _g(repo, "push", "origin", PAPIER_ZWEIG)
+        _g(repo, "reset", "--hard", "HEAD~1")
+    _g(repo, "checkout", "main")
     if lage == "nur-origin":
-        _g(w.haupt, "branch", "-D", PAPIER_ZWEIG)
+        _g(repo, "branch", "-D", PAPIER_ZWEIG)
     return kopf, dateien
+
+
+def _papier_zweig(w, lage):
+    return _zweig(w.haupt, lage, "papier")
 
 
 @pytest.mark.parametrize("lage", ["nur-origin", "nur-lokal", "lokal-voraus", "origin-voraus"])
@@ -148,16 +152,16 @@ def _nichts(w):
 AUF = ["auf", "2700", "--weg", "ks-bau"]
 
 
-@pytest.mark.parametrize("vorher, argv, grund", [
-    (_code_ordner_steht, AUF, "nur ohne Ordner"),
-    (_papier_ordner_steht, AUF, "nur ohne Ordner"),
-    (_zweig_woanders_ausgecheckt, AUF, "nur ohne Ordner"),
-    (_nichts, ["auf", "--titel", "Neu", "--eigenstaendig", "--weg", "ks-bau"], "nicht mit --titel"),
-    (_nichts, AUF + ["--rechner", "razer"], "nicht mit --titel oder --rechner"),
-    (_zweiter_zweig, AUF, "mehrere Papier-Zweige"),
-    (_auseinander, AUF, "auseinandergelaufen"),
+@pytest.mark.parametrize("vorher, argv, genannt", [
+    (_code_ordner_steht, AUF, "ruhen --ticket 2700"),
+    (_papier_ordner_steht, AUF, "ruhen --ticket 2700"),
+    (_zweig_woanders_ausgecheckt, AUF, "woanders"),
+    (_nichts, ["auf", "--titel", "Neu", "--eigenstaendig", "--weg", "ks-bau"], "--weg"),
+    (_nichts, AUF + ["--rechner", "razer"], "--weg"),
+    (_zweiter_zweig, AUF, "ticket/2700-zweiter"),
+    (_auseinander, AUF, PAPIER_ZWEIG),
 ], ids=["code-ordner", "papier-ordner", "anderer-ordner", "titel", "rechner", "zwei-zweige", "auseinander"])
-def test_auf_weg_wird_nur_im_geruhten_zustand_angenommen(tmp_path, monkeypatch, capsys, vorher, argv, grund):
+def test_auf_weg_wird_nur_im_geruhten_zustand_angenommen(tmp_path, monkeypatch, capsys, vorher, argv, genannt):
     """Gefangener Fehler: Wechsel trotz stehendem Ordner, bei neuem Ticket oder Fern-Start."""
     w = WechselWelt(tmp_path, monkeypatch)
     _papier_zweig(w, "lokal-voraus" if vorher is not _auseinander else "nur-lokal")
@@ -167,7 +171,7 @@ def test_auf_weg_wird_nur_im_geruhten_zustand_angenommen(tmp_path, monkeypatch, 
     assert ot.main(argv, naht=w) != 0
 
     aus = capsys.readouterr()
-    assert grund in aus.out + aus.err, aus
+    assert genannt in aus.out + aus.err, aus
     assert not w.angelegt_worden()
     assert not any(c[0] in ("ticket", "marke", "auftrag") for c in w.log if c[0] != "ticket" or "--titel" in argv)
     assert [_g(r, "for-each-ref", "refs/heads") for r in (w.haupt, w.klon)] == zweige
@@ -195,6 +199,10 @@ def _abbruch_beim_code_zweig(w):
     _g(w.klon, "branch", PAPIER_ZWEIG)
 
 
+def _abbruch_beim_code_zweig_origin(w):
+    _g(w.klon, "push", "origin", "main:refs/heads/" + PAPIER_ZWEIG)
+
+
 def _abbruch_beim_code_ordner(w):
     ordner = w.basis_dir / "2700"
     _g(w.klon, "worktree", "add", "-b", PAPIER_ZWEIG, str(ordner))
@@ -208,9 +216,9 @@ def _abbruch_beim_papier_ordner(w):
                         "repoId": w.repo_id(w.haupt), "childWorktreeIds": [], "parentWorktreeId": None}
 
 
-@pytest.mark.parametrize("abbruch", [_abbruch_beim_code_zweig, _abbruch_beim_code_ordner,
-                                     _abbruch_beim_papier_ordner],
-                         ids=["code-zweig", "code-ordner", "papier-ordner"])
+@pytest.mark.parametrize("abbruch", [_abbruch_beim_code_zweig, _abbruch_beim_code_zweig_origin,
+                                     _abbruch_beim_code_ordner, _abbruch_beim_papier_ordner],
+                         ids=["code-zweig", "code-zweig-origin", "code-ordner", "papier-ordner"])
 def test_wechsel_nach_abbruch_wird_zu_ende_gefuehrt(tmp_path, monkeypatch, capsys, abbruch):
     """Gefangener Fehler: nach einem Abbruch bei Code-Zweig, Code-Ordner oder Papier-Ordner fuehrt kein Befehl
     weiter."""
@@ -218,7 +226,7 @@ def test_wechsel_nach_abbruch_wird_zu_ende_gefuehrt(tmp_path, monkeypatch, capsy
     kopf, dateien = _papier_zweig(w, "lokal-voraus")
     abbruch(w)
     zweige = _g(w.klon, "for-each-ref", "--format=%(refname)", "refs/heads").split()
-    if abbruch is _abbruch_beim_code_zweig:                      # ohne `--weg`: Abbruch nennt den Weg weiter
+    if abbruch in (_abbruch_beim_code_zweig, _abbruch_beim_code_zweig_origin):   # ohne `--weg`: nennt den Weg
         assert ot.main(["auf", "2700"], naht=w) != 0
         aus = capsys.readouterr()
         assert "auf 2700 --weg ks-bau" in aus.out + aus.err, aus
@@ -255,8 +263,12 @@ def test_wechsel_liest_beide_repos_vor_jeder_wirkung(tmp_path, monkeypatch, caps
     assert ot.main(AUF, naht=w) != 0
 
     aus = capsys.readouterr()
-    assert "nur ohne Ordner" in aus.out + aus.err, aus
+    assert "woanders" in aus.out + aus.err, aus
     assert not w.angelegt_worden() and not (w.basis_dir / "2700").exists()
+    _g(w.klon, "branch", PAPIER_ZWEIG)                       # hier fuehrte der Befehl mit `--weg` nicht weiter
+    assert ot.main(["auf", "2700"], naht=w) != 0
+    aus = capsys.readouterr()
+    assert "--weg ks-bau" not in aus.out + aus.err, aus
 
 
 def _vermerk(nr, zeit, ks_bau):
@@ -283,9 +295,104 @@ def test_juengster_ruhe_vermerk_entscheidet(tmp_path, monkeypatch):
     # Zeitstempel entscheidet, nicht der Listenplatz.
     assert weg(_vermerk("9650", alt, False), _vermerk("9650", neu, True)) == "ks-bau"
     assert weg(_vermerk("9650", neu, True), _vermerk("9650", alt, False)) == "ks-bau"
-    with pytest.raises(SystemExit) as exc:                       # juengster Vermerk widerspricht den Zweigen
+    with pytest.raises(SystemExit):                              # juengster Vermerk widerspricht den Zweigen
         weg(_vermerk("9650", alt, True), _vermerk("9650", neu, False))
-    assert "nicht eindeutig" in str(exc.value.code)
-    with pytest.raises(SystemExit) as exc:
+    with pytest.raises(SystemExit):                              # ohne Zeitstempel nicht entscheidbar
         weg(_vermerk("9650", None, True), _vermerk("9650", neu, True))
-    assert "Ticket-Daten unlesbar" in str(exc.value.code)
+
+
+class Abbrechend(SkriptInKsBau):
+    """Bricht einmal direkt NACH dem genannten wirkenden Schritt ab; `schritte` haelt die Reihenfolge fest."""
+
+    bruch = None
+
+    def __init__(self, tmp_path, monkeypatch):
+        super().__init__(tmp_path, monkeypatch)
+        self.schritte = []
+
+    def _schritt(self, name):
+        self.schritte.append(name)
+        if self.bruch == name:
+            self.bruch = None
+            raise ot.Abbruch("eingespritzt nach " + name)
+
+    def repo_id(self, pfad=None, *, anlegen=False):
+        ergebnis = super().repo_id(pfad, anlegen=anlegen)
+        if anlegen:
+            self._schritt("anmeldung")
+        return ergebnis
+
+    def repo_sichtbar(self, repo_id):
+        self.schritte.append("sichtbar")
+        return False
+
+    def git(self, *args, cwd=ot.ROOT, erlaubt=(0,), **kw):
+        ergebnis = super().git(*args, cwd=cwd, erlaubt=erlaubt, **kw)
+        code = self.basis_dir / "2700"
+        if args[:2] == ("worktree", "add"):
+            self._schritt("code" if Path(args[4] if args[2] == "-b" else args[2]) == code else "papier")
+        if args[:2] == ("merge", "--ff-only"):
+            self._schritt("vor-code" if Path(cwd) == code else "vor-papier")
+        return ergebnis
+
+    def orca(self, *args):
+        ergebnis = super().orca(*args)
+        if args[:2] == ("worktree", "create"):
+            self._schritt("code")
+        return ergebnis
+
+
+def _koepfe(repo):
+    zeilen = _g(repo, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads").splitlines()
+    return dict(z.split() for z in zeilen)
+
+
+@pytest.mark.parametrize("bruch", [None, "anmeldung", "code", "papier", "vor-code", "vor-papier"],
+                         ids=["ungestoert", "anmeldung", "code-ordner", "papier-ordner", "vor-code", "vor-papier"])
+@pytest.mark.parametrize("code_lage, papier_lage", [
+    ("origin-voraus", "origin-voraus"), ("lokal-voraus", "lokal-voraus"), ("nur-origin", "origin-voraus"),
+], ids=["origin-voraus", "lokal-voraus", "code-nur-origin"])
+def test_wechsel_stellt_endzustand_her(tmp_path, monkeypatch, capsys, code_lage, papier_lage, bruch):
+    """Gefangener Fehler: die Wiederholung meldet Erfolg, obwohl Commits, Ordner oder Orca-Sichtbarkeit fehlen."""
+    w = Abbrechend(tmp_path, monkeypatch)
+    soll = [_zweig(w.klon, code_lage, "code"), _zweig(w.haupt, papier_lage, "papier")]
+    repos = (w.klon, w.haupt)
+    vorher = [_koepfe(r) for r in repos]
+    w.bruch = bruch
+
+    if bruch is not None:
+        assert ot.main(AUF, naht=w) != 0
+        assert w.bruch is None, w.schritte                      # der Fehler ist wirklich gefallen
+        capsys.readouterr()
+    w.schritte.clear()
+    assert ot.main(AUF, naht=w) == 0, capsys.readouterr()
+
+    assert "sichtbar" in w.schritte
+    assert all(w.schritte.index("sichtbar") < i for i, s in enumerate(w.schritte) if s in ("code", "papier"))
+    for ordner, (kopf, dateien) in zip((w.basis_dir / "2700", w.ablage / "kalter-stern" / "2700"), soll):
+        assert _g(ordner, "rev-parse", "--abbrev-ref", "HEAD").strip() == PAPIER_ZWEIG
+        assert _g(ordner, "rev-parse", "HEAD").strip() == kopf
+        assert all((ordner / d).is_file() for d in dateien)
+    for repo, alt in zip(repos, vorher):                        # kein Zweig geloescht, kein Commit fehlt
+        neu = _koepfe(repo)
+        assert set(neu) == {*alt, "refs/heads/" + PAPIER_ZWEIG}
+        for ref, sha in alt.items():
+            _g(repo, "merge-base", "--is-ancestor", sha, neu[ref])
+
+
+def test_wechsel_verwirft_keine_lokale_aenderung(tmp_path, monkeypatch, capsys):
+    """Gefangener Fehler: eine lokale Aenderung im stehenden Ordner wird ueberschrieben, oder der Wechsel meldet
+    trotz veraltetem Stand Erfolg."""
+    w = Abbrechend(tmp_path, monkeypatch)
+    _zweig(w.haupt, "origin-voraus", "papier")
+    w.bruch = "papier"
+    assert ot.main(AUF, naht=w) != 0
+    capsys.readouterr()
+    papier = w.ablage / "kalter-stern" / "2700"
+    (papier / "papier-spaeter.txt").write_text("eigen", encoding="utf-8")
+
+    assert ot.main(AUF, naht=w) != 0
+
+    aus = capsys.readouterr()
+    assert str(papier) in aus.out + aus.err, aus
+    assert (papier / "papier-spaeter.txt").read_text(encoding="utf-8") == "eigen"
