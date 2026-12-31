@@ -15,6 +15,11 @@ Aufruf (genau eine Form):
   python scripts/befunde_schutz.py --dateien <textdatei>     (UTF-8, ein Pfad je Zeile)
 Dazu (GL-5 Landung 3, E8) die Option `--ohne-tests`: nur `befunde.py check`, ohne die Befund-Testdateien
 (Vortest-Pruefreihe: kein Test; der Test-Anteil bleibt im Job `ks-papier`). Standard unveraendert.
+`--repo <Ordner>` waehlt ausdruecklich den Baum fuer Git, check und den Arbeitsordner der Tests.
+Programme und Testdateien bleiben absolut aus dem eigenen Programm-Baum; Python -P und ein
+PYTHONPATH nur aus dessen scripts/ und Wurzel verhindern Imports aus dem Papier-Baum.
+KS_PAPIER_ROOT und REPO_ROOT zeigen fuer die Kinder auf --repo; eine geerbte KS_BEFUNDE_DIR
+wird dabei nicht benutzt. Die Ausgabe nennt befunde.py und die tatsaechlich gestarteten Testdateien.
 
 Ausgabe (letzte Zeile `befunde_schutz=...`) und Exit:
   befunde_schutz=entfaellt          Exit 0  kein Befund-Pfad geaendert
@@ -28,6 +33,7 @@ Kein stiller Fallback: jeder Fehlerweg ist laut.
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -80,9 +86,19 @@ def _check_standard() -> int:
     return int(befunde.main(["check"]))
 
 
-def _pytest_standard(dateien: Sequence[str]) -> int:
-    kommando = [sys.executable, "-m", "pytest", *dateien, "-q", "-p", "no:cacheprovider"]
-    return subprocess.run(kommando, cwd=REPO, stdin=subprocess.DEVNULL, check=False).returncode
+def _pytest_standard(dateien: Sequence[str], *, repo: Path = REPO, env=None) -> int:
+    kommando = ([sys.executable, "-P", "-m", "pytest", *(str(REPO / d) for d in dateien)]
+                if env is not None else [sys.executable, "-m", "pytest", *dateien])
+    kommando += ["-q", "-p", "no:cacheprovider"]
+    if env is not None:
+        for datei in dateien:
+            _ausgabe("Prüf-Programm: %s" % (REPO / datei))
+    return subprocess.run(kommando, cwd=repo, env=env, stdin=subprocess.DEVNULL, check=False).returncode
+
+
+def _fremder_check(repo: Path, env) -> int:
+    return subprocess.run([sys.executable, "-P", "-X", "utf8", str(REPO / "scripts/befunde.py"), "check"],
+                          cwd=repo, env=env, stdin=subprocess.DEVNULL, check=False).returncode
 
 
 def _ausgabe(zeile: str) -> None:
@@ -137,12 +153,21 @@ class _Parser(argparse.ArgumentParser):
 
 def main(argv: list[str] | None = None) -> int:
     p = _Parser(description="Befund-Schutz der schnellen Text-Spur (#2304)")
+    p.add_argument("--repo", help="Papier-Arbeitsbaum fuer Git, check und Befund-Tests")
     p.add_argument("--basis")
     p.add_argument("--kopf")
     p.add_argument("--dateien")
     p.add_argument("--ohne-tests", action="store_true",
                    help="nur befunde.py check, keine Befund-Testdateien (Vortest-Pruefreihe)")
     a = p.parse_args(argv)
+    repo = Path(a.repo).resolve() if a.repo is not None else REPO
+    env = (dict(os.environ, KS_PAPIER_ROOT=str(repo), REPO_ROOT=str(repo),
+                PYTHONPATH=os.pathsep.join((str(REPO / "scripts"), str(REPO))))
+           if a.repo is not None else None)
+    if a.repo is not None:
+        _ausgabe("Prüf-Programm: %s" % (REPO / "scripts/befunde.py"))
+        # Ein fremder Baum ist ausdruecklich gewaehlt: keine geerbte Akten-Sandbox.
+        env.pop("KS_BEFUNDE_DIR", None)
     git_form = a.basis is not None or a.kopf is not None
     if a.dateien is not None and git_form:
         _ausgabe("befunde_schutz=fehler: Aufruf: --dateien und --basis/--kopf schliessen sich aus")
@@ -155,10 +180,14 @@ def main(argv: list[str] | None = None) -> int:
             text = Path(a.dateien).read_text(encoding="utf-8")
             pfade = [_norm(z.strip()) for z in text.splitlines() if z.strip()]
         else:
-            pfade = geaenderte_pfade(a.basis, a.kopf, repo=str(REPO))
+            pfade = geaenderte_pfade(a.basis, a.kopf, repo=str(repo))
     except (RuntimeError, OSError, UnicodeDecodeError) as exc:
         _ausgabe("befunde_schutz=fehler: %s" % exc)
         return 1
+    if a.repo is not None:
+        return lauf(pfade, ohne_tests=a.ohne_tests,
+                    check_fn=lambda: _fremder_check(repo, env),
+                    pytest_fn=lambda dateien: _pytest_standard(dateien, repo=repo, env=env))
     return lauf(pfade, ohne_tests=a.ohne_tests)
 
 

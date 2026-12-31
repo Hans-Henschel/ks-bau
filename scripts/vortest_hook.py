@@ -6,7 +6,18 @@ ruff und Grossdatei zusaetzlich `pre-commit`). Aufruf: `pre-commit run --hook-st
 Dieses Skript baut KEINEN Pruefer nach: es rechnet nur den Bereich aus `PRE_COMMIT_FROM_REF` und
 `PRE_COMMIT_TO_REF` (von pre-commit gesetzt) in die Argumente der vorhandenen Pruefer um und ruft sie.
 
-  python scripts/vortest_hook.py <pruefung>
+  python scripts/vortest_hook.py <pruefung> [--baum <Ordner>] [--mit-tests]
+
+Mit --baum pruefen docwacht, papier-check, kernanker, befund-schutz, secret, schrumpf und
+gitleaks einen ausdruecklichen anderen Arbeitsbaum. Git und Kinder laufen dort; KS_PAPIER_ROOT
+und REPO_ROOT zeigen dorthin. Programme und Import-Pfade stammen weiter absolut aus diesem
+Programm-Baum (PYTHONPATH nur dessen scripts/ und Wurzel, Python -P); Plan-Pfade sind absolut,
+--files-from bleibt nach seinem bestehenden Vertrag repo-relativ. Jede Pruefung nennt ihr
+Prüf-Programm; Docwacht nennt das geladene __file__. Ohne --baum bestimmt eine geerbte
+KS_PAPIER_ROOT NICHT den Git-Baum. kernanker ist ausschliesslich mit --baum erlaubt und braucht
+keinen PRE_COMMIT-Bereich. --mit-tests nur bei befund-schutz mit --baum startet dessen Test-Anteil.
+Mit --baum sind Kleber-Ausfaelle immer Exit 1; keine neue Uebersetzung von Kindprozess-Codes.
+Die bestehende Ausnahme secret Code 3 (nur Kern-Budget ausgefallen) bleibt unveraendert.
 
   secret        scripts/ks_gate.py --msg-bereich <Basis>..<Kopf>      (Secret-Datei-Schutz, Kern-Budget; liest den Index)
   schrumpf      scripts/schrumpf_pruefung.py --bereich ...             (liest den Index)
@@ -17,6 +28,7 @@ Dieses Skript baut KEINEN Pruefer nach: es rechnet nur den Bereich aus `PRE_COMM
   sperren       scripts/sperren_abgleich.py                            (Verzeichnis gegen Durchsetzer; ks-gate
                 faehrt im Pruefzweig die Kopie aus origin/main, hier laeuft die Fassung des Zweigs)
   docwacht      Docwacht (Moment abschluss) auf die geaenderten Baupläne
+  kernanker     scripts/papier_check.py --kernanker (nur --baum, ganzer lebender Bereich)
   papier-check  scripts/papier_check.py --gate auf die geaenderten Papiere unter docs/
   befund-schutz scripts/befunde_schutz.py --ohne-tests                 (Test-Anteil bleibt in ks-papier)
   gitleaks      gitleaks git --redact --log-opts=<Basis>..<Kopf> .
@@ -89,6 +101,7 @@ bei testliste zusaetzlich die Abmelde-Zeilen. Die vollstaendigen Details bleiben
 from __future__ import annotations
 
 import os
+from contextvars import ContextVar
 import re
 import shutil
 import subprocess
@@ -98,6 +111,10 @@ from pathlib import Path
 
 SKRIPTE = Path(__file__).resolve().parent
 REPO = SKRIPTE.parent
+# Aufruf-lokal: kein umgebungsabhaengiger Baumwechsel und kein Zustand nach main().
+_BAUM = ContextVar("papier_pruefbaum", default=None)
+_MIT_TESTS = ContextVar("papier_befund_tests", default=False)
+BAUM_PRUEFUNGEN = ("docwacht", "papier-check", "kernanker", "befund-schutz", "secret", "schrumpf", "gitleaks")
 if str(SKRIPTE) not in sys.path:
     sys.path.insert(0, str(SKRIPTE))
 
@@ -115,11 +132,14 @@ except Exception as exc:
 HINWEIS_PRUEFUNGEN = ("fenster", "testlisten", "schwer", "docwacht", "papier-check", "befund-schutz")
 # testliste: nur TestlistenAusfall wird hier Exit 0; andere Codes meldet der weiche CI-Schritt.
 INDEX_PRUEFUNGEN = ("secret", "schrumpf", "fenster")
-DOCWACHT_ABSCHNITT = (
-    "import sys; sys.path.insert(0, 'scripts'); import docwacht_bauplan_waechter as w; "
-    "erg, zeilen = w.docwacht_tor(sys.argv[1:], 'abschluss', schreiben=False); "
-    "print('\\n'.join(zeilen)); "
-    "sys.exit({'weiter': 0, 'halt': 2}.get(erg, 1))")
+def _docwacht_abschnitt(baum=None):
+    import_abschnitt = (
+        f"import sys; sys.path.insert(0, {str(SKRIPTE)!r}); import docwacht_bauplan_waechter as w; ")
+    ort = "" if baum is None else ", root=%r" % str(baum)
+    herkunft = "" if baum is None else "print('Prüf-Programm: ' + w.__file__); "
+    return (import_abschnitt + herkunft
+            + "erg, zeilen = w.docwacht_tor(sys.argv[1:], 'abschluss', schreiben=False%s); " % ort
+            + "print('\\n'.join(zeilen)); sys.exit({'weiter': 0, 'halt': 2}.get(erg, 1))")
 
 
 class HookFehler(Exception):
@@ -155,8 +175,14 @@ def _ausfall_code(name, rc):
 
 def _lauf(befehl, repo=REPO):
     """Ein Kindprozess ohne Fenster; Ausgabe wird durchgereicht, Rueckgabe = Exit-Code."""
+    baum = _BAUM.get()
+    umgebung = {}
+    if baum is not None:
+        umgebung["env"] = dict(os.environ, KS_PAPIER_ROOT=str(baum), REPO_ROOT=str(baum),
+                               PYTHONPATH=os.pathsep.join((str(SKRIPTE), str(REPO))))
+        repo = baum
     p = subprocess.run(befehl, cwd=str(repo), stdin=subprocess.DEVNULL, capture_output=True,
-                       text=True, encoding="utf-8", errors="replace", **verborgen_kwargs())
+                       text=True, encoding="utf-8", errors="replace", **umgebung, **verborgen_kwargs())
     if p.stdout:
         detail_ausgabe(p.stdout, end="")
     if p.stderr:
@@ -174,7 +200,7 @@ def _lauf(befehl, repo=REPO):
 
 
 def _git(*args):
-    p = subprocess.run(["git", *args], cwd=str(REPO), stdin=subprocess.DEVNULL, capture_output=True,
+    p = subprocess.run(["git", *args], cwd=str(_BAUM.get() or REPO), stdin=subprocess.DEVNULL, capture_output=True,
                        text=True, encoding="utf-8", errors="replace", **verborgen_kwargs())
     return p.returncode, p.stdout.strip(), p.stderr.strip()
 
@@ -241,7 +267,23 @@ def geaenderte_papiere(basis, kopf):
 
 
 def _py(*args):
+    if _BAUM.get() is not None:
+        args = list(args)
+        if args and args[0].endswith(".py"):
+            args[0] = str(REPO / args[0])
+        return _lauf([sys.executable, "-P", "-X", "utf8", *args])
     return _lauf([sys.executable, "-X", "utf8", *args])
+
+
+def _programm(name):
+    """Herkunft auch bei leerer Papier-Auswahl sichtbar machen."""
+    if _BAUM.get() is None or name == "docwacht":
+        return
+    datei = {"papier-check": "papier_check.py", "kernanker": "papier_check.py",
+             "befund-schutz": "befunde_schutz.py", "secret": "ks_gate.py",
+             "schrumpf": "schrumpf_pruefung.py"}.get(name)
+    if datei:
+        detail_ausgabe("Prüf-Programm: %s" % (SKRIPTE / datei))
 
 
 def kerntest():
@@ -402,6 +444,9 @@ def pruefe(name):
         return kerntest()
     if name == "bestand":
         return bestand()
+    _programm(name)
+    if name == "kernanker":
+        return _py("scripts/papier_check.py", "--kernanker")
     von, kopf, basis = bereich()
     if name in INDEX_PRUEFUNGEN:
         index_pruefen(kopf, basis)
@@ -420,15 +465,28 @@ def pruefe(name):
         programm = os.environ.get("KS_GITLEAKS") or shutil.which("gitleaks")
         if not programm:
             raise HookFehler("gitleaks fehlt (KS_GITLEAKS nicht gesetzt, nicht im PATH)")
+        if _BAUM.get() is not None:
+            detail_ausgabe("Prüf-Programm: %s" % Path(programm).resolve())
         return _lauf([programm, "git", "--redact", "--no-banner", "--verbose", "--log-opts=%s" % text, "."])
     if name == "befund-schutz":
-        return _py("scripts/befunde_schutz.py", "--basis", basis, "--kopf", kopf, "--ohne-tests")
+        optionen = [] if _MIT_TESTS.get() else ["--ohne-tests"]
+        if _BAUM.get() is not None:
+            optionen += ["--repo", str(_BAUM.get())]
+        return _py("scripts/befunde_schutz.py", "--basis", basis, "--kopf", kopf, *optionen)
     plaene, docs = geaenderte_papiere(basis, kopf)
+    if _BAUM.get() is not None:
+        plaene = [str(_BAUM.get() / p) for p in plaene]
     if name == "docwacht":
+        abschnitt = _docwacht_abschnitt(_BAUM.get())
+        if _BAUM.get() is not None and not plaene:
+            # Auch ohne Plan den tatsaechlich geladenen Modul-Ort ausgeben.
+            return _py("-c", abschnitt)
         if not plaene:
             print("Kein geaenderter Bauplan - nichts zu pruefen.")
             return 0
-        return _lauf([sys.executable, "-X", "utf8", "-c", DOCWACHT_ABSCHNITT, *plaene])
+        if _BAUM.get() is not None:
+            return _py("-c", abschnitt, *plaene)
+        return _lauf([sys.executable, "-X", "utf8", "-c", abschnitt, *plaene])
     if name == "papier-check":
         if not docs:
             print("Kein geaendertes Papier unter docs/ - nichts zu pruefen.")
@@ -445,9 +503,30 @@ PRUEFUNGEN = ("secret", "schrumpf", "fenster", "testlisten", "schwer", "integrit
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    if len(argv) != 1 or argv[0] not in PRUEFUNGEN:
-        print("Aufruf: vortest_hook.py <%s>" % "|".join(PRUEFUNGEN), file=sys.stderr)
+    baum = None
+    mit_tests = False
+    try:
+        if "--baum" in argv:
+            pos = argv.index("--baum")
+            baum = Path(argv[pos + 1]).resolve()
+            del argv[pos:pos + 2]
+            if not baum.is_dir():
+                raise ValueError("--baum ist kein Ordner")
+        if "--mit-tests" in argv:
+            argv.remove("--mit-tests")
+            mit_tests = True
+        if len(argv) != 1 or argv[0] not in (*PRUEFUNGEN, "kernanker"):
+            raise ValueError("unbekannte Pruefung oder Argumente")
+        if (baum is not None and argv[0] not in BAUM_PRUEFUNGEN) or (argv[0] == "kernanker" and baum is None):
+            raise ValueError("Pruefung mit diesem Baum-Aufruf nicht erlaubt")
+        if mit_tests and (argv[0] != "befund-schutz" or baum is None):
+            raise ValueError("--mit-tests nur fuer befund-schutz mit --baum")
+    except (ValueError, IndexError) as exc:
+        print("Aufruf: vortest_hook.py <%s> [--baum <Ordner>] [--mit-tests]: %s"
+              % ("|".join((*PRUEFUNGEN, "kernanker")), exc), file=sys.stderr)
         return 1
+    token = _BAUM.set(baum)
+    tests_token = _MIT_TESTS.set(mit_tests)
     try:
         if _IMPORT_FEHLER is not None:
             raise _IMPORT_FEHLER
@@ -456,11 +535,15 @@ def main(argv=None):
         # Prozessgrenze: alle Import-/Laufzeitfehler des Klebers, nicht SystemExit/KeyboardInterrupt
         # und nicht die Rueckgabecodes der gestarteten Pruefer.
         text = ("vortest_hook %s: %s" % (argv[0], exc)).encode("ascii", "backslashreplace").decode("ascii")
-        if argv[0] in HINWEIS_PRUEFUNGEN or (argv[0] == "testliste" and isinstance(exc, TestlistenAusfall)):
+        if baum is None and (argv[0] in HINWEIS_PRUEFUNGEN or (
+                argv[0] == "testliste" and isinstance(exc, TestlistenAusfall))):
             ausfall_warnung("%s; nicht gelaufen, haelt nicht an" % text)
             return 0
         print(text, file=sys.stderr)
         return 1
+    finally:
+        _BAUM.reset(token)
+        _MIT_TESTS.reset(tests_token)
 
 
 if __name__ == "__main__":
