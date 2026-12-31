@@ -16,8 +16,8 @@ GESTRICHEN (W-NEU-3, B1): keine Hauptordner-Segment-Pruefung - am Commit-Backsto
 GESTRICHEN (W-SPERRABRISS-E3B1): der Persona-Teil (Header-/Cut-/Loeschungs-Schutz auf prompts/*.md).
 
 ZUSAETZLICH (W-KERNUMBAU-5): Kern-Budget-Waechter auf AGENTS.md - Sperrklinke (kein Wachstum
-ueber den kleinsten main-Stand) und Zeilenlaenge 500 Zeichen melden als Hinweis;
-die feste Obergrenze 32 768 Byte und die lokale Kette blocken weiter.
+ueber den kleinsten main-Stand), feste Obergrenze 32 768 Byte und lokale Kette blocken
+(Wachstum: W15-A, Hans 2026-12-31); Zeilenlaenge 500 Zeichen meldet als Hinweis.
 Kern: scripts/hooks/checks/kern_budget.py (Werte + Quellen im Modul-Docstring). Laeuft NUR,
 wenn der Commit AGENTS.md beruehrt; sonst kein git-log-Aufwand.
 
@@ -31,7 +31,7 @@ FAILURE-POLICY-LANDKARTE (Design §8, keine Pauschal-Policy):
     kann ohne die Datei-Liste nicht garantieren -> im Zweifel sperren (wie secret_scan.py).
   - Budget-Ausfall (Laden, Laufzeit, Repo, Nachrichten, Basis, Historie, Index) ->
     kind kern_budget_ausfall, warn, Exit 3 ohne Block; ein Block hat Vorrang (Exit 1).
-  - Sperrklinke und Zeilenlaenge -> Hinweis, Exit 0; Obergrenze/Kette bleiben block.
+  - Sperrklinke, Obergrenze, Kette -> block, Exit 1; Zeilenlaenge -> Hinweis, Exit 0.
   - Melde-Modul nicht ladbar -> alle Pruefungen weiter, Warnung auf stderr.
 """
 import os

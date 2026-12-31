@@ -1865,7 +1865,7 @@
     },
     {
       "werkzeug": "`scripts/hooks/checks/kern_budget.py` über `ks_gate.py`",
-      "haelt_an_bei": "`AGENTS.md` überschreitet 32 768 Byte, lokal zusammen mit der globalen Codex-Datei; Wachstum, Zeilenlänge und Ausfall melden nur; lokale Vorstufe `scripts/githooks/commit-msg` nur bei gesetztem `core.hooksPath`",
+      "haelt_an_bei": "`AGENTS.md` wächst ohne gültige Zeile `Kern-Budget-Go` über den kleinsten gelandeten Stand seit der letzten Freigabe (Byte, Zeilen oder Zeilen über 400 Zeichen) oder überschreitet 32 768 Byte, lokal zusammen mit der globalen Codex-Datei; Zeilenlänge und Ausfall melden nur; lokale Vorstufe `scripts/githooks/commit-msg` nur bei gesetztem `core.hooksPath`",
       "dateien": [
         "scripts/hooks/checks/kern_budget.py",
         "scripts/ks_gate.py"
