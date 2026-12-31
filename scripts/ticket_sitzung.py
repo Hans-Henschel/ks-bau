@@ -291,6 +291,15 @@ def _weg_herkunft(adresse):
     return {"ks-bau": "ks-bau", "kalter-stern": "alt"}.get(name)
 
 
+class WegGemischt(SystemExit):
+    """`weg_von()`: Zweig `ticket/<nr>-*` in beiden Repos, Ruhe-Vermerk ohne ks-bau-Paar. Kennzeichen fuer den
+    Hinweis auf `auf --weg ks-bau`; Exit-Vertrag wie jeder andere Abbruch."""
+
+    def __init__(self, text, nr):
+        super().__init__(text)
+        self.nr = nr
+
+
 def weg_von(nr, ordner=None, *, git_fn=None, gh_fn=None, klon=None, papier_repo=None,
              papier_ordner=None):
     """Weg eines BESTEHENDEN Tickets: `"ks-bau"`, `"alt"` oder `None` (kein Ordner, kein Zweig: Ticket ohne
@@ -371,16 +380,20 @@ def weg_von(nr, ordner=None, *, git_fn=None, gh_fn=None, klon=None, papier_repo=
         try:
             daten = json.loads(h("issue", "view", nr, "--json", "labels,comments"))
             namen = {m["name"] for m in daten["labels"]}
-            kommentare = [k["body"] for k in daten["comments"]]
-        except (ValueError, KeyError, TypeError) as exc:
+            ruhe = []                                     # (Zeitpunkt, Paare) je Ruhe-Vermerk
+            for k in daten["comments"]:
+                treffer = _RUHE_KOPF.fullmatch(k["body"].split("\n", 1)[0].rstrip("\r"))
+                if treffer is not None and treffer.group(1) == nr:
+                    zeit = datetime.datetime.fromisoformat(k["createdAt"].replace("Z", "+00:00"))
+                    ruhe.append((zeit, treffer.group(2).split()))
+            juengst = max((zeit for zeit, _ in ruhe), default=None)
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
             sys.exit("ABBRUCH: Weg von #%s nicht bestimmbar: Ticket-Daten unlesbar (%s); nichts geaendert" % (nr, exc))
         sicht = set()
         if MARKE_PROJEKT + WERKZEUG_PROJEKT in namen:
             sicht.add("ks-bau")
-        for text in kommentare:
-            treffer = _RUHE_KOPF.fullmatch(text.split("\n", 1)[0].rstrip("\r"))
-            if treffer is not None and treffer.group(1) == nr:
-                paare = treffer.group(2).split()
+        for zeit, paare in ruhe:
+            if zeit == juengst:                           # aeltere Vermerke sind ueberholt
                 sicht.add("ks-bau" if any(p.startswith(WERKZEUG_PROJEKT + ":") for p in paare) else "alt")
         return sicht
 
@@ -391,7 +404,8 @@ def weg_von(nr, ordner=None, *, git_fn=None, gh_fn=None, klon=None, papier_repo=
     sicht = vermerke()
     if klon_hat:
         if sicht - {"ks-bau"}:                                         # (2d) beide Repos, Vermerk widerspricht (jede gemischte Lage)
-            sys.exit("ABBRUCH: Weg von #%s nicht eindeutig: %s, Ruhe-Vermerk ohne ks-bau-Paar; nichts geaendert" % (nr, fundorte))
+            raise WegGemischt("ABBRUCH: Weg von #%s nicht eindeutig: %s, Ruhe-Vermerk ohne ks-bau-Paar; nichts geaendert"
+                              % (nr, fundorte), nr)
         return "ks-bau"
     if sicht == {"alt"}:
         return "alt"                                                   # (2c)
@@ -6312,7 +6326,7 @@ def _orca_sitzungen(naht, ordner):
     return (True, arbeitend[0].get("state"), None) if arbeitend else (False, None, None)
 
 
-def _angebote_sammeln(eintraege, basis_pfad, spur=None, allein=False, ausfaelle=None):
+def _angebote_sammeln(eintraege, basis_pfad, spur=None, allein=False, ausfaelle=None, dauerhaft=None):
     """Faellige Angebote je Art als {art: [nr, ...]} (nur nicht-leere Arten). Reine Auswertung der Lage-Eintraege.
     schliessen: Vorschlag "schließen". oeffnen: Vorschlag "öffnen" nur bei "Blockiert von: -" und nur, wenn
     `<basis_pfad>/<nr>` (oder der Ordner am neuen Ort; mit `allein` nur unter `basis_pfad`) NICHT steht (steht der Ordner, ist das Ticket schon offen) und die Marke `laeuft` nicht
@@ -6320,7 +6334,8 @@ def _angebote_sammeln(eintraege, basis_pfad, spur=None, allein=False, ausfaelle=
     `<basis_pfad>/<nr>` steht noch. Tickets mit der Marke `dauer` (dauerhaft offenes Berichts-Ticket) bekommen
     nie ein Angebot. Das Wurzel-Ticket selbst bekommt nie "öffnen" und nie "abräumen" (es ist der eigene,
     laufende Ordner des Aufrufers). Ein Ticket mit unbrauchbarem Ordner-Pfad (unlesbar, toter Verweis, an beiden
-    Orten) faellt allein aus: Zeile auf stderr und, mit `ausfaelle` (Liste), dort (nr, grund)."""
+    Orten) faellt allein aus: Zeile auf stderr und, mit `ausfaelle` (Liste), dort (nr, grund). `dauerhaft` (Dict)
+    bekommt {nr: Art} nur fuer Ausfaelle, die ein neuer Lauf nicht behebt (beide Orte, toter Verweis)."""
     angebote = {art: [] for art in ANGEBOT_ARTEN}
 
     def ausfall(nr, grund, zeile):
@@ -6342,10 +6357,15 @@ def _angebote_sammeln(eintraege, basis_pfad, spur=None, allein=False, ausfaelle=
             if len(stehen) > 1:                   # Anzeige: nur dieses Ticket faellt aus, der Lauf geht weiter
                 grund = "steht an beiden Orten, von Hand klaeren: %s UND %s" % (stehen[0], stehen[1])
                 ausfall(e["nr"], grund, "Ticket #%s %s - kein Angebot." % (e["nr"], grund))
+                if dauerhaft is not None:
+                    dauerhaft[e["nr"]] = "doppelt"
                 continue
             steht = any([wurzeln.ordner_steht(p) for p in stehen])
         except wurzeln.WurzelFehler as exc:        # unlesbar/toter Verweis: nur dieses Ticket faellt aus
             ausfall(e["nr"], str(exc), "Ticket #%s: %s - kein Angebot." % (e["nr"], exc))
+            # Toter Verweis: der Eintrag steht, sein Ziel fehlt (Ursache "nicht gefunden"); sonst nur unlesbar.
+            if dauerhaft is not None and isinstance(exc.__cause__, (FileNotFoundError, NotADirectoryError)):
+                dauerhaft[e["nr"]] = "toter-verweis"
             continue
         if e["vorschlag"] == ANGEBOT_SCHLIESSEN:
             angebote[ANGEBOT_SCHLIESSEN].append(e["nr"])
@@ -6357,8 +6377,9 @@ def _angebote_sammeln(eintraege, basis_pfad, spur=None, allein=False, ausfaelle=
     return {art: nrn for art, nrn in angebote.items() if nrn}
 
 
-def _angebote_fingerabdruck(eltern, angebote):
-    paare = sorted("%s/%s" % (nr, art) for art, nrn in angebote.items() for nr in nrn)
+def _angebote_fingerabdruck(eltern, angebote, dauerhaft):
+    paare = sorted(["%s/%s" % (nr, art) for art, nrn in angebote.items() for nr in nrn]
+                   + ["%s/ausfall:%s" % (nr, art) for nr, art in dauerhaft.items()])
     return "%s|%s" % (eltern, ";".join(paare))
 
 
@@ -6578,19 +6599,21 @@ def cmd_lage(args):
                 spur("Worktree-Basis aufloesen")
             basis_pfad = Path(getattr(args, "worktrees_dir", None) or os.environ.get("KS_TICKET_WORKTREES")
                               or _standard_ort("STANDARD_BASIS")).resolve()
-            ausfaelle = []
+            ausfaelle, dauerhaft = [], {}
             angebote = _angebote_sammeln(eintraege, basis_pfad, spur=spur,
-                                         allein=bool(getattr(args, "worktrees_dir", None)), ausfaelle=ausfaelle)
+                                         allein=bool(getattr(args, "worktrees_dir", None)), ausfaelle=ausfaelle,
+                                         dauerhaft=dauerhaft)
             angebote, gp_fehler = _angebote_gegenprobe(nr, angebote, spur=spur)
             angebote, orca_fehler = _angebote_orca_zustand(nr, angebote, spur=spur)
             gp_fehler = gp_fehler + orca_fehler
             if spur:
                 spur("Merk-Pfad bestimmen")
             merk = _angebote_merk_pfad(nr)
-            finger = _angebote_fingerabdruck(nr, angebote)
+            finger = _angebote_fingerabdruck(nr, angebote, dauerhaft)
             if spur:
                 spur("Merk-Datei lesen")
-            if gp_fehler or ausfaelle:                     # nichts merken: der naechste Weckruf versucht es neu
+            voruebergehend = [n for n, _ in ausfaelle if n not in dauerhaft]
+            if gp_fehler or voruebergehend:                # nichts merken: der naechste Weckruf versucht es neu
                 neu = _angebote_gemerkt(merk) != finger
                 if spur:
                     spur("Angebote und Gegenprobe-Fehler ausgeben")
