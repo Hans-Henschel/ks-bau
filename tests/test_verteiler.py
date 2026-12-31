@@ -3798,7 +3798,7 @@ def test_abbruch_vor_der_einreich_antwort_ist_unbestaetigt(tmp_path, monkeypatch
     offene_akte(tmp_path, 'a', listen_eingereicht=True, **felder)
     liste = {'zustand': 'unbekannt'}
     abgebrochen = []
-    monkeypatch.setattr(v, 'einstellungen', lambda *_a: {'puls_abstand_s': 0.01})
+    monkeypatch.setattr(v, 'einstellungen', lambda *_a: {'an': True, 'puls_abstand_s': 0.01})
     monkeypatch.setattr(v, '_liste', lambda: SimpleNamespace(
         lage=lambda _a: {'zustand': liste['zustand'], 'rechner': None}, abbrechen=abgebrochen.append,
         auftraege=lambda _nr: [], zuweisungen=lambda _a: []))
