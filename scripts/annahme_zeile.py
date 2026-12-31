@@ -176,9 +176,11 @@ def prs_holen(repo, nummern, *, juengste=None, von=None):
                 limit *= 2  # Vorbild orca_ticket: volle Trefferseite => nachladen.
         return result
     owner, name = repo.split("/")
+    beginn = datetime.now(timezone.utc)
+    nachlesen = False
     cursor = None
     seen = set()
-    result = []
+    result = {}
     query = """query($owner:String!,$name:String!,$after:String,$n:Int!){
       repository(owner:$owner,name:$name){pullRequests(states:MERGED,first:$n,after:$after,orderBy:{field:UPDATED_AT,direction:DESC}){
         nodes{number headRefName mergedAt updatedAt} pageInfo{hasNextPage endCursor}}}}"""
@@ -198,11 +200,11 @@ def prs_holen(repo, nummern, *, juengste=None, von=None):
             raise QuellenFehler("GitHub PR-Cursor-Antwort unlesbar") from None
         if not isinstance(rows, list) or type(weiter) is not bool:
             raise QuellenFehler("GitHub PR-Cursor-Antwort unlesbar")
-        result.extend(p for p in rows if KOPF.match(p["headRefName"]))
-        grenze = von
-        if juengste is not None:
+        result.update((p['number'], p) for p in rows if KOPF.match(p["headRefName"]))
+        grenze = beginn if nachlesen else von
+        if not nachlesen and juengste is not None:
             landungen = {}
-            for p in result:
+            for p in result.values():
                 nr = int(KOPF.match(p["headRefName"]).group(1))
                 landung = zeit(p["mergedAt"])
                 if nr not in landungen or landung > landungen[nr]:
@@ -214,10 +216,17 @@ def prs_holen(repo, nummern, *, juengste=None, von=None):
         # bzw. --von, kann keine spaetere Seite ein neueres Ticket enthalten.
         # Strikt '<' erhaelt Gleichstaende; PRs ausgewaehlter Tickets werden
         # danach gezielt vollstaendig gesucht, auch in der anderen Historie.
-        if rows and grenze is not None and zeit(rows[-1]["updatedAt"]) < grenze:
-            return result
-        if not weiter:
-            return result
+        if not weiter or (rows and grenze is not None and zeit(rows[-1]["updatedAt"]) < grenze):
+            if nachlesen:
+                return list(result.values())
+            # UPDATED_AT kann PRs vor den Cursor verschieben. Einmal von vorn
+            # bis strikt vor Abfragebeginn lesen, nach PR-Nummer vereinigen.
+            # Auftrag Runde 4: meist 1 Zusatzseite/Repo, gemessen ca. 1 s/Seite;
+            # bei mehr Aenderungen weitere Seiten, keine stille Mengengrenze.
+            nachlesen = True
+            cursor = None
+            seen.clear()
+            continue
         if not cursor or cursor in seen:
             raise QuellenFehler("GitHub PR-Cursor wiederholt oder fehlt; Abfrage abgeschnitten")
         seen.add(cursor)
@@ -366,7 +375,7 @@ def kontingent(ziele, alle, lesen):
     """Preis * Zeitueberlappung verteilt Prozentpunkte, nicht bezahlte Dollar.
 
     Handbeispiel im Test: 10 Prozentpunkte, Gewichte 2*1 und 6*0.5 => 4 und 6.
-    Reset-Wechsel werden nie ueberbrueckt; berechenbare Reste bleiben Mindestwerte.
+    Reset-Wechsel werden nie ueberbrueckt; berechenbare Reste sind Schaetzungen.
     """
     ids = {r["id"] for r in ziele}
     betraege, gruende = defaultdict(float), defaultdict(set)
@@ -450,6 +459,19 @@ def kontingent(ziele, alle, lesen):
                                         for x, y in zip(andere, andere[1:]))):
                                 mehrdeutig.add(r['id'])
                                 gruende[r['id']].add('mehrere Anmeldungen fuer ' + fenster)
+                    if p1 > p0:
+                        # Vereinigung der erfassten Laufzeiten, nicht ihre Summe:
+                        # parallele Laeufe duerfen eine zeitliche Luecke nicht verdecken.
+                        gedeckt_bis = t0
+                        for links, rechts in sorted(
+                                (max(t0, r['start'].timestamp()), min(t1, r['ende'].timestamp()))
+                                for r, _ in ueberlappt if not r['sitzung'] and r['ende'] is not None):
+                            if links > gedeckt_bis:
+                                break
+                            gedeckt_bis = max(gedeckt_bis, rechts)
+                        if gedeckt_bis < t1:
+                            for r in betroffen:
+                                gruende[r['id']].add('nicht erfasste Nutzung möglich')
                     grund = None
                     if reset0 is None or reset1 is None:
                         reset_anker = None
@@ -586,7 +608,8 @@ def zeile(ticket, laeufe, alle, kontingent_lesen):
         erste = min(audits.values(), key=lambda rs: min(r["start"] for r in rs))
         if all(r["ende"] is not None for r in erste):
             ende = max(r["ende"] for r in erste)
-            nacharbeit = sum(r["bau"] and r["start"] > ende for r in drin)
+            nacharbeit = sum(r["bau"] and r['rolle'] not in ('planer', 'test-schreiber')
+                             and r["start"] > ende for r in drin)
     # Bekannte andere Adapter-Arten sind keine Erfassungsluecke. Bei fehlender
     # Art grenzt eine eindeutige Rolle die Unsicherheit auf genau diese Art ein.
     unvollstaendig = {art: bool(unbekannte_runden[art]) or any(r['id'] not in code_reviews and r['pruefung'] and (
@@ -605,17 +628,27 @@ def zeile(ticket, laeufe, alle, kontingent_lesen):
                 pruefungen_ohne_kennung=sum(r['id'] not in code_reviews and r["pruefung"] and not r["pruefung_id"] for r in drin),
                 pruefungen_ohne_art=sum(r['id'] not in code_reviews and r["pruefung"] and not r["pruef_art"] for r in drin),
                 nacharbeit=nacharbeit, nacharbeit_unvollstaendig=unvollstaendig['audit'] or nacharbeit is None,
-                bau_stufe_nicht_erfasst=sum(r["bau"] and r["stufe"] is None for r in drin),
+                bau_stufe_nicht_erfasst=sum(r["bau"] and r['rolle'] not in ('planer', 'test-schreiber')
+                                           and r["stufe"] is None for r in drin),
                 sitzungs_pakete=sum(r["sitzung"] for r in drin),
                 kontingent=anteile, kontingent_summe=kontingent_summe(anteile))
 
 
 def kontingent_summe(laeufe):
-    """Bekannte Mindestanteile je Konto/Anmeldung/Fenster/Reset, keine Reset-Bruecke."""
+    """Geschaetzte Anteile je Konto/Anmeldung/Fenster, Reset-Jitter vereinigt."""
     summen, gruende = defaultdict(float), defaultdict(int)
+    # Kleinster Reset als stabiler Anker, unabhaengig von Ticket-/API-Reihenfolge.
+    # RESET_TOLERANZ gilt zum Anker: keine Kette ueber immer fernere Resets.
+    anteile = sorted((a for r in laeufe for a in r['anteile']),
+                     key=lambda a: (a['konto'], a['kuerzel'], a['fenster'], a['reset']))
+    anker = {}
+    for a in anteile:
+        key = a['konto'], a['kuerzel'], a['fenster']
+        reset = a['reset']
+        if key not in anker or reset - anker[key] > RESET_TOLERANZ:
+            anker[key] = reset
+        summen[*key, anker[key]] += a['prozentpunkte']
     for r in laeufe:
-        for a in r["anteile"]:
-            summen[a["konto"], a["kuerzel"], a["fenster"], a["reset"]] += a["prozentpunkte"]
         for grund in r["ungewiss"]:
             gruende[grund] += 1  # Ein Grund pro betroffenem Lauf (kontingent liefert Sets).
     return dict(anteile=[dict(konto=k, kuerzel=c, fenster=f, reset=reset, prozentpunkte=p)
@@ -716,7 +749,9 @@ def bericht(nummern, juengste, von, bis, kontingent_lesen, baseline, jetzt):
                 doppelte_kennungen=sum(r['doppelte_kennung'] for r in alle),
                 ausgangswert=ausgangswert(zeilen, kontingent_lesen) if baseline else None,
                 hinweise=["Listenpreise sind Gegenwerte, keine bezahlten Betraege; fehlende Werte bleiben unbekannt.",
-                          "Sitzungs-Pakete werden nicht zeitanteilig geteilt; Kontingent immer ungewiss."] +
+                          "Sitzungs-Pakete werden nicht zeitanteilig geteilt; Kontingent immer ungewiss.",
+                          "Kontingent-Anteile sind geschätzt: Der ganze gemessene Anstieg wird auf die erfassten Läufe verteilt; "
+                          "nicht erfasste Nutzung kann darin enthalten sein. Der Wert ist weder Unter- noch Obergrenze."] +
                          (["Kontohistorie: 24 Stunden Vorlauf (⚠ BAUCH); Adapter ohne feste Laufzeitgrenze. "
                            "Noch frueher gestartete Mitlaeufer koennen fehlen; " + str(lange_laeufe) + " gefundene Laeufe laenger als der Vorlauf."]
                           if kontingent_lesen else []))
@@ -778,7 +813,7 @@ def prozentpunkte(wert):
 def anteiltext(a):
     reset = datetime.fromtimestamp(a['reset'], timezone.utc) if a['reset'] is not None else None
     return (f"Konto {sicher(a['konto'])}/{sicher(a['kuerzel'])}:{sicher(a['fenster'])} "
-            f"Reset {zeittext(reset)}: mindestens {prozentpunkte(a['prozentpunkte'])}")
+            f"Reset {zeittext(reset)}: geschätzt {prozentpunkte(a['prozentpunkte'])}")
 
 
 def sicher(wert):
@@ -841,7 +876,8 @@ def text(b, *, laeufe=False):
         a = b['ausgangswert']
         out.extend([
             f"Ausgangswert: {a['auftraege']} Aufträge",
-            f"- Summe Listenpreis: mindestens {dollar(a['listenpreis_summe_usd'])}",
+            "- Summe Listenpreis: " + ("unbekannt" if a['listenpreis_summe_usd'] is None else
+                                        "mindestens " + dollar(a['listenpreis_summe_usd'])),
             f"- Median Listenpreis: {mediantext(a['listenpreis_median_bekannter_anteil_usd'])} Dollar je Auftrag mit bekanntem Preisanteil; Fallzahl {a['listenpreis_median_fallzahl']}",
             f"- Median Listenpreis mit Sitzungs-Paket: {mediantext(a['listenpreis_median_mit_paket_bekannter_anteil_usd'])} Dollar je Auftrag mit bekanntem Preisanteil; Fallzahl {a['listenpreis_median_mit_paket_fallzahl']}",
             f"- Preis unvollständig: {a['auftraege_mit_unvollstaendigem_preis']} Aufträge; ganz ohne Preis: {a['auftraege_ganz_ohne_preis']} (nicht als null gezählt)",
