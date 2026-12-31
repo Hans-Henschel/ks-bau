@@ -37,6 +37,14 @@
       "zweck": "Ticketnummer der Manager-Sitzung und ihrer Halte-Tafel fuer den Chef-Bot.",
       "vorgabe": null
     },
+    "SPIELWISSEN_TICKET": {
+      "zweck": "Ticketnummer fuer neue Faelle der Spiele-Wissens-Pruefung.",
+      "vorgabe": null
+    },
+    "TEMP_RAEUM_ORT": {
+      "zweck": "Fester Temp-Ordner fuer die zweite Temp-Raeum-Mechanik, in Windows-Pfadschreibweise.",
+      "vorgabe": null
+    },
     "SPIEL_REPO_1": {
       "zweck": "Erster Spiel-Ordner bzw. Repo-Name fuer lesende Bot-Rechte.",
       "vorgabe": null
