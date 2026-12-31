@@ -1716,9 +1716,8 @@ def _waehle_bau_modell(melder=None, ausschluss=None, leere_konten=None,
         if wahl.model is None:
             if wahl.kontingent_bis is not None:
                 bis = kontingent_stand.bis_kurz(wahl.kontingent_bis)
-                # Nur die Ausschluss-Auskunft derselben Wahl verwenden: Ein
-                # laut Stand leeres Paar traegt dort keinen Versuchs-Grund.
-                frueher = any(g == "Paar bereits benutzt" for _c, _m, g in wahl.ausgeschlossen)
+                # Nur die Wahl kennt Stand, Merker und Aufruf-Gedaechtnis.
+                frueher = wahl.kontingent_frueher_moeglich
                 if wahl_info is not None:
                     wahl_info["kontingent_bis"] = bis
                     if frueher:

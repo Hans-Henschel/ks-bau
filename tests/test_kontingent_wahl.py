@@ -325,13 +325,12 @@ def test_bau_halt_nicht_kontingent_bei_ungesperrtem_benutzten_konto(
     assert build._waehle_bau_modell(
         melder=meldungen.append, wahl_info=info, **kwargs) is None
     # Plan 4a, Unterschied (3): anderes benutztes Konto unterdrueckt die Zeit nicht.
-    # Runde 6: Das freie, nur benutzte Paar darf im neuen Aufruf frueher gehen;
-    # ein ausdruecklich ausgeschlossenes Modell rechtfertigt diesen Hinweis nicht.
-    erwartet = {"kontingent_bis": ks.bis_kurz(zeile["reset"])}
-    if filter_art == "benutzt":
-        erwartet["kontingent_frueher_moeglich"] = True
+    # Runde 7: Versucht UND nur fuer diesen Aufruf ausgeschlossen lassen
+    # das freie Konto beim Neustart wieder zu; beide brauchen den Zusatz.
+    erwartet = {"kontingent_bis": ks.bis_kurz(zeile["reset"]),
+                "kontingent_frueher_moeglich": True}
     assert info == erwartet
-    assert any("bei einem neuen Aufruf frueher" in m for m in meldungen) is (filter_art == "benutzt")
+    assert any("bei einem neuen Aufruf frueher" in m for m in meldungen)
     assert any("Rückkehr" in m for m in meldungen)
     ent = es._entscheide_kern(
         _state(build_returncode=1, bau_wahl_lage="kein_modell_frei",
@@ -474,13 +473,12 @@ def test_bau_halt_unterscheidet_modelle_desselben_kontos(monkeypatch, welt, filt
     info, meldungen = {}, []
     assert build._waehle_bau_modell(melder=meldungen.append, wahl_info=info, **kwargs) is None
     # Plan 4a, Unterschied (3): nur C ist sonst zulaessig und leer.
-    # Runde 6: Das andere Modell hat trotz derselben CLI ein freies Konto;
-    # nur benutzt (nicht ausdruecklich ausgeschlossen) erlaubt den Frueher-Hinweis.
-    erwartet = {"kontingent_bis": ks.bis_kurz(zeile["reset"])}
-    if filter_art == "benutzt":
-        erwartet["kontingent_frueher_moeglich"] = True
+    # Runde 7: Das andere Modell hat trotz derselben CLI ein freies Konto;
+    # versucht und aufrufweise ausgeschlossen sind beide beim Neustart frei.
+    erwartet = {"kontingent_bis": ks.bis_kurz(zeile["reset"]),
+                "kontingent_frueher_moeglich": True}
     assert info == erwartet
-    assert any("bei einem neuen Aufruf frueher" in m for m in meldungen) is (filter_art == "benutzt")
+    assert any("bei einem neuen Aufruf frueher" in m for m in meldungen)
     assert any("Rückkehr" in m for m in meldungen)
 
 

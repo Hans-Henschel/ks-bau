@@ -141,7 +141,7 @@ def test_familien_ausschluss_greift(auswahl, capsys, monkeypatch):
     assert all(gn.gc.familie(k["model"]) != "A" for k in liste)
     assert "gleich" not in [k["model"] for k in liste]
     log = capsys.readouterr().out
-    assert "kandidaten('pruefer', ausschluss_familien=('A',))" in log
+    assert "waehle('go_nachpruefung', ausschluss_familien=('A',))" in log
 
 
 @pytest.mark.parametrize("modell", ["gleich", "unbekannt"])

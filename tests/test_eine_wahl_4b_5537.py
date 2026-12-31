@@ -350,8 +350,13 @@ def test_rueckkehr_mit_ausgeschlossenem_leerem_konto(monkeypatch, welt, ausschlu
     assert build._waehle_bau_modell(wahl_info=info, **kwargs) is None
     erwartet = (spaet if ausschluss == "modell" or quelle == "keine" else
                 merker if quelle in ("merker", "beide") else frueh)
-    assert info == ({"kontingent_bis": ks.bis_kurz(erwartet)}
-                    if zweites_konto or (ausschluss != "modell" and quelle != "keine") else {})
+    erwartete_info = ({"kontingent_bis": ks.bis_kurz(erwartet)}
+                      if zweites_konto or (ausschluss != "modell" and quelle != "keine") else {})
+    # Runde 7: Ein nur fuer diesen Aufruf ausgeschlossenes, freies Konto
+    # kann beim Neustart frueher gehen, auch bei Art=modell.
+    if zweites_konto and ausschluss != "leere_konten" and quelle == "keine":
+        erwartete_info["kontingent_frueher_moeglich"] = True
+    assert info == erwartete_info
 
 
 # Runde 4, notwendigkeit: muss. Vor RED: Bremse wird als Leer-Sperre
@@ -497,21 +502,45 @@ def test_kartenfehler_bricht_nur_einen_fall_ab(monkeypatch, welt, capsys):
     assert "Modellkarte unlesbar" in ausfaelle[0][-1]
 
 
-@pytest.mark.parametrize("versucht", [False, True])
-@pytest.mark.parametrize("gebremst", [False, True])
-def test_rueckkehr_text_verspricht_kein_fruehestens(monkeypatch, welt, capsys, versucht, gebremst):
+@pytest.mark.parametrize("ausschluss", [None, "versucht", "konto", "modell"])
+@pytest.mark.parametrize("zustand", ["frei", "gebremst", "stand_leer", "merker_leer", "aufruf_leer"])
+def test_rueckkehr_text_verspricht_kein_fruehestens(monkeypatch, welt, capsys, ausschluss, zustand):
     import graph_prototype_w_graph2 as gp
-    bis = datetime(2099, 1, 1, tzinfo=timezone.utc)
+    from datetime import timedelta
+    jetzt = datetime(2099, 1, 1, tzinfo=timezone.utc)
+    # Der echte Merker-Vertrag deckelt auf 24h; Anbieterfenster dauert 5 Tage.
+    # Auch eine solche Merker-Zeit darf kein Frei-Versprechen werden.
+    merker_bis = jetzt + timedelta(seconds=pr.SPERRE_MAX_S)
+    bis = jetzt + timedelta(days=5)
     welt.karte[welt.paare[2]]["freigabe"] = set()
+    if ausschluss is None:
+        welt.karte[welt.paare[0]]["freigabe"] = set()
     monkeypatch.setattr(ks, "lies", lambda **kw: {"lesbar": True})
     monkeypatch.setattr(ks, "bewerte", lambda stand, cli, model, konto: dict(
-        status="frei" if versucht and model == "test-a" else "leer",
-        bis=bis.isoformat(), konto=konto, quelle="Test", stand=bis.isoformat(), hinten=False))
+        status="leer" if model != "test-a" or zustand == "stand_leer" else "frei",
+        bis=bis.isoformat(), konto=konto, quelle="Test", stand=jetzt.isoformat(), hinten=False))
     monkeypatch.setattr(pr, "sperren_auswerten", lambda *a, **kw:
-        {"konto-pi": dict(bis=bis.timestamp(), grund=pr.GRUND_BREMSE)} if gebremst else {})
+        {"konto-pi": dict(bis=merker_bis.timestamp(), fenster_ende=bis.timestamp(), grund=(pr.GRUND_BREMSE
+            if zustand == "gebremst" else "kontingent_erschoepft"))}
+        if zustand in ("gebremst", "merker_leer") else {})
+    kwargs = (dict(benutzt={welt.paare[0]}) if ausschluss == "versucht" else
+              dict(ausschluss=(ausschluss, *welt.paare[0])) if ausschluss else {})
+    if zustand == "aufruf_leer":
+        kwargs["leere_konten"] = {"konto-pi"}
+    frueher = ausschluss is not None and zustand in ("frei", "gebremst")
+    # Auskunft entsteht in der Wahl, nicht durch Nachrechnen im Bau.
+    wahl = es.waehle("bauer", kontingent={"lesbar": True}, konten_hart=True,
+        benutzt=kwargs.get("benutzt", ()), gesperrte_konten=kwargs.get("leere_konten", ()),
+        **({"ausgeschlossene_basismodelle" if ausschluss == "modell" else
+            "ausgeschlossene_modelle": (welt.paare[0],)}
+           if ausschluss in ("konto", "modell") else {}))
     info, meldungen = {}, []
-    assert build._waehle_bau_modell(benutzt={welt.paare[0]} if versucht else set(),
-        wahl_info=info, melder=meldungen.append) is None
+    assert build._waehle_bau_modell(wahl_info=info, melder=meldungen.append, **kwargs) is None
+    assert info.get("kontingent_frueher_moeglich", False) is frueher
+    rueckkehr = ks.bis_kurz(wahl.kontingent_bis)
+    assert info["kontingent_bis"] == rueckkehr
+    if ausschluss in ("versucht", "konto") and zustand == "merker_leer":
+        assert wahl.kontingent_bis == merker_bis < bis
     # Echter Bericht-Leser: Zusatzinfo muss den Prozesswechsel ueberleben.
     pfad = welt.root / "wahl.json"
     pfad.write_text(json.dumps(dict(wahl="kein_modell_frei", **info)), encoding="utf-8")
@@ -529,8 +558,13 @@ def test_rueckkehr_text_verspricht_kein_fruehestens(monkeypatch, welt, capsys, v
     for text in ("\n".join(meldungen), ent.grund, graph_text):
         assert "fruehestens" not in text and "früheste Rückkehr" not in text
         assert "frueheste Rueckkehr" not in text
-        assert "Ein leeres Konto ist ab " + ks.bis_kurz(bis) + " wieder frei" in text
-        assert ("bei einem neuen Aufruf frueher" in text) is versucht
+        assert "Ein leeres Konto wird ab " + rueckkehr + " wieder versucht" in text
+        assert "ob dann Kontingent da ist, zeigt erst der Versuch" in text
+        assert "wieder frei" not in text
+        assert ("bei einem neuen Aufruf frueher" in text) is frueher
+        if frueher:
+            assert "schon versuchtes oder fuer diesen Aufruf ausgeschlossenes Modell" in text
+    assert wahl.kontingent_frueher_moeglich is frueher
 
 
 def test_wahl_grund_bleibt_kurz():

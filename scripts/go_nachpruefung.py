@@ -200,11 +200,11 @@ def modell_waehlen(original, pruef_art="go_nachpruefung", ausgeschlossen=(),
     fam = gc.familie(original)
     if fam is None:
         raise ValueError("Hersteller-Familie unbekannt: " + original)
-    melden("kandidaten('pruefer', ausschluss_familien=%r)" % ((fam,),))
     # #3299 R3: die bekannte Art weiterreichen, nicht den Audit-Ersatz verwenden.
     # Das gilt auch fuer go_sichtung, das dieselbe Modellwahl benutzt.
     import kontingent_stand
     rolle = gc.LAUF_ROLLE_JE_PRUEF_ART[pruef_art]
+    melden("waehle(%r, ausschluss_familien=%r)" % (rolle, (fam,)))
     import modellkarte
     try:
         wahl = eskalation.waehle(

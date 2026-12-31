@@ -1101,6 +1101,9 @@ class Wahl(NamedTuple):
     grund: str
     ausgeschlossen: tuple[tuple[str, str, str], ...]
     kontingent_bis: object  # UTC-Zeitpunkt aus kontingent_stand, sonst None.
+    # Sonst geeignetes Paar nur in diesem Aufruf versucht/ausgeschlossen,
+    # sein Konto weder im Stand noch im Merker noch im Aufruf leer.
+    kontingent_frueher_moeglich: bool = False
 
 
 def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
@@ -1234,7 +1237,7 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
 
     leere_paare = {(c, m) for c, m, _fam, _zeit in statistik.get("kontingent_leer", ())}
 
-    def grund_dagegen(k, *, rueckkehr=False):
+    def grund_dagegen(k, *, rueckkehr=False, ohne_aufruf=False):
         c, m = k["cli"], k["model"]
         paar = (c, m)
         start = aufloesen(paar)
@@ -1252,7 +1255,7 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
             return "smoke-Wahl verlangt Freigabe pruefung"
         if zusaetzliche_freigabe is not None and not zusaetzliche_freigabe.intersection(karte.get(paar, {}).get("freigabe", ())):
             return "zusaetzliche Freigabe fehlt: " + "/".join(sorted(zusaetzliche_freigabe))
-        if (karte.get(paar, {}).get("basismodell") in ausgeschlossene_basen
+        if not ohne_aufruf and (karte.get(paar, {}).get("basismodell") in ausgeschlossene_basen
                 or start in basis_ausschluesse or start[1] in basis_ausschluesse):
             return "Basismodell ausgeschlossen"
         start_ausgeschlossen = (start[1] in ausgeschlossene_startnamen
@@ -1261,11 +1264,11 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
         # Bau uebergibt Art=konto als Startname; andere Rollen nutzen dieses
         # Feld fuer Modell-/Versuchs-Ausschluesse, nicht fuer leere Konten.
         konto_ausschluss = bau_rolle and start_ausgeschlossen
-        if start_ausgeschlossen and not (leeres_konto and konto_ausschluss):
+        if not ohne_aufruf and start_ausgeschlossen and not (leeres_konto and konto_ausschluss):
             return "Modell ausgeschlossen"
-        if konten_hart and k["konto"] in gesperrte_konten and not leeres_konto:
+        if not ohne_aufruf and konten_hart and k["konto"] in gesperrte_konten and not leeres_konto:
             return "Konto im Aufruf ausgeschlossen"
-        if start in versucht and not (leeres_konto and (
+        if not ohne_aufruf and start in versucht and not (leeres_konto and (
                 bau_rolle or k["konto"] in gesperrte_konten or konto_ausschluss)):
             return "Paar bereits benutzt"
         if bau_basis and karte.get(paar, {}).get("basismodell") in bau_basis:
@@ -1289,11 +1292,21 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
         return None
 
     geeignet = []
+    frueher_moeglich = False
     for k in liste:
         grund = grund_dagegen(k)
         if grund is None:
             geeignet.append(k)
         else:
+            if (grund in ("Basismodell ausgeschlossen", "Modell ausgeschlossen",
+                          "Konto im Aufruf ausgeschlossen", "Paar bereits benutzt")
+                    # Der Stand bewertet Modell/Konto zusammen: dieselbe
+                    # Route kann fuer eine andere Modellfamilie frei sein.
+                    and (k["cli"], k["model"]) not in leere_paare
+                    and k["konto"] not in leer_sperren
+                    and k["konto"] not in gesperrte_konten
+                    and grund_dagegen(k, ohne_aufruf=True) is None):
+                frueher_moeglich = True
             # Ein bereits benutztes, zugleich leer gesperrtes Konto ist kein
             # Beleg fuer einen frueher moeglichen Neustart. Die Diagnose muss
             # den ausschliessenden Leer-Merker nennen, ohne die Wahl zu aendern.
@@ -1364,20 +1377,21 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
         text = mk.wahl_grund(lauf_rolle, k["cli"], k["model"], k["konto"], stufe,
                              freigabe=freigabe, platz=1, gesamt=len(frei), ausgeschlossen=aus)
         return Wahl(k["cli"], k["model"], aufloesen((k["cli"], k["model"]))[1], k["konto"],
-                    stufe, text, tuple(aus), None)
+                    stufe, text, tuple(aus), None, frueher_moeglich)
     text = "kein Modell freigegeben oder frei"
     if wunsch is not None:
         text += "; Wunsch %s/%s wird nicht ersetzt" % tuple(wunsch)
     text = mk.wahl_grund(lauf_rolle, "—", "—", "—", None, freigabe=text,
                          platz=0, gesamt=0, ausgeschlossen=aus)
-    return Wahl(None, None, None, None, None, text, tuple(aus), bis)
+    return Wahl(None, None, None, None, None, text, tuple(aus), bis, frueher_moeglich)
 
 
 def kontingent_rueckkehr_text(bis, frueher_moeglich=False):
     """Kontingent-Zeit ist keine Untergrenze fuer einen neuen Aufruf."""
-    text = "Ein leeres Konto ist ab %s wieder frei" % bis
+    text = ("Ein leeres Konto wird ab %s wieder versucht; "
+            "ob dann Kontingent da ist, zeigt erst der Versuch") % bis
     if frueher_moeglich:
-        text += ("; ein schon versuchtes oder nur gebremstes Modell kann "
+        text += ("; ein schon versuchtes oder fuer diesen Aufruf ausgeschlossenes Modell kann "
                  "bei einem neuen Aufruf frueher gehen")
     return text + "."
 
