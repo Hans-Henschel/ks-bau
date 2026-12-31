@@ -6829,7 +6829,8 @@ def test_e4b_run_adapter_mehrere_staende_bis_lese_nachweis(monkeypatch, tmp_path
 
 def test_w5_blinde_rolle_traegt_die_riegel():
     """Wortlaut-Merkmale der blinden Rolle (run_w5a2.py:111-142): drei deny,
-    neun Werkzeug-Schluessel false, kein „Suchen ist erlaubt"."""
+    neun Werkzeug-Schluessel false, kein „Suchen ist erlaubt" — seit #6301
+    zusaetzlich `websearch` gesperrt (`permission: deny` + `tools: false`)."""
     rolle = gc.BLINDE_ROLLE
     for zeile in ("  edit: deny", "  bash: deny", "  webfetch: deny"):
         assert zeile in rolle, zeile
