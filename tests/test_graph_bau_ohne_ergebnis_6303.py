@@ -13,6 +13,29 @@ import pruef_unterlagen as pu
 MELDUNG = "Blockiert: benoetigte Eingabe fehlt."
 
 
+@pytest.mark.parametrize("einstieg", ["bau", "main"])
+def test_ohne_planpapier_keine_papier_suche(monkeypatch, einstieg):
+    # Nachbesserung: Globale Prozess-Attrappen duerfen nicht als Git-Wurzeln
+    # gelesen werden, wenn gar kein Planpapier zu lesen ist.
+    def keine_suche(*a, **k):
+        pytest.fail("Papier-Suche ohne Plan-Dokumente")
+    monkeypatch.setattr(gp, "plan_wurzel", keine_suche)
+    if einstieg == "main":
+        assert _fehler_exit(monkeypatch, dict(
+            abbruch_grund="Probe", welle_id="TEST-6303", build_returncode=3,
+            test_returncode=None, pruefen_returncode=None, pruefen_verdict="")) == 1
+    else:
+        monkeypatch.setattr(gp, "_require_test_welle", lambda *a: None)
+        monkeypatch.setattr(gp.subprocess, "run",
+                            lambda *a, **k: CompletedProcess(a, 3, "", ""))
+        updates = gp.build_node(dict(
+            welle_id="TEST-6303", set_id="ticket-6303", native="claude",
+            build_cli="opencode", build_model="m", build_task_file="t.md",
+            build_out_dir="out", bau_commits=0))
+        assert updates["build_returncode"] == 3
+        assert updates["plan_fp_bau"] is None
+
+
 @pytest.fixture
 def welt(monkeypatch, tmp_path):
     # Wegwerf-Worktree fuer den echten Checkpoint-Ortsvertrag.
