@@ -901,7 +901,7 @@ Handgriff für `\KS_lastwaechter` (nicht installiert). GL-45 (#4951): zählt auc
 Engine-Prozesse (Unity/Unreal) samt Speicher; Stelle `engine` und Import-Weg für
 Fremd-Projekte siehe [11p_startkoordination.md](scripts/11p_startkoordination.md).
 
-## Ort-Unabhängigkeit und Umzugs-Probe — fünf Skripte *(W-KSBAU-8, #3608)*
+## Ort-Unabhängigkeit und Umzugs-Probe — sechs Skripte *(W-KSBAU-8, #3608)*
 
 Ablauf des echten Umzugs (#3517) als Schritt-Liste: `docs/referenz/REFERENZ_Umzug_KS_SYSTEM_ORT.md`. Je Skript Zweck, Dry-run, Risiko, Rollback, Beispiel:
 

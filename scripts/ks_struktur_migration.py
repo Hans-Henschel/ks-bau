@@ -51,6 +51,18 @@ def befehl(name, projekt):
     return "%s %s --projekt %s --ja-echt" % (AUFRUF, name, projekt)
 
 
+class Lokal:
+    """Huelle um die Naht: jeder Orca-Aufruf (auch aus `orca_eintraege`) zielt auf den eigenen Rechner.
+    Ohne das lenken ORCA_ENVIRONMENT/ORCA_PAIRING_CODE auf einen anderen, dessen Zeilen auch `local`
+    heissen."""
+
+    def __init__(self, naht):
+        self.naht = naht
+
+    def orca(self, *args):
+        return self.naht.orca(*args, "--environment", "local")
+
+
 # --- Lesen ----------------------------------------------------------------------------------------
 def neuer_ort(projekt):
     ziel = wurzeln.neues_dach(projekt)
@@ -89,12 +101,22 @@ def lies_setup(naht):
     """(Setup-Id, Basis oder None) des einen lokalen Orca-Eintrags der Code-Grundkopie."""
     daten = naht.orca("project", "setups")
     setups = daten.get("setups") if isinstance(daten, dict) else None
-    if not isinstance(setups, list) or not all(
-            isinstance(e, dict) and all(isinstance(e.get(f), str) and e[f] for f in ("id", "path", "hostId"))
-            for e in setups):
-        raise Vorbedingung("Orca-Antwort unlesbar (project setups)", ORCA_HANDGRIFF)
+    unlesbar = Vorbedingung("Orca-Antwort unlesbar (project setups)", ORCA_HANDGRIFF)
+    if not isinstance(setups, list) or not all(isinstance(e, dict) for e in setups):
+        raise unlesbar
+    lokale = []
+    for e in setups:
+        if e.get("hostId") != "local":      # Eintraege anderer Rechner werden nicht geprueft
+            continue
+        if not (isinstance(e.get("path"), str) and e["path"]):
+            if e.get("setupState") not in (None, "ready"):
+                continue                    # noch nicht eingerichtet: hat keinen Pfad
+            raise unlesbar
+        if not (isinstance(e.get("id"), str) and e["id"]):
+            raise unlesbar
+        lokale.append(e)
     klon = code_klon()
-    treffer = [e for e in setups if e["hostId"] == "local" and ot.norm(e["path"]) == ot.norm(klon)]
+    treffer = [e for e in lokale if ot.norm(e["path"]) == ot.norm(klon)]
     if len(treffer) != 1:
         raise Vorbedingung("%d lokale Orca-Eintraege fuer %s, erwartet genau einer" % (len(treffer), klon),
                            "das Projekt in Orca genau einmal mit diesem Pfad fuehren")
@@ -113,14 +135,26 @@ class Lage:
     eintrag_grund: str
     setup_id: str | None = None
     basis: str | None = None
+    orca_fehler: str | None = None      # nur beim Rueckweg: Basis nicht lesbar
 
     @property
     def mit_orca(self):
         return self.projekt == wurzeln.CODE_ORDNERNAME
 
     @property
+    def ableitbar(self):
+        """Wirkt der Schalter hier? Nur, wenn das alte Dach das aus <Ort> abgeleitete ist."""
+        return wurzeln.ticket_orte(self.projekt, "0", self.alt)[1] is not None
+
+    @property
+    def nicht_ableitbar_grund(self):
+        return "kein neuer Ort ableitbar: %s ist nicht das aus <Ort> abgeleitete alte Dach" % self.alt
+
+    @property
     def basis_art(self):
-        """"ungesetzt" | "neu" | "alt" | "dritt"."""
+        """"offen" | "ungesetzt" | "neu" | "alt" | "dritt"."""
+        if self.orca_fehler:
+            return "offen"
         if self.basis is None:
             return "ungesetzt"
         if os.path.isabs(self.basis):
@@ -131,7 +165,8 @@ class Lage:
 
     @property
     def zustand(self):
-        if self.eintrag == "unbrauchbar" or (self.mit_orca and self.basis_art == "dritt"):
+        if (not self.ableitbar or self.eintrag == "unbrauchbar"
+                or (self.mit_orca and self.basis_art in ("offen", "dritt"))):
             return "nicht messbar"
         eintrag_neu = self.eintrag == "neu"
         if self.mit_orca and (self.basis_art == "neu") != eintrag_neu:
@@ -141,20 +176,30 @@ class Lage:
     def ist(self):
         text = "%s (Eintrag: %s" % (self.zustand, self.eintrag)
         if self.mit_orca:
-            text += ", Orca-Basis: %s" % (self.basis or "nicht gesetzt")
+            text += ", Orca-Basis: %s" % ("nicht gelesen" if self.orca_fehler else self.basis or "nicht gesetzt")
         text += ")"
-        if self.eintrag_grund:
+        if not self.ableitbar:
+            text += " - " + self.nicht_ableitbar_grund
+        elif self.eintrag_grund:
             text += " - " + self.eintrag_grund
+        elif self.orca_fehler:
+            text += " - " + self.orca_fehler
         elif self.mit_orca and self.basis_art == "dritt":
             text += " - Orca-Basis steht auf einem dritten Pfad"
         return text
 
 
-def lies_lage(projekt, naht):
+def lies_lage(projekt, naht, ohne_orca=False):
+    """`ohne_orca`: eine nicht lesbare Orca-Basis wird vermerkt statt zu sperren (nur `zurueck`)."""
     neu = neuer_ort(projekt)
     lage = Lage(projekt, alter_ort(projekt), neu, *lies_eintrag(projekt))
     if lage.mit_orca:
-        lage.setup_id, lage.basis = lies_setup(naht)
+        try:
+            lage.setup_id, lage.basis = lies_setup(naht)
+        except FEHLER as exc:
+            if not ohne_orca:
+                raise
+            lage.orca_fehler = str(exc)
     return lage
 
 
@@ -176,18 +221,24 @@ def pruefe_muster(naht, dach):
                            "erst ein Ticket am alten Ort anlegen, dann erneut")
 
 
+def pruefe_ableitbar(lage):
+    """Vor jeder Wirkung, auch beim Rueckweg: sonst stellte er Orca auf einen fremden Ordner."""
+    if not lage.ableitbar:
+        raise Vorbedingung(lage.nicht_ableitbar_grund,
+                           "KS_TICKET_WORKTREES bzw. KS_FREMD_ABLAGE leeren oder KS_SYSTEM_ORT richtigstellen")
+
+
 def pruefe_vorbedingungen(lage, naht):
     """Alles Lesen vor der ersten Wirkung von `umstellen`."""
-    if wurzeln.ticket_orte(lage.projekt, "0", lage.alt)[1] is None:
-        raise Vorbedingung("kein neuer Ort ableitbar: %s ist nicht das aus <Ort> abgeleitete alte Dach" % lage.alt,
-                           "KS_TICKET_WORKTREES bzw. KS_FREMD_ABLAGE leeren oder KS_SYSTEM_ORT richtigstellen")
+    pruefe_ableitbar(lage)
     if lage.eintrag == "unbrauchbar":
         raise Vorbedingung(lage.eintrag_grund, befehl("zurueck", lage.projekt))
     if lage.mit_orca:
         if lage.basis_art == "dritt":
             raise Vorbedingung("Orca-Basis steht auf einem dritten Pfad: %s" % lage.basis,
                                befehl("zurueck", lage.projekt))
-        pruefe_muster(naht, lage.alt)
+        if lage.basis_art != "neu":     # sonst fehlt nur noch der Eintrag
+            pruefe_muster(naht, lage.alt)
 
 
 # --- Schreiben ------------------------------------------------------------------------------------
@@ -206,7 +257,7 @@ def schreib_eintrag(projekt, wert):
 
 
 def setze_basis(naht, setup_id, ziel):
-    naht.orca("project", "setup-update", "--setup", setup_id, "--worktree-base-path", ziel)
+    naht.orca("project", "setup-update", "--setup", setup_id, "--worktree-base-path", ziel, "--host", "local")
     gelesen = lies_setup(naht)[1]
     if gelesen is None or ot.norm(gelesen) != ot.norm(ziel):
         raise Vorbedingung("Orca meldet Erfolg, gelesen wird %r statt %s" % (gelesen, ziel), ORCA_HANDGRIFF)
@@ -233,13 +284,14 @@ def schritte_umstellen(lage, naht):
 
 
 def schritte_zurueck(lage, naht):
-    """Erst der Eintrag, dann die Basis ausdruecklich auf den alten Ort (nie leeren)."""
-    if lage.eintrag in ("fehlt", "alt") and (not lage.mit_orca or lage.basis_art in ("ungesetzt", "alt")):
+    """Erst der Eintrag, dann die Basis ausdruecklich auf den alten Ort (nie leeren). Die Reihenfolge
+    ist noetig, weil ohne Orca nur die Eintrags-Haelfte gesetzt wird."""
+    if lage.eintrag in ("fehlt", "alt") and (not lage.mit_orca or lage.basis_art in ("offen", "ungesetzt", "alt")):
         return []
     schritte = []
     if lage.eintrag != "alt":
         schritte.append(schritt_eintrag(lage, "alt"))
-    if lage.mit_orca and lage.basis_art != "alt":
+    if lage.mit_orca and lage.basis_art not in ("offen", "alt"):
         schritte.append(schritt_basis(lage, naht, lage.alt))
     return schritte
 
@@ -260,24 +312,53 @@ def zeige_alten_eintrag(projekt):
         sag("alter Inhalt von %s nicht lesbar: %s" % (pfad, exc))
 
 
-def wirken(name, projekt, naht, ja_echt):
-    """`umstellen` und `zurueck`. Exit 2: vor der ersten Wirkung abgebrochen; Exit 1: danach."""
+def zurueck_ohne_orca(lage, schritte, ja_echt):
+    """Orca nicht lesbar: nur die Eintrags-Haelfte; die Basis bleibt offen (Exit 1)."""
+    projekt = lage.projekt
+    offen = "%s: Orca-Basis offen, nicht gesetzt; Soll: %s" % (projekt, lage.alt)
+    for text, _ in schritte:
+        sag("%s: %s" % (projekt, text))
+    if not ja_echt:
+        sag(offen)
+        sag("VORSCHAU, nichts geschrieben. Ausfuehren: %s" % befehl("zurueck", projekt))
+        return 0
     try:
-        lage = lies_lage(projekt, naht)
+        for _, tun in schritte:
+            tun()
+        if schritte and lies_eintrag(projekt)[0] != "alt":
+            raise Vorbedingung("Eintrag weicht ab", "Zustand pruefen")
+    except FEHLER as exc:
+        sag("FEHLER %s beim Eintrag: %s" % (projekt, exc), sys.stderr)
+    sag(offen, sys.stderr)
+    sag("wiederholen, sobald Orca antwortet: %s" % befehl("zurueck", projekt), sys.stderr)
+    return 1
+
+
+def wirken(name, projekt, naht, ja_echt):
+    """`umstellen` und `zurueck`. Exit 2: vor der ersten Wirkung abgebrochen; Exit 1: danach, oder
+    Rueckweg ohne Orca mit offener Basis."""
+    try:
+        lage = lies_lage(projekt, naht, ohne_orca=name == "zurueck")
         sag("%s: Ist %s" % (projekt, lage.ist()))
         if name == "umstellen":
+            if projekt == wurzeln.PAPIER_ORDNERNAME and lies_eintrag(wurzeln.CODE_ORDNERNAME)[0] != "neu":
+                sag("Hinweis: erst %s umstellen: %s"
+                    % (wurzeln.CODE_ORDNERNAME, befehl("umstellen", wurzeln.CODE_ORDNERNAME)))
             if lage.zustand == "neu":
                 sag("%s: schon umgestellt, nichts zu tun" % projekt)
                 return 0
             pruefe_vorbedingungen(lage, naht)
             schritte = schritte_umstellen(lage, naht)
         else:
+            pruefe_ableitbar(lage)
             schritte = schritte_zurueck(lage, naht)
             if lage.eintrag == "unbrauchbar":
                 zeige_alten_eintrag(projekt)
     except FEHLER as exc:
         sag("ABBRUCH %s, nichts geaendert: %s" % (projekt, exc), sys.stderr)
         return 2
+    if lage.orca_fehler:
+        return zurueck_ohne_orca(lage, schritte, ja_echt)
     if not schritte:
         sag("%s: nichts zu tun" % projekt)
         return 0
@@ -354,7 +435,7 @@ def main(argv=None, naht=None) -> int:
         if pflicht:
             p.add_argument("--ja-echt", action="store_true", help="wirklich schreiben; ohne: nur Vorschau")
     a = ap.parse_args(argv)
-    naht = ot.Naht() if naht is None else naht
+    naht = Lokal(ot.Naht() if naht is None else naht)
     if a.befehl in ("umstellen", "zurueck"):
         return wirken(a.befehl, a.projekt, naht, a.ja_echt)
     projekte = PROJEKTE if a.projekt is None else (a.projekt,)
