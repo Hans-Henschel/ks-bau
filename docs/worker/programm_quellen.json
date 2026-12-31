@@ -1,0 +1,19 @@
+{
+  "beautifulsoup4": {"art": null, "adresse": null, "grund": "PyPI ohne GitHub-Verweis; kein verifizierter aktueller GitHub-Ursprung, deshalb laut ohne Quelle"},
+  "coloredlogs": {"art": "github", "adresse": "xolox/python-coloredlogs", "grund": "PyPI ohne GitHub-Verweis; Quellprojekt des Autors"},
+  "comfy-mcp": {"art": null, "adresse": null, "grund": "PyPI ohne GitHub-Verweis; Paketursprung nicht verifiziert, deshalb laut ohne Quelle statt ComfyUI zu unterstellen"},
+  "execnet": {"art": "github", "adresse": "pytest-dev/execnet", "grund": "PyPI ohne GitHub-Verweis; pytest-Projekt"},
+  "humanfriendly": {"art": "github", "adresse": "xolox/python-humanfriendly", "grund": "PyPI ohne GitHub-Verweis; Quellprojekt des Autors"},
+  "protobuf": {"art": "github", "adresse": "protocolbuffers/protobuf", "grund": "PyPI ohne GitHub-Verweis; offizielles Quellprojekt"},
+  "sqlite-vec": {"art": "github", "adresse": "asg017/sqlite-vec", "grund": "PyPI ohne GitHub-Verweis; Quellprojekt aus der abgenommenen Probe"},
+  "blender-mcp": {"art": "aenderungsprotokoll", "adresse": "ahujasid/blender-mcp", "grund": "MCP-Server ohne Releases; Commit-Betreffzeilen"},
+  "git": {"art": "github", "adresse": "git/git", "version_befehl": ["git", "--version"], "neueste": "git", "grund": "W10b: installierte Git-Version ohne Windows-Anhang; neueste aus endoflife, Änderungen im offiziellen Git-Spiegel"},
+  "gh": {"art": "github", "adresse": "cli/cli", "version_befehl": ["gh", "--version"], "grund": "W10b: installierte Version per gh --version; GitHub CLI"},
+  "gitleaks": {"art": "github", "adresse": "gitleaks/gitleaks", "version_befehl": ["gitleaks", "version"], "grund": "W10b: installierte Version per gitleaks version; Projektquelle"},
+  "otelcol-contrib": {"art": "github", "adresse": "open-telemetry/opentelemetry-collector-contrib", "version_befehl": ["otelcol-contrib", "--version"], "grund": "W10b: installierte Programmversion nur aus PATH; fehlender Befehl wird laut gemeldet"},
+  "pwsh": {"art": "github", "adresse": "PowerShell/PowerShell", "version_befehl": ["pwsh", "--version"], "neueste": "powershell", "grund": "W10b: installierte Version per pwsh --version; neueste aus endoflife"},
+  "wt.exe": {"art": "github", "adresse": "microsoft/terminal", "grund": "Aufgerufenes Programm; Windows Terminal"},
+  "langfuse/langfuse": {"art": "github", "adresse": "langfuse/langfuse", "grund": "Benanntes Container-Abbild; offizielles Quellprojekt"},
+  "redis": {"art": "github", "adresse": "redis/redis", "grund": "Benanntes Container-Abbild; offizielles Quellprojekt"},
+  "postgres": {"art": "github", "adresse": "postgres/postgres", "tag_muster": "REL_<major>_<minor>", "grund": "W10b: offizieller PostgreSQL-Spiegel; Installations-Anker über PostgreSQL-Tag-Muster"}
+}

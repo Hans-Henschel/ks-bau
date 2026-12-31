@@ -1293,6 +1293,9 @@ def treue(args: argparse.Namespace) -> int:
                         report["findings"][p["platz"]].get("note")) for p in pruefer]
             print("[kontra] KONSTRUKTIONSFEHLER: alle %s Prüfer endeten vor dem Senden "
                   "(Aufruf-/Usage-Fehler): %s" % (len(pruefer), "; ".join(gruende)), file=sys.stderr)
+        for feld in ("familien_gelockert", "familien_hinweis"):
+            if feld in report:
+                ausgabe[feld] = report[feld]
         if "papier_fassungen" in report:
             ausgabe["papier_fassungen"] = report["papier_fassungen"]
             if grundlagen_ordner is not None:

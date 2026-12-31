@@ -1063,27 +1063,35 @@ def test_rang_t17_log_leser_mit_freigabe_und_altzeile(umgebung):
     assert len(_ereignisse(umgebung)) == 2
 
 
-def test_rang_t12_bsp2_echte_prozesse_rang_und_pause(umgebung):
-    """V1: zwei echte Konkurrenten sind das Pruefziel, keine ersetzbare CLI-Huelle.
-
-    V3: gemeinsame Test-Uhr statt 75 s realer Pause; CPU bleibt nach Freigabe bei 65.
-    60 s Schutz je Synchronisation aus TEST_SCHUTZ_SEKUNDEN, kein Produkt-Limit.
-    """
-    env = umgebung
-    cpu = env["tmp"] / "rang_cpu.txt"
-    uhr = env["tmp"] / "rang_uhr.txt"
-    cpu.write_text("86", encoding="ascii")
-    uhr.write_text("1000", encoding="ascii")
-    code = r'''
-import os, sys, time
+RANG_KIND_CODE = r'''
+import sys, time
 from pathlib import Path
 from types import SimpleNamespace
 sys.path.insert(0, sys.argv[1])
 import startkoordination as s
 stelle, basis = sys.argv[2], Path(sys.argv[3])
+if sys.argv[4] == "lesekonflikt":
+    echt_lesen = Path.read_text
+    lesungen = {"rang_uhr.txt": 0, "rang_cpu.txt": 0}
+    def lesen(pfad, *args, **kwargs):
+        if pfad.parent == basis and pfad.name in lesungen:
+            lesungen[pfad.name] += 1
+            if lesungen[pfad.name] % 2 == 1:
+                print("LESEKONFLIKT " + pfad.name, file=sys.stderr, flush=True)
+                raise PermissionError("erzwungener Test-Lesekonflikt")
+        return echt_lesen(pfad, *args, **kwargs)
+    Path.read_text = lesen
+
 def zahl(name):
-    # Testdateien werden vom Elternprozess atomar ersetzt, wie der Produktzustand.
-    return float((basis / name).read_text(encoding="ascii"))
+    # Windows-Lesekonflikt beim Ersetzen: bis 200 Versuche mit 10 ms Pause
+    # (2 s Test-Schutz, kein Produktwert), danach letzten Fehler laut werfen.
+    for versuch in range(200):
+        try:
+            return float((basis / name).read_text(encoding="ascii"))
+        except PermissionError:
+            if versuch == 199:
+                raise
+            time.sleep(0.01)
 s.time = SimpleNamespace(time=lambda: zahl("rang_uhr.txt"), sleep=lambda _: time.sleep(0.05))
 t = s.anfragen(stelle, stelle, schwelle=80, messer=lambda: zahl("rang_cpu.txt"))
 (basis / (stelle + ".ein")).write_text(str(t.nr), encoding="ascii")
@@ -1091,13 +1099,39 @@ while not (basis / "freigeben").exists():
     time.sleep(0.05)
 s.freigeben(t)
 '''
+
+
+def test_rang_t12_bsp2_echte_prozesse_rang_und_pause(umgebung):
+    """V1: zwei echte Konkurrenten sind das Pruefziel, keine ersetzbare CLI-Huelle.
+
+    V3: gemeinsame Test-Uhr statt 75 s realer Pause; CPU bleibt nach Freigabe bei 65.
+    60 s Schutz je Synchronisation aus TEST_SCHUTZ_SEKUNDEN, kein Produkt-Limit.
+    """
+    _rang_und_pause(umgebung, lesekonflikt=False)
+
+
+def test_rang_lesekonflikt_beendet_testkind_nicht(umgebung):
+    """V1: echte Testkinder pruefen denselben Rang-/Pause-Ablauf trotz Lesefehlern."""
+    _rang_und_pause(umgebung, lesekonflikt=True)
+    for stelle in ("build", "gegencheck"):
+        err = (umgebung["tmp"] / f"{stelle}.stderr").read_text(encoding="utf-8")
+        for name in ("rang_uhr.txt", "rang_cpu.txt"):
+            assert f"LESEKONFLIKT {name}" in err, (stelle, name, err)
+
+
+def _rang_und_pause(env, *, lesekonflikt):
+    cpu = env["tmp"] / "rang_cpu.txt"
+    uhr = env["tmp"] / "rang_uhr.txt"
+    cpu.write_text("86", encoding="ascii")
+    uhr.write_text("1000", encoding="ascii")
     procs, logs = {}, {}
     try:
         for stelle in ("build", "gegencheck"):
             log = env["tmp"] / f"{stelle}.stderr"
             logs[stelle] = log.open("w", encoding="utf-8")
             procs[stelle] = subprocess.Popen(
-                [sys.executable, "-c", code, str(SCRIPTS), stelle, str(env["tmp"])],
+                [sys.executable, "-c", RANG_KIND_CODE, str(SCRIPTS), stelle, str(env["tmp"]),
+                 "lesekonflikt" if lesekonflikt else "normal"],
                 env=os.environ.copy(), stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL, stderr=logs[stelle], **verborgen_kwargs())
             anzahl = len(procs)

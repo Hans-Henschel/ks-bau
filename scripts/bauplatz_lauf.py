@@ -1145,6 +1145,10 @@ def huelle_main(lauf_dir):
                 rc = _huelle(lauf, auftrag, log, say)
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 say(f'Ablage gestoert: {type(exc).__name__}: {exc}')
+                if isinstance(exc, b._ZustandKaputt):
+                    # Gleicher Hinweis wie bei den anderen Befehlen (nur bei unlesbarem
+                    # Zustands-INHALT); Exit bleibt 125. Der Rufer gibt ausgabe.log aus.
+                    say(b.ABLAGE_HINWEIS.format(ordner=auftrag.get('ablage', b.ordner())))
                 rc = EXIT_FEHLER
             except Exception as exc:  # noqa: BLE001
                 say(f'Huelle gescheitert: {type(exc).__name__}: {exc}')

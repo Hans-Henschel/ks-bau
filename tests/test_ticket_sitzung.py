@@ -343,10 +343,16 @@ def test_t7_118_ausweg_mit_grund_im_antrag(b76_landen, monkeypatch):
 
 
 def test_t7_119_papier_und_werkstatt_ohne_werkzeug_meldung(b76_landen):
-    # Naechster H: Ausschluesse der echten Sortierliste statt Park-Hinweis.
+    # Naechster H: bereits einsortierte Werkstatt; T7-130 sortiert erst im Antrag.
     w = b76_landen
-    w.commit({f"{_REL_VORHABEN}/test.md": "Papier\n",
-              "tests/test_ks_umzugs_probe_werkstatt.py": "# Werkstatt\n"})
+    regel_pfad = "config/ks_bau_sortierung.json"
+    regeln = json.loads((w.repo / regel_pfad).read_text(encoding="utf-8"))
+    name = "tests/test_ks_umzugs_probe_werkstatt.py"
+    regeln["einzeln"].append({"pfad": name, "seite": "papier", "art": "werkstatt",
+                              "grund": "Werkstatt-Test der Testwelt"})
+    w.commit({regel_pfad: json.dumps(regeln)})
+    _b76_git(w.repo, "push", "origin", "HEAD:main")
+    w.commit({f"{_REL_VORHABEN}/test.md": "Papier\n", name: "# Werkstatt\n"})
     rc, text = w.laufen()
     assert rc == 0, text
     assert "Werkzeug" not in text and "WERKZEUG-IN-KALTER-STERN" not in text

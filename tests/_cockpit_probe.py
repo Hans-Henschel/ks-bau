@@ -34,7 +34,8 @@ def probedaten():
     for name in ('preisliste', 'claude', 'uebrige', 'indiz'):
         daten['realkosten'][name].update(lesbar=True, hinweis='')
     # E8b-6: neue wahlfreie Felder gehoeren zur aktuellen Ausgabe.
-    daten['realkosten']['uebrige'].update(cache_fehlt={}, aufschlag_offen_usd={})
+    daten['realkosten']['uebrige'].update(cache_fehlt={}, aufschlag_offen_usd={},
+                                         aufschlag_unbekannt={}, token_arten_tage={})
     # W13 E5c: Schema-Probe allein ist kein fachlicher Zahlenblock. Die drei
     # umgestellten Kacheln durch dieselbe Projektion wie im Sammler erzeugen.
     import cockpit_realkosten_quelle as rq

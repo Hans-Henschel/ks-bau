@@ -19,7 +19,7 @@ import pytest
 WURZEL = Path(__file__).resolve().parents[1]
 SCHLUESSEL = (
     "h4", "h5", "h7", "start", "beispiele",
-    "abschluss", "sonstig",
+    "abschluss", "sonstig", "familien",
 )
 # Wert: 120 s; Quelle: tests/test_ticket_sitzung_fremd.py, Fake-CLI-Aufruf.
 # Folge: Ein haengender direkter Testprozess wird als Timeout rot (testbau H6).

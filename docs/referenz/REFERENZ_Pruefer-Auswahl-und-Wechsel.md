@@ -141,6 +141,7 @@ schließt man zusätzlich die Bauer-Familie aus, bleiben im schlechtesten Fall (
   im Plan aus anderer Familie als `--native`, im Audit ohne das Bau-Modell. Bei `mittel`,
   `schwer` und ohne Stufe verlangt `assert_pairing_fremd` zwei Familien. Ein ausgefallener
   Platz ist kein gültiger Ein-Prüfer-Lauf; die erwartete Zahl bleibt maßgeblich.
+  Mit Halte-Tafel `familien=aus` darf bei Mangel dieselbe Familie die Plätze füllen; die Prüferzahl bleibt (`docs/tech/scripts/8_gegencheck.md`).
 
 **Baulich getrennt statt per Auswahl** — der Prüfer als eigener Vorgang mit eigenen Rechten — ist
 **nicht** gebaut, sondern geparkt: [Park-Register](./REFERENZ_Park-Register.md) **PARK-10**.

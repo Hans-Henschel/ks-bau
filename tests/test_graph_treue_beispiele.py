@@ -382,7 +382,8 @@ def _erwartete_treue_argv(state):
     return [sys.executable, str(gp.KONTRA_SCRIPT), "treue",
             "--native", state["native"],
             "--plan-doc", absolut(state["konzept_doc"]),
-            "--plan-doc", absolut(state["hauptplan_doc"])]
+            "--plan-doc", absolut(state["hauptplan_doc"]),
+            "--set-id", state["set_id"]]  # #6085: Ticket-Kennung (`familien`)
 
 
 def _argv_gleich(cmd, erwartet):

@@ -76,13 +76,11 @@ Python-Standardbibliothek pyflakes aus `requirements-adapter.txt`):
 python integrity_check.py --check
 ```
 
-Sortierung und Probe-Export sind Werkzeuge der Quellkopie, aus der `ks-bau`
-exportiert wird: Ihre Sortier-Liste nennt auch den nicht exportierten Bestand.
-In `ks-bau` selbst fehlen diese Dateien; `pruefen` meldet sie dort als
-„Einzelzeile nicht getrackt“ und endet mit
-Exit 1 (`liste` endet dort ebenso mit Exit 1). Diese eine Befund-Art ist im
-exportierten Stand erwartet; jede andere Befund-Art bleibt ein echter
-Sortier-Befund.
+Sortierung und Probe-Export laufen auch in `ks-bau` selbst. Seine Sortier-Liste
+führt nur Einzelzeilen zu Dateien, die hier getrackt sind; `pruefen` ist ohne
+Befund und endet wie `liste` mit Exit 0. Jede Einzelzeile ohne Datei ist ein
+echter Sortier-Befund. Dateien, die noch nicht hier liegen, führt die Liste
+der Quellkopie; deren Einträge bleiben dort erhalten.
 
 Die Sortierung benötigt nur
 Python-Standardbibliothek und Git; sie ordnet Dateien dem Produkt oder dem
