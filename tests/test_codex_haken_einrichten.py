@@ -791,3 +791,82 @@ def test_trockenlauf_ohne_diff_nennt_noetige_aenderung(tmp_path, monkeypatch, ca
     aus = capsys.readouterr().out
     assert "Aenderung noetig" not in aus and aus.count("Keine Aenderung") == 3
     assert "stehen bereits so" not in aus.split("Schritt 2")[1]
+
+
+# --- T6109 E5 Runde 2: Funde der Code-Durchsicht -----------------------------------------------------------
+
+def test_hinweis_freigabe_wenn_fremde_haken_ruecken(tmp_path, monkeypatch, capsys):
+    modul, codex, _orca = _welt(tmp_path, monkeypatch)
+    datei = _ordner(codex, hooks_json=MIT_KS) / "hooks.json"      # KS-Gruppe VOR der fremden: sie rueckt
+    assert modul.main([]) == 0
+    letzte = capsys.readouterr().out.strip().splitlines()[-1]
+    assert "wuerden" in letzte and "/hooks" in letzte and "Stelle" in letzte
+    assert modul.main(["--schreiben"]) == 0
+    letzte = capsys.readouterr().out.strip().splitlines()[-1]
+    assert "wuerden" not in letzte and "/hooks" in letzte and "Stelle" in letzte
+    # Gemischte Gruppe: der fremde Haken rueckt innerhalb seiner Gruppe.
+    gemischt = {"hooks": KS_GRUPPE["hooks"] + FREMD_STOP["hooks"]}
+    datei.write_text(json.dumps({"hooks": {"Stop": [gemischt]}}), encoding="utf-8")
+    assert modul.main([]) == 0
+    assert "ueber /hooks" in capsys.readouterr().out     # nicht nur "/hooks": der Diff nennt scripts/hooks/
+    # KS-Gruppe HINTER der fremden: keine Stelle aendert sich, kein Hinweis.
+    datei.write_text(json.dumps({"hooks": {"Stop": [FREMD_STOP, KS_GRUPPE]}}), encoding="utf-8")
+    for argumente in ([], ["--schreiben"]):
+        assert modul.main(argumente) == 0
+        assert "ueber /hooks" not in capsys.readouterr().out, argumente
+
+
+def test_administrator_aufruf_nur_fuer_system_datei(tmp_path, monkeypatch, capsys):
+    modul, codex, _orca = _welt(tmp_path, monkeypatch)
+    datei = _ordner(codex, hooks_json=MIT_KS) / "hooks.json"
+    system = modul.system_datei()
+    echt = modul.atomic_write_text
+
+    def ohne_recht(pfad, text, **kw):
+        if pfad == system:
+            raise PermissionError(13, "gesperrt", str(pfad))
+        return echt(pfad, text, **kw)
+
+    with monkeypatch.context() as m:
+        m.setattr(modul, "atomic_write_text", ohne_recht)
+        assert modul.main(["--schreiben"]) == 2
+    zeilen = [z for z in capsys.readouterr().err.splitlines() if z.startswith('python "')]
+    assert len(zeilen) == 2
+    admin = 'codex_haken_einrichten.py" --datei "%s" --schreiben' % str(system).replace("\\", "/")
+    assert zeilen[0].endswith(admin)
+    assert zeilen[1].endswith('codex_haken_einrichten.py" --schreiben')
+    assert datei.read_text(encoding="utf-8") == MIT_KS
+
+    # Erster Aufruf (Administrator): nur die System-Datei, keine Benutzer-Datei.
+    assert modul.main(["--datei", str(system), "--schreiben"]) == 0
+    assert datei.read_text(encoding="utf-8") == MIT_KS
+    vorher = (system.read_bytes(), system.stat().st_mtime_ns, sorted(os.listdir(system.parent)))
+    # Zweiter Aufruf ohne Schreibrecht: die System-Datei wird nur gelesen, Schritt 2 laeuft.
+    monkeypatch.setattr(modul, "atomic_write_text", ohne_recht)
+    assert modul.main(["--schreiben"]) == 0
+    assert (system.read_bytes(), system.stat().st_mtime_ns, sorted(os.listdir(system.parent))) == vorher
+    assert _gelesen(datei) == {"hooks": {"Stop": [FREMD_STOP]}}
+
+
+def test_ohne_schreibrecht_kein_haenger(tmp_path, monkeypatch, capsys):
+    """`tempfile.mkstemp()` wiederholt unter Windows einen PermissionError bis TMP_MAX: die eigene Probe
+    muss vorher abbrechen."""
+    modul, codex, _orca = _welt(tmp_path, monkeypatch)
+    datei = _ordner(codex, hooks_json=MIT_KS) / "hooks.json"
+    system = modul.system_datei()
+    _ordner(system.parent, hooks_json='{"hooks": {}}')
+    gerufen = []
+    monkeypatch.setattr(modul, "atomic_write_text", lambda *a, **kw: gerufen.append(a))
+
+    def gesperrt(pfad, modus="r", *a, **kw):
+        if "x" in modus and Path(pfad).parent == system.parent:
+            raise PermissionError(13, "gesperrt", str(pfad))
+        return open(pfad, modus, *a, **kw)
+
+    monkeypatch.setattr(modul, "open", gesperrt, raising=False)
+    assert modul.main(["--schreiben"]) == 2
+    assert gerufen == []
+    assert os.listdir(system.parent) == ["hooks.json"]          # weder Sicherung noch Probe-Rest
+    assert datei.read_text(encoding="utf-8") == MIT_KS
+    err = capsys.readouterr().err
+    assert "PermissionError" in err and "Administrator" in err
