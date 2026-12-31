@@ -6,6 +6,8 @@
 .mergify.yml | Warteschlange des Hauses mit den Haus-Pruefungen ks-gate, gitleaks, ks-tests (Etappe 5.3); Einreihen nur mit ks-vortest, Notweg ueber KS_VORTEST=aus und Label ks-notweg (#5809); Aenderungen an den Pruefungen brauchen das Label ks-pruefweg (#5842); dazu Status ks-einordnung, ausser Label weg:schlank oder ks-burst (#6052)
 SECURITY.md | Meldeweg fuer Schwachstellen des oeffentlichen Repos (#5842)
 tests/test_landen_pruefweg.py | Test des Landewegs: Schalter und Label fuer Aenderungen an den Pruefungen (#5842)
+scripts/kommentar_sperre.py | erneuert die Kommentar-Sperre des oeffentlichen Repos, Aufruf aus der Routine orte-raeumen (#5842)
+tests/test_kommentar_sperre.py | Test dazu (#5842)
 README.md | fuer Fremde neu (Etappe 3.4)
 LICENSE | fuer Fremde neu (Etappe 3.4)
 ks-projekt.json | Projekt-Datei des Hauses, Feld pruefung gehostet (Etappe 4.2)

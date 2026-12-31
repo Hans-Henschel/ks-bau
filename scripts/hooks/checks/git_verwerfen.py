@@ -6,6 +6,7 @@ Abweichungen: nur D1-Verben; unbestimmbare Ordner laufen durch; keine
 Zeitbudgets oder Laengen-Deckel; vorherige Schreibbefehle aendern das Urteil
 nicht; X/Y-Verlust statt pauschal dirty; einzelne checkout-Datei bleibt frei;
 PowerShell/cmd/Windows-Pfade; deutsche Meldung ohne Stash-Rat; keine CLI/Haken-Huelle.
+Zeitbudget fuer die Git-Aufrufe nur auf Anforderung der Huelle stash_block.sh (GIT_GESAMT_ZEIT).
 Runde 5: Ein Shell-Leser besitzt Einsetzungs-Grenzen, Quotes, shell-eigene
 Fluchtzeichen und Heredoc-Ruempfe. Maskierte Einsetzungen bleiben bei Rekursion
 Text; nur explizites eval/-c/ausfuehrbare Shell-Eingabe liest sie neu.
@@ -70,6 +71,7 @@ SOFTWARE.
 
 from __future__ import annotations
 
+import contextlib
 import glob
 import hashlib
 import os
@@ -77,10 +79,19 @@ import re
 import shlex
 import subprocess
 import tempfile
+import threading
+import time
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
+from typing import TextIO
 
 MAX_DEPTH = 4
+# Gemeinsames Zeitbudget der Git-Aufrufe ab dem ersten Aufruf | Wert 40 s | Quelle: innere Grenze 50 s der
+# Huelle stash_block.sh | Folge: danach gilt die Pruefung als ausgefallen und wird gemeldet.
+GIT_GESAMT_ZEIT = 40
+# Das Budget gilt fuer Aufrufe ueber die Huelle stash_block.sh; sie setzt diese Variable.
+GIT_BUDGET_SCHALTER = "KS_VERWERFEN_GIT_BUDGET"
+_git_ende: list[float] = []  # Ende des Budgets (monotonic); verwerfen_grund() beginnt jeweils neu.
 SEPARATORS = frozenset({";", "&&", "||", "|", "&", "|&", ";;", "\n"})
 OPENERS = frozenset({"(", "{", "`"})
 CLOSERS = frozenset({")", "}"})
@@ -1224,15 +1235,47 @@ def interpreter_command(argv: list[str], cwd: str | None) -> tuple[list[str], st
     return [], cwd
 
 
+def eingabe_schreiben(leitung: TextIO, text: str) -> None:
+    # OSError: git hat die Leitung beendet; das Urteil ergibt sich aus seinem Rueckgabewert.
+    with contextlib.suppress(OSError), leitung:
+        leitung.write(text)
+
+
 def git_result(cwd: str, *args: str, input_text: str | None = None) -> subprocess.CompletedProcess[str]:
-    # No extra clock: the existing hook's 60s timeout is the only time boundary.
+    # The hull's switch turns on the shared time budget; other callers keep their own hook timeout.
     # Optional locks alone do not stop diff from refreshing the on-disk index.
     env = dict(os.environ, GIT_OPTIONAL_LOCKS="0", LC_ALL="C", GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0")
-    return subprocess.run(
-        ["git", "-c", "diff.autoRefreshIndex=false", "-C", cwd, *args], capture_output=True, text=True,
-        encoding="utf-8", errors="surrogateescape", stdin=subprocess.DEVNULL if input_text is None else None, input=input_text,
-        env=env, check=False,
+    befehl = ["git", "-c", "diff.autoRefreshIndex=false", "-C", cwd, *args]
+    if not os.environ.get(GIT_BUDGET_SCHALTER):
+        return subprocess.run(
+            befehl, capture_output=True, text=True, encoding="utf-8", errors="surrogateescape",
+            stdin=subprocess.DEVNULL if input_text is None else None, input=input_text, env=env, check=False,
+        )
+    if not _git_ende:
+        _git_ende.append(time.monotonic() + GIT_GESAMT_ZEIT)
+    rest = _git_ende[0] - time.monotonic()
+    # TimeoutError ist ein OSError: at_stake() behaelt damit einen schon festgestellten Verlust.
+    if rest <= 0:
+        raise TimeoutError("git Zeitbudget aufgebraucht")
+    # Eine nicht kodierbare Eingabe wirft wie ohne Budget hier, nicht erst im Schreib-Thread.
+    if input_text is not None:
+        input_text.encode("utf-8", "surrogateescape")
+    prozess = subprocess.Popen(
+        befehl, stdin=subprocess.DEVNULL if input_text is None else subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="surrogateescape", env=env,
     )
+    if input_text is not None:
+        # Ein eigener Thread schreibt die Eingabe: die Zeitgrenze gilt unabhaengig von ihrer Groesse.
+        # Vom Prozess-Objekt geloest, damit communicate() die Leitung weder beschreibt noch schliesst.
+        leitung, prozess.stdin = prozess.stdin, None
+        threading.Thread(target=eingabe_schreiben, args=(leitung, input_text), daemon=True).start()
+    try:
+        ausgabe, fehler = prozess.communicate(timeout=rest)
+    except subprocess.TimeoutExpired:
+        prozess.kill()
+        prozess.wait()  # Nur auf git selbst, nicht auf Leitungen, die ein Kindprozess offen haelt.
+        raise TimeoutError("git Zeitbudget aufgebraucht") from None
+    return subprocess.CompletedProcess(befehl, prozess.returncode, ausgabe, fehler)
 
 
 def run_git(cwd: str, *args: str) -> str | None:
@@ -1514,6 +1557,7 @@ def verwerfen_grund(command: str, cwd: str | None, shell: str = "bash") -> str |
         raise ValueError("Unbekannte Shell")
     if "git" not in command.lower():
         return None
+    _git_ende.clear()
     reasons: list[str] = []
     errors: list[Exception] = []
     literal_cwd = os.path.normpath(cwd) if cwd is not None and os.path.isdir(cwd) else None

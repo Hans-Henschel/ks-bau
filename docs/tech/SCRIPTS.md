@@ -1000,6 +1000,10 @@ Aufruf: `python scripts/sperren_abgleich.py [--wurzel <Repo>] [--link-pruefen]`;
 Text: `docs/tech/scripts/3g_regel_melder_codex_einrichter.md`
 Melder gibt die Titel aus `regeln/disziplin_kern_titel.txt` als Hinweis aus (UserPromptSubmit, noch von keinem Haken gerufen); der Einrichter richtet die Codex-Haken ein (Trockenlauf standardmäßig, `--schreiben` nur aus dem Werkzeug-Klon).
 
+## 3h. Kommentar-Sperre — `scripts/kommentar_sperre.py` *(#5842 FS-6)*
+
+Zweck: die Kommentar-Sperre von `ks-bau` (`collaborators_only`) rechtzeitig verlängern. Aufruf: `python scripts/kommentar_sperre.py [--ausfuehren] [--json]`. Ohne `--ausfuehren` (Dry-run) nur lesen und berichten; mit `--ausfuehren` eine Sperre mit weniger als 150 Tagen Rest für sechs Monate erneuern und nachlesen. Exit 0: Sperre reicht, wurde erneuert oder würde im Trockenlauf erneuert. Exit 1 mit Grund: ein Schritt scheiterte, oder die Sperre fehlt bzw. ist abgelaufen; dann setzt das Skript sie nicht selbst, zuerst wird Hans gefragt. Steht eine gültige Sperre auf einer anderen Art als `collaborators_only`, endet es ebenso mit Exit 1, egal wie lange sie noch gilt: Es überschreibt nichts, die Meldung nennt die gefundene Art, und zuerst wird Hans gefragt. Nutzt die vorhandene Anmeldung von `gh` (Recht „Administration: write“, [GitHub-Doku](https://docs.github.com/en/rest/interactions/repos)); je `gh`-Aufruf 30 s Zeitgrenze. Die Routine `orte-raeumen` ruft es täglich mit `--ausfuehren` ([11p](scripts/11p_worker_orte_raeumen.md)). Risiko: ein Schreibaufruf an den Repo-Einstellungen, etwa einmal im Monat. **Rollback:** Aufruf in `worker_orte_raeumen.py` entfernen; die Sperre läuft dann von selbst aus. **Tests:** `python -m pytest -q tests/test_kommentar_sperre.py`.
+
 ## 4. Git-/Merge-/Lock-Orchestrierung *(SYS-03b = SYS-05b-3, gebaut 2026-06-10)*
 
 Text: `docs/tech/scripts/4_git_merge_lock_orchestrierung_sys_03b_sy.md`

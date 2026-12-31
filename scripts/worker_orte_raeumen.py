@@ -7,9 +7,11 @@ JSON-Vertrag: {routine, ausfuehren, eintraege, geraeumt, uebersprungen, melden, 
 Die zusammengefuehrten Listeneintraege tragen ort; eintraege enthaelt die Kind-Objekte.
 ps1-kindprozess meldet Probelauf als melden; -Ausfuehren nur mit --ausfuehren,
 Stellung raeumen und Kern-Einbau.
+Mit --ausfuehren laeuft am Ende kommentar_sperre.py (Kommentar-Sperre von ks-bau);
+sein Objekt steht unter eintraege["kommentar-sperre"].
 Exit 0 = Lauf durchgelaufen, auch mit Vorschlaegen oder einzelnen gesperrten Temp-Dateien.
 Exit 1 = Skript kann nicht arbeiten (Liste ungueltig, Kindfehler oder unlesbares
-Kind-Ausgabe); FEHLER auf stderr, Ursachen zusaetzlich in warnungen.
+Kind-Ausgabe) oder die Kommentar-Sperre scheitert; FEHLER auf stderr, Ursachen zusaetzlich in warnungen.
 Keine eigene Zeitgrenze: das Kind meldet Lebenszeichen und endet mit seinem Ergebnis.
 """
 import argparse
@@ -106,6 +108,32 @@ def _ps1_teil(stdout, kennung, ausfuehren, kern_wartet):
     return teil
 
 
+def _kommentar_sperre(gesamt):
+    """Kommentar-Sperre von ks-bau pruefen und erneuern (FS-6); False bei jedem Fehlschlag."""
+    name = "kommentar-sperre"
+    kind_rc, stdout, stderr = _kind([sys.executable, str(ROOT / "scripts" / "kommentar_sperre.py"),
+                                     "--ausfuehren", "--json"])
+    try:
+        teil = json.loads(stdout)
+        if not isinstance(teil, dict) or teil.get("routine") != name or not isinstance(teil.get("text"), str):
+            raise ValueError("Kind-JSON ist kein kommentar-sperre-Objekt")
+    except ValueError as exc:
+        teil = None
+        text = f"Kind-Exit {kind_rc}: {exc}: {stderr.strip()}"
+    else:
+        gesamt["eintraege"][name] = teil
+        if kind_rc == 0:
+            return True
+        # stderr bleibt ganz erhalten; der Text des Kindes steht darin schon im Regelfall.
+        detail = stderr.strip()
+        if teil["text"] not in detail:
+            detail = f"{teil['text']}: {detail}"
+        text = f"Kind-Exit {kind_rc}: {detail}"
+    print(f"FEHLER: {name}: {text}", file=sys.stderr)
+    gesamt["warnungen"].append({"ort": name, "text": text})
+    return False
+
+
 def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -169,6 +197,9 @@ def main(argv=None):
                     eintrag = {"text": e} if isinstance(e, str) else dict(e)
                     eintrag["ort"] = kennung
                     gesamt[name].append(eintrag)
+        # Am Ende, auch nach einem gescheiterten Raeum-Ort; der Trockenlauf ruft nicht.
+        if args.ausfuehren and not _kommentar_sperre(gesamt):
+            rc = 1
     if args.json:
         print(json.dumps(gesamt, ensure_ascii=True))
     else:
