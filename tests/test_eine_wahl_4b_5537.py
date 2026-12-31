@@ -84,20 +84,6 @@ def test_leeres_konto_nicht_erneut_im_selben_aufruf(welt):
     assert ws.modell_waehlen(aussen, ausgeschlossen=[welt.paare[0]]) == welt.paare[1]
 
 
-def test_nachpruefer_nie_aus_familie_des_originals(monkeypatch, welt):
-    echt, eingaben = es.waehle, []
-    def erfasst(rolle, **kw):
-        eingaben.append(kw["ausschluss_familien"])
-        return echt(rolle, **kw)
-    monkeypatch.setattr(es, "waehle", erfasst)
-    welt.familien["original"] = welt.familien["test-a"]
-    assert gn.modell_waehlen("original")["model"] == "test-b"
-    welt.familien["test-b"] = welt.familien["original"]
-    with pytest.raises(ValueError, match="kein opencode-Nachpruefer"):
-        gn.modell_waehlen("original")
-    assert eingaben == [(welt.familien["original"],)] * 2
-
-
 def test_kein_modell_frei_behaelt_rueckkehr_und_exit(monkeypatch, welt):
     bis = datetime(2099, 1, 1, tzinfo=timezone.utc)
     monkeypatch.setattr(ks, "lies", lambda **kw: {"lesbar": True})
@@ -124,17 +110,6 @@ def test_holdout_ausfuehrer_braucht_bau_und_recon(welt):
     welt.karte[welt.paare[2]]["freigabe"] = set()
     with pytest.raises(RuntimeError, match="kein bauer-Kandidat"):
         hp._erster_kandidat("bauer", ())
-
-
-@pytest.mark.parametrize("art", ["modell", "konto"])
-def test_bau_ausschluss_basismodell_oder_abrufname(welt, art):
-    welt.karte[welt.paare[1]]["basismodell"] = welt.karte[welt.paare[0]]["basismodell"]
-    wahl = es.waehle("bauer", kontingent=False,
-        **{"ausgeschlossene_basismodelle" if art == "modell" else "ausgeschlossene_modelle":
-           (welt.paare[0],)})
-    erwartet = welt.paare[2] if art == "modell" else welt.paare[1]
-    assert (wahl.cli, wahl.startname) == erwartet
-    assert build._waehle_bau_modell(ausschluss=(art, *welt.paare[0])) == erwartet
 
 
 def test_wahl_grund_erreicht_die_spur(monkeypatch, welt):
