@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""SYS-OPENHANDS-01 E7.12a-2 - Einstieg fuer die KS-Haken in Codex' Benutzer-Datei.
+"""SYS-OPENHANDS-01 E7.12a-2 - Einstieg fuer die KS-Haken in Codex' System-Datei.
 
 ANLASS: Codex 0.172 fuehrt Projekt-Haken nur nach Freigabe aus; die Freigabe haengt am absoluten Pfad
 der hooks.json, und die Ticket-Ordner unter `Bau_System.worktrees/<nr>` sind nie freigegeben. Die
-KS-Haken stehen deshalb in `~/.codex/hooks.json` (ein Pfad, einmal freigegeben) und rufen je Ereignis
-dieses Skript. Es startet NUR im Bau-System das passende vorhandene Anlasser-Skript; ausserhalb bleibt
+KS-Haken stehen deshalb in `%ProgramData%/OpenAI/Codex/hooks.json` (seit T6109 E5) und rufen je Ereignis
+dieses Skript. Rueckweg: dort den KS-Eintrag entfernen oder die Sicherungskopie zuruecklegen. Es startet NUR im Bau-System das passende vorhandene Anlasser-Skript; ausserhalb bleibt
 es still (Exit 0, keine Ausgabe), damit fremde Codex-Projekte nichts merken.
 
 BELEG (Doku https://learn.chatgpt.com/docs/hooks, Abruf 2026-11-29): Benutzer- und Projekt-Haken
