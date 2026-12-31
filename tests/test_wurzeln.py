@@ -439,13 +439,19 @@ def test_leere_umgebungsvariable_wirkt_nicht_und_sagt_es(baum):
     assert any("REPO_ROOT" in m and "LEER" in m for m in r.meldungen)
 
 
-def test_import_veraendert_den_suchpfad_des_aufrufers_nicht():
+def test_import_veraendert_den_suchpfad_des_aufrufers_nicht(monkeypatch):
     """Ein Modul, das beim blossen Import `sys.path` umstellt, waere ein
     globaler Nebeneffekt — und wuerde `code_root` ueber den Namen holen statt
-    ueber den Pfad (die A5-Falle)."""
-    import importlib
+    ueber den Pfad (die A5-Falle).
+
+    Kein reload, weil es die von anderen Modulen gehaltenen Fehlerklassen austauscht.
+    """
+    import importlib.util
     vorher = list(sys.path)
-    importlib.reload(w)
+    spec = importlib.util.spec_from_file_location("_ks_test_wurzeln_suchpfad", w.__file__)
+    modul = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, modul)
+    spec.loader.exec_module(modul)
     assert sys.path == vorher
 
 
