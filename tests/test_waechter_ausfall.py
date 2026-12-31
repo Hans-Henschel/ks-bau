@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -42,7 +43,7 @@ def _helfer_isolation(tmp_path, monkeypatch):
 def _lauf(tmp_path, name, command="ls", *, tool="Bash", fehler=None, kandidat=None,
           ohne_pfad=False, no_pathconv=False, raw_command=None,
           description=None, cwd=None, file_path="notiz.md", helfer_args="--werkzeug claude",
-          grenze=None, zeitprog=None):
+          grenze=None, zeitprog=None, git_haengt=False):
     hooks = tmp_path / "scripts/hooks"
     hooks.mkdir(parents=True, exist_ok=True)
     for suffix in (".sh", ".py"):
@@ -62,7 +63,7 @@ def _lauf(tmp_path, name, command="ls", *, tool="Bash", fehler=None, kandidat=No
         if wert is not None:
             huelle = hooks / (name + ".sh")
             huelle.write_bytes(re.sub(rb"(?m)^%s=[^\r\n]*" % variable.encode(),
-                                      f"{variable}={wert}".encode(), huelle.read_bytes()))
+                                      f"{variable}={shlex.quote(str(wert))}".encode(), huelle.read_bytes()))
     if fehler == "haenger":
         script.write_text("import time\ntime.sleep(15)\n", encoding="utf-8")
     if fehler == "hinweis":
@@ -150,6 +151,10 @@ def _lauf(tmp_path, name, command="ls", *, tool="Bash", fehler=None, kandidat=No
             koerper = dict.fromkeys(koerper, "exit 2")
         if fehler in ("puffer", "cat_ungelesen", "cat_verworfen", "cat_teil"):
             koerper = dict.fromkeys(koerper, "printf PYTHON_UNERLAUBT >&2; exit 0")
+        if git_haengt:
+            # Ohne Protokoll-Variable sucht die Huelle den Ort selbst; exec: kein Enkel haelt die Ausgabe.
+            koerper["git"] = "exec sleep 15"
+            del env["KS_EINORDNUNG_WAECHTER_PROTOKOLL"]
         schein = tmp_path / "bin"
         schein.mkdir(exist_ok=True)
         for programm, zeile in koerper.items():
@@ -548,12 +553,13 @@ def _werkzeug_grenze(name):
     return min(grenzen)
 
 
-def _haenger(tmp_path, name, command, *, tool="Bash"):
+def _haenger(tmp_path, name, command, *, tool="Bash", git_haengt=False):
     start = time.perf_counter()
-    p = _lauf(tmp_path, name, command, tool=tool, fehler="haenger", grenze=1)
+    p = _lauf(tmp_path, name, command, tool=tool, fehler="haenger", grenze=1, git_haengt=git_haengt)
     dauer = time.perf_counter() - start
     # Die Huelle endet erst, wenn auch die Ausgabe des Python-Teils geschlossen ist.
-    assert dauer < _werkzeug_grenze(name), f"{name}: {dauer:.3f} s"
+    # Hoechstens 10 s fuer alle Huellen: der Schein-Haenger endet erst nach 15 s.
+    assert dauer < min(_werkzeug_grenze(name), 10), f"{name}: {dauer:.3f} s"
     return p
 
 
@@ -632,4 +638,12 @@ def test_ohne_timeout_programm_bleiben_urteile(tmp_path):
 def test_haenger_steht_im_protokoll(tmp_path):
     _haenger(tmp_path, "einordnung_waechter", "ls")
     zeilen = (tmp_path / "log.jsonl").read_text(encoding="utf-8").splitlines()
+    assert [json.loads(z)["grund"] for z in zeilen] == ["python-exit-137"]
+
+
+def test_haengendes_git_haelt_das_urteil_nicht_auf(tmp_path):
+    name = "einordnung_waechter"
+    _ausfall(_haenger(tmp_path, name, "rm -rf build/alt docs/alt.md", git_haengt=True), name, True)
+    # Die Mitschrift nimmt ohne Antwort von git den Ersatzort aus CLAUDE_PROJECT_DIR.
+    zeilen = (tmp_path / "einordnung_waechter_protokoll.jsonl").read_text(encoding="utf-8").splitlines()
     assert [json.loads(z)["grund"] for z in zeilen] == ["python-exit-137"]
