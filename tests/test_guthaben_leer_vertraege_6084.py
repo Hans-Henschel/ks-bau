@@ -340,18 +340,28 @@ def test_konsumenten_und_rueckkehr(welt, monkeypatch, tmp_path, capsys):
                      workspace_root=str(tmp_path), prompt_file="", native="claude",
                      build_model=B[1], pruefer_paar_bauer=B[1],
                      pruefer_paar_fest=[(0, *A), (1, *G)])
-        for explizit in (False, True):
+        # #6084, Hans laedt nicht nach: nur Aufrufer-Vorgaben sind bewusst;
+        # Eskalations-Pins samt Denkstufe duerfen den Ausschluss nicht umgehen.
+        for quelle in ("paar", "eskalation", "aufrufer"):
             capsys.readouterr()
             gp.pruefen_node(dict(
-                state, pruefer_override=[(0, *A)] if explizit else []))
+                state,
+                pruefer_override=[] if quelle == "paar" else [(0, *A), (1, *G)],
+                effort_override=[(0, "high"), (1, "low")],
+                aufrufer_vorgaben={
+                    "pruefer_override": [(0, *A)] if quelle == "aufrufer" else [],
+                    "effort_override": []}))
             pins = [aufrufe[-1][i + 1] for i, arg in enumerate(aufrufe[-1])
                     if arg == "--pruefer-override"]
-            erwartet = ["1=%s:%s" % G]
-            if explizit:
-                erwartet.append("0=%s:%s" % A)
+            erwartet = (["0=%s:%s" % A, "1=%s:%s" % G]
+                        if quelle == "aufrufer" else ["1=%s:%s" % G])
             assert pins == erwartet
+            efforts = [aufrufe[-1][i + 1] for i, arg in enumerate(aufrufe[-1])
+                       if arg == "--effort-slot"]
+            assert efforts == (["0=high", "1=low"] if quelle == "aufrufer"
+                               else ["1=low"])
             stderr = capsys.readouterr().err
-            if not explizit:
+            if quelle != "aufrufer":
                 assert "commandcode" in stderr and "guthaben" in stderr.lower()
     welt["stand"]["art"] = "unlesbar"
     bis = ks.bis_kurz(ks.merker_zeit(START + TAG))
@@ -364,7 +374,10 @@ def test_konsumenten_und_rueckkehr(welt, monkeypatch, tmp_path, capsys):
             rotation_pfad=welt["pfad"], melder=meldungen.append)
         assert [(k["cli"], k["model"]) for k in liste] == [A]
         assert statistik["kontingent_leer"] == []
-        assert any("commandcode" in t and "stehen HINTEN" in t for t in meldungen)
+        # #6084, Hans laedt nicht nach: Reserve bleibt Bestandsliste, aber
+        # Guthaben darf nicht als weicher letzter Ausweg beworben werden.
+        assert not any("commandcode" in t and "stehen HINTEN" in t
+                       for t in meldungen)
     for gegenrechnung in (False, True):
         meldungen, statistik = [], {}
         liste = gc.kandidaten_pruefer(
