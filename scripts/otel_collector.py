@@ -1210,7 +1210,7 @@ def cmd_abgleichen(_args):
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Betriebsmechanik fuer den OTel-Collector-Uebersetzer "
-                    "(start/stop/status — kein Waechter, kein Auto-Neustart).")
+                    "(start/stop/status/ensure/abgleichen — kein Dauer-Waechter).")
     sub = parser.add_subparsers(dest="befehl", required=True)
     sub.add_parser("start", help="Dienst im Hintergrund starten (idempotent)")
     sub.add_parser("stop", help="Dienst beenden und PID-Datei entfernen")

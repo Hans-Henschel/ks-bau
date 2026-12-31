@@ -723,6 +723,7 @@ Aufgabe stellt `scripts/aufgaben_umstellen.py` um, `docs/tech/scripts/16_2_aufga
 - `ks_kurzlebig_cpu_seconds_total{name}` — CPU-Sekunden (user+system, letzter gesehener Stand) beendeter Prozesse mit Lebensdauer unter 15 s; höchstens 20 Namen, Rest unter `name="andere"`.
 - `ks_kurzlebig_starts_total{name}` — Anzahl dieser Prozesse.
 - `ks_kurzlebig_eigen_cpu_seconds_total` — CPU des Beobachters selbst (in der Host-Last enthalten).
+- `ks_kurzlebig_schreibfehler_total` — ausgesetzte Schreibversuche seit Start, weil die Messdatei gesperrt war (nur `kurzlebig_messen.py`).
 - `ks_kurzlebig_letzter_lauf_timestamp_seconds` — Lebenszeichen; veraltet = Beobachter läuft nicht.
 
 Für GL-4a (Last ohne Zuordnung): `sum(rate(ks_kurzlebig_cpu_seconds_total[5m]))` = CPU-Kerne durch kurzlebige Prozesse; `sum(rate(ks_kurzlebig_eigen_cpu_seconds_total[5m]))` = Eigenlast. Grenzen und Standardwerte stehen im Docstring des Skripts. Restrisiko Doppelzählung: ein Prozess unter 15 s, den der Exporter trotzdem einmal sah, steht in beiden Quellen.

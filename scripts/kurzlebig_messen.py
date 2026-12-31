@@ -30,12 +30,14 @@ Prozess gilt als beendet, sobald er in einem Durchlauf fehlt; zaehlt er unter
 `--kurz-grenze` Lebensdauer (letzte Sichtung minus create_time), wird seine zuletzt gesehene
 CPU-Zeit (user+system) addiert:
   ks_kurzlebig_cpu_seconds_total{name}, ks_kurzlebig_starts_total{name},
-  ks_kurzlebig_eigen_cpu_seconds_total, ks_kurzlebig_letzter_lauf_timestamp_seconds.
+  ks_kurzlebig_eigen_cpu_seconds_total, ks_kurzlebig_schreibfehler_total (ausgesetzte
+  Schreibversuche seit Start), ks_kurzlebig_letzter_lauf_timestamp_seconds.
 Aufruf (Beispiel):
   python kurzlebig_messen.py --prom-datei <Textfile-Ordner>/ks_kurzlebig.prom --dauer 0 --schritt 2
 Haelt ein Leser (windows_exporter) die Zieldatei offen, scheitert das Ersetzen mit
-PermissionError: Meldung auf stderr, der Lauf geht weiter, der naechste Schreibtakt versucht
-es neu (nachgestellt 2026-12-30). Jeder andere Fehler wirft.
+PermissionError: Meldung auf stderr, Zaehler ks_kurzlebig_schreibfehler_total + 1 (steht mit dem
+naechsten gelungenen Schreiben in der Messreihe), der Lauf geht weiter, der naechste Schreibtakt
+versucht es neu (nachgestellt 2026-12-30). Jeder andere Fehler wirft.
 Neue Standardwerte (Wert · Quelle · Konsequenz):
   --kurz-grenze 15 s · Raster des windows_exporter-Scrapes (prometheus.yml.vorlage:4) ·
     laenger lebende Prozesse sieht der process-Collector ohnehin; kuerzer = hier gezaehlt.
@@ -211,6 +213,7 @@ class Kurzlebig:
         self.lebend = {}      # (pid, create_time) -> [name, cpu, letzte_sichtung]
         self.cpu = {}         # Reihenname -> CPU-s
         self.starts = {}      # Reihenname -> Anzahl
+        self.schreibfehler = 0  # ausgesetzte Schreibversuche seit Start
 
     def _reihe(self, name):
         if name in self.cpu:
@@ -247,6 +250,9 @@ class Kurzlebig:
         z += ['# HELP ks_kurzlebig_eigen_cpu_seconds_total Eigene Prozess-CPU des Messskripts.',
               '# TYPE ks_kurzlebig_eigen_cpu_seconds_total counter',
               f'ks_kurzlebig_eigen_cpu_seconds_total {eigen_cpu_s!r}',
+              '# HELP ks_kurzlebig_schreibfehler_total Ausgesetzte Schreibversuche (Zieldatei gesperrt).',
+              '# TYPE ks_kurzlebig_schreibfehler_total counter',
+              f'ks_kurzlebig_schreibfehler_total {self.schreibfehler}',
               '# HELP ks_kurzlebig_letzter_lauf_timestamp_seconds Zeitpunkt des letzten Schreibens.',
               '# TYPE ks_kurzlebig_letzter_lauf_timestamp_seconds gauge',
               f'ks_kurzlebig_letzter_lauf_timestamp_seconds {jetzt!r}']
@@ -310,7 +316,9 @@ def dauer_modus(a):
 
     def schreiben(jetzt):
         c = me.cpu_times()
-        return prom_schreiben(a.prom_datei, k.render((c.user - me0.user) + (c.system - me0.system), jetzt))
+        gelungen = prom_schreiben(a.prom_datei, k.render((c.user - me0.user) + (c.system - me0.system), jetzt))
+        k.schreibfehler += not gelungen
+        return gelungen
 
     while True:
         now = time.time()

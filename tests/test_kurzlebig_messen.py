@@ -63,6 +63,8 @@ def test_kurzer_lauf_schreibt_messdatei(tmp_path, uhr, ein_kurzer_prozess):
     text = ziel.read_text(encoding="utf-8")
     assert 'ks_kurzlebig_cpu_seconds_total{name="kurz.exe"} 1.5' in text
     assert 'ks_kurzlebig_starts_total{name="kurz.exe"} 1' in text
+    assert "# TYPE ks_kurzlebig_schreibfehler_total counter" in text
+    assert "\nks_kurzlebig_schreibfehler_total 0\n" in text
 
 
 def test_belegte_zieldatei_wird_beim_naechsten_takt_geschrieben(tmp_path, uhr, ein_kurzer_prozess,
@@ -72,7 +74,8 @@ def test_belegte_zieldatei_wird_beim_naechsten_takt_geschrieben(tmp_path, uhr, e
     assert messen(ziel) == 0
     assert versuche[:2] == [1015.0, 1030.0]  # naechster Schreibtakt, nicht erst am Ende
     assert "Schreiben ausgesetzt" in capsys.readouterr().err
-    assert "kurz.exe" in ziel.read_text(encoding="utf-8")
+    text = ziel.read_text(encoding="utf-8")
+    assert "kurz.exe" in text and "\nks_kurzlebig_schreibfehler_total 1\n" in text
     assert os.listdir(tmp_path).count(ziel.name) == 1
     assert not [n for n in os.listdir(tmp_path) if n.endswith(".tmp")]
 
