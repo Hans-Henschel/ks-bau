@@ -976,11 +976,17 @@ def _break_senden(pid):
     return gruende.get(res.returncode, "Hilfsprozess endet mit %d" % res.returncode)
 
 
+def _ist_dienst(stand, gestartet):
+    """Zeigt `stand` den Sammel-Dienst mit der Startzeit `gestartet`?"""
+    # 1 s Spielraum: die Abfrage und die Prozess-Zeiten runden verschieden.
+    return (stand is not None and stand[0] == "otelcol-contrib" and gestartet is not None
+            and abs(stand[1] - gestartet) <= 1)
+
+
 def _sanft_beenden(pid, gestartet):
     """CTRL_BREAK und Ende am Prozess belegen. None = beendet, sonst der Grund. Nie hart."""
     stand = _prozess_stand(pid)
-    # 1 s Spielraum: die Abfrage und die Prozess-Zeiten runden verschieden.
-    if stand is None or stand[0] != "otelcol-contrib" or gestartet is None or abs(stand[1] - gestartet) > 1:
+    if not _ist_dienst(stand, gestartet):
         return "Dienst PID %s nicht sicher zuzuordnen" % pid
     grund = _break_senden(pid)
     if grund:
@@ -1054,7 +1060,13 @@ def _abgleich_schritt():
         grund = _sanft_beenden(pid, gestartet)
         if grund:
             try:
-                _merken(pid)  # er laeuft weiter: `stop` und `ensure` brauchen die Nummer
+                # Nur wenn er nachweislich weiterlaeuft brauchen `stop` und `ensure` die Nummer;
+                # eine neu vergebene wuerde `stop` hart beenden.
+                if _ist_dienst(_prozess_stand(pid), gestartet):
+                    _merken(pid)
+                else:
+                    grund += (f"; PID-Datei nicht zurueckgeschrieben: unter PID {pid} laeuft nicht "
+                              "mehr derselbe Dienst")
             except OSError as exc:
                 grund += "; PID-Datei nicht zurueckgeschrieben: %s" % exc
             return "nichts_getan", grund, "dienst_fehler"
@@ -1062,6 +1074,11 @@ def _abgleich_schritt():
     if start["zustand"] != "gestartet":
         return ("fehlschlag", "Start: %s %s" % (start["zustand"], start["grund"] or ""),
                 "dienst_fehler")
+    if not os.environ.get("LANGFUSE_BASE_URL", "").strip():
+        # Kein Hindernis: mit eigenem Langfuse auf dem Rechner ist der Vorgabewert richtig.
+        from herzschlag_nachzug import _protokoll
+        _protokoll("dienst_hinweis", grund="LANGFUSE_BASE_URL fehlt in der Umgebung: der Dienst "
+                                           "sendet an den Vorgabewert aus der Einstellung")
     grund = _start_bestaetigen(start["pid"])
     if grund:
         return "fehlschlag", grund, "dienst_fehler"

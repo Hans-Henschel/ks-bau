@@ -205,6 +205,46 @@ def test_nachladen_ignoriert_alte_ziele(tmp_path):
     assert (10, 1) in b.gemeldet[4101] and b.letzte[4101] == 5000.0
 
 
+def _meldung(pid, zeit):
+    return json.dumps({"ereignis": "gemeldet", "ticket": 4101, "zeit": zeit, "wurzeln": [[pid, 1]]})
+
+
+NULLEN = "\0" * 64
+
+
+@pytest.mark.parametrize("ende,erwartet", [
+    (NULLEN, {10}),
+    (NULLEN + _meldung(20, 6000.0) + "\n", {10, 20}),
+    ('{"ereignis": "gemel' + NULLEN, {10}),
+    (NULLEN + "\n" + NULLEN + _meldung(20, 6000.0) + "\n", {10, 20}),
+], ids=["nullen_am_ende", "zeile_nach_nullen", "abgerissen_vor_nullen", "zwei_nullzeilen"])
+def test_nachladen_uebersteht_nullzeichen_nach_absturz(tmp_path, capsys, ende, erwartet):
+    """Faengt: kein Start mehr, weil Windows nach einem Absturz Nullzeichen hinterlaesst."""
+    ordner = tmp_path / "start"
+    ordner.mkdir()
+    datei = ordner / "lastwaechter.jsonl"
+    datei.write_text(_meldung(10, 5000.0) + "\n" + ende, encoding="utf-8")
+    vorher = datei.read_bytes()
+    b = w.Waechter(ordner=ordner, scanner=lambda: ({}, []))
+    assert {pid for pid, _ in b.gemeldet[4101]} == erwartet
+    assert b.letzte[4101] == (6000.0 if 20 in erwartet else 5000.0)
+    meldungen = [z for z in capsys.readouterr().err.splitlines() if "Nullzeichen" in z]
+    anzahl = 2 if ende.count("\n") == 2 else 1
+    assert len(meldungen) == 1 and f"in {anzahl} Zeile(n)" in meldungen[0]
+    assert datei.read_bytes() == vorher
+
+
+@pytest.mark.parametrize("zeile", ['{"ereignis": "gemel\n', NULLEN + "kaputt\n"],
+                         ids=["ohne_nullzeichen", "kaputt_hinter_nullen"])
+def test_nachladen_bricht_bei_kaputter_zeile_weiter_laut_ab(tmp_path, zeile):
+    ordner = tmp_path / "start"
+    ordner.mkdir()
+    (ordner / "lastwaechter.jsonl").write_text(
+        _meldung(10, 5000.0) + "\n" + zeile, encoding="utf-8")
+    with pytest.raises(RuntimeError, match="Meldehistorie unlesbar"):
+        w.Waechter(ordner=ordner, scanner=lambda: ({}, []))
+
+
 def test_gewoehnliches_python_unter_build():
     daten, _ = messen([Prozess(cmd=["python", "-c", "print(1)"])], ("build",))
     assert daten[(10, 1)].geregelt

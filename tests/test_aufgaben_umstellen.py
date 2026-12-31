@@ -503,3 +503,29 @@ def test_gescheiterter_rueckweg_nennt_den_startbefehl(welt, klon, capsys):
     welt.create_fehler = ["KS_lastwaechter", "KS_lastwaechter"]
     assert lauf(welt, klon, "--ausfuehren") == 1
     assert "schtasks /run /tn KS_lastwaechter" in capsys.readouterr().out
+
+
+# Audit 47a658496fcb (Plan zaehlt mit mehreren Aufnahmen). Nachbar: test_nur_dauerhaft_unlesbar_ist_ein_hindernis.
+@pytest.mark.parametrize("fall,unlesbare_abfragen", [("schon_umgestellt", (1, 2)), ("deaktiviert", (2, 3))])
+def test_nur_eine_abfrage_sieht_unlesbar_kein_exit_0(welt, klon, capsys, fall, unlesbare_abfragen):
+    if fall == "schon_umgestellt":
+        assert lauf(welt, klon, "--ausfuehren") == 0
+    else:
+        welt.aufgaben["KS_lastwaechter"] = welt.aufgaben["KS_lastwaechter"].replace(
+            "<Settings><Enabled>true", "<Settings><Enabled>false")
+    welt.aufrufe.clear()
+    capsys.readouterr()
+    echt, abfragen = welt.prozesse, []
+
+    def prozesse():  # in den genannten Abfragen ist der Waechter nur als unlesbare PID zu sehen
+        abfragen.append(1)
+        liste, _ = echt()
+        if len(abfragen) not in unlesbare_abfragen:
+            return liste, []
+        return [z for z in liste if "lastwaechter" not in z[2]], [999]
+
+    welt.prozesse = prozesse
+    assert lauf(welt, klon, "--ausfuehren") == 1
+    assert welt.aufrufe == []
+    aus = capsys.readouterr().out
+    assert ("nicht lesbar" if fall == "schon_umgestellt" else "ist deaktiviert") in aus

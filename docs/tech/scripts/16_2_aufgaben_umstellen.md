@@ -37,6 +37,8 @@ Wechsels auf, wird wie bei „endet nicht“ abgebrochen, ohne zweiten Start. Ge
 jede unlesbare PID lesbar, verschwunden oder zweimal hintereinander unlesbar ist, höchstens fünfmal (BAUCH);
 danach zählen alle zuletzt unlesbaren. Grund: Ein startender oder endender Prozess hat kurz keine Befehlszeile
 (gemessen 2026-12-30).
+Probelauf und Prüfung vor der ersten Änderung zählen alle aus **einer** gemeinsamen Aufnahme: Was darin
+unlesbar ist, ist ein Hindernis. Nach jedem Ende und Start wird neu aufgenommen.
 
 **Schon umgestellt** (bei `--zurueck`: „schon wie gesichert“): Ein aktivierter Dauerläufer muss genau einmal
 laufen. Der Probelauf nennt einen fehlenden als Hinweis, einen mehrfachen als Hindernis; `--ausfuehren` und

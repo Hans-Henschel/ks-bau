@@ -8,6 +8,7 @@ Argumenten; Ausloeser, Konto und Arbeitsordner bleiben. Alle Zugriffe nach ausse
 `Aussen` (Test-Naht). Exit 0 fertig bzw. bereit, 1 abgebrochen.
 """
 import argparse
+import functools
 import ntpath
 import os
 from pathlib import Path
@@ -189,13 +190,14 @@ class Umstellung:
             abfragen += 1
         return liste, unlesbar
 
-    def _prozesse(self, namen, rest):
+    def _prozesse(self, namen, rest, aufnahme=None):
         """([(PID, Startzeit, Skript)] dieses Dauerlaeufers, [unlesbare Python-PIDs]).
 
         Hinter einer unlesbaren PID kann der Dauerlaeufer stecken: solange eine da ist,
-        sind weder Ende noch Anzahl belegt.
+        sind weder Ende noch Anzahl belegt. Ohne `aufnahme` wird frisch gefragt (Pflicht nach
+        jedem Ende und Start); der Plan reicht seine eine gemeinsame Aufnahme herein.
         """
-        liste, unlesbar = self._liste()
+        liste, unlesbar = (aufnahme or self._liste)()
         treffer = []
         for pid, start, befehl in liste:
             skript = _skript_im_prozess(befehl, namen, rest)
@@ -203,16 +205,16 @@ class Umstellung:
                 treffer.append((pid, start, skript))
         return treffer, unlesbar
 
-    def _unlesbar(self, namen):
+    def _unlesbar(self, namen, aufnahme):
         """Hindernis vor der ersten Aenderung, wenn ein Dauerlaeufer betroffen ist."""
         betroffen = [n for n in namen if n in DAUERLAEUFER]
-        unlesbar = self._liste()[1] if betroffen else []
+        unlesbar = aufnahme()[1] if betroffen else []
         if not unlesbar:
             return []
         return ["%d Python-Prozess(e) nicht lesbar (PID %s); ob %s laeuft, ist nicht feststellbar"
                 % (len(unlesbar), ", ".join(map(str, unlesbar)), " bzw. ".join(betroffen))]
 
-    def _laeufe(self, name, xml, fehlt, mehrfach):
+    def _laeufe(self, name, xml, fehlt, mehrfach, aufnahme):
         """Fuer eine Aufgabe, die nicht gewechselt wird: ein aktivierter Dauerlaeufer muss
         genau einmal und aus dem Ordner der Aufgabe laufen. Meldet Abweichungen sofort (auch
         ein spaeterer Abbruch verschweigt sie so nicht) und traegt sie in `fehlt`
@@ -220,9 +222,9 @@ class Umstellung:
         if name not in DAUERLAEUFER or not hu._aktiv(hu._baum(xml)):
             return
         soll, rest = _start_von(xml)
-        treffer, unlesbar = self._prozesse(set(DAUERLAEUFER[name]), rest)
+        treffer, unlesbar = self._prozesse(set(DAUERLAEUFER[name]), rest, aufnahme)
         if unlesbar:
-            return  # nicht zaehlbar; `_unlesbar` meldet das Hindernis
+            return  # nicht zaehlbar; `_unlesbar` meldet das Hindernis aus derselben Aufnahme
         if not treffer:
             fehlt.append((name, xml, None))
             print("Befund: %s laeuft nicht" % name)
@@ -236,14 +238,14 @@ class Umstellung:
                 fehlt.append((name, xml, ist))
                 print("Befund: %s laeuft aus dem falschen Ordner: %s" % (name, ist))
 
-    def _deaktiviert(self, plan):
+    def _deaktiviert(self, plan, aufnahme):
         """Hindernisse: ein laufender Dauerlaeufer einer deaktivierten Aufgabe bliebe nach dem
         Wechsel aus; er wird nicht beendet."""
         gruende = []
         for name, vorher, neu in plan:
             if name not in DAUERLAEUFER or all(hu._aktiv(hu._baum(x)) for x in (vorher, neu)):
                 continue
-            treffer = self._prozesse(set(DAUERLAEUFER[name]), _start_von(vorher)[1])[0]
+            treffer = self._prozesse(set(DAUERLAEUFER[name]), _start_von(vorher)[1], aufnahme)[0]
             if treffer:
                 gruende.append("%s ist deaktiviert, laeuft aber (PID %s); von Hand klaeren"
                                % (name, ", ".join(str(z[0]) for z in treffer)))
@@ -363,6 +365,8 @@ class Umstellung:
         """([(Name, vorher, neu)], [Gruende dagegen], [(Name, XML) ohne Lauf], [Mehrfach-Laeufe])
         - aendert nichts."""
         gruende, plan, fehlt, mehrfach, betroffen = [], [], [], [], []
+        # EINE Aufnahme fuer den ganzen Plan: so meldet `_unlesbar`, was die anderen nicht zaehlen.
+        aufnahme = functools.cache(self._liste)
         try:
             if not wurzeln.ist_werkzeug_klon(self.klon, self.a.git):
                 gruende.append("%s ist kein Werkzeug-Klon (%s)"
@@ -381,7 +385,7 @@ class Umstellung:
                 if neu is None:
                     print("%s: schon umgestellt" % name)
                     betroffen.append(name)
-                    self._laeufe(name, vorhanden[name], fehlt, mehrfach)
+                    self._laeufe(name, vorhanden[name], fehlt, mehrfach, aufnahme)
                     continue
                 print("%s: %s -> %s" % (name, _start_von(vorhanden[name])[0], skript))
                 if not self.a.datei_da(skript):
@@ -389,8 +393,8 @@ class Umstellung:
                 plan.append((name, vorhanden[name], neu))
             except ABBRUECHE as exc:
                 gruende.append("%s: %s" % (name, hu._grund(exc)))
-        gruende += self._unlesbar(betroffen + [p[0] for p in plan])
-        gruende += self._deaktiviert(plan)
+        gruende += self._unlesbar(betroffen + [p[0] for p in plan], aufnahme)
+        gruende += self._deaktiviert(plan, aufnahme)
         gruende += self._rechte([p[0] for p in plan] + [f[0] for f in fehlt])
         return plan, gruende, fehlt, mehrfach
 
@@ -472,6 +476,7 @@ class Umstellung:
         vorhanden = self.vorhandene()
         plan, gruende, gesichert = [], [], 0
         fehlt, mehrfach, betroffen, uebersprungen = [], [], [], []
+        aufnahme = functools.cache(self._liste)  # wie in `plan`
         for name in AUFGABEN:
             if not self._sicherung(name).exists():
                 continue
@@ -491,7 +496,7 @@ class Umstellung:
             if hu._definition(hu._baum(jetzt)) == hu._definition(hu._baum(alt)):
                 print("%s: schon wie gesichert" % name)
                 betroffen.append(name)
-                self._laeufe(name, jetzt, fehlt, mehrfach)
+                self._laeufe(name, jetzt, fehlt, mehrfach, aufnahme)
             else:
                 skript = _start_von(alt)[0]
                 if not self.a.datei_da(self.a.aufgeloest(skript)):
@@ -500,8 +505,8 @@ class Umstellung:
                     plan.append((name, jetzt, alt))
         if not gesichert:
             gruende.append("es gibt keine Sicherung; nichts zurueckzustellen")
-        gruende += self._unlesbar(betroffen + [p[0] for p in plan])
-        gruende += self._deaktiviert(plan)
+        gruende += self._unlesbar(betroffen + [p[0] for p in plan], aufnahme)
+        gruende += self._deaktiviert(plan, aufnahme)
         gruende += self._rechte([p[0] for p in plan] + [f[0] for f in fehlt])
         if gruende:
             raise UmstellFehler("; ".join(gruende))

@@ -20,13 +20,17 @@ dort allein Dienst und Helfer hängen. Das Ende wird am Prozess belegt. Läuft e
 (Messung 2026-12-30 am echten Dienst: 2,3 s einschließlich Beenden; Aufschlag BAUCH). Endet der Prozess vorher,
 wird sofort gemeldet. In beiden Fällen `dienst_fehler` mit Grund; der nächste Takt fragt neu ab.
 
-**PID-Datei:** Sie wird vor dem Beenden entfernt; endet der alte Dienst nicht, wird seine Nummer zurückgeschrieben.
+**PID-Datei:** Sie wird vor dem Beenden entfernt; endet der alte Dienst nicht, wird seine Nummer nur dann zurückgeschrieben, wenn unter ihr noch der Sammel-Dienst mit
+derselben Startzeit läuft; sonst bleibt die Datei weg und `dienst_fehler` nennt das.
 Die Befehlszeile liest die Schnellprüfung direkt vom Prozess (`NtQueryInformationProcess`, Messung 2026-12-30:
 0,12 ms); ist sie nicht lesbar, folgt die Abfrage. Auch eine unerwartete Ausnahme steht als `dienst_fehler` im
 Protokoll.
 
 **Protokoll** (`herzschlag_runner.jsonl`, nur bei Anlass): `dienst_gestartet`, `dienst_ersetzt` (Grund
 „Dienst mit fremder Einstellung ersetzt“ bzw. „… geaenderter Einstellung …“), `dienst_fehler` mit Grund.
+Fehlt `LANGFUSE_BASE_URL`, wenn `abgleichen` einen Dienst startet oder ersetzt, steht zusätzlich `dienst_hinweis` im
+Protokoll: Der Dienst sendet dann an den Vorgabewert aus der Einstellung. Kein Hindernis (auf dem Rechner mit eigenem
+Langfuse ist der Vorgabewert richtig); protokolliert wird nur der Name der Variable, nie ihr Wert.
 Von Hand: `python scripts/otel_collector.py abgleichen` (Exit 0 Dienst passt oder wurde gestartet, sonst 1).
 
 **Werte:** Prozess-Abfrage und `validate` je höchstens 30 s. Die Abfrage kostet rund 1,1 s (Messung

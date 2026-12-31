@@ -180,7 +180,10 @@ Unlesbare Ketten erzeugen `unlesbar`, nie einen Verdacht oder eine Freigabe.
 Eine unlesbare Halterquelle verwirft den ganzen Takt einschließlich ausstehender
 Meldungen; auch der Status nennt dann „NICHT messbar“. Fehler beim Protokoll oder
 Lebenszeichen stehen auf stderr. Eine beschädigte Meldehistorie verhindert den
-Neustart laut, statt die Entprellung still zurückzusetzen.
+Neustart laut, statt die Entprellung still zurückzusetzen. Ausnahme sind Nullzeichen
+nach einem Rechner-Absturz: Sie und der davor abgerissene Teil werden mit Meldung auf
+stderr übergangen, höchstens die letzten Einträge fehlen und eine Meldung kann doppelt
+kommen.
 
 Review nach zwei Wochen anhand von Scan-Dauern, Eigen-CPU und Fehlalarmen.
 Nicht enthalten: GPU, zusätzliche Programmnamen, Prometheus-Metrik, Eingreifen,

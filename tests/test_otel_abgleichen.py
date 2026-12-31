@@ -6,6 +6,7 @@ test_otel_collector.py prueft `ensure`, das fremde Dienste nie anfasst.
 """
 import json
 import os
+import sys
 import types
 from pathlib import Path
 
@@ -295,10 +296,52 @@ def test_ausnahme_im_abgleich_steht_im_protokoll(welt, monkeypatch):
     assert "PermissionError" in welt.protokoll()[-1]["grund"]
 
 
+# Audit 47a658496fcb (PID nach gescheitertem Beenden). Nachbar: test_frist_abgelaufen_kein_hartes_ende_kein_zweiter_start.
+@pytest.mark.parametrize("danach", [None, ("notepad", 2000.0), ("otelcol-contrib", 2500.0)],
+                         ids=["weg", "fremdes_programm", "anderer_dienst"])
+def test_vergebene_pid_wird_nicht_zurueckgeschrieben(welt, tmp_path, monkeypatch, danach):
+    welt.pfad = tmp_path / "alt.yaml"
+    pid_schreiben(welt, f"{PID}\n")
+
+    def run(befehl, **k):
+        if "validate" in befehl:  # der Dienst endet waehrend der Pruefung von selbst
+            del welt.lebend[PID]
+            if danach:
+                welt.lebend[PID] = danach
+        return welt.run(befehl, **k)
+
+    monkeypatch.setattr(oc.subprocess, "run", run)
+    assert oc.abgleichen()["zustand"] == "nichts_getan"
+    assert not welt.pid_datei.exists() and welt.signale == [] and welt.starts == []
+    assert "PID-Datei nicht zurueckgeschrieben" in welt.protokoll()[-1]["grund"]
+
+
+# Audit 47a658496fcb (Vorgabewert ohne LANGFUSE_BASE_URL). Nachbar: test_laeuft_nichts_start_aus_kopie.
+@pytest.mark.parametrize("lage", ["start", "ersatz"])
+@pytest.mark.parametrize("adresse", [None, "http://adresse.invalid"], ids=["fehlt", "gesetzt"])
+def test_fehlende_adresse_steht_im_protokoll(welt, tmp_path, monkeypatch, lage, adresse):
+    if adresse:
+        monkeypatch.setenv("LANGFUSE_BASE_URL", adresse)
+    else:
+        monkeypatch.delenv("LANGFUSE_BASE_URL", raising=False)
+    if lage == "start":
+        welt.lebend.clear()
+    else:
+        welt.pfad = tmp_path / "alt.yaml"
+    assert oc.abgleichen()["zustand"] == {"start": "gestartet", "ersatz": "ersetzt"}[lage]
+    hinweise = [z["grund"] for z in welt.protokoll() if z["ereignis"] == "dienst_hinweis"]
+    if adresse:
+        assert hinweise == [] and adresse not in json.dumps(welt.protokoll())
+    else:
+        (grund,) = hinweise
+        assert "LANGFUSE_BASE_URL fehlt" in grund and "Vorgabewert" in grund
+
+
 # Audit 9cc07df19401, Einwand Schnellpruefung: echtes, nur lesendes Lesen des eigenen Prozesses.
 def test_prozess_stand_liest_die_befehlszeile():
     stand = oc._prozess_stand(os.getpid())
     if os.name == "nt":
-        assert "python" in stand[0] and "pytest" in stand[2]
+        # Eigener Interpreter statt Startart: xdist-Worker tragen "pytest" nicht in der Zeile.
+        assert "python" in stand[0] and sys.orig_argv[0] in stand[2]
     else:
         assert stand is None

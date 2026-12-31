@@ -59,7 +59,7 @@ import psutil
 
 from start_hilfe import verborgen_kwargs
 
-SECRET = re.compile(r'(?i)((?:token|api[-_]?key|apikey|bearer|secret|password|passwd|authorization)[=:\s]+)\S+')
+SECRET = re.compile(r'(?i)((?:token|api[-_]?key|apikey|bearer|secret|password|passwd|authorization)[=:\s]+(?:(?:bearer|basic)\s+)?)\S+')
 LONG = re.compile(r'\b[A-Za-z0-9_\-]{32,}\b')
 HOSTSCHRITT = 15
 
@@ -70,11 +70,24 @@ def mask(s):
     return s[:300]
 
 
+def mask_liste(argumente):
+    """Maskiert eine Argument-Liste: auch den Wert, der als eigenes Argument auf den Schalter folgt."""
+    out, offen = [], ''
+    for x in argumente:
+        out.append('***' if offen else mask(x))
+        # Offen = SECRET greift erst, wenn ein Wert dahinter steht, und direkt ab diesem Wert.
+        # Der offene Anfang laeuft mit, damit ein Schema (Bearer, Basic) den Wert nicht verdeckt.
+        text = f'{offen} {x}' if offen else x
+        wartet = any(m.end(1) == len(text) + 1 for m in SECRET.finditer(text + ' \0'))
+        offen = text if wartet else ''
+    return out
+
+
 def info(p):
     try:
         with p.oneshot():
             try:
-                av = [mask(x) for x in p.cmdline()]
+                av = mask_liste(p.cmdline())
             except (psutil.Error, OSError):
                 av = []
             cl = mask(' '.join(av))
@@ -398,7 +411,7 @@ def main(argv=None):
             cur = par
         res.append(dict(n, chain=ch))
     out = dict(dauer_s=time.time() - t0, schritt_s=a.schritt, schleifen=loops, kerne=psutil.cpu_count(),
-               befehl=[mask(x) for x in befehl], befehl_rc=rc,
+               befehl=mask_liste(befehl), befehl_rc=rc,
                eigen_cpu_s=(me1.user - me0.user) + (me1.system - me0.system), eigen_pid=me.pid,
                zaehlung=zaehlung(res), host=host, neue_prozesse=res)
     with open(a.aus, 'w', encoding='utf-8') as f:

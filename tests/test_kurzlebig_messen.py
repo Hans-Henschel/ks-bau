@@ -4,6 +4,8 @@ Gefangene Fehler: kurzer Prozess fehlt in der Datei, ein belegtes Ziel beendet d
 ein anderer Schreibfehler wird verschluckt. Naechster Bestand: test_startmessung_dauer.py
 prueft die Quelle in der Befund-Ablage, nicht diese Datei.
 """
+import contextlib
+import json
 import os
 import types
 
@@ -111,3 +113,59 @@ def test_eintrag_ohne_cpu_wird_nie_gezaehlt():
     messung.schritt([(7, 100.0, None, None)], 112.0)  # als alt gefuehrt, Uhr inzwischen zurueck
     messung.schritt([], 113.0)
     assert messung.cpu == {} and messung.starts == {}
+
+
+# Audit 47a658496fcb, cr-4. Nachbar: test_kurzer_lauf_schreibt_messdatei (nur Dauer-Modus).
+@pytest.mark.parametrize("argumente,wert", [
+    (["--password", "geheim123"], "geheim123"),
+    (["--token=abc"], "abc"),
+    (["--token", "abc"], "abc"),
+    (["Authorization:", "Bearer", "abc"], "abc"),
+    (["-H", "Authorization: Bearer abc"], "abc"),
+    (["-H", "Authorization: Basic abc"], "abc"),
+    (["Authorization:", "Basic", "abc"], "abc"),
+    (["Authorization: Basic", "abc"], "abc"),
+], ids=["password_getrennt", "token_gleich", "token_getrennt", "bearer_getrennt",
+        "bearer_ein_argument", "basic_ein_argument", "basic_getrennt", "basic_zwei_argumente"])
+def test_kennwort_steht_nirgends_in_der_ergebnisdatei(tmp_path, uhr, monkeypatch, argumente, wert):
+    class Prozess:
+        def __init__(self, pid, ppid):
+            self.pid, self.eltern = pid, ppid
+
+        def oneshot(self):
+            return contextlib.nullcontext()
+
+        def cmdline(self):
+            return ["prog.exe", *argumente, "rest"]
+
+        def exe(self):
+            return "prog.exe"
+
+        def name(self):
+            return "prog.exe"
+
+        def ppid(self):
+            return self.eltern
+
+        def create_time(self):
+            return 1000.0
+
+    aufrufe = []
+
+    def process_iter():
+        aufrufe.append(1)
+        return [] if len(aufrufe) == 1 else [Prozess(11, 0), Prozess(12, 11)]
+
+    monkeypatch.setattr(km.psutil, "process_iter", process_iter)
+    monkeypatch.setattr(km.subprocess, "Popen",
+                        lambda *a, **kw: types.SimpleNamespace(pid=1, poll=lambda: None))
+    ziel = tmp_path / "e.json"
+    assert km.main(["--aus", str(ziel), "--dauer", "10", "--schritt", "5",
+                    "--", "prog.exe", *argumente, "rest"]) == 0
+    text = ziel.read_text(encoding="utf-8")
+    assert wert not in text
+    daten = json.loads(text)
+    kind = daten["neue_prozesse"][1]
+    assert kind["chain"] and "***" in kind["chain"][0]["cmd"]
+    for liste in (daten["befehl"], kind["argv"]):
+        assert liste[0] == "prog.exe" and liste[-1] == "rest" and any("***" in x for x in liste)
