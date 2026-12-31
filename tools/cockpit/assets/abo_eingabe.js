@@ -6,6 +6,43 @@
   const d = document, wurzel = d.documentElement, FRIST_MS = 8000;
   let st = null, host = null, uhr = 0, altSumme = null, verlaufAuf = false, laeuft = false, folge = 0;
   const e = new Map(), altBalken = {};
+  const zeiger = new Set(), tasten = new Map();
+  let malenOffen = false, zielOffen, leertasteLos = false, rechenwegVeraltet = false;
+  function nachzeichnen() {
+    if (!malenOffen || zeiger.size || tasten.size) return;
+    const ziel = zielOffen;
+    malenOffen = false; zielOffen = undefined;
+    male(ziel);
+  }
+  // Capture vor Fokus/blur/change: auch diese Wege koennen male() ausloesen.
+  d.addEventListener('pointerdown', ev => {
+    if (ev.button === 0 && host?.contains(ev.target)) zeiger.add(ev.pointerId);
+  }, true);
+  d.addEventListener('pointerup', ev => {
+    // Innen folgt der native click erst NACH pointerup. Den Zielknoten bis
+    // dahin behalten; ausserhalb kann kein Eingabe-Knopf aktiviert werden.
+    if (!host?.contains(ev.target)) { zeiger.delete(ev.pointerId); nachzeichnen(); }
+  });
+  d.addEventListener('pointercancel', ev => { zeiger.delete(ev.pointerId); nachzeichnen(); });
+  d.addEventListener('click', ev => {
+    zeiger.delete(ev.pointerId);
+    if (leertasteLos && ev.detail === 0) { tasten.delete('Space'); leertasteLos = false; }
+    nachzeichnen(); // nach dem delegierten Klick-Handler am host
+  });
+  d.addEventListener('keydown', ev => {
+    if (host?.contains(ev.target) && !tasten.has(ev.code)) tasten.set(ev.code, ev.target);
+  }, true);
+  window.addEventListener('keyup', ev => {
+    // Auch ein Microtask laeuft in Edge VOR der Standardaktion von keyup.
+    // Bei Leertaste auf einem Knopf deshalb bis zum nativen click schuetzen.
+    if (ev.code === 'Space' && tasten.get(ev.code) === ev.target && !ev.defaultPrevented && ev.target.matches('button')) {
+      leertasteLos = true;
+      return;
+    }
+    tasten.delete(ev.code);
+    nachzeichnen();
+  });
+  window.addEventListener('blur', () => { zeiger.clear(); tasten.clear(); leertasteLos = false; nachzeichnen(); });
   let verbunden = false, neuerStandNoetig = false;
   function schutz() {
     if (verbunden || e.size || laeuft) wurzel.dataset.aboEingabe = 'geschuetzt';
@@ -47,6 +84,8 @@
     return (tag === heute() ? 'heute' : tag === gestern ? 'gestern' : z.toLocaleDateString('de-DE', {timeZone: 'Europe/Berlin', day: 'numeric', month: 'long'})) + ' um ' + z.toLocaleTimeString('de-DE', {timeZone: 'Europe/Berlin', hour: '2-digit', minute: '2-digit'}) + ' Uhr';
   }
   function rechenwegAlt() {
+    rechenwegVeraltet = true;
+    if (zeiger.size || tasten.size) return;
     const s = d.querySelector('.ae-alt > summary');
     if (s) s.textContent = 'Alle Einträge und Rechenweg – Stand vor Deiner letzten Eingabe';
   }
@@ -103,6 +142,11 @@
   }
   function kennung(n) { return n?.dataset ? K(n.dataset.k || '', n.dataset.f || n.dataset.act || '', n.type === 'radio' ? n.value : '', n.dataset.zeit || '') : ''; }
   function male(ziel) {
+    if (zeiger.size || tasten.size) {
+      malenOffen = true;
+      if (ziel !== undefined) zielOffen = ziel;
+      return;
+    }
     const war = kennung(d.activeElement), pos = d.activeElement?.type === 'text' ? [d.activeElement.selectionStart, d.activeElement.selectionEnd] : null;
     schutz();
     host.firstElementChild.innerHTML = zeichnen();
@@ -112,6 +156,7 @@
     host.querySelectorAll('[data-balken]').forEach(b => { const p = b.dataset.balken, neu = b.dataset.w + '%'; b.style.width = altBalken[p] ?? neu; void b.offsetWidth; b.style.width = neu; altBalken[p] = neu; });
     if (altSumme !== null && st.summe !== null && altSumme !== st.summe) { const x = host.querySelector('[data-delta]'); x.className = 'ae-delta' + (st.summe < altSumme ? ' ae-runter' : ''); x.textContent = (st.summe > altSumme ? '+' : '−') + geld(Math.abs(st.summe - altSumme)); }
     altSumme = st.summe;
+    if (rechenwegVeraltet) rechenwegAlt();
   }
   const feld = (k, n) => a => a.dataset.k === k && a.dataset.f === n;
   const knopf = (k, n) => a => a.dataset.k === k && a.dataset.act === n;
@@ -147,7 +192,8 @@
     const geaendert = st && (st.liste_stand !== neu.liste_stand || JSON.stringify(st.kosten) !== JSON.stringify(neu.kosten));
     st = neu; aufbauen(); if (!host) return;
     if (geaendert) rechenwegAlt();
-    // Hintergrund-Abfrage ohne Neues zeichnet nicht: ein Klick dürfte nie ins Leere gehen.
+    // Ohne Neues nicht zeichnen; mit Neuem schuetzt male() den laufenden Druck.
+    // st wird trotzdem sofort uebernommen: der Nachlauf zeichnet den neuesten Stand.
     if (gleich) host.querySelector('[data-uebersicht]').textContent = lageText(); else male(ziel); schutz();
   }
   function aufbauen() {

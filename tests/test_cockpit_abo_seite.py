@@ -612,6 +612,137 @@ def test_w16_meldungen_je_formzustand(welt, monkeypatch, art, ausgang):
             expect(p.locator('.ae-verlauf')).to_have_attribute('open', '')
 
 
+def hintergrund_lesen(p):
+    # Nur die Netzgrenze beobachten: echte Antwort, echtes json(), echter Zeichenweg.
+    # Der Zaehler wird nach dem JSON-Lesen gesetzt; wait_for_function kommt erst
+    # im naechsten Browser-Task, nach uebernehmen(), wieder zum Zug.
+    p.evaluate("""() => {
+      window.standGelesen = false;
+      const original = window.fetch;
+      window.fetch = async (...args) => {
+        const antwort = await original(...args);
+        if (String(args[0]).endsWith('/stand')) {
+          const json = antwort.json.bind(antwort);
+          antwort.json = async () => {
+            const daten = await json();
+            window.standGelesen = true;
+            return daten;
+          };
+          window.fetch = original;
+        }
+        return antwort;
+      };
+    }""")
+    p.clock.run_for(60000)  # echter Lesetakt, keine neue Produktions-Frist
+    p.wait_for_function('window.standGelesen === true')
+
+
+@pytest.mark.parametrize('bedienung', ['maus', 'leertaste'])
+@pytest.mark.parametrize('aktion', ['aufgeladen', 'speichern'])
+def test_w16_klick_ueberlebt_neuzeichnen(welt, aktion, bedienung):
+    # Nachbar: test_w16_meldungen_je_formzustand[erfolg-laden]; dort kein
+    # kontrollierter Standwechsel zwischen Druecken und Loslassen.
+    # Ganze Liste im Viewport: hier wird DOM-Austausch isoliert, nicht Scrollen.
+    welt.page.set_viewport_size({'width': 1500, 'height': 1600})
+    p = oeffne(welt)
+    if aktion == 'speichern':
+        p.get_by_role('button', name='Command Code aufgeladen', exact=True).click()
+        p.get_by_label('Command Code aufgeladen mit', exact=True).fill('50')
+        b = p.locator('.ae-form').get_by_role('button', name='Speichern', exact=True)
+    else:
+        b = p.get_by_role('button', name='Command Code aufgeladen', exact=True)
+    # Kein Schlaf: Schrift-Laden darf das Ziel im gehaltenen Mausversuch
+    # nicht unabhaengig vom hier geprueften Zeichenweg verschieben.
+    p.evaluate('document.fonts.ready')
+    griff = b.element_handle()
+    if bedienung == 'maus':
+        b.hover()
+        p.mouse.down()
+    else:
+        b.focus()
+        p.keyboard.down('Space')
+    try:
+        assert rk.ausfuehren(['preis', 'Agy', 'Abo', '30', 'ab', '2026-12-01'])[0] == 0
+        hintergrund_lesen(p)
+        assert griff.evaluate('(n) => n.isConnected'), 'Gedrueckter Knopf wurde ersetzt: nativer Klick geht verloren'
+    finally:
+        if bedienung == 'maus':
+            p.mouse.up()
+        else:
+            p.keyboard.up('Space')
+    if aktion == 'aufgeladen':
+        f = p.get_by_label('Command Code aufgeladen mit', exact=True)
+        expect(f).to_be_focused()
+        f.fill('50')
+        f.press('Enter')
+    gespeichert(p)
+    summe(p, 770)
+    assert len(welt.preise()['aufladungen']) == 1
+    assert welt.preise()['aufladungen'][0]['betrag'] == 50
+
+
+@pytest.mark.parametrize('ende', ['klick', 'aussen', 'pointercancel', 'change_fokus'])
+def test_w16_neuer_stand_kommt_nach_dem_klick_an(welt, ende):
+    # Nachbar: test_w16_lange_offen_mit_angefangener_eingabe; dort kein
+    # aufgeschobener Zeichenweg, kein Loslassen ausserhalb/Abbruch/blur-change.
+    # Ganze Liste sichtbar; native Scrollbewegungen sind nicht dieser Fehler.
+    welt.page.set_viewport_size({'width': 1500, 'height': 1600})
+    p = oeffne(welt)
+    b = p.get_by_role('button', name='Command Code aufgeladen', exact=True)
+    if ende == 'change_fokus':
+        f = p.get_by_label('Claude A, Preis im Monat', exact=True)
+        f.fill('200')
+        # Eingabebasierter Zeichenweg beim Verlassen: ein echtes change tritt
+        # vor mouseup/click ein. Betraege/Radio-Wechsel benutzen denselben male().
+        p.evaluate("""() => document.activeElement.addEventListener('change', () => {
+          const radio = document.querySelector('.ae-form input[type=radio]');
+          radio.dispatchEvent(new Event('change', {bubbles:true}));
+        }, {once:true})""")
+    p.evaluate('document.fonts.ready')
+    griff = b.element_handle()
+    b.hover()
+    p.mouse.down()
+    try:
+        assert rk.ausfuehren(['preis', 'Agy', 'Abo', '30', 'ab', '2026-12-01'])[0] == 0
+        hintergrund_lesen(p)
+        assert rk.ausfuehren(['preis', 'Agy', 'Abo', '40', 'ab', '2026-12-01'])[0] == 0
+        hintergrund_lesen(p)
+        assert griff.evaluate('(n) => n.isConnected'), 'Neuzeichnen nicht aufgeschoben'
+        summe(p, 710)
+        if ende == 'aussen':
+            p.mouse.move(1, 1)
+        elif ende == 'pointercancel':
+            # OS-Abbruch an der Pointer-Grenze; nachher nur Maus-Aufraeumen.
+            p.evaluate("document.dispatchEvent(new PointerEvent('pointercancel', {pointerId:1, bubbles:true}))")
+    finally:
+        p.mouse.up()
+    summe(p, 730)  # letzter Stand, niemals der erste aufgeschobene (720).
+    if ende in ('klick', 'change_fokus'):
+        expect(p.get_by_label('Command Code aufgeladen mit', exact=True)).to_be_focused()
+    else:
+        expect(p.get_by_label('Command Code aufgeladen mit', exact=True)).to_have_count(0)
+        b.click()  # kein haengengebliebener Druck-Zustand nach Abbruch.
+        expect(p.get_by_label('Command Code aufgeladen mit', exact=True)).to_be_focused()
+    if ende == 'change_fokus':
+        expect(f).to_have_value('200')
+        p.locator('.ae-form').filter(has=p.get_by_label('Ab Dezember', exact=True)).get_by_role('button', name='Speichern', exact=True).click()
+        gespeichert(p)
+        summe(p, 750)
+    f_laden = p.get_by_label('Command Code aufgeladen mit', exact=True)
+    f_laden.fill('50')
+    f_laden.press('Enter')
+    gespeichert(p)
+    erwartet = 800 if ende == 'change_fokus' else 780
+    summe(p, erwartet)
+    uebersicht = welt.ctx.new_page()
+    try:
+        uebersicht.goto(welt.url + '/uebersicht')
+        expect(uebersicht.locator('#p-rk_zahlt .rk-kopf b')).to_have_text(str(erwartet) + ' €')
+        expect(uebersicht.locator('#p-rk_bringt')).to_contain_text('neuer Preis wird noch eingerechnet')
+    finally:
+        uebersicht.close()
+
+
 def test_w16_meldung_nach_ausgang(welt, monkeypatch):
     p = oeffne(welt)
     def kaputt(*a, **kw):
