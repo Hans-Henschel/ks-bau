@@ -20,6 +20,12 @@ import befunde_schutz
 import ci_nur_docs
 import vortest_hook
 from test_t2304_beispiele import _aendern, _ok, repo as _repo_vorlage
+from _ort_hilfe import wurzeln as _ort_wurzeln
+
+_REL_VORHABEN = _ort_wurzeln.REL_VORHABEN
+_REL_BELEGE = _ort_wurzeln.REL_BELEGE
+_REL_BEFUNDE = _ort_wurzeln.REL_BEFUNDE
+_ARCHIV = _ort_wurzeln.ARCHIV_ORDNER
 
 # Bestehende Git-Vorrichtung wiederverwenden, nicht neu nachbauen.
 repo = _repo_vorlage
@@ -69,7 +75,7 @@ def _hook(repo, name, monkeypatch, *args):
 
 
 def _akten_sauber(repo):
-    ziel = repo / "docs/befunde"
+    ziel = repo / _REL_BEFUNDE
     shutil.copytree(ROOT / "tests/fixtures/t5e6_doc_kopien", ziel)
     # Die eingefrorene Saat stammt vor dem Marker-Verbot. Fuer die saubere
     # Gegenprobe entfernen wir ausschliesslich dessen bekannte Marker-Zeilen.
@@ -84,13 +90,13 @@ def test_sauber_und_fund_je_pruefung(repo, monkeypatch, name):
     if name == "befund-schutz":
         _akten_sauber(repo)
     _aendern(repo, {"docs/x.md": "zwei\n", "AGENTS.md": "# Kern\n## Abschnitt\n",
-                    "docs/vorhaben/BAUPLAN_X.md": ("# Bauplan\n\n## Hans-Übersicht\n"
+                    f"{_REL_VORHABEN}/BAUPLAN_X.md": ("# Bauplan\n\n## Hans-Übersicht\n"
                         "| Welle | Was sie tut (in einfach) | notwendigkeit | Status |\n|---|---|---|---|\n"
                         "| Probe | liest Papier | muss | 📋 |\n\n"
                         "**Legende:** ✅ erledigt · 🔜 nächste · 📋 offen · ⏸ Park · 🔶 wartet · ⭕ beendet\n\n"
                         "**Als Nächstes:** Test\n\n**Bei Dir:** nichts\n\n**Zuletzt geändert:** Test\n\n**Ziel-Abnahme:** offen\n"
                         "\n## Vision-Anker\n1. Papier lesen\n\n**Visuelle Karte:**\n```\nA -> B\n```\n"),
-                    "docs/vorhaben/MEMO_X.md": "# Memo\n"})
+                    f"{_REL_VORHABEN}/MEMO_X.md": "# Memo\n"})
     if name == "gitleaks":
         _gitleaks(repo, monkeypatch)
         rc, text = _hook(repo, name, monkeypatch)
@@ -132,18 +138,18 @@ def test_sauber_und_fund_je_pruefung(repo, monkeypatch, name):
     if name == "kernanker":
         dateien = {"docs/tech/x.md": "siehe `AGENTS.md:83`\n"}
     elif name == "befund-schutz":
-        dateien = {"docs/befunde/MEMO_X.md": "# X\n\n<!-- befunde:graph -->\n"}
+        dateien = {f"{_REL_BEFUNDE}/MEMO_X.md": "# X\n\n<!-- befunde:graph -->\n"}
     elif name == "papier-check":
-        dateien = {"docs/vorhaben/MEMO_X.md": "# Memo\n[Fehlt](fehlt.md)\n"}
+        dateien = {f"{_REL_VORHABEN}/MEMO_X.md": "# Memo\n[Fehlt](fehlt.md)\n"}
     else:
-        dateien = {"docs/vorhaben/BAUPLAN_X.md": "# Bauplan\n\n## Vision-Anker\nX\n\n## Hans-Übersicht\nX\n"}
+        dateien = {f"{_REL_VORHABEN}/BAUPLAN_X.md": "# Bauplan\n\n## Vision-Anker\nX\n\n## Hans-Übersicht\nX\n"}
     _aendern(repo, dateien)
     rc, text = _hook(repo, name, monkeypatch)
     assert rc != 0, text
 
 
 def test_marker_akte_macht_befund_tests_rot(repo, monkeypatch, capfd):
-    _schreiben(repo, {"docs/befunde/MEMO_X.md": "# X\n\n<!-- befunde:graph -->\n"})
+    _schreiben(repo, {f"{_REL_BEFUNDE}/MEMO_X.md": "# X\n\n<!-- befunde:graph -->\n"})
     # Nur der eine betroffene Bestands-Test, nicht drei Befund-Dateien (Lastvorgabe E1).
     test = ROOT / "tests/test_t2304_beispiele.py"
     env = dict(os.environ, KS_PAPIER_ROOT=str(repo), REPO_ROOT=str(repo))
@@ -236,10 +242,10 @@ def test_attrappen_werden_nicht_geladen(repo, monkeypatch, name):
                       **{f"{n}.py": attrappe for n in namen},
                       "tests/test_t2304_beispiele.py": attrappe,
                       "AGENTS.md": "# Kern\n## Abschnitt\n",
-                      "docs/vorhaben/BAUPLAN_X.md": "# Bauplan\n"})
+                      f"{_REL_VORHABEN}/BAUPLAN_X.md": "# Bauplan\n"})
     if name == "befund-schutz":
         _akten_sauber(repo)
-        _schreiben(repo, {"docs/befunde/MEMO_X.md": "# X\n\n<!-- befunde:graph -->\n"})
+        _schreiben(repo, {f"{_REL_BEFUNDE}/MEMO_X.md": "# X\n\n<!-- befunde:graph -->\n"})
     _ok(repo, "add", "-A")
     _ok(repo, "commit", "-qm", "attrappen")
     if name in ("secret", "schrumpf"):
@@ -263,9 +269,11 @@ def test_attrappen_werden_nicht_geladen(repo, monkeypatch, name):
 
 @pytest.mark.parametrize("fall,erwartet", [
     ("archiv_neu", True), ("archiv_plus_docs", True), ("archiv_py", False),
-    ("archiv_geaendert", False), ("archiv_geloescht", False), ("archiv_von_docs", False),
-    ("beleg_neu", True), ("beleg_py", True), ("beleg_plus_archiv", True),
-    ("beleg_geaendert", False), ("beleg_geloescht", False),
+    ("archiv_geaendert", False), ("archiv_geaendert_plus_neu", False),
+    ("archiv_geloescht", False), ("archiv_von_docs", False), ("archiv_ausfuehrbar", False),
+    ("beleg_neu", True), ("beleg_py", True), ("beleg_plus_archiv", True), ("beleg_plus_docs", True),
+    ("beleg_geaendert", False), ("beleg_geaendert_plus_neu", False), ("beleg_geloescht", False),
+    ("beleg_plus_programm", False),
     ("programm", False), ("code_eingang", False), ("beleg_code_eingang", False),
     ("ausfuehrbar", False), ("verweis", False), ("liste_fehlt", None), ("liste_kaputt", None),
     ("schub", True), ("schub_angepasst", True), ("schub_plus_beleg", True),
@@ -273,12 +281,14 @@ def test_attrappen_werden_nicht_geladen(repo, monkeypatch, name):
     ("nennt_umlaut", False), ("nennt_name_150", False),
     ("schub_docs_nennt", True), ("schub_zurueck", False), ("schub_anderer_ordner", False),
     ("schub_neu_geschrieben", False), ("schub_ausfuehrbar", False),
-    *[("lese_" + o, False) for o in ("bench_data", "pruefer_messung", "pruefreihe2", "gobias", "welle_stats", "tempo_1169", "cockpit_w9")],
+    ("schub_kein_md", False), ("schub_innerhalb", False),
+    *[(praefix + o, erwartet) for praefix, erwartet in (("lese_", False), ("lese_md_", True))
+      for o in ("bench_data/live", "pruefer_messung", "pruefreihe2/laeufe", "gobias", "welle_stats", "tempo_1169/aufgaben", "cockpit_w9")],
     *[("nennt_" + p, False) for p in ("scripts/l.py", "tests/t.py", "config/c.json", ".github/workflows/w.yml", "regeln/r.md", "docs/referenz/R.md", "AGENTS.md")],
 ])
 def test_mit_archiv_wie_werkstatt(repo, capsys, fall, erwartet):
-    roh = "docs/belege/77/r.jsonl"
-    alt, neu = "docs/vorhaben/a/PLAN_X.md", "_archive/a/PLAN_X.md"
+    roh = f"{_REL_BELEGE}/77/r.jsonl"
+    alt, neu = f"{_REL_VORHABEN}/a/PLAN_X.md", f"{_ARCHIV}/a/PLAN_X.md"
     inhalt = "".join(f"Zeile {i}\n" for i in range(40))  # bestehende Werkstatt-Gegenprobe zur Rename-Erkennung
     dateien = {}
     if fall.startswith("schub") or fall.startswith("nennt_"):
@@ -286,11 +296,15 @@ def test_mit_archiv_wie_werkstatt(repo, capsys, fall, erwartet):
             alt, neu = neu, alt
         if fall == "schub_anderer_ordner":
             alt = "docs/tech/PLAN_X.md"
+        if fall == "schub_kein_md":
+            alt, neu = f"{_REL_VORHABEN}/a/m.py", f"{_ARCHIV}/a/m.py"
+        if fall == "schub_innerhalb":
+            neu = f"{_REL_VORHABEN}/b/PLAN_X.md"
         if fall in ("schub_umlaut", "nennt_umlaut"):
-            alt, neu = "docs/vorhaben/a/Prü.md", "_archive/a/Prü.md"
+            alt, neu = f"{_REL_VORHABEN}/a/Prü.md", f"{_ARCHIV}/a/Prü.md"
         vorab = {alt: inhalt}
         if fall in ("schub_150", "nennt_name_150"):
-            vorab.update({f"docs/vorhaben/a/PLAN_{i:03}.md": inhalt + str(i) for i in range(149)})
+            vorab.update({f"{_REL_VORHABEN}/a/PLAN_{i:03}.md": inhalt + str(i) for i in range(149)})
         if fall == "nennt_umlaut":
             vorab["scripts/l.py"] = "Prü.md\n"
         elif fall == "nennt_name_150":
@@ -304,24 +318,28 @@ def test_mit_archiv_wie_werkstatt(repo, capsys, fall, erwartet):
         (repo / alt).rename(repo / neu)
         if fall in ("schub_150", "nennt_name_150"):
             for i in range(149):
-                (repo / f"docs/vorhaben/a/PLAN_{i:03}.md").rename(repo / f"_archive/a/PLAN_{i:03}.md")
+                (repo / f"{_REL_VORHABEN}/a/PLAN_{i:03}.md").rename(repo / f"{_ARCHIV}/a/PLAN_{i:03}.md")
         if fall == "schub_angepasst":
             dateien[neu] = inhalt + "Nachtrag\n"
         elif fall == "schub_neu_geschrieben":
             dateien[neu] = "ganz anders\n"
         elif fall == "schub_plus_beleg":
-            dateien[roh] = "{}\n"
-    elif fall in ("archiv_geaendert", "archiv_geloescht", "beleg_geaendert", "beleg_geloescht"):
-        pfad = "_archive/alt.md" if fall.startswith("archiv") else roh
+            dateien.update({roh: "{}\n", "docs/x.md": "zwei\n"})
+    elif fall in ("archiv_geaendert", "archiv_geaendert_plus_neu", "archiv_geloescht",
+                  "beleg_geaendert", "beleg_geaendert_plus_neu", "beleg_geloescht"):
+        pfad = f"{_ARCHIV}/alt.md" if fall.startswith("archiv") else roh
+        neu_pfad = f"{_ARCHIV}/neu.md" if fall.startswith("archiv") else f"{_REL_BELEGE}/77/neu.txt"
         _aendern(repo, {pfad: "alt\n"})
         if fall.endswith("geloescht"):
             (repo / pfad).unlink()
-            dateien["_archive/neu.md"] = "neu\n"
+            dateien[neu_pfad] = "neu\n"
         else:
             dateien[pfad] = "anders\n"
+            if fall.endswith("plus_neu"):
+                dateien[neu_pfad] = "neu\n"
     elif fall == "archiv_von_docs":
-        (repo / "_archive").mkdir()
-        (repo / "docs/x.md").rename(repo / "_archive/x.md")
+        (repo / _ARCHIV).mkdir()
+        (repo / "docs/x.md").rename(repo / f"{_ARCHIV}/x.md")
     else:
         if fall in ("liste_fehlt", "liste_kaputt"):
             liste = repo / "scripts/code_eingang_docs.json"
@@ -331,23 +349,33 @@ def test_mit_archiv_wie_werkstatt(repo, capsys, fall, erwartet):
                 liste.write_text("{kaputt", encoding="utf-8")
             _ok(repo, "add", "-A")
             _ok(repo, "commit", "-qm", "liste defekt")
-        dateien["_archive/x.md"] = "neu\n"
-        if fall in ("beleg_neu", "beleg_geaendert", "beleg_py", "beleg_plus_archiv", "beleg_code_eingang", "ausfuehrbar", "verweis"):
+        dateien[f"{_ARCHIV}/x.md"] = "neu\n"
+        if fall in ("beleg_neu", "beleg_geaendert", "beleg_py", "beleg_plus_archiv", "beleg_plus_docs",
+                    "beleg_plus_programm", "beleg_code_eingang", "ausfuehrbar", "verweis"):
             dateien = {roh: "{}\n"}
             if fall == "beleg_py":
-                dateien = {"docs/belege/77/mess.py": "x = 1\n"}
+                dateien = {f"{_REL_BELEGE}/77/mess.py": "x = 1\n"}
             if fall == "beleg_plus_archiv":
-                dateien["_archive/x.md"] = "neu\n"
+                dateien[f"{_ARCHIV}/x.md"] = "neu\n"
+            elif fall == "beleg_plus_docs":
+                dateien["docs/x.md"] = "zwei\n"
+            elif fall == "beleg_plus_programm":
+                dateien["scripts/x.py"] = "x = 1\n"
         if fall == "beleg_code_eingang":
             import json
-            pfad = "docs/belege/77/eingang.md"
+            pfad = f"{_REL_BELEGE}/77/eingang.md"
             _aendern(repo, {"scripts/code_eingang_docs.json": json.dumps({"code_eingang": [
                 {"pfad": pfad, "grund": "g", "warum_md": "w", "leser": ["l"]}]})})
             dateien = {pfad: "neu\n"}
-        if fall.startswith("lese_"):
-            dateien = {f"docs/belege/{fall[5:]}/n.json": "{}\n"}
+        if fall.startswith("lese_md_"):
+            ordner = fall.removeprefix("lese_md_")
+            # Zweite Werkstatt-Richtung: Markdown im Laufzeit-Ort bleibt Papier.
+            _aendern(repo, {f"{_REL_BELEGE}/{ordner}/n.json": "{}\n"})
+            dateien = {f"{_REL_BELEGE}/{ordner}/n.md": "neu\n", roh: "{}\n"}
+        elif fall.startswith("lese_"):
+            dateien = {f"{_REL_BELEGE}/{fall[5:]}/n.json": "{}\n"}
         elif fall == "archiv_py":
-            dateien = {"_archive/x.py": "x = 1\n"}
+            dateien = {f"{_ARCHIV}/x.md": "neu\n", f"{_ARCHIV}/x.py": "x = 1\n"}
         elif fall == "programm":
             dateien["scripts/x.py"] = "x = 1\n"
         elif fall == "code_eingang":
@@ -355,12 +383,14 @@ def test_mit_archiv_wie_werkstatt(repo, capsys, fall, erwartet):
         elif fall == "archiv_plus_docs":
             dateien["docs/x.md"] = "zwei\n"
     _aendern(repo, dateien)
-    if fall in ("ausfuehrbar", "verweis", "schub_ausfuehrbar"):
-        p = neu if fall == "schub_ausfuehrbar" else roh
+    if fall in ("ausfuehrbar", "verweis", "schub_ausfuehrbar", "archiv_ausfuehrbar"):
+        p = (neu if fall == "schub_ausfuehrbar" else
+             f"{_ARCHIV}/x.md" if fall == "archiv_ausfuehrbar" else roh)
         blob = _ok(repo, "rev-parse", f"HEAD:{p}")
         modus = "120000" if fall == "verweis" else "100755"
         _ok(repo, "update-index", "--cacheinfo", f"{modus},{blob},{p}")
         _ok(repo, "commit", "--amend", "--no-edit", "-q")
+        assert _ok(repo, "ls-tree", "HEAD", "--", p).startswith(f"{modus} blob ")
     rc = ci_nur_docs.main(["--repo", str(repo), "--pr-basis", "HEAD~1", "--kopf", "HEAD", "--mit-archiv"])
     aus = capsys.readouterr()
     if erwartet is None:
@@ -368,6 +398,41 @@ def test_mit_archiv_wie_werkstatt(repo, capsys, fall, erwartet):
     else:
         assert rc == 0, aus.err
         assert aus.out.splitlines() == [f"nur_docs={str(erwartet).lower()}"]
+
+
+def test_archiv_ort_kommt_aus_wurzeln(repo, monkeypatch, capsys):
+    # Fehlerfaenger fuer die gemeldete C5-Kopplung: der Archiv-Ort hat EINE Quelle.
+    # Nur die Orts-Konstante ersetzen, Git und die gesamte Erkennung bleiben echt.
+    monkeypatch.setattr(_ort_wurzeln, "ARCHIV_ORDNER", "ablage_alt")
+    _aendern(repo, {"ablage_alt/x.md": "neu\n"})
+    rc = ci_nur_docs.main(["--repo", str(repo), "--pr-basis", "HEAD~1", "--kopf", "HEAD", "--mit-archiv"])
+    aus = capsys.readouterr()
+    assert rc == 0, aus.err
+    assert aus.out.splitlines() == ["nur_docs=true"]
+
+
+def test_namenssuche_fehler_bleibt_voll(repo, monkeypatch, capsys):
+    alt, neu = f"{_REL_VORHABEN}/a/PLAN_X.md", f"{_ARCHIV}/a/PLAN_X.md"
+    _aendern(repo, {alt: "".join(f"Zeile {i}\n" for i in range(40))})
+    (repo / neu).parent.mkdir(parents=True, exist_ok=True)
+    (repo / alt).rename(repo / neu)
+    _aendern(repo, {})
+    echt = ci_nur_docs.testgate._default_git_runner
+    suchen = []
+
+    def git(repo, args):
+        if args[0] == "grep":
+            suchen.append(args)
+            return subprocess.CompletedProcess(args, 128, "", "fatal: Attrappe")
+        return echt(repo, args)
+
+    # Nur die Git-Grenze der Namenssuche ausfallen lassen; alle anderen Aufrufe echt.
+    monkeypatch.setattr(ci_nur_docs.testgate, "_default_git_runner", git)
+    rc = ci_nur_docs.main(["--repo", str(repo), "--pr-basis", "HEAD~1", "--kopf", "HEAD", "--mit-archiv"])
+    aus = capsys.readouterr()
+    assert suchen, "Namenssuche wurde nicht erreicht"
+    assert rc == 1 and aus.out == "", aus.out + aus.err
+    assert "Namenssuche gescheitert" in aus.err
 
 
 @pytest.mark.parametrize("fall", ["leer", "unterordner", "kein_git", "fehlt", "gitleaks_im_baum"])
@@ -389,7 +454,7 @@ def test_ungueltiger_baum_endet_hart(repo, monkeypatch, fall):
 
 @pytest.mark.parametrize("variable", [*befunde_schutz.wurzeln._GIT_LEAK_VARS, "PYTEST_ADDOPTS", "PYTEST_PLUGINS"])
 def test_geerbte_umgebung_wirkt_nicht(repo, monkeypatch, variable, capsys):
-    _aendern(repo, {"docs/befunde/probe.md": "Prosa\n"})
+    _aendern(repo, {f"{_REL_BEFUNDE}/probe.md": "Prosa\n"})
     monkeypatch.setenv(variable, "--collect-only" if variable == "PYTEST_ADDOPTS" else "falscher-ort")
     monkeypatch.setenv("PRE_COMMIT_FROM_REF", "HEAD~1")
     monkeypatch.setenv("PRE_COMMIT_TO_REF", "HEAD")
@@ -411,9 +476,9 @@ def test_geerbte_umgebung_wirkt_nicht(repo, monkeypatch, variable, capsys):
 
 def test_unlesbare_akte_ist_werkzeugfehler(repo):
     _akten_sauber(repo)
-    (repo / "docs/befunde/MEMO_Pruefer-Ausfaelle.md").write_bytes(b"\xff")
+    (repo / f"{_REL_BEFUNDE}/MEMO_Pruefer-Ausfaelle.md").write_bytes(b"\xff")
     liste = repo.parent / "pfade.txt"
-    liste.write_text("docs/befunde/MEMO_Pruefer-Ausfaelle.md\n", encoding="utf-8")
+    liste.write_text(f"{_REL_BEFUNDE}/MEMO_Pruefer-Ausfaelle.md\n", encoding="utf-8")
     rc, text = _prozess(repo, "befunde_schutz.py", "--repo", str(repo),
                         "--dateien", str(liste), "--ohne-tests")
     assert rc == 1, text
@@ -449,7 +514,7 @@ def test_ohne_baum_laedt_keine_wurzeln(repo):
 ])
 def test_geerbtes_repo_root_lenkt_attributtests_nicht_um(repo, monkeypatch, tmp_path, name):
     import test_t2304_beispiele as beispiele
-    _schreiben(repo, {".gitattributes": "docs/befunde/*.md merge=union\n"})
+    _schreiben(repo, {".gitattributes": f"{_REL_BEFUNDE}/*.md merge=union\n"})
     monkeypatch.setenv("REPO_ROOT", str(repo))
     monkeypatch.delenv("KS_BEFUND_PAPIER", raising=False)
     test = getattr(beispiele, name)
@@ -469,7 +534,7 @@ def test_befund_tests_echter_weg_mit_attrappe(repo, monkeypatch, capfd, fall):
     _ok(repo, "add", "-A")
     _ok(repo, "commit", "-qm", "akten")
     if fall in ("union", "union_attr"):
-        _schreiben(repo, {".gitattributes": "docs/befunde/*.md merge=union\n"})
+        _schreiben(repo, {".gitattributes": f"{_REL_BEFUNDE}/*.md merge=union\n"})
     if fall == "collect_only":
         monkeypatch.setenv("PYTEST_ADDOPTS", "--collect-only")
     if fall == "plugin":

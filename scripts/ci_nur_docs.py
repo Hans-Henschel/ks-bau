@@ -44,6 +44,7 @@ if str(ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(ROOT / "scripts"))
 
 import testgate  # noqa: E402  (Import-Fehler -> Traceback, Exit 1, keine Ausgabezeile)
+import wurzeln  # noqa: E402  (eine Quelle fuer Papier- und Archiv-Orte)
 
 
 def _log(text: str) -> None:
@@ -73,11 +74,14 @@ def _mit_archiv(repo: Path, basis: str, kopf: str) -> bool:
     eintraege = testgate._git_diff_entries(repo, mb, kopf)
     testgate._lade_code_eingang_docs(repo)
     code_eingang_kopf = testgate._lade_code_eingang_docs_aus_commit(repo, kopf)
-    def blobs(c): return {z.split("\t", 1)[1] for z in testgate._git_output(repo, ["ls-tree", "-r", "-z", c, "--", "_archive", "docs/belege", "docs/vorhaben"]).split("\0") if z.startswith("100644 blob ")}
-    am_kopf, vorher, laufzeit = blobs(kopf), blobs(mb), tuple(f"docs/belege/{o}/" for o in ("bench_data", "pruefer_messung", "pruefreihe2", "gobias", "welle_stats", "tempo_1169", "cockpit_w9"))
-    neu = {p for s, p, _ in eintraege if s == "A" and p in am_kopf and (p.startswith("_archive/") and p.endswith(".md")
-           or p.startswith("docs/belege/") and not p.startswith(laufzeit) and p not in code_eingang_kopf)}
-    schub = {(a, z) for s, a, z in eintraege if s.startswith("R") and a.startswith("docs/vorhaben/") and z.startswith("_archive/") and a.endswith(".md") and z.endswith(".md") and a in vorher and z in am_kopf}
+    archiv = wurzeln.ARCHIV_ORDNER + "/"
+    belege = wurzeln.REL_BELEGE + "/"
+    vorhaben = wurzeln.REL_VORHABEN + "/"
+    def blobs(c): return {z.split("\t", 1)[1] for z in testgate._git_output(repo, ["ls-tree", "-r", "-z", c, "--", wurzeln.ARCHIV_ORDNER, wurzeln.REL_BELEGE, wurzeln.REL_VORHABEN]).split("\0") if z.startswith("100644 blob ")}
+    am_kopf, vorher, laufzeit = blobs(kopf), blobs(mb), tuple(f"{belege}{o}/" for o in ("bench_data", "pruefer_messung", "pruefreihe2", "gobias", "welle_stats", "tempo_1169", "cockpit_w9"))
+    neu = {p for s, p, _ in eintraege if s == "A" and p in am_kopf and (p.startswith(archiv) and p.endswith(".md")
+           or p.startswith(belege) and not p.startswith(laufzeit) and p not in code_eingang_kopf)}
+    schub = {(a, z) for s, a, z in eintraege if s.startswith("R") and a.startswith(vorhaben) and z.startswith(archiv) and a.endswith(".md") and z.endswith(".md") and a in vorher and z in am_kopf}
     namen = sorted({a.rsplit("/", 1)[1] for a, _z in schub})
     for i in range(0, len(namen), 100):  # in Haeppchen: Windows-Grenze der Befehlszeile
         r = testgate._default_git_runner(repo, ["grep", "-q", "-F", *[x for n in namen[i:i + 100] for x in ("-e", n)], kopf, "--", "scripts", "tests", "config", ".github", "regeln", "docs/referenz", "AGENTS.md"])
