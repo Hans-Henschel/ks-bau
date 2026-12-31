@@ -524,9 +524,16 @@ def codex_trockenlauf(repo: str, klon: str, datei) -> str:
     skript = os.path.join(repo, "scripts", "codex_haken_einrichten.py")
     if not os.path.isfile(skript):
         return json.dumps({"exit": None, "ausgabe": "Einrichter fehlt: %s" % skript}, indent=1)
-    # Ohne Angabe nur die Benutzer-Datei: `pruefen` darf nicht am Live-Inhalt der Orca-Ordner haengen.
-    datei = "~/.codex/hooks.json" if datei is None else datei
-    args = ["--ohne-diff", "--datei", datei]   # Ablage ohne fremde Zeilen der Benutzer-Datei
+    # Ohne Angabe nur die System-Datei (Vorgabe des Einrichters): `pruefen` darf nicht am Live-Inhalt
+    # der Orca-Ordner haengen.
+    if datei is None:
+        from scripts.codex_haken_einrichten import system_datei
+        pfad = system_datei()
+        if pfad is None:
+            return json.dumps({"exit": None, "ausgabe": "System-Ort nicht bestimmbar: die Variable ProgramData ist leer"},
+                              indent=1)
+        datei = str(pfad)
+    args = ["--ohne-diff", "--datei", datei]   # Ablage ohne fremde Zeilen der Zieldatei
     argv = [sys.executable, "-B", skript] + args   # -B: kein Bytecode neben das Repo
     env = dict(os.environ, KS_CODEX_HAUPTORDNER=klon)   # Naht des Einrichters: Befehle nennen den Soll-Werkzeug-Klon
     try:
@@ -605,10 +612,11 @@ def handgriffe(ort: str, ziel_text: str, namen: list, haupt: str, alt: str = ALT
          "grund": "Benutzer-Umgebung, Konto-Einstellung (Handgriff 6.1)",
          "rueckweg": "alten Benutzer-PATH aus %TEMP%\\ks-path-sicherung.txt zurücksetzen; KS_SYSTEM_ORT auf den alten Ort setzen oder entfernen"},
         {"befehl": "python scripts/codex_haken_einrichten.py --schreiben",
-         "vorbereitet": "%s\\codex\\trockenlauf.json (Trockenlauf des vorhandenen Einrichters); Aufruf im Werkzeug-Klon %s"
+         "vorbereitet": "%s\\codex\\trockenlauf.json (Trockenlauf des vorhandenen Einrichters, zeigt nur die System-Datei); "
+                        "Aufruf im Werkzeug-Klon %s; nach dem Setzen von KS_SYSTEM_ORT erst eine neue Shell öffnen"
                         % (z, ort_win(os.path.join(ort, wurzeln.HAUPTORDNER_NAME + wurzeln.FREMD_ENDUNG, *wurzeln.KLON_PAAR))),
-         "grund": "schreibt die Benutzer-Datei ~/.codex/hooks.json, nur Hans",
-         "rueckweg": "automatische Sicherung der Benutzer-Datei zurücklegen"},
+         "grund": "--schreiben schreibt die System-Datei und nimmt danach die KS-Einträge aus den Benutzer-Dateien, nur Hans",
+         "rueckweg": "System-Datei beiseitelegen, Sicherungskopien der Benutzer-Dateien zurücklegen"},
         {"befehl": 'powershell -File "%s\\orca\\orca_befehle.ps1"' % z,
          "vorbereitet": "orca_befehle.ps1: Projekte und Arbeitsordner am neuen Ort (aus git worktree und Fremd-Ordner)",
          "grund": "Orca-Daten werden nie vom Skript geschrieben; Sichtprobe in der App",
@@ -925,7 +933,7 @@ def main(argv=None) -> int:
     ap.add_argument("--ziel", default=None, help="Ordner fuer erzeugte Dateien; Vorgabe: <Ort>/_sicherung/ks_ort_abgleich laut Orts-Liste (Zweck erzeugt)")
     ap.add_argument("--repo", default=None, help="Repo mit Code UND Vorlagen; ohne --repo: Code vom Skript-Repo, Vorlagen vom --ort-Hauptordner mit docs/worker, sonst Werkstatt")
     ap.add_argument("--hauptordner", default=None, help="nur Pruef-Gegenstand: muss dem aus --ort abgeleiteten Hauptordner entsprechen, sonst Abbruch")
-    ap.add_argument("--codex-datei", default=None, help="Benutzer-Datei fuer den Codex-Trockenlauf (Vorgabe: ~/.codex/hooks.json, nur gelesen)")
+    ap.add_argument("--codex-datei", default=None, help="Datei fuer den Codex-Trockenlauf (Vorgabe: System-Datei des Einrichters, nur gelesen)")
     quelle = ap.add_mutually_exclusive_group()
     quelle.add_argument("--aufgaben-abfragen", action="store_true",
                         help="registrierte KS-Aufgaben ohne Vorlage lesend aus dem Taskplaner holen (schtasks /query, schreibt nie)")

@@ -9,6 +9,7 @@ import builtins
 import json
 import os
 import subprocess
+import sys
 import types
 
 import pytest
@@ -29,6 +30,17 @@ SCHLUESSEL_G = "//g" + "/config" + ".txt"
 SCHLUESSEL_G2 = "/g/config" + ".txt"
 MUSTER_A = "//" + "g/"
 MUSTER_B = '"G' + ':"'
+
+
+@pytest.fixture(autouse=True)
+def _konto_unter_tmp(tmp_path, monkeypatch):
+    """Der Zaehler liest auch die Codex-System-Datei: ProgramData, Home und APPDATA liegen je Test unter
+    `tmp_path`."""
+    for name, teil in (("ProgramData", "programdata"), ("USERPROFILE", "heim"), ("HOME", "heim"),
+                       ("APPDATA", "appdata")):
+        ordner = tmp_path / "_konto" / teil
+        ordner.mkdir(parents=True, exist_ok=True)
+        monkeypatch.setenv(name, str(ordner))
 
 
 def _spion_subprocess(gesehen):
@@ -784,3 +796,28 @@ def test_relativer_hookspath_wird_gegen_die_wurzel_aufgeloest_und_als_k3_gezaehl
     erg = ab.messen(k)
     h = art(erg, "git_hooks_path")
     assert h["k3"] == 1 and h["geprueft"] == 1
+
+
+# --- T6109 E5 Runde 2: die System-Datei von Codex zaehlt mit ----------------------------------------------
+
+def test_system_datei_von_codex_wird_mitgezaehlt(tmp_path, monkeypatch, capsys):
+    system = tmp_path / "_konto" / "programdata" / "OpenAI" / "Codex" / "hooks.json"
+    system.parent.mkdir(parents=True)
+    system.write_text(json.dumps({"c": "%s/Bau_System/x.py" % (tmp_path / "alt").as_posix()}), encoding="utf-8")
+    monkeypatch.setattr(ab, "_schtasks_echt", lambda: "")
+    monkeypatch.setattr(ab, "art_benutzer_path", lambda k: ab._art("benutzer_path", "K1,K3"))
+    monkeypatch.setattr(ab, "PROMETHEUS_KONFIG", str(tmp_path / "keine_prometheus.yml"))
+    monkeypatch.setattr(ab, "_VENV_FEST", ())
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "lokal"))
+    vertrag = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(ab.__file__))), *ab.VERTRAG_REL)
+    ab.main(["--modus", "echt", "--ort", str(tmp_path / "neu"), "--alt-ort", (tmp_path / "alt").as_posix(),
+             "--vertrag", vertrag, "--hauptordner", str(tmp_path / "keins"), "--json"])
+    a = art(json.loads(capsys.readouterr().out), "benutzer_hooks")
+    assert (a["geprueft"], a["k3"]) == (1, 1)
+    # Importkette: aus fremdem Arbeitsordner und ohne PyYAML laden, ohne Zusatz-Zeile vor der Ausgabe.
+    start = ("import runpy, sys; sys.modules['yaml'] = None; skript = sys.argv[1]; "
+             "sys.argv = [skript, '--help']; runpy.run_path(skript, run_name='__main__')")
+    p = subprocess.run([sys.executable, "-c", start, ab.__file__], cwd=str(tmp_path), capture_output=True,
+                       text=True, encoding="utf-8", errors="replace", timeout=60, **verborgen_kwargs())
+    assert p.returncode == 0, p.stderr
+    assert p.stdout.startswith("usage:"), p.stdout[:200]

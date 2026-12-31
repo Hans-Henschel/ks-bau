@@ -33,10 +33,12 @@ from dataclasses import dataclass, field
 try:
     from scripts import wurzeln
     from scripts import ks_bau_lauf_messung as _messlatte
+    from scripts.codex_haken_einrichten import system_datei
 except ImportError:  # Aufruf als `python scripts/ks_aussen_bindungen.py`
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     from scripts import wurzeln
     from scripts import ks_bau_lauf_messung as _messlatte
+    from scripts.codex_haken_einrichten import system_datei
 
 # Quelle: Bauplan 8.1 Muster-Regel, woertlich; Gross-/Kleinschreibung egal (Windows-
 # Pfade). Konsequenz: jede Fundstelle des Schluessel-Orts ist K4 (nicht gezaehlt).
@@ -702,6 +704,9 @@ def main(argv=None) -> int:
                     prometheus_datei=PROMETHEUS_KONFIG,    # zur Laufzeit gelesen: Tests speisen ihn ein
                     benutzer_dateien=[os.path.join(home, ".claude", "settings.json"),
                                       os.path.join(home, ".codex", "hooks.json")])
+        codex_system = system_datei()   # dort stehen seit T6109 E5 die KS-Haken von Codex
+        if codex_system is not None:
+            k.benutzer_dateien.append(str(codex_system))
         if a.modus == "echt":
             lokal = os.environ.get("LOCALAPPDATA")
             # Fremd-Umgebung (Bauplan 8.6): neben dem Hauptordner der echten Lage
