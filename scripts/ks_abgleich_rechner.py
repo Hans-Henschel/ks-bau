@@ -33,8 +33,8 @@ sonst aus dem Schluessel der Einstellungs-Datei; den env-Block der Datei liest s
 Einstellungs-Datei gilt als "fehlt"; andere Lesefehler und ungueltiges JSON bleiben nicht messbar. Ein gefragtes Programm
 kann beim Status-Befehl seinen Zugang selbst erneuern.
 model_context_window und model_auto_compact_token_limit (T6109 E9) liest sie mit tomllib aus der System-`config.toml`
-unter ProgramData; weicht eine benutzte Benutzer-`config.toml` vom Soll ab, gilt deren Wert. Ausgegeben werden nur
-Ganzzahlen und Typnamen.
+unter ProgramData. Weicht der System-Wert vom Soll ab, ist er das Ist; stimmt er, gelten die abweichenden Werte der
+benutzten Benutzer-`config.toml`. Ausgegeben werden nur Ganzzahlen und Typnamen.
 Soll-Art `haken` (T6109): liest die Haken-Dateien und meldet je Haken "fehlt" oder "anders (Grund)", bei Codex dazu
 aus den `config.toml` daneben "anders: Haken abgeschaltet"; ausgegeben werden nur Haken-Namen, nie ein Befehl oder
 Datei-Inhalt. Der Fern-Befehl traegt den Quelltext zlib-gepackt.
@@ -654,7 +654,8 @@ def _kind(argv, mit_ausgabe, umgebung=None, mit_fehlerstrom=False):
 # andere Lesefehler und ungueltiges JSON bleiben nicht messbar. Erlaubt sind nur die drei fest genannten Schluessel.
 # Codex-Fenstergroesse (T6109 E9; model_context_window, model_auto_compact_token_limit; Frage mit `soll`): TOML aus
 # `ort` (%ProgramData%) und aus der `config.toml` neben jeder Datei aus codex_dateien(), mit oder ohne BOM. Ist = Wert
-# der System-Datei, ohne ihn "fehlt"; stimmt er mit `soll`, gilt der erste abweichende Benutzer-Wert. Nur Ganzzahlen
+# der System-Datei, ohne ihn "fehlt"; weicht er von `soll` ab, bleibt er das Ist. Stimmt er, ist ein einziger
+# abweichender Benutzer-Wert das Ist, mehrere verschiedene sind ein Text (als Text sortiert, ", "). Nur Ganzzahlen
 # und Typnamen. Unlesbar, kein TOML, gesperrter Ordner, Python ohne tomllib und leeres ProgramData: nicht messbar.
 # Rueckgabe: Liste je Frage genau ein Eintrag {id, ist, lage, hinweis}: lage "gemessen" (ist ist der Wert)
 # oder "nicht_messbar" (ist None, hinweis nennt die Ursache ohne Fremdinhalt). Ein Messfehler ist nie
@@ -672,9 +673,9 @@ def _kind(argv, mit_ausgabe, umgebung=None, mit_fehlerstrom=False):
 # Werkzeug-Klon) und bei `benutzer` die Dateien aus codex_dateien(), in denen kein KS-Haken stehen darf. Ist
 # "vorhanden" oder Teile "fehlt: a, b[ (Datei fehlt)]", "anders: a (Grund)" und "anders: unbekannter KS-Haken"
 # (KS-Eintrag mit nicht erwartetem Namen), bei Orca-Dateien mit Gattung davor. Nur Codex (`benutzer`): ist je
-# Benutzer-Ordner der wirksame Wert von `[features] hooks` (alt: codex_hooks) false - eigene `config.toml`, sonst
-# die neben der System-Datei, sonst an -, kommt "anders: Haken abgeschaltet" dazu (je Gattung einmal); eine
-# unlesbare `config.toml` dort ist nicht messbar.
+# Benutzer-Ordner die Tabelle `[features]` aus System- und Benutzer-`config.toml` gemischt (der Benutzer-Wert
+# ersetzt denselben Schluessel), darin `hooks` vor `codex_hooks`, sonst an; ist der Wert false, kommt
+# "anders: Haken abgeschaltet" dazu (je Gattung einmal); eine unlesbare `config.toml` dort ist nicht messbar.
 # Lesefehler, fremde Form (auch `command` ohne Text oder nicht zerlegbarer KS-Befehl), gesperrter Ordner und
 # unbestimmbarer Ort (auch: Hauptordner waere der Werkzeug-Klon) sind nicht messbar, nie "fehlt".
 def sammle(fragen, wurzel=None):
@@ -854,7 +855,7 @@ def sammle(fragen, wurzel=None):
         return tomllib.loads(text)
 
     def codex_wert(zid, ort, schluessel, soll):
-        """Ist = Wert der System-Datei; stimmt er, gilt der erste abweichende Benutzer-Wert."""
+        """Ist = Wert der System-Datei; stimmt er, gelten die abweichenden Benutzer-Werte."""
         if "%ProgramData%" in ort and os.environ.get("ProgramData", "").strip():
             ort = ort.replace("%ProgramData%", os.environ["ProgramData"])
         elif "%ProgramData%" in ort:
@@ -885,11 +886,16 @@ def sammle(fragen, wurzel=None):
         def stimmt(wert):
             return type(wert) is int and wert == soll
 
-        wert = system[schluessel]
-        if stimmt(wert):
-            wert = next((d[schluessel] for d in benutzer
-                         if d is not None and schluessel in d and not stimmt(d[schluessel])), wert)
-        zeile(zid, wert if type(wert) is int else type(wert).__name__)  # sonst nur der Typname
+        def form(wert):
+            return wert if type(wert) is int else type(wert).__name__  # sonst nur der Typname
+
+        wert = form(system[schluessel])
+        if stimmt(system[schluessel]):
+            falsch = {form(d[schluessel]) for d in benutzer
+                      if d is not None and schluessel in d and not stimmt(d[schluessel])}
+            if falsch:  # mehrere als ein Text: eine Begruendung deckt nur genau diesen Stand
+                wert = falsch.pop() if len(falsch) == 1 else ", ".join(sorted(map(str, falsch)))
+        zeile(zid, wert)
 
     for f in fragen["einstellungen"]:
         schluessel = f["schluessel"]
@@ -1153,14 +1159,14 @@ def sammle(fragen, wurzel=None):
                 for pfad, gattung in dateien:
                     benutzer.append((gattung, haken_lesen(pfad, f["marken"]) or []))
                 # `[features] hooks = false` (alt: codex_hooks) schaltet auch die System-Haken ab.
-                schalter = []  # [System, dann je Benutzer-Ordner]; None = nicht gesetzt
+                tabellen = []  # [System, dann je Benutzer-Ordner]
                 for pfad, _ in [(ort, None)] + dateien:
                     merkmale = (toml_lesen(os.path.join(os.path.dirname(str(pfad)), "config.toml")) or {}).get("features")
-                    merkmale = merkmale if isinstance(merkmale, dict) else {}
-                    schalter.append(next((merkmale[k] for k in ("hooks", "codex_hooks")
-                                          if type(merkmale.get(k)) is bool), None))
-                abgeschaltet = {g for (_, g), wert in zip(dateien, schalter[1:])
-                                if (schalter[0] if wert is None else wert) is False}
+                    tabellen.append(merkmale if isinstance(merkmale, dict) else {})
+                for (_, g), eigene in zip(dateien, tabellen[1:]):  # wie Codex: erst mischen, `hooks` gilt zuletzt
+                    misch = {**tabellen[0], **eigene}
+                    if next((misch[k] for k in ("hooks", "codex_hooks") if type(misch.get(k)) is bool), True) is False:
+                        abgeschaltet.add(g)
         except ImportError as exc:
             zeile(zid, None, "tomllib fehlt (%s)" % type(exc).__name__)
             continue

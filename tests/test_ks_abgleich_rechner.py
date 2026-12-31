@@ -2429,6 +2429,29 @@ def test_fenster_benutzer_wert_ueberstimmt(_konto_unter_tmp, monkeypatch):
     assert _ist(kar.sammle(_fenster_fragen(), wurzel=WURZEL)) == _fenster_ist(None, None)
 
 
+def test_fenster_mehrere_abweichende_benutzer_werte(_konto_unter_tmp):
+    # Faengt: die Begruendung fuer einen Benutzer-Wert verdeckt einen zweiten, anderen falschen Wert.
+    welt = _konto_unter_tmp
+    zid = "einstellung:model_context_window"
+    zeilen = [{"id": zid, "soll": 1000000, "quelle": "q"}]
+    eintraege = {zid: {"id": zid, "ist": "300000", "grund": "begruendet", "quelle": "q"}}
+
+    def urteil():
+        ergebnis = kar.sammle(_fenster_fragen(), wurzel=WURZEL)
+        assert kar._fern_ist_form(ergebnis) is not None
+        return _ist(ergebnis)[zid], kar._vergleiche(zeilen, ergebnis, eintraege, {})[0][0]["status"]
+
+    _toml(welt.system, _werte_text(FENSTER))
+    _toml(welt.benutzer, "model_context_window = 300000\n")
+    assert urteil() == (300000, "begruendet")
+    _toml(welt.orca, "model_context_window = 300000\n")   # gleicher Wert: bleibt eine Zahl
+    assert urteil() == (300000, "begruendet")
+    _toml(welt.orca, "model_context_window = 5000\n")
+    assert urteil() == ("300000, 5000", "unbegruendet")
+    _toml(welt.orca, 'model_context_window = "%s"\n' % GEHEIM)
+    assert urteil() == ("300000, str", "unbegruendet")
+
+
 def test_fenster_ausgabe_nur_zahlen(_konto_unter_tmp, capsys):
     # Faengt: fremder Datei-Inhalt (Werte, Parser-Text) in Ergebnis oder Ausgabe; NameError im gesendeten Quelltext.
     welt = _konto_unter_tmp
@@ -2500,6 +2523,19 @@ def test_haken_abgeschaltet_benutzer_wert_gewinnt(tmp_path, monkeypatch, _konto_
     assert welt.messen()["ist"] == "vorhanden"
     _toml(orca, "[features]\n")   # ohne eigenen Wert gilt der System-Wert
     assert welt.messen()["ist"] == "Orca-Profil: anders: Haken abgeschaltet"
+
+
+def test_haken_abgeschaltet_mischt_erst_die_dateien(tmp_path, monkeypatch, _konto_unter_tmp):
+    # Faengt: Schalter je Datei statt gemischt - "hooks" der System-Datei geht vor "codex_hooks" des Benutzers.
+    welt, system, benutzer, orca = _schalter_welt(tmp_path, monkeypatch)
+    _toml(system, "[features]\nhooks = false\n")
+    for pfad in (benutzer, orca):
+        _toml(pfad, "[features]\ncodex_hooks = true\n")
+    assert welt.messen()["ist"] == "anders: Haken abgeschaltet; Orca-Profil: anders: Haken abgeschaltet"
+    _toml(system, "[features]\nhooks = true\n")
+    for pfad in (benutzer, orca):
+        _toml(pfad, "[features]\ncodex_hooks = false\n")
+    assert welt.messen()["ist"] == "vorhanden"
 
 
 def test_haken_abgeschaltet_alter_name(tmp_path, monkeypatch, _konto_unter_tmp):
