@@ -580,9 +580,11 @@ def konto(model, cli=None):
     (`model_registry.konto`) fuer die realistischen Faelle, statt ein divergentes
     nacktes `<cli>` zu liefern.
 
-    Der MERKER (`lies_sperren`) ist fail-soft und sortiert nur nach hinten
+    Der MERKER (`lies_sperren`) ist fail-soft und sortiert sonst nur nach hinten
     (`rang_gesperrt`) bzw. ueberspringt einen Slot in der Ersatz-Kette (der
     Kandidat BLEIBT in der Reserve; Ausnahme `smoke` in `kandidaten_pruefer`).
+    Ausnahme Guthaben: ein aktiver Guthaben-Grund schliesst das ganze Konto
+    aus der automatischen Wahl aus, auch als letzten Ausweg.
     Die Stand-Bewertung (`kontingent_stand`, E3) schliesst ein als `leer`
     bewertetes Konto dagegen aus der Wahl aus; `ungewiss`+`hinten` bleibt
     waehlbar (`kontingent_hinten`). Weicht ein
