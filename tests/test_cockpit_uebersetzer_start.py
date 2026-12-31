@@ -68,6 +68,73 @@ def test_aufgaben_vorlage_cockpit_uebersetzer():
     assert oa.aufgaben_name(vorlage.name) == "KS_cockpit_uebersetzer"
 
 
+# Naechster: test_aufgaben_vorlage_cockpit_uebersetzer prueft XML vor,
+# nicht nach der Ortsersetzung und nicht den unveraenderten Kopf-Kommentar.
+# Rueckverfolgung: Runde 4, a | Platzhalter nur im XML-Wert, nicht im Kommentar.
+def test_anlege_schritte_ueberstehen_ortsersetzung():
+    from scripts import ks_ort_abgleich as oa
+
+    text = (Path(__file__).resolve().parents[1] /
+            "docs/worker/cockpit_uebersetzer.task.xml").read_text(encoding="utf-8")
+    kommentar = text.split("<!--", 1)[1].split("-->", 1)[0]
+    assert "--" not in kommentar
+    # Dieselbe Ersetzung wie aufgaben_dateien(); keine Rechnerwerte laden.
+    ersetzt = text.replace(oa.PLATZHALTER_ORT, oa.xml_escape(oa.ort_win(r"X:\a--b")))
+    root = ET.fromstring(ersetzt)
+    assert ersetzt.split("<!--", 1)[1].split("-->", 1)[0] == kommentar
+    assert oa.PLATZHALTER_ORT not in kommentar
+    assert "$ort = '{KS_' + 'SYSTEM_ORT}'" in kommentar
+    ns = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
+    assert root.findtext("t:Actions/t:Exec/t:WorkingDirectory", namespaces=ns) == (
+        r"X:\a--b\Bau_System.fremd\ks-bau\_haupt")
+
+
+# Naechster: test_aufgaben_vorlage_cockpit_uebersetzer prueft Soll-XML,
+# nicht die vollstaendige Pruefanleitung fuer die angemeldete Aufgabe.
+# Rueckverfolgung: Runde 4, b | Abgleich vergleicht jedes gesetzte Feld.
+def test_anlege_abgleich_nennt_alle_felder():
+    text = (Path(__file__).resolve().parents[1] /
+            "docs/worker/cockpit_uebersetzer.task.xml").read_text(encoding="utf-8")
+    abgleich = text.split("  3. Abgleich", 1)[1].split("-->", 1)[0]
+    assert "Get-ScheduledTask" in abgleich
+    assert "Export-ScheduledTask" not in abgleich
+    for ausdruck in (
+        "@($angemeldet.Triggers).Count", "@($angemeldet.Actions).Count",
+        "$trigger.Enabled", "$trigger.StartBoundary", "$trigger.Repetition.Interval",
+        "$trigger.Repetition.Duration", "$trigger.Repetition.StopAtDurationEnd",
+        "$angemeldet.Settings.Enabled", "$angemeldet.Settings.MultipleInstances",
+        "$angemeldet.Settings.ExecutionTimeLimit",
+        "$angemeldet.Settings.DisallowStartIfOnBatteries",
+        "$angemeldet.Settings.StopIfGoingOnBatteries",
+        "$angemeldet.Principal.LogonType", "$angemeldet.Principal.RunLevel",
+        "$angemeldet.Principal.UserId", "$aktion.Execute", "$aktion.Arguments",
+        "$aktion.WorkingDirectory", "$task.Task.Principals.Principal.UserId",
+        "[Security.Principal.NTAccount]", "Translate([Security.Principal.SecurityIdentifier])",
+        "'PT15M'", "'PT0S'", "'IgnoreNew'", "'Interactive'", "'Limited'",
+        "Aufgabe entspricht der Vorlage", 'throw "Aufgabe weicht ab: $feld"',
+    ):
+        assert ausdruck in abgleich, ausdruck
+    assert "$ist[$feld] -cne $soll[$feld]" in abgleich
+    # Nur Erwaehnen reicht nicht: jedes Ist-Feld braucht einen Soll-Vergleich.
+    import re
+    felder = {
+        "Trigger.Enabled", "StartBoundary", "Repetition.Interval",
+        "Repetition.Duration", "Repetition.StopAtDurationEnd", "Settings.Enabled",
+        "MultipleInstances", "ExecutionTimeLimit", "DisallowStartIfOnBatteries",
+        "StopIfGoingOnBatteries", "LogonType", "RunLevel", "UserId", "Execute",
+        "Arguments", "WorkingDirectory",
+    }
+    for name in ("soll", "ist"):
+        block = abgleich.split(f"${name} = @{{", 1)[1].split("\n    }", 1)[0]
+        assert set(re.findall(r"^\s*'?([\w.]+)'? =", block, re.M)) == felder
+    for zeile in (
+        "'Trigger.Enabled' = $true", "'Settings.Enabled' = $true",
+        "'Repetition.Duration' = ''", "'Repetition.StopAtDurationEnd' = $false",
+        "DisallowStartIfOnBatteries = $false", "StopIfGoingOnBatteries = $false",
+    ):
+        assert zeile in abgleich, zeile
+
+
 @pytest.mark.parametrize("code", [0, 7])
 @pytest.mark.parametrize("wirt", ["python.exe", "pythonw.exe"])
 def test_starter_wartet_und_schreibt_monatsdatei(tmp_path, monkeypatch, code, wirt):

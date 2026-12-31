@@ -24,33 +24,67 @@
     if (-not $pythonExe) { throw 'Keine echte python.exe im PATH.' }
     $pythonwExe = Join-Path (Split-Path $pythonExe) 'pythonw.exe'
     if (-not (Test-Path -LiteralPath $pythonwExe)) { throw "pythonw.exe fehlt neben $pythonExe." }
+    $ort = '{KS_' + 'SYSTEM_ORT}'
     $exec = $task.Task.Actions.Exec
     $exec.Command = [string]$pythonwExe
-    $exec.WorkingDirectory = $exec.WorkingDirectory.Replace('{KS_SYSTEM_ORT}', $env:KS_SYSTEM_ORT)
+    $exec.WorkingDirectory = $exec.WorkingDirectory.Replace($ort, $env:KS_SYSTEM_ORT)
     $task.Task.Principals.Principal.UserId = "$env:USERDOMAIN\$env:USERNAME"
     foreach ($wert in $task.SelectNodes('//*[not(*)]')) {
-      if ($wert.InnerText -match 'KS_CURRENT_USER_PLACEHOLDER|\{KS_SYSTEM_ORT\}') {
+      if ($wert.InnerText -match ('KS_CURRENT_USER_PLACEHOLDER|' + [regex]::Escape($ort))) {
         throw 'Platzhalter in XML-Werten nicht ersetzt.'
       }
     }
     Register-ScheduledTask -TaskName 'KS_cockpit_uebersetzer' -Xml $task.OuterXml -ErrorAction Stop
-  3. Abgleich nach Regel-Bedingung 2: die angemeldete Aufgabe gegen die oben
-     aufgeloeste Vorlage pruefen (nicht nur die Datei vor der Anmeldung):
-    [xml]$angemeldet = Export-ScheduledTask -TaskName 'KS_cockpit_uebersetzer' -ErrorAction Stop
-    $werte = { param($t) @{
-      Takt = [string]$t.Task.Triggers.TimeTrigger.Repetition.Interval
-      Start = [string]$t.Task.Triggers.TimeTrigger.StartBoundary
-      Mehrfachstart = [string]$t.Task.Settings.MultipleInstancesPolicy
-      Zeitlimit = [string]$t.Task.Settings.ExecutionTimeLimit
-      Programm = [string]$t.Task.Actions.Exec.Command
-      Argumente = [string]$t.Task.Actions.Exec.Arguments
-      Ordner = [string]$t.Task.Actions.Exec.WorkingDirectory
-    } }
-    $soll = & $werte $task
-    $ist = & $werte $angemeldet
+  3. Abgleich nach Regel-Bedingung 2 (gleiche PowerShell, nach Anmeldung):
+    $angemeldet = Get-ScheduledTask -TaskName 'KS_cockpit_uebersetzer' -ErrorAction Stop
+    if (@($angemeldet.Triggers).Count -ne 1) { throw 'Aufgabe weicht ab: Triggers.Count' }
+    if (@($angemeldet.Actions).Count -ne 1) { throw 'Aufgabe weicht ab: Actions.Count' }
+    $trigger = $angemeldet.Triggers[0]
+    $aktion = $angemeldet.Actions[0]
+    $sid = { param([string]$konto)
+      if ($konto -match '^S-\d-') { return ([Security.Principal.SecurityIdentifier]$konto).Value }
+      return ([Security.Principal.NTAccount]$konto).Translate([Security.Principal.SecurityIdentifier]).Value
+    }
+    $soll = @{
+      'Trigger.Enabled' = $true
+      StartBoundary = [string]$task.Task.Triggers.TimeTrigger.StartBoundary
+      'Repetition.Interval' = 'PT15M'
+      'Repetition.Duration' = ''
+      'Repetition.StopAtDurationEnd' = $false
+      'Settings.Enabled' = $true
+      MultipleInstances = 'IgnoreNew'
+      ExecutionTimeLimit = 'PT0S'
+      DisallowStartIfOnBatteries = $false
+      StopIfGoingOnBatteries = $false
+      LogonType = 'Interactive'
+      RunLevel = 'Limited'
+      UserId = & $sid $task.Task.Principals.Principal.UserId
+      Execute = [string]$task.Task.Actions.Exec.Command
+      Arguments = [string]$task.Task.Actions.Exec.Arguments
+      WorkingDirectory = [string]$task.Task.Actions.Exec.WorkingDirectory
+    }
+    $ist = @{
+      'Trigger.Enabled' = $trigger.Enabled
+      StartBoundary = [string]$trigger.StartBoundary
+      'Repetition.Interval' = [string]$trigger.Repetition.Interval
+      'Repetition.Duration' = [string]$trigger.Repetition.Duration
+      'Repetition.StopAtDurationEnd' = $trigger.Repetition.StopAtDurationEnd
+      'Settings.Enabled' = $angemeldet.Settings.Enabled
+      MultipleInstances = [string]$angemeldet.Settings.MultipleInstances
+      ExecutionTimeLimit = [string]$angemeldet.Settings.ExecutionTimeLimit
+      DisallowStartIfOnBatteries = $angemeldet.Settings.DisallowStartIfOnBatteries
+      StopIfGoingOnBatteries = $angemeldet.Settings.StopIfGoingOnBatteries
+      LogonType = [string]$angemeldet.Principal.LogonType
+      RunLevel = [string]$angemeldet.Principal.RunLevel
+      UserId = & $sid $angemeldet.Principal.UserId
+      Execute = [string]$aktion.Execute
+      Arguments = [string]$aktion.Arguments
+      WorkingDirectory = [string]$aktion.WorkingDirectory
+    }
     foreach ($feld in $soll.Keys) {
       if ($ist[$feld] -cne $soll[$feld]) { throw "Aufgabe weicht ab: $feld" }
     }
+    'Aufgabe entspricht der Vorlage'
   schtasks mit /xml scheitert an der UTF-8-Kopfzeile; pythonw.exe ohne vollen
   Pfad wird von der Aufgabe nicht gefunden (0x80070002). Die Werte unten bleiben.
 -->
