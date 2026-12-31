@@ -45,6 +45,8 @@ ABFRAGEN_HOECHSTENS = 5
 
 _SKRIPT = re.compile(r'"[^"]*\.py"|(?<![^\s])[^\s"]+\.py(?![^\s])', re.IGNORECASE)
 _SCHALTER = ("-B", "-u", "-O", "-OO", "-I", "-E", "-s", "-S")
+# Diagnose-Modi des Lastwaechters (genau ein Argument nach dem Skript); sie sind kein Dauerlauf.
+DIAGNOSE_MODI = {"status", "lauf"}
 # Python-Lauf, der einen Dauerlaeufer nennt, aber nicht eindeutig als dieser Lauf lesbar ist.
 UNKLAR = object()
 
@@ -175,7 +177,7 @@ def _skript_im_prozess(befehl, namen, rest):
     if datei not in namen:
         return None
     # Diagnose-Aufrufe des Lastwaechters sind kein Dauerlauf.
-    if datei == "lastwaechter.py" and teile[index + 1:] in (["status"], ["lauf"]):
+    if datei == "lastwaechter.py" and len(teile[index + 1:]) == 1 and teile[index + 1] in DIAGNOSE_MODI:
         return None
     return UNKLAR if fremd or teile[index + 1:] != rest else teile[index]
 
