@@ -589,9 +589,12 @@ def test_zeitgrenze_kleiner_als_werkzeug_grenze():
     quelle = (HOOKS / "einordnung_waechter.py").read_text(encoding="utf-8")
     budget = float(re.search(r"(?m)^GESAMT_ZEIT = ([0-9.]+)", quelle).group(1))
     assert grenzen["einordnung_waechter"] > budget
-    assert subprocess.run([SH, "-c", "[ -x /usr/bin/timeout ]"], check=False,
-                          stdin=subprocess.DEVNULL, timeout=20,
-                          **verborgen_kwargs()).returncode == 0
+    # Vorhanden sein muss das Programm nur unter Windows (Git-Installation bringt es mit). Anderswo darf
+    # der feste Pfad fehlen; dann meldet die Huelle das (test_ohne_timeout_programm_meldet_die_huelle).
+    if sys.platform == "win32":
+        assert subprocess.run([SH, "-c", "[ -x /usr/bin/timeout ]"], check=False,
+                              stdin=subprocess.DEVNULL, timeout=20,
+                              **verborgen_kwargs()).returncode == 0
 
 
 def test_ohne_timeout_programm_meldet_die_huelle(tmp_path):
