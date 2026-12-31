@@ -413,9 +413,49 @@ def test_wechsel_stellt_endzustand_her(tmp_path, monkeypatch, capsys, code_lage,
             _g(repo, "merge-base", "--is-ancestor", sha, neu[ref])
 
 
-def test_wechsel_laesst_erreichbare_sitzung_unberuehrt(tmp_path, monkeypatch, capsys):
-    """Gefangener Fehler: Dateien werden unter einer laufenden Sitzung vorgezogen (auch bei unlesbarem
-    Sitzungs-Stand)."""
+class OrdnerUnbekannt(Abbrechend):
+    """Die echte Sitzungs-Lesung; Orca kennt den Ordner-Selektor erst, nachdem das Repo sichtbar gemacht wurde."""
+
+    sitzungen_im = ot.Naht.sitzungen_im
+    gelistet = ()
+    gekuerzt = False
+
+    def orca(self, *args):
+        bekannt = "sichtbar" in self.schritte
+        if args[:2] != ("agent", "list") or (bekannt and "--worktree" not in args):
+            return super().orca(*args)
+        if "--worktree" in args and not bekannt:
+            raise ot.OrcaAusfall('orca: {"ok": false, "error": {"code": "selector_not_found"}}')
+        return {"agents": [] if bekannt else list(self.gelistet), "truncated": self.gekuerzt,
+                "hostScope": {"omittedHostIds": []}}
+
+
+def _sitzung(ordner=None):
+    """`done` mit offenem Chat ist erreichbar."""
+    eintrag = {"orcaSessionId": "s-offen", "state": "done"}
+    if ordner is not None:
+        eintrag["worktreeId"] = "r::" + str(ordner)
+    return eintrag
+
+
+def _vor_dem_vorziehen(w, capsys):
+    """Papier-Ordner steht, noch nicht vorgezogen: (Zielkopf, Code-Ordner, Papier-Ordner, Stand-Leser)."""
+    kopf, _ = _zweig(w.haupt, "origin-voraus", "papier")
+    w.bruch = "papier"
+    assert ot.main(AUF, naht=w) != 0
+    capsys.readouterr()
+    w.schritte.clear()
+    code, papier = w.basis_dir / "2700", w.ablage / "kalter-stern" / "2700"
+
+    def stand():
+        return ([_koepfe(r) for r in (w.klon, w.haupt)],
+                [_g(o, "rev-parse", "HEAD") for o in (code, papier)],
+                sorted(p.name for p in papier.iterdir()))
+
+    return kopf, code, papier, stand
+
+
+def _lage_vorziehen(tmp_path, monkeypatch, capsys):
     w = Abbrechend(tmp_path, monkeypatch)
     kopf, _ = _zweig(w.haupt, "origin-voraus", "papier")
     w.bruch = "papier"                                          # Papier-Ordner steht, noch nicht vorgezogen
@@ -458,20 +498,91 @@ def test_wechsel_laesst_erreichbare_sitzung_unberuehrt(tmp_path, monkeypatch, ca
     assert stand() == vorher
 
 
-def test_auf_ohne_weg_nennt_nach_halbem_wechsel_den_fuehrenden_befehl(tmp_path, monkeypatch, capsys):
-    """Gefangener Fehler: die Meldung verweist auf `ruhen`, das ebenfalls abbricht."""
+def _lage_ordner_unbekannt(tmp_path, monkeypatch, capsys):
+    """Kennt Orca den stehenden Ordner noch nicht, entscheidet die ungefilterte, vollstaendige Liste."""
+    w = OrdnerUnbekannt(tmp_path, monkeypatch)
+    kopf, code, papier, stand = _vor_dem_vorziehen(w, capsys)
+    vorher = stand()
+    for gelistet, gekuerzt in (([_sitzung(papier)], False), ([], True)):
+        w.gelistet, w.gekuerzt = gelistet, gekuerzt
+
+        assert ot.main(AUF, naht=w) != 0
+
+        aus = capsys.readouterr()
+        text = aus.out + aus.err
+        assert str(papier) in text or str(code) in text, aus
+        assert ("s-offen" in text) == bool(gelistet), aus
+        assert stand() == vorher
+
+    w.gelistet, w.gekuerzt = [_sitzung(w.ablage / "anderswo")], False
+    assert ot.main(AUF, naht=w) == 0, capsys.readouterr()
+    assert _g(papier, "rev-parse", "HEAD").strip() == kopf
+
+
+def _lage_ohne_papier_zweig(tmp_path, monkeypatch, capsys):
+    """Ohne Papier-Zweig ist der Code-Ordner allein der Endzustand."""
     w = SkriptInKsBau(tmp_path, monkeypatch)
-    _papier_zweig(w, "nur-lokal")
     _abbruch_beim_code_ordner(w)
+    w.laufende = [_sitzung()]
     koepfe = [_koepfe(r) for r in (w.klon, w.haupt)]
 
-    assert ot.main(["auf", "2700"], naht=w) == 1
+    assert ot.main(AUF, naht=w) == 0, capsys.readouterr()
 
     aus = capsys.readouterr()
-    assert "auf 2700 --weg ks-bau" in aus.out + aus.err, aus
-    assert not (w.ablage / "kalter-stern" / "2700").exists()
+    assert "s-offen" in aus.out, aus
     assert [_koepfe(r) for r in (w.klon, w.haupt)] == koepfe
-    assert ot.main(AUF, naht=w) == 0, capsys.readouterr()        # der genannte Befehl fuehrt weiter
+
+
+@pytest.mark.parametrize("lage", [_lage_vorziehen, _lage_ordner_unbekannt, _lage_ohne_papier_zweig],
+                         ids=["vorziehen", "ordner-unbekannt", "ohne-papier-zweig"])
+def test_wechsel_laesst_erreichbare_sitzung_unberuehrt(tmp_path, monkeypatch, capsys, lage):
+    """Gefangener Fehler: Dateien werden unter einer laufenden Sitzung vorgezogen (auch bei unlesbarem
+    Sitzungs-Stand oder in Orca unbekanntem Ordner), oder der fertige Wechsel meldet die Sitzung nicht."""
+    lage(tmp_path, monkeypatch, capsys)
+
+
+@pytest.mark.parametrize("hinweis, lage", [
+    ("papier", "frei"), ("papier", "sitzung"), ("papier", "unlesbar"), ("papier", "worker"),
+    ("gemischt", "sitzung"), ("gemischt", "unlesbar"),
+])
+def test_auf_ohne_weg_nennt_nach_halbem_wechsel_den_fuehrenden_befehl(tmp_path, monkeypatch, capsys, hinweis, lage):
+    """Gefangener Fehler: die Meldung verweist auf `ruhen`, das ebenfalls abbricht, oder nennt `--weg`, obwohl
+    der Befehl an einer Sitzung scheitert bzw. an einem anderen Rechner laufen muesste."""
+    w = SkriptInKsBau(tmp_path, monkeypatch)
+    _papier_zweig(w, "nur-lokal")
+    if hinweis == "papier":                                     # Code-Ordner steht, Papier-Ordner fehlt
+        _abbruch_beim_code_ordner(w)
+        ordner = w.basis_dir / "2700"
+    else:                                                       # Papier-Ordner steht, Code nur als Zweig
+        _abbruch_beim_papier_ordner(w)
+        _abbruch_beim_code_zweig(w)
+        ordner = w.ablage / "kalter-stern" / "2700"
+        # Die Weg-Erkennung sucht am Soll-Ort und sieht den Ordner am Ablage-Ort nicht: Lage bleibt gemischt.
+        w.papier_soll = lambda nr: w.ablage / "soll-anderswo" / str(nr)
+    argv = ["auf", "2700"]
+    if lage == "worker":
+        argv += ["--ohne-start", "--starter", "orca_session_id:s-koordinator", "--starter-ticket", "872"]
+        monkeypatch.chdir(w.klon)
+        monkeypatch.setattr("socket.gethostname", lambda: "rechner-zz")
+    w.laufende = [_sitzung()] if lage == "sitzung" else []
+    w.list_fehler = lage == "unlesbar"
+    koepfe = [_koepfe(r) for r in (w.klon, w.haupt)]
+
+    assert ot.main(argv, naht=w) == 1
+
+    aus = capsys.readouterr()
+    text = aus.out + aus.err
+    assert ("auf 2700 --weg ks-bau" in text) == (lage != "unlesbar"), aus
+    if lage == "sitzung":
+        assert "s-offen" in text and str(ordner) in text, aus
+    if lage == "unlesbar":
+        assert str(ordner) in text, aus
+    if lage == "worker":
+        assert "rechner-zz" in text, aus
+    assert [_koepfe(r) for r in (w.klon, w.haupt)] == koepfe
+    if lage == "frei":
+        assert not (w.ablage / "kalter-stern" / "2700").exists()
+        assert ot.main(AUF, naht=w) == 0, capsys.readouterr()    # der genannte Befehl fuehrt weiter
 
 
 def test_wechsel_verwirft_keine_lokale_aenderung(tmp_path, monkeypatch, capsys):
