@@ -84,9 +84,9 @@ from dataclasses import dataclass, field
 
 MAX_DEPTH = 4
 # Gemeinsames Zeitbudget der Git-Aufrufe ab dem ersten Aufruf | Wert 40 s | Quelle: innere Grenze 50 s der
-# Huelle stash_block.sh | Folge: danach gilt die Pruefung als ausgefallen (Meldung, die Aktion laeuft durch).
+# Huelle stash_block.sh | Folge: danach gilt die Pruefung als ausgefallen und wird gemeldet.
 GIT_GESAMT_ZEIT = 40
-# Diese Variable setzt nur die Huelle stash_block.sh; ohne sie warten die Aufrufe ohne eigene Grenze.
+# Das Budget gilt fuer Aufrufe ueber die Huelle stash_block.sh; sie setzt diese Variable.
 GIT_BUDGET_SCHALTER = "KS_VERWERFEN_GIT_BUDGET"
 _git_ende: list[float] = []  # Ende des Budgets (monotonic); verwerfen_grund() beginnt jeweils neu.
 SEPARATORS = frozenset({";", "&&", "||", "|", "&", "|&", ";;", "\n"})
@@ -1233,7 +1233,7 @@ def interpreter_command(argv: list[str], cwd: str | None) -> tuple[list[str], st
 
 
 def git_result(cwd: str, *args: str, input_text: str | None = None) -> subprocess.CompletedProcess[str]:
-    # Without the hull's switch the caller's own hook timeout is the only time boundary.
+    # The hull's switch turns on the shared time budget; other callers keep their own hook timeout.
     # Optional locks alone do not stop diff from refreshing the on-disk index.
     env = dict(os.environ, GIT_OPTIONAL_LOCKS="0", LC_ALL="C", GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0")
     befehl = ["git", "-c", "diff.autoRefreshIndex=false", "-C", cwd, *args]
@@ -1248,17 +1248,26 @@ def git_result(cwd: str, *args: str, input_text: str | None = None) -> subproces
     # TimeoutError ist ein OSError: at_stake() behaelt damit einen schon festgestellten Verlust.
     if rest <= 0:
         raise TimeoutError("git Zeitbudget aufgebraucht")
-    # Kein subprocess.run: nach dem Abbruch nicht auf die Ausgabe warten, ein Kindprozess von git kann sie halten.
-    prozess = subprocess.Popen(
-        befehl, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
-        errors="surrogateescape", stdin=subprocess.DEVNULL if input_text is None else subprocess.PIPE, env=env,
-    )
-    try:
-        ausgabe, fehler = prozess.communicate(input_text, timeout=rest)
-    except subprocess.TimeoutExpired:
-        prozess.kill()
-        raise TimeoutError("git Zeitbudget aufgebraucht") from None
-    return subprocess.CompletedProcess(befehl, prozess.returncode, ausgabe, fehler)
+    # Eingabe und Ausgabe laufen ueber temporaere Dateien statt ueber Pipes: gewartet wird nur auf git selbst,
+    # unabhaengig von der Groesse der Eingabe. Die Dateien werden beim Verlassen geschlossen und entfernt.
+    text = {"mode": "w+", "encoding": "utf-8", "errors": "surrogateescape"}
+    with tempfile.TemporaryFile(**text) as eingabe, tempfile.TemporaryFile(**text) as ausgabe, \
+            tempfile.TemporaryFile(**text) as fehler:
+        if input_text is not None:
+            eingabe.write(input_text)
+            eingabe.seek(0)
+        prozess = subprocess.Popen(
+            befehl, stdin=subprocess.DEVNULL if input_text is None else eingabe, stdout=ausgabe, stderr=fehler, env=env,
+        )
+        try:
+            prozess.wait(timeout=rest)
+        except subprocess.TimeoutExpired:
+            prozess.kill()
+            prozess.wait()
+            raise TimeoutError("git Zeitbudget aufgebraucht") from None
+        ausgabe.seek(0)
+        fehler.seek(0)
+        return subprocess.CompletedProcess(befehl, prozess.returncode, ausgabe.read(), fehler.read())
 
 
 def run_git(cwd: str, *args: str) -> str | None:

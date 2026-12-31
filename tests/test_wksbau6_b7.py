@@ -1624,7 +1624,7 @@ def test_ketten_aufrufer_binden_ticket_repo_ohne_neue_importkante():
 
 def test_startnachweis_zaehlt_das_zeitprogramm_nicht(tmp_path):
     """Die Huelle startet den Kern ueber das Zeitprogramm: dessen `execve` traegt den Kern-Pfad, ist aber nicht der
-    Start des Waechters. Gefangen: der Start des Zeitprogramms ersetzte einen fehlenden Start des Kerns."""
+    Start des Waechters. Gezaehlt wird nur der Start des Kerns selbst."""
     klon = "/home/runner/work/ks/klon"
     aufrufe = a2.hook_aufrufe(SETTINGS)
     starts = _alle_starts(aufrufe, a2.huellen_mit_verworfenem_stderr(ROOT / "scripts" / "hooks"))

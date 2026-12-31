@@ -17,6 +17,7 @@ import runpy
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from unittest.mock import patch
@@ -1613,6 +1614,33 @@ def test_namens_beendigung_vor_git_pruefung(monkeypatch, capsys, tmp_path, verwe
         assert "Prozess-Ende-Pruefung ausgefallen" in reason
 
 
+def test_zeitgrenze_gilt_auch_bei_grosser_eingabe(tmp_path, monkeypatch):
+    # Antwortet git nicht, gilt die Zeitgrenze auch bei Eingabe ueber 1 MB; danach bleiben keine Zwischendateien.
+    from scripts.hooks.checks import git_verwerfen as core
+    echt, gestartet = subprocess.Popen, []
+
+    def schein(befehl, **kwargs):
+        gestartet.append(echt([sys.executable, "-c", "import time; time.sleep(15)"], **kwargs))
+        return gestartet[-1]
+
+    zwischen = tmp_path / "zwischen"
+    zwischen.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(zwischen))
+    monkeypatch.setattr(subprocess, "Popen", schein)
+    monkeypatch.setenv("KS_VERWERFEN_GIT_BUDGET", "1")
+    monkeypatch.setattr(core, "GIT_GESAMT_ZEIT", 1)
+    monkeypatch.setattr(core, "_git_ende", [])
+    eingabe = "pfad\n" * 300_000
+    assert len(eingabe) > 1024 * 1024
+    start = time.monotonic()
+    with pytest.raises(TimeoutError):
+        core.git_result(str(tmp_path), "hash-object", "--stdin-paths", input_text=eingabe)
+    dauer = time.monotonic() - start
+    assert dauer < 8, f"{dauer:.3f} s"
+    assert gestartet[0].poll() is not None
+    assert list(zwischen.iterdir()) == []
+
+
 def test_haengendes_git_meldet_ungepruefte_verwerfen_pruefung(tmp_path, monkeypatch):
     # Antwortet git nicht, meldet die Huelle die Verwerfen-Pruefung innerhalb des Budgets als ausgefallen.
     root = Path(__file__).resolve().parents[1]
@@ -1655,7 +1683,7 @@ def test_haengendes_git_meldet_ungepruefte_verwerfen_pruefung(tmp_path, monkeypa
     huelle = (root / "scripts/hooks/stash_block.sh").read_text(encoding="utf-8")
     from scripts.hooks.checks import git_verwerfen as core
     assert core.GIT_GESAMT_ZEIT < float(re.search(r"(?m)^GRENZE=([0-9.]+)", huelle).group(1))
-    # Ohne den Schalter der Huelle gilt fuer andere Aufrufer kein Budget.
+    # Das Budget haengt am Schalter der Huelle.
     monkeypatch.delenv("KS_VERWERFEN_GIT_BUDGET", raising=False)
     monkeypatch.setattr(core, "GIT_GESAMT_ZEIT", 0)
     assert core.git_result(str(tmp_path), "--version").returncode == 0
