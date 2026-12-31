@@ -74,6 +74,143 @@ def welt(monkeypatch, capsys):
     return h, preise, prs, anfragen, run
 
 
+@pytest.mark.parametrize('bau_start, erwartet', [(20, 0), (50, 1)])
+def test_nacharbeit_ist_mindestwert_wenn_ein_audit_ohne_kennung_vorliegt(welt, bau_start, erwartet):
+    """Fehler vor Fix: exakte Nacharbeit trotz unbekannter erster Runde.
+    Naechster Rundentest markiert nur Runden, nicht Nacharbeit oder deren Median.
+    """
+    h, _, prs, _, run = welt
+    prs['code'] = [pr(41), pr(42, number=2)]
+    h.extend([huelle('ohne', pruef_art='audit'),
+              huelle('bekannt', 30, pruef_art='audit', pruefung_id='r2'),
+              huelle('bau', bau_start, anlass='bau'),
+              huelle('voll', 30, set_id='42', pruef_art='audit', pruefung_id='r1')])
+    b = run('--ausgangswert', '--von', '2026-12-01', '--bis', '2026-12-01')
+    z = next(z for z in b['auftraege'] if z['nr'] == 41)
+    assert b['ausgangswert']['nacharbeit_unbekannt'] == 1
+    assert b['ausgangswert']['median_nacharbeit'] == 0
+    assert z['nacharbeit'] == erwartet and z['nacharbeit_unvollstaendig'] is True
+    assert ('Nacharbeit mindestens 1' if erwartet else 'Nacharbeit unbekannt') in run('41', json_ausgabe=False)
+
+
+def test_gescheiterte_audit_runde_zaehlt_nicht_als_runde(welt):
+    """Fehler: reine Ausfaelle beginnen Nacharbeit; alter Postentest hat erfolgreiche Audits."""
+    h, _, _, _, run = welt
+    h.extend([huelle('fehler', pruef_art='audit', pruefung_id='r1'),
+              huelle('bau', 20, anlass='bau'),
+              huelle('gut', 40, pruef_art='audit', pruefung_id='r2'),
+              huelle('retry', 41, pruef_art='audit', pruefung_id='r2')])
+    for r in (h[0], h[-1]):
+        r['output'] = json.dumps(dict(run_status='run_error', duration_s=10))
+    z = run('41')['auftraege'][0]
+    assert z['pruefrunden']['audit'] == 1 and z['nacharbeit'] == 0
+    assert z['gescheiterte_pruefrunden']['audit'] == 1
+    assert z['nacharbeit_unvollstaendig'] is False
+    assert 'gescheiterte Prüfrunden: Audit 1' in run('41', json_ausgabe=False)
+
+
+@pytest.mark.parametrize('art, rolle, unsicher', [
+    *[(a, None, set()) for a in ('go_nachpruefung', 'go_sichtung', 'beispiel', 'holdout', 'smoke')],
+    *[(None, r, {a}) for r, a in [('pruefer-audit', 'audit'), ('pruefer-plan', 'plan'),
+                                 ('kontra', 'kontra'), ('treue', 'treue')]],
+    (None, 'pruefer', {'audit', 'plan', 'kontra', 'treue'})])
+def test_andere_bekannte_pruefarten_machen_die_runden_nicht_unsicher(welt, art, rolle, unsicher):
+    """Fehler: bekannte Fremdart vergiftet alle Runden; alter Kennungstest kennt keine Fremdart.
+    Faengt auch die Eingrenzung fehlender Arten durch eindeutige Rollen, keine neuen Adapter-Arten.
+    """
+    h, _, _, _, run = welt
+    h.extend([huelle('a', pruef_art='audit', pruefung_id='r1'),
+              huelle('b', 20, pruef_art='audit', pruefung_id='r2'),
+              huelle('anders', 40, anlass='pruefung', pruef_art=art, rolle=rolle)])
+    z = run('41')['auftraege'][0]
+    assert z['pruefrunden']['audit'] == 2
+    assert {a for a, u in z['pruefrunden_unvollstaendig'].items() if u} == unsicher
+    assert z['nacharbeit_unvollstaendig'] == ('audit' in unsicher)
+    assert az.rundentext(z, 'audit') == ('mindestens 2' if 'audit' in unsicher else '2')
+
+
+def test_neues_fenster_nach_unbekanntem_reset_steht_getrennt(welt):
+    """Fehler: alter Anker ueberlebt unbekannt; alter Reset-Test springt direkt zwischen Resets."""
+    h, preise, _, _, run = welt
+    h.append(messlauf('lang', 0, 40, 50, 0, 5, 40))
+    h[0]['output'] = json.dumps(dict(run_status='ok', duration_s=40, kontingent_ende=stand(5, 40, 2000)))
+    h.extend([huelle('punkt1', 10, set_id='42', kontingent_start=stand(52, 10)),
+              huelle('unbekannt', 20, set_id='42', kontingent_start=f'defa:weekly=1@{START.timestamp()+20}/unbekannt'),
+              huelle('punkt2', 30, set_id='42', kontingent_start=stand(2, 30, 2000))])
+    preise.update({r['traceId']: 1 for r in h})
+    q = run('41')['auftraege'][0]['kontingent'][0]
+    assert {a['reset'] for a in q['anteile']} == {START.timestamp()+1000, START.timestamp()+2000}
+    assert 'Reset unbekannt' in q['ungewiss']
+    # Neues Intervall: langer Lauf Gewicht 1*10/40, Punkttraeger 1*10/10.
+    assert sum(a['prozentpunkte'] for a in q['anteile']) == pytest.approx(2 + 3/5)
+
+
+def test_langes_fenster_wird_in_zeitbloecken_gelesen(welt, monkeypatch):
+    """Fehler: Monatsabfrage laeuft in Seitengrenze; alter Abschneidetest prueft nur lauten Abbruch.
+    Faengt Umfeld/Konten, Grenzen, Entdoppelung und Parallelitaet, keine echte Dienstdichte.
+    """
+    from threading import Lock
+    h, preise, prs, _, run = welt
+    tag = 24*60*60  # Erfundener UTC-Testtag in Sekunden.
+    prs['code'] = [pr(merge=30*tag)]
+    h.extend([huelle('anfang'), huelle('grenze', 7*tag), huelle('ende', 30*tag)])
+    preise.update({r['traceId']: 1 for r in h})
+    h.append(huelle('ohne', 14*tag, set_id='unbekannt', anlass='pruefung'))
+    preise['spur-ohne'] = 7
+    alt = az.sb._anfrage
+    anfragen, aktiv, maximum = [], 0, 0
+    schloss = Lock()
+    def api(method, path, params=None, body=None):
+        nonlocal aktiv, maximum
+        if path.endswith('/observations') and 'fromStartTime' in params:
+            with schloss:
+                aktiv += 1
+                maximum = max(maximum, aktiv)
+            try:
+                von, bis = az.zeit(params['fromStartTime']), az.zeit(params['toStartTime'])
+                assert bis-von <= az.TAG*7, 'ungeteilter Monatsabruf trifft Seitengrenze'
+                anfragen.append(params)
+                result = alt(method, path, params, body)
+                # Externe Grenze kann inklusive sein: dieselbe Huelle nie zweimal zaehlen.
+                result['data'].extend(r for r in h if az.zeit(r['startTime']) == bis)
+                return result
+            finally:
+                with schloss:
+                    aktiv -= 1
+        return alt(method, path, params, body)
+    monkeypatch.setattr(az.sb, '_anfrage', api)
+    b = run('--ausgangswert', '--von', '2026-12-01', '--bis', '2026-12-31')
+    assert b['auftraege'][0]['anzahl'] == 3 and b['auftraege'][0]['listenpreis_usd'] == 3
+    assert b['ohne_auftrag']['anzahl'] == 1 and b['ohne_auftrag']['listenpreis_usd'] == 7
+    assert maximum <= 3
+    for konto in (False, True):
+        spans = sorted((az.zeit(a['fromStartTime']), az.zeit(a['toStartTime'])) for a in anfragen
+                       if any(f.get('key') == 'konto' for f in json.loads(a['filter'])) == konto
+                       and not any(f.get('key') == 'attributes.langsmith.metadata.konto' for f in json.loads(a['filter'])))
+        assert len(spans) > 1
+        assert all(a[1] == b[0] for a, b in zip(spans, spans[1:]))
+
+
+def test_paket_mit_unlesbaren_zeilen_ist_mindestwert(welt):
+    """Fehler: Teilpaket wirkt vollstaendig; alter Exporttest behandelt nur ganz gescheiterte Pakete."""
+    h, preise, _, _, run = welt
+    h.append(huelle('paket', anlass='sitzung', verbrauch_nachrichten=20, verbrauch_unlesbar='5'))
+    preise['spur-paket'] = 12
+    b = run('--ausgangswert', '--von', '2026-12-01', '--bis', '2026-12-01')
+    z = b['auftraege'][0]
+    assert z['verbrauch_unlesbar'] == z['laeufe'][0]['verbrauch_unlesbar'] == 5
+    assert z['listenpreis_mindestwert'] and z['sitzungs_nachrichten_mindestwert']
+    assert z['sitzungs_nachrichten'] == 20 and z['listenpreis_usd'] == 12
+    assert b['ausgangswert']['auftraege_mit_unvollstaendigem_preis'] == 1
+    s = run('41', '--laeufe', json_ausgabe=False)
+    assert 'mindestens 12,00 Dollar' in s and 'Nachrichten mindestens 20' in s
+    assert 'unlesbare Verbrauchszeilen 5' in s
+    assert 'nach der Landung (nicht in Summe): keine' in s and '**ohne Auftrag**: keine' in s
+    s = run('--ausgangswert', '--von', '2026-12-01', '--bis', '2026-12-01', json_ausgabe=False)
+    assert 'Ausgangswert Bau: keine' in s
+    assert 'Läufe ohne Preis: 0,0 Prozent; ohne Konto: 0,0 Prozent' in s
+
+
 def test_kontingent_nimmt_den_stand_vor_dem_ersten_start_mit(welt):
     """Fehler: erster Anstieg fehlt; alter Verteilungstest misst erst am Start.
     Faengt vergangene Orca-Punkte mit 3 Punkten Verbrauch, keine neuen Formate.
@@ -167,8 +304,8 @@ def test_vortest_abgebrochen_und_erfolgreich_ist_gruen(welt, monkeypatch):
         return alt(args, cwd)
     monkeypatch.setattr(az, '_gh_json', gh)
     assert run('41')['auftraege'][0]['tests'] == 'grün'
-    assert az.tests_von([dict(statusCheckRollup=[dict(name='ks-vortest', conclusion='FAILURE')])]) == 'rot'
-    assert az.tests_von([dict(statusCheckRollup=[dict(name='ks-vortest', conclusion='CANCELLED')])]) != 'grün'
+    assert az.vortest_status([dict(statusCheckRollup=[dict(name='ks-vortest', conclusion='FAILURE')])]) == 'rot'
+    assert az.vortest_status([dict(statusCheckRollup=[dict(name='ks-vortest', conclusion='CANCELLED')])]) != 'grün'
 
 
 def test_pruefrunden_ohne_kennung_sind_nie_null(welt):
