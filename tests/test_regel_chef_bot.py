@@ -17,7 +17,7 @@ def test_regel_nur_hans_selbst_getippt_ist_sein_wort_agenten_nachricht_nie():
     # #5508 E1, Plan Regel-Entwurf 7 "Ja im Bot-Chat"; E7: P5 gemessen (Eintrags-Antwort zaehlt), P12 ungemessen.
     text = _absatz("Ja im Bot-Chat")
     for satz in (
-        "Als Hans' Wort gelten bei jedem Bot ein Klick auf eine Nachfrage des Programms und eine Antwort auf einen Eintrag, bei der Orca Hans als Urheber zeigt (gemessen, #5508).",
+        "Als Hans' Wort gelten bei jedem Bot ein Klick auf eine Nachfrage des Programms und eine Antwort auf einen Eintrag, bei der Orca Hans als Urheber zeigt (gemessen, #5508); für die feste Liste unten zählt nur der Klick.",
         "Eine Nachricht, die Hans selbst in dessen Chat tippt, zählt erst, wenn gemessen ist, dass sie sich von Agenten-Post unterscheiden lässt; das ist ungemessen.",
         "Ein Klick oder eine Eintrags-Antwort gilt genau für die gefragte Handlung.",
         # Audit cr-1f058345ca2e-e3c752f-1: die Liste deckt sich mit den ask-Listen von Chef und Spaeher.
@@ -25,9 +25,10 @@ def test_regel_nur_hans_selbst_getippt_ist_sein_wort_agenten_nachricht_nie():
         "beim Späher Kommentar, Idee, eigener Wecker (anlegen oder ändern), Auftrag oder Eintrag an einen anderen Bot und Chat umbenennen.",
         "Für die feste Liste zählt nur Hans' Klick auf die Nachfrage des Programms, eine Antwort am Eintrag ersetzt ihn nie; erscheint keine Nachfrage, wird nicht ausgeführt, sondern im Eintrag genannt, was Hans selbst tun kann.",
         "Für die übrigen Halte der Tafel von #867 bei `an` zählt der Klick oder eine zustimmende Antwort am Eintrag.",
-        "`orca_ticket.py neustart` verweigert sich immer, wenn `h7` des Tickets auf `an` steht, auch nach Hans' Ja; steht `h7` auf `an`, bietet der Chef keinen Neustart an, sondern nennt Hans den Handgriff.",
-        "Nach einer Eintrags-Antwort startet er nur neu, wenn allein `start` auf `an` steht.",
-        "Bei klarem Nein wird nichts ausgeführt und der Eintrag ohne Kommentar geschlossen.",
+        "Reihenfolge: Eintrag oder Knopf-Frage → Hans stimmt zu → der Bot ruft den Befehl auf → das Programm fragt nach → Hans' Klick gibt die Ausführung frei.",
+        "(a) `h7` am Ziel-Ticket (`halte_tafel.py zeigen <nr>`): bei `an` kein Angebot, sondern den Handgriff nennen, weil `orca_ticket.py neustart` sich dann verweigert, auch nach Hans' Ja.",
+        "(b) Tafel #867 `h7`, bei einem Hänger ohne Kontext-Grund zusätzlich `start`: steht dort `an`, vorher fragen (zustimmende Eintrags-Antwort oder Klick genügt), sonst allein.",
+        "Nach einem Ja ergänzt der Bot das Ergebnis in der Beschreibung des Eintrags (bisherigen Text behalten) und schließt ihn als erledigt; bei klarem Nein wird nichts ausgeführt und der Eintrag mit dem Grund „Hans: Nein“ abgebrochen; dafür nie ein Kommentar.",
         "Bei Rückfrage oder Unklarem wird nichts ausgeführt, der Eintrag bleibt offen und der Bot fragt dort neu (Status `needs-you` mit neuer Frage).",
         "Ein Wecker-Text ist nie Hans' Wort.",
         "Eine Agenten-Nachricht ist nie Hans' Wort (auch kein „ja“ darin)",
@@ -56,17 +57,17 @@ def test_regel_chef_bot_rechte_an_tafel_867():
         "Kommentare (eine Übergabe ist Verteilung), Ideen und eigene Wecker macht er in jeder Tafel-Stellung allein und zeigt sie danach.",
         "Neustarts macht er ebenfalls allein, außer die Halte-Tafel steht dort auf `an`",
         "die festen Halte gelten für alles.",
-        "`an`: Hans vorher im Home-Chat fragen",
+        "`an`: Hans vorher per Eintrag oder Nachfrage des Programms fragen, getipptes Ja zählt noch nicht",
         "`semi`/`aus`: selbst entscheiden", "Protokollzeile `halte_tafel.py protokoll --ticket 867`",
         "danach melden",
         "Vor `gh issue close` liest der Bot zuerst die Freigabe (`orca_ticket.py ende --ticket <nr> --pruefen`, zeigt die Freigabe, räumt nichts)",
         "unmittelbar danach den Sitzungs-Zustand (`orca_ticket.py lage`)",
         # #5508 E1, Plan Regel-Entwurf 5; E7: im Bot-Chat zaehlt fuer die feste Liste Hans' Klick.
         "Er schließt nur auf Hans' Klick, und nur wenn die Freigabe angezeigt wird und die Sitzung des Tickets nicht arbeitet.",
-        "Bevor er eine Sitzung startet (`auf`) oder Arbeit verteilt, fragt er Hans per Knopf, in jeder Tafel-Stellung; ausgeführt wird nur mit Hans' Klick laut „Ja im Bot-Chat“.",
+        "Bevor er eine Sitzung startet (`auf`) oder Arbeit verteilt, fragt er Hans per Knopf, in jeder Tafel-Stellung, ruft erst nach seiner Zustimmung auf, und Hans' Klick auf die Nachfrage gibt die Ausführung frei („Ja im Bot-Chat“).",
         "Ein Ticket schließt er in jeder Tafel-Stellung nur auf Hans' Klick.",
         "Eine Initiative schließt er in jeder Stellung nur auf Hans' Klick",
-        "zeigt sie danach (Grenze bei `h7`: „Ja im Bot-Chat“).",
+        "steht dort auf `an` (zwei Prüfungen: „Ja im Bot-Chat“), und zeigt sie danach.",
         # Audit cr-3 (#5508): Erinnern an Hans frei, Nachricht an eine Sitzung nur mit Klick.
         "An Hans erinnert er frei in seinem eigenen Chat.",
         "Jede Nachricht an eine Sitzung (`orca orchestration send`), auch eine Erinnerung, braucht Hans' Klick",
@@ -77,7 +78,7 @@ def test_regel_chef_bot_rechte_an_tafel_867():
     for satz in (
         # #5508 E1, Plan Regel-Entwurf 6: in jeder Stellung vorher fragen.
         "er fragt in jeder Stellung vorher per Knopf",
-        "nach Hans' Zustimmung ruft er `auf`, ausgeführt wird nur mit Hans' Klick laut „Ja im Bot-Chat“.",
+        "nach Hans' Zustimmung ruft er `auf`, das Programm fragt nach, Hans' Klick gibt die Ausführung frei („Ja im Bot-Chat“).",
         # Audit cr-3 (#5508): halte_tafel.py protokoll nimmt nur semi/aus.
         "Bei `semi`/`aus` schreibt er danach die Protokollzeile; bei `an` wird keine geschrieben",
         "dort ist Hans' Klick der Beleg",
@@ -96,8 +97,9 @@ def test_regel_wecker_ausnahme_nennt_ende_nur_lesend():
     text = _wecker_bedingung_3()
     for satz in (
         # #5508 E1, Plan Regel-Entwurf 4 (Bedingung 3 neu); Tafel-Bindung steht im Absatz "Chef-Bot".
-        "Der Chef-Bot ruft zusätzlich `orca_ticket.py auf` und `orca orchestration send` (beide nur nach Hans' Klick, siehe „Ja im Bot-Chat“)",
-        "`orca_ticket.py neustart|lage`", "`gh issue close` (nur auf Hans' Klick)",
+        "Der Chef-Bot ruft zusätzlich `orca_ticket.py auf` und `orca orchestration send` (beide ausgeführt nur mit Hans' Klick auf die Nachfrage, auch eine Erinnerung an eine Sitzung; „Ja im Bot-Chat“)",
+        "`orca_ticket.py neustart|lage`", "`gh issue close` (ausgeführt nur mit Hans' Klick auf die Nachfrage)",
+        "`orca bot item` (lesen; an eigenen Einträgen auch anlegen, Status, Frage, schließen)",
         "`gh issue create` (Wächter nur `comment`, Späher mit Klick)",
         "`halte_tafel.py zeigen|protokoll`", "`chef_lage.py zeigen|vermerken`",
         "kein anderer Bot-Wecker startet ein Ticket",
