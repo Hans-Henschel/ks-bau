@@ -368,6 +368,8 @@ def _lauf(ziel, args, zeile):
         atomar(technik_pfad, json.dumps(technik) + "\n")
         zeile.setdefault("hinweise", []).append(
             f"Pause nach technischem Fehler, noch {technik['pause']} Laeufe")
+        if verworfen or verworfen_pfad.exists():
+            atomar(verworfen_pfad, json.dumps(verworfen, ensure_ascii=False) + "\n")
         return None
     leer = ziel / "uebersetzer_leer"
     leer.mkdir(exist_ok=True)
@@ -377,20 +379,10 @@ def _lauf(ziel, args, zeile):
     technik_serie = 0
     technik_im_lauf = False
 
-    def technik_merken():
-        nonlocal technik_im_lauf
-        if not technik_im_lauf and not probe:
-            technik["serie"] += 1
-            technik["pause"] = TECHNIK_PAUSEN[min(technik["serie"], len(TECHNIK_PAUSEN)) - 1]
-            # Vor Diagnose/Abbruch dauerhaft, nur einmal je Lauf; auch bei
-            # spaeterem Erfolg bleibt dieser Lauf ein technischer Fehlerlauf.
-            atomar(technik_pfad, json.dumps(technik) + "\n")
-        technik_im_lauf = True
-
     def technik_fehler(antwort, meta, stapel, zusatz="", laufweit=False):
-        nonlocal technik_serie
+        nonlocal technik_serie, technik_im_lauf
         technik_serie += 1
-        technik_merken()
+        technik_im_lauf = True
         zeile["fehler"].append(_adapter_fehler(antwort, meta, stapel) + zusatz)
         code = _grund_code(meta.get("abbruch_grund"))
         # Grund-Codes: cli_adapter.py:5723-5745; Claude-result mit
@@ -435,15 +427,16 @@ def _lauf(ziel, args, zeile):
                     "--claude-setting-sources", "project", "--workspace-root", str(leer),
                     "--control-root", str(leer), "--lauf-rolle", "worker",
                     "--prompt-fassung", kurz.PROMPT_FASSUNG, "--prompt-file", str(prompt_pfad)]
+            if not probe and zeile["aufrufe"] == 0:
+                # #5209 Runde 3: vor dem ersten Versand dauerhaft vormerken.
+                # Abbruch/Schreibfehler hinterlassen die Pause; erst nach allen
+                # Speichern darf ein technisch fehlerfreier Lauf sie loeschen.
+                technik["serie"] += 1
+                technik["pause"] = TECHNIK_PAUSEN[min(technik["serie"], len(TECHNIK_PAUSEN)) - 1]
+                atomar(technik_pfad, json.dumps(technik) + "\n")
             zeile["aufrufe"] += 1
             zeile["eintraege"] += len(stapel)
-            try:
-                antwort = adapter_starten(argv)
-            except BaseException:
-                # Externe Prozessgrenze: auch Startfehler/Unterbrechung bremsen
-                # weitere Takte; Ausnahme unveraendert an main weiterreichen.
-                technik_merken()
-                raise
+            antwort = adapter_starten(argv)
             try:
                 huelle = json.loads(antwort.stdout)
                 meta = huelle["meta"]

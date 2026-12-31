@@ -11,24 +11,46 @@
   IgnoreNew | Doppelstart-Schutz der Aufgabe | dazu die Sperre uebersetzer.lock.
 
   Anlegen bleibt Handgriff, diese Vorlage meldet nichts automatisch an:
-  1. Mit python scripts/ks_ort_abgleich.py erzeugen die Vorlage nach <ZIEL>
-     erzeugen; dabei Schalter repo mit <ks-bau-Klon>, Schalter ort mit dem
-     System-Ort und Schalter ziel mit <ZIEL> angeben. Ohne Schalter repo
-     koennte die Vorlage aus einer anderen installierten Fassung kommen.
-  2. In einer PowerShell-Konsole die erzeugte Vorlage lesen, UTF-16-Kopfzeile,
-     vollen pythonw.exe-Pfad und das aktuelle Konto USERDOMAIN\USERNAME setzen:
-    $ziel = '<ZIEL>'
-    $x = Get-Content -Raw -Encoding UTF8 (Join-Path $ziel 'aufgaben\cockpit_uebersetzer.task.xml')
-    $x = $x -replace 'encoding="UTF-8"','encoding="UTF-16"'
+  1. Den gelandeten ks-bau-Klon nachziehen und diese Vorlage direkt daraus
+     lesen. ks_ort_abgleich.py erzeugen mit Schalter repo auf den ks-bau-Klon
+     bricht derzeit ab: dort fehlt docs/worker/zeitplan.json.
+  2. In PowerShell nur XML-Werte ersetzen und pruefen, nicht diesen Kommentar:
+    $klon = '<ks-bau-Klon>'
+    [xml]$task = Get-Content -Raw -Encoding UTF8 (Join-Path $klon 'docs\worker\cockpit_uebersetzer.task.xml')
+    if ([string]::IsNullOrWhiteSpace($env:KS_SYSTEM_ORT)) { throw 'KS_SYSTEM_ORT fehlt.' }
+    $task.FirstChild.Encoding = 'UTF-16'
     $pythonExe = (Get-Command python -CommandType Application -All -ErrorAction SilentlyContinue |
       Where-Object { $_.Source -notlike '*\WindowsApps\*' } | Select-Object -First 1).Source
     if (-not $pythonExe) { throw 'Keine echte python.exe im PATH.' }
     $pythonwExe = Join-Path (Split-Path $pythonExe) 'pythonw.exe'
     if (-not (Test-Path -LiteralPath $pythonwExe)) { throw "pythonw.exe fehlt neben $pythonExe." }
-    $x = $x.Replace('<Command>pythonw.exe</Command>', "<Command>$pythonwExe</Command>")
-    $konto = "$env:USERDOMAIN\$env:USERNAME"
-    $x = $x.Replace('KS_CURRENT_USER_PLACEHOLDER', $konto)
-    Register-ScheduledTask -TaskName 'KS_cockpit_uebersetzer' -Xml $x
+    $exec = $task.Task.Actions.Exec
+    $exec.Command = [string]$pythonwExe
+    $exec.WorkingDirectory = $exec.WorkingDirectory.Replace('{KS_SYSTEM_ORT}', $env:KS_SYSTEM_ORT)
+    $task.Task.Principals.Principal.UserId = "$env:USERDOMAIN\$env:USERNAME"
+    foreach ($wert in $task.SelectNodes('//*[not(*)]')) {
+      if ($wert.InnerText -match 'KS_CURRENT_USER_PLACEHOLDER|\{KS_SYSTEM_ORT\}') {
+        throw 'Platzhalter in XML-Werten nicht ersetzt.'
+      }
+    }
+    Register-ScheduledTask -TaskName 'KS_cockpit_uebersetzer' -Xml $task.OuterXml -ErrorAction Stop
+  3. Abgleich nach Regel-Bedingung 2: die angemeldete Aufgabe gegen die oben
+     aufgeloeste Vorlage pruefen (nicht nur die Datei vor der Anmeldung):
+    [xml]$angemeldet = Export-ScheduledTask -TaskName 'KS_cockpit_uebersetzer' -ErrorAction Stop
+    $werte = { param($t) @{
+      Takt = [string]$t.Task.Triggers.TimeTrigger.Repetition.Interval
+      Start = [string]$t.Task.Triggers.TimeTrigger.StartBoundary
+      Mehrfachstart = [string]$t.Task.Settings.MultipleInstancesPolicy
+      Zeitlimit = [string]$t.Task.Settings.ExecutionTimeLimit
+      Programm = [string]$t.Task.Actions.Exec.Command
+      Argumente = [string]$t.Task.Actions.Exec.Arguments
+      Ordner = [string]$t.Task.Actions.Exec.WorkingDirectory
+    } }
+    $soll = & $werte $task
+    $ist = & $werte $angemeldet
+    foreach ($feld in $soll.Keys) {
+      if ($ist[$feld] -cne $soll[$feld]) { throw "Aufgabe weicht ab: $feld" }
+    }
   schtasks mit /xml scheitert an der UTF-8-Kopfzeile; pythonw.exe ohne vollen
   Pfad wird von der Aufgabe nicht gefunden (0x80070002). Die Werte unten bleiben.
 -->

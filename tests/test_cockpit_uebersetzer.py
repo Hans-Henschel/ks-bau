@@ -178,6 +178,90 @@ def welt(tmp_path, monkeypatch):
     return Welt(tmp_path, monkeypatch)
 
 
+@pytest.mark.parametrize("abbruch", [False, True], ids=["erfolg", "systemexit"])
+def test_technik_pause_vor_erstem_aufruf(welt, abbruch):
+    # Nachbar test_technik_pause_waechst sieht den Zustand erst nach dem Aufruf.
+    freigabe_schreiben(welt.freigabe, "handgriff")
+    welt.quellen(hand=[f"Dienst starten n{i}" for i in range(9)])
+    pfad = welt.ziel / "uebersetzer_technik.json"
+    pfad.write_text('{"serie": 2, "pause": 0}', encoding="utf-8")
+    gesehen = []
+    def vor_antwort():
+        zustand = json.loads(pfad.read_text(encoding="utf-8"))
+        gesehen.append(zustand)
+        assert zustand == {"serie": 3, "pause": 4}
+        if abbruch:
+            raise SystemExit(7)
+    welt.beim_aufruf = vor_antwort
+    if abbruch:
+        with pytest.raises(SystemExit, match="7"):
+            welt.lauf()
+        assert gesehen == [{"serie": 3, "pause": 4}]
+        assert json.loads(pfad.read_text(encoding="utf-8")) == gesehen[0]
+        welt.beim_aufruf = None
+        assert welt.lauf() == 0
+        assert len(welt.aufrufe) == 1
+        assert json.loads(pfad.read_text(encoding="utf-8")) == {"serie": 3, "pause": 3}
+    else:
+        assert welt.lauf() == 0
+        assert gesehen == [{"serie": 3, "pause": 4}] * 2
+        assert json.loads(pfad.read_text(encoding="utf-8")) == {"serie": 0, "pause": 0}
+
+
+@pytest.mark.parametrize("datei", ["technik", "cache", "verworfen"])
+def test_technik_pause_bei_speicherfehler(welt, monkeypatch, datei):
+    # Nachbar test_r2_stapel_sofort_dauerhaft bricht im Adapter, nicht beim Speichern ab.
+    freigabe_schreiben(welt.freigabe, "handgriff")
+    welt.quellen(hand=["Dienst starten alpha", "Datei .env ersetzen"])
+    pfad = welt.ziel / "uebersetzer_technik.json"
+    atomar = welt.ue.atomar
+    def schreibfehler(ziel, text):
+        if ziel.name == f"uebersetzer_{datei}.json":
+            raise OSError("synthetischer Schreibfehler")
+        return atomar(ziel, text)
+    with monkeypatch.context() as m:
+        m.setattr(welt.ue, "atomar", schreibfehler)
+        assert welt.lauf() == 1
+    if datei == "technik":
+        assert welt.aufrufe == []  # Bereits der Vorab-Zustand muss vor Versand gelingen.
+        assert not pfad.exists()
+    else:
+        assert len(welt.aufrufe) == 1
+        assert json.loads(pfad.read_text(encoding="utf-8")) == {"serie": 1, "pause": 1}
+        welt.quellen(hand=["Dienst starten alpha", "Datei .env ersetzen", "Dienst starten beta"])
+        assert welt.lauf() == 1  # Noch nicht gespeicherter Riegel-Fund bleibt neuer Fehler.
+        assert len(welt.aufrufe) == 1
+        assert json.loads(pfad.read_text(encoding="utf-8")) == {"serie": 1, "pause": 0}
+
+
+def test_ruhender_lauf_speichert_verwerfungen(welt):
+    # Nachbar test_r4_bekannter_ausschluss_nur_hinweis kennt keine Technikpause.
+    freigabe_schreiben(welt.freigabe, "handgriff")
+    text = "Dienst starten alpha"
+    welt.quellen(hand=[text, "Dienst starten beta", "Datei .env ersetzen"])
+    verworfen = {}
+    key = welt.kurz.schluessel("handgriff", url(100), text)
+    welt.kurz.merken(verworfen, "handgriff", url(100), text, None)
+    verworfen[key].update(grund="Antwort ungueltig", versuche=1, pause=1)
+    speicher = welt.ziel / "uebersetzer_verworfen.json"
+    speicher.write_text(json.dumps(verworfen), encoding="utf-8")
+    technik = welt.ziel / "uebersetzer_technik.json"
+    technik.write_text('{"serie": 2, "pause": 2}', encoding="utf-8")
+    assert welt.lauf() == 1  # Neuer Riegel-Fund auch waehrend Technikpause ein Fehler.
+    stand = json.loads(speicher.read_text(encoding="utf-8"))
+    assert stand[key]["pause"] == 0
+    assert len(stand) == 2 and sum(bool(e.get("riegel")) for e in stand.values()) == 1
+    assert welt.aufrufe == []
+    assert welt.lauf() == 0  # Derselbe Fund ist jetzt Hinweis, nicht erneut Fehler.
+    assert welt.aufrufe == []
+    assert welt.zeilen()[-1]["fehler"] == []
+    assert any("Schluessel-Ort" in h for h in welt.zeilen()[-1]["hinweise"])
+    assert json.loads(technik.read_text(encoding="utf-8")) == {"serie": 2, "pause": 0}
+    assert welt.lauf() == 0
+    assert welt.gesendet() == [text, "Dienst starten beta"]
+    assert json.loads(technik.read_text(encoding="utf-8")) == {"serie": 0, "pause": 0}
+
+
 def test_technik_pause_waechst(welt, monkeypatch):
     # Nachbar test_r3_technik_wiederholbar prueft keine laufuebergreifende Pause.
     freigabe_schreiben(welt.freigabe, "handgriff")
