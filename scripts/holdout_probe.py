@@ -77,10 +77,9 @@ ROLLEN_CLIS = ("opencode", "pi")
 # Kandidaten-Wege (Realbefund Trockenlauf 2026-10-22: Ausführer aus der
 # Prüfer-Liste = agy ohne Ausführungs-Recht → `Ausfall Ausführer (unparsbar)`).
 # Der Schreiber liest nur Text → Prüfer-Liste. Der Ausführer muss Befehle in den
-# Kopien ausführen → Bauer-Liste: `eskalation.kandidaten("bauer")` lässt nur
-# Modelle mit Bau-Freigabe (`bau`/`bau-aufsicht`, dieselbe Definition wie
-# `modellkarte.hat_bau_freigabe`) durch (`eskalation.py:715-728`), also genau die
-# Runner, die mit Werkzeug-Rechten auf Code laufen dürfen.
+# Kopien ausführen → `eskalation.waehle("bauer")` verlangt Bau-Freigabe
+# (`bau`/`bau-aufsicht`) und zusätzlich `recon`, damit der gewählte Runner
+# auch für seine Lauf-Rolle `spaeher` freigegeben ist.
 SCHREIBER_SLOT = "pruefer"
 AUSFUEHRER_SLOT = "bauer"
 # Ausführungs-Recht je CLI für den Ausführer-Lauf: OpenCode über die Rolle
