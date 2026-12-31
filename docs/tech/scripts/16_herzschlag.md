@@ -12,8 +12,8 @@
 | erste inhaltliche Zeile ist `## Ereignis E<n>` oder `## Entscheidung E<n>` / sonst `BLOCKER` oder `ENTSCHEIDUNG` irgendwo (Großschreibung) | wecken | `ereignis` / `pflicht_marke` |
 | Text enthält `<kommentar>` oder `</kommentar>`, auch mit Leerraum oder Zusätzen (ohne Groß-/Kleinschreibung) | wecken, ohne Modell | `trennzeichen` |
 | keine Sitzungsmarke (ein Mensch schreibt), auch mit Regel-Satz | wecken, ohne Modell | `ohne_marke` |
-| `FERTIG` in der ersten inhaltlichen Zeile | Modell | bei „wecken“ `fertig_unklar` |
-| Regel-Satz (`zur Kenntnis`, `keine Antwort nötig/noetig`) in erster oder letzter inhaltlicher Zeile, kein `?`, kein `bitte`/`stop`/`stopp`/`stoppe`/`stoppt`/`stoppen`/`anhalten`/`halt`/`sofort`/`nicht`/`muss`/`musst`/`müsst`/`müssen`/`soll`/`sollst`/`sollt`/`sollen` (ganze Wörter) | ablegen | `regel` |
+| `FERTIG` am Anfang der ersten inhaltlichen Zeile | wecken, ohne Modell | `fertig` |
+| Regel-Satz (`zur Kenntnis`, `keine Antwort nötig/noetig`) in erster oder letzter inhaltlicher Zeile, kein `?`, kein Auftrags-Wort (Liste im Absatz unter der Tabelle) | ablegen | `regel` |
 | Text über 8000 Zeichen | wecken | `zu_lang` |
 | Modell `wecken` / `ablegen` | wecken / ablegen | `modell_wecken` / `modell` |
 | Modell: Zeitgrenze, Exit, kein JSON, fremder Wert, Aufruf oder Programm fehlt | wecken | `modell_fehler: zeitgrenze\|exit\|kein_json\|wert\|aufruf\|programm` |
@@ -24,7 +24,7 @@ Für den Regel-Satz zählen Code, Zitate (`>`), der angehängte Satz `MELDUNG_KE
 
 Protokoll: abgelegt = `ergebnis: abgelegt`, `grund: regel|modell`, `zugestellt: null` (gilt als erledigt, wird nicht wiederholt); jede Zeile nach Sitzung und Eigen-Marke trägt `weiche_grund` und `weiche_s` (Dauer des Modell-Aufrufs, sonst `null`).
 
-**Modell:** `claude.exe -p --model haiku` ohne Werkzeuge, Einstellungen, MCP und Sitzungs-Ablage, Kommentar als stdin, leerer eigener Ordner, Umgebung aus `clean_child_env()` (keine Zugangsdaten aus der Umgebung; es zählt die gespeicherte CLI-Anmeldung) plus `KS_SELBSTLAUF_STILL=1`; höchstens ein Aufruf je Kommentar und Prozess, auch mit Planer-Weg. Zeitgrenze 20 s (⚠ BAUCH; eine Probe 2,19 s). Der Dauerlauf ist einsträngig: solange ein Aufruf läuft, wartet jede Zustellung. Test-Naht `KS_WECK_MODELL_BIN`.
+**Modell:** `claude.exe -p --model haiku` ohne Werkzeuge, Einstellungen, MCP und Sitzungs-Ablage, Kommentar ohne den angehängten Satz `MELDUNG_KEINE_ANTWORT` als stdin, leerer eigener Ordner, Umgebung aus `clean_child_env()` (keine Zugangsdaten aus der Umgebung; es zählt die gespeicherte CLI-Anmeldung) plus `KS_SELBSTLAUF_STILL=1`; höchstens ein Aufruf je Kommentar und Prozess, auch mit Planer-Weg. Zeitgrenze 20 s (⚠ BAUCH; eine Probe 2,19 s). Der Dauerlauf ist einsträngig: solange ein Aufruf läuft, wartet jede Zustellung. Test-Naht `KS_WECK_MODELL_BIN`.
 
 **Liste:** `weck_ablage_<empfänger-nr>.json` in der Ablage je Rechner; eine Nachfolge auf einem anderen Rechner sieht sie nicht. Ungelesene Einträge (älteste zuerst, höchstens 10, der Rest als Zahl) hängen am nächsten Weckruf, erscheinen beim vollen `ticket_sitzung.py wieder` und im nächsten Zug (UserPromptSubmit-Weg in `nachzug.py`, jede Rolle) und gelten erst nach gelungener Ausgabe als gelesen; „gelungen“ beim Weckruf heißt von Orca angenommen. `wieder --kurz` (Aufruf aus Haken und Plugin) gibt die Liste nicht aus (Längengrenze des Start-Textes). Ein unlesbarer Eintrag irgendwo in der Liste macht die ganze Liste beschädigt: geweckt wird (`ablage_fehler`), die Datei bleibt unverändert, Weckruf, `wieder`, nächster Zug und `lage` nennen den Schaden. Ist die lesende Sitzung (`ORCA_AGENT_SESSION_ID`) in der `Auftrag.md` als `Alt-Chat` eingetragen, zeigen und markieren `wieder` und der nächste Zug nichts. Gelöscht wird nichts. Helfer-Läufe lesen und markieren nichts. Codex, OpenCode und Pi sehen die Liste über Weckruf und volles `wieder`, nur Claude Code zusätzlich im nächsten Zug. Eine beschädigte Datei wird nie überschrieben.
 
