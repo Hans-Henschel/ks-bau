@@ -33,7 +33,6 @@ GRUNDSATZ „Nimm, was da ist" (`regeln/bei-konzept-und-planungsarbeit/regel_fre
 
 import json
 import os
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -169,7 +168,8 @@ def rufe_modell(cli, modell, prompt_text, *, prompt_ordner=None, **adapter_optio
     os.close(fd)
     try:
         Path(pfad).write_text(prompt_text, encoding="utf-8")
-        cp = subprocess.run(
+        import verteiler
+        cp = verteiler.lauf_vertreter(
             adapter_argv(cli, modell, pfad, **adapter_optionen),
             capture_output=True, text=True, encoding="utf-8", errors="replace",
         )

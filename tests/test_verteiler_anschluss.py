@@ -202,6 +202,30 @@ def test_schalter_aus_gleich_heutigem_aufruf(anschluss, monkeypatch, capsys):
     assert (anschluss['ticket'] / 'ziel.txt').read_text() == 'gebaut\n'
 
 
+@pytest.mark.parametrize('art', ['go_sichtung', 'go_nachpruefung'])
+def test_go_pruefarten_bleiben_oertlich(anschluss, monkeypatch, capsys, art):
+    import verteiler
+    def verboten(*_a, **_kw):
+        pytest.fail('GO-Pruefung wurde verteilt')
+    monkeypatch.setattr(verteiler, 'vertreten', verboten)
+    # Wie im echten Lauf: blinder Ordner ausserhalb jedes Git-Baums.
+    blind = anschluss['tmp'] / 'blind'
+    stand = blind / 'stand'
+    stand.mkdir(parents=True)
+    # Ohne Modell-Lauf: erst der oertliche Weg prueft die Aufruf-Form und
+    # weist --cli claude fuer diese Pruef-Arten mit Exit 2 ab.
+    code = ca.main(['run', '--cli', 'claude', '--model', 'testmodell',
+                    '--prompt-file', str(anschluss['task']), '--pruef-art', art,
+                    '--workspace-root', str(blind), '--stand-ordner', str(stand)])
+    err = capsys.readouterr().err
+    assert code == 2, err
+    assert 'braucht opencode/pi' in err
+    assert '[verteiler] Pruef-Art %s: oertlicher Lauf' % art in err
+    assert 'Geheimnis-Riegel' in err
+    assert 'Projekt-Ordner' not in err
+    assert not (anschluss['ticket'] / '_runtime/verteiler').exists()
+
+
 @pytest.mark.parametrize('quelle', ['parameter', 'umgebung'])
 def test_projekt_ordner_laeuft_oertlich_mit_meldung(anschluss, monkeypatch, quelle):
     projekt = anschluss['tmp'] / 'projekt'

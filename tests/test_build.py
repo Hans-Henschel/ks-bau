@@ -48,6 +48,7 @@ try:
 except ImportError:  # Lauf ohne pytest (siehe Kopf): Marke entfaellt
     class mark:  # noqa: N801
         schwer = staticmethod(lambda **_kw: None)
+        parametrize = staticmethod(lambda *_a, **_kw: lambda f: f)
 pytestmark += [mark.schwer(warum_nicht_leichter="End-zu-End-Lauf von build.py als Kindprozess (subprocess.run) und git init im Zielordner; ohne Kindprozess waere die Exit-Code-Auswertung nicht echt belegt", zustaendig="ticket-1528")]
 
 
@@ -2048,6 +2049,139 @@ def test_w1c_run_adapter_traegt_lauf_rolle():
         i = argv.index("--lauf-rolle")
         assert argv[i + 1] == wert, argv
     assert "planer" in build.cli_adapter.TRACE_LAUF_ROLLEN
+
+
+def test_graph_verteilerstoerung_baut_nicht_neu(tmp_path, monkeypatch, capsys):
+    """E3: Bau-Zeile -> Eskalation -> Ende; kein Neubau, kein Modell-Wechsel."""
+    import pytest
+    import eskalation
+    import graph_prototype_w_graph2 as graph
+
+    def fake(*a, **kw):
+        return {"adapter_exit": 1, "returncode": None, "raw_output": "", "error": "",
+                "abbruch_grund": "auftragsliste_nicht_erreichbar", "abbruch_beleg": "Liste weg"}
+
+    monkeypatch.setattr(build, "run_adapter", fake)
+    monkeypatch.setattr(befunde, "fuege_ausfall", lambda **kw: pytest.fail("Ausfall-Akte"))
+    args = types.SimpleNamespace(cli="claude", model="synthetic", timeout=0, effort=None)
+    assert build._cmd_build_inner(args, "Auftrag", tmp_path, None, None, None) == build.EX_RUN_ERROR
+    zeile = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert zeile["abbruch_grund"] == "auftragsliste_nicht_erreichbar"
+    state = {"build_returncode": build.EX_RUN_ERROR, "test_returncode": 1,
+             "bau_adapter_abbruch": zeile["abbruch_grund"]}
+    for quelle in ("bau", "test"):
+        ent = eskalation.entscheide(state, None, quelle)
+        assert (ent.ziel, ent.achse, ent.abbruch) == ("ende", "keine", True), ent.grund
+        assert graph._abbruch_anlass(ent.situation.value, ent.grund) == "werkzeug_ausfall"
+
+
+@mark.parametrize("erreichbar", [True, False])
+def test_abbruch_bau_bricht_fern_auftrag_ab(tmp_path, monkeypatch, capsys, erreichbar):
+    """Strg-C im Bau: genau der eigene Fern-Auftrag; die Ursache bleibt."""
+    import psutil
+    import pytest
+    import verteiler
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True,
+                   stdin=subprocess.DEVNULL, timeout=60)
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"an": True, "protokoll_ausgaben": [], "puls_abstand_s": 0.01}))
+    monkeypatch.setenv("KS_VERTEILER_CONFIG", str(config))
+    monkeypatch.delenv("KS_VERTEILER_WORKER", raising=False)
+    monkeypatch.chdir(tmp_path)
+    ordner = tmp_path / "_runtime" / "verteiler"
+    ordner.mkdir(parents=True)
+    abgebrochen = []
+
+    def lage(_auftrag):
+        if not erreichbar:
+            raise OSError("Liste weg")
+        return {"zustand": "laeuft", "rechner": "r1"}
+
+    monkeypatch.setattr(verteiler, "_liste", lambda: types.SimpleNamespace(
+        lage=lage, abbrechen=abgebrochen.append, zuweisungen=lambda _a: []))
+
+    def schreibe(name, kennung):
+        (ordner / (name + ".json")).write_text(json.dumps({
+            "auftrag": name, "ticket_ordner": str(tmp_path), "zustand": "offen",
+            "puls_abstand_s": 0.01, "vertreter": [kennung]}),
+            encoding="utf-8")
+
+    schreibe("fremd", [1, 1.0])
+
+    def starte(popen, argv, **kw):
+        return popen([sys.executable, "-c", "import time; time.sleep(60)"], **kw)
+
+    def strg_c(argv, puls_datei, *, popen_fn, **kw):
+        proc = popen_fn(argv, stdin=subprocess.DEVNULL)
+        schreibe("eigen", [proc.pid, psutil.Process(proc.pid).create_time()])
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(build.lastsicht, "starte", starte)
+    monkeypatch.setattr(build.adapter_puls, "warte_beobachtet", strg_c)
+    with pytest.raises(KeyboardInterrupt):
+        build.run_adapter("claude", "synthetic", "unbenutzt.md", 0)
+    err = capsys.readouterr().err
+    zustand = json.loads((ordner / "eigen.json").read_text(encoding="utf-8"))["zustand"]
+    if erreichbar:
+        assert abgebrochen == ["eigen"] and zustand == "abgebrochen"
+        assert "Ende bestätigt" in err
+    else:
+        assert abgebrochen == [] and zustand == "offen"
+        assert "Fern-Auftrag läuft noch" in err
+
+
+@mark.parametrize("abbruchort", ["buchung", "zuweisen", "kennung"])
+def test_abbruch_im_startfenster_des_baus_beendet_das_kind(tmp_path, monkeypatch, abbruchort):
+    """Strg-C zwischen Start und Fortsetzen: kein (angehaltenes) Kind bleibt liegen."""
+    import pytest
+    import verteiler
+    if abbruchort == "zuweisen" and os.name != "nt":
+        pytest.skip("Job-Zuweisung gibt es nur unter Windows")
+    monkeypatch.chdir(tmp_path)
+    kinder = []
+    echt_popen = subprocess.Popen
+
+    class Schlaefer(echt_popen):
+        def __init__(self, argv, *a, **kw):
+            bau = any("cli_adapter" in str(teil) for teil in argv)
+            if bau:
+                argv = [sys.executable, "-c", "import time; time.sleep(60)"]
+            super().__init__(argv, *a, **kw)
+            if bau:
+                kinder.append(self)
+
+    def strg_c(*_a, **_kw):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(build.subprocess, "Popen", Schlaefer)
+    monkeypatch.setattr(verteiler, "aktiv", lambda *a: True)
+    monkeypatch.setattr(verteiler, "kennung_falls_aktiv", lambda _p: [1, 2.0])
+    monkeypatch.setattr(verteiler, "vertreter_abbrechen_und_melden", lambda *a, **kw: [])
+    if abbruchort == "kennung":
+        monkeypatch.setattr(verteiler, "kennung_falls_aktiv", strg_c)
+    elif abbruchort == "buchung":  # Messcode zwischen Popen und Rueckkehr der Fabrik.
+        echt_buche = build.lastsicht._buche
+        monkeypatch.setattr(build.lastsicht, "_buche",
+                            lambda *a, **kw: strg_c() if kinder else echt_buche(*a, **kw))
+    else:
+        echt_job = build._bau_job
+
+        def job_mit_abbruch():
+            job = echt_job()
+            job.zuweisen = strg_c
+            return job
+
+        monkeypatch.setattr(build, "_bau_job", job_mit_abbruch)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            build.run_adapter("claude", "synthetic", "unbenutzt.md", 0)
+        kind, = kinder
+        kind.wait(timeout=10)  # Test-Schutz; ohne Aufraeumen laeuft oder haengt das Kind.
+    finally:
+        for p in kinder:
+            if p.poll() is None:
+                p.kill()
+                p.wait(timeout=60)
 
 
 def _run_all():

@@ -801,6 +801,19 @@ def test_worker_nimmt_eigene_orte(tmp_path, monkeypatch):
     assert w.ausfuehren(a) == 77
 
 
+def test_zuweisungen_unbekannter_auftrag_ist_none(nomad):
+    liste, s = nomad  # Wie am Dienst gemessen: Zuweisungen 200 [], der Job selbst 404.
+    assert liste.zuweisungen('auftrag') is None
+    s['job'] = {'ID': 'auftrag'}
+    assert liste.zuweisungen('auftrag') == []
+    s['job_codes'] = [500]
+    with pytest.raises(OSError, match='auftragsliste_nicht_erreichbar'):
+        liste.zuweisungen('auftrag')
+    s.update(job=None, allocs=[alloc('a', 1, 'running')], job_codes=[500])
+    assert liste.zuweisungen('auftrag') == [{'rechner': 'worker-a', 'status': 'running'}]
+    assert s['job_codes'] == [500]  # Nicht leer: keine zweite Abfrage.
+
+
 def test_abbrechen_unbekannt_und_bekannt(nomad):
     liste, s = nomad
     with pytest.raises(n.NomadFehler, match='Unbekannter Auftrag'):
@@ -937,3 +950,24 @@ def test_default_liste_und_ausfall_vor_packen(tmp_path, monkeypatch):
     code, stdout, stderr = v.vertreten(['python', 'adapter.py'], ticket_ordner=tmp_path, puls_datei=None)
     assert code == 1 and stdout == ''
     assert 'auftragsliste_nicht_erreichbar' in stderr
+
+
+def test_nomad_zuordnung_und_liste_je_ticket(nomad, monkeypatch):
+    liste, _ = nomad
+    gesehen = []
+    jobs = [{'ID': 'eigen', 'Status': 'running', 'Meta': {'ticket': '5547'}},
+            {'ID': 'beendet', 'Status': 'dead', 'Meta': {'ticket': '5547'}},
+            {'ID': 'fremd', 'Status': 'running', 'Meta': {'ticket': '4711'}},
+            {'ID': 'ohne', 'Status': 'pending', 'Meta': None}]
+
+    def anfrage(methode, pfad, daten=None, **_kw):
+        gesehen.append((methode, pfad, daten))
+        return jobs if methode == 'GET' else {}
+
+    monkeypatch.setattr(liste, 'anfrage', anfrage)
+    assert liste.auftraege('5547') == ['eigen']
+    assert gesehen[0][1] == '/v1/jobs?meta=true'
+    liste.einreichen('a', {'ticket_nr': '5547'})
+    liste.einreichen('b', {'ticket_nr': None})
+    assert gesehen[1][2]['Job']['Meta'] == {'ticket': '5547'}
+    assert 'Meta' not in gesehen[2][2]['Job']

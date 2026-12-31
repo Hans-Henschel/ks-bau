@@ -689,8 +689,9 @@ def _adapter(cli, modell, prompt, *, slot, timeout_s, effort, workspace_root,
     if absent.exists():
         raise ValueError('Sammeldienst-Sperrpfad existiert unerwartet')
     env['KS_OTELCOL_EXE'] = str(absent)
-    cp = subprocess.run(argv, capture_output=True, stdin=subprocess.DEVNULL, check=False,
-                        env=env, **verborgen_kwargs())
+    import verteiler
+    cp = verteiler.lauf_vertreter(argv, capture_output=True, stdin=subprocess.DEVNULL, check=False,
+                                  env=env, **verborgen_kwargs())
     # Preserve bytes before parsing, also on nonzero exit or malformed output.
     Path(slot['roh_stdout']).write_bytes(cp.stdout)
     Path(slot['roh_stderr']).write_bytes(cp.stderr)

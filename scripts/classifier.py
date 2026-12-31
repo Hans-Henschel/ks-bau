@@ -20,7 +20,6 @@ from __future__ import annotations
 import ast
 import json
 import re
-import subprocess
 import sys
 import tempfile
 import time
@@ -368,7 +367,8 @@ def _cli_aufruf(frage: Frage, modell: str) -> tuple[object, object, str, dict]:
         # lieferten einen gueltigen Umschlag (opencode/opencode-go/
         # deepseek-v4.1-flash, run_status ok, 46,7 s). Der cwd-Fremd-Lauf der
         # Fehl-Reparatur ging ohne Beleg verloren — dieser Weg ist geschlossen.
-        lauf = subprocess.run(
+        import verteiler
+        lauf = verteiler.lauf_vertreter(
             [sys.executable, str(_CLI_ADAPTER), "run",
              "--cli", cli, "--model", adapter_modell, "--prompt-file", str(pfad), *sperre,
              # W1c-E1 (#1502): Rollen-Etikett, nur Mitschrift.
