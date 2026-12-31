@@ -11261,12 +11261,14 @@ class SitzungUnlesbar(Abbruch):
 
 
 def _wechsel_belegt(naht, nr, stand):
-    """Erreichbare Sitzungen (Einordnung wie beim Start), die dem Wechsel im Weg stehen; leer, wenn keine da ist
-    oder der Endzustand schon steht. Kennt Orca einen stehenden Ordner noch nicht (`selector_not_found`),
-    entscheidet die vollstaendige, auf den Ordner gefilterte Liste (`lokaler_beleg`: der Ordner steht hier)."""
+    """Erreichbare Sitzungen (Einordnung wie beim Start) als `(im_weg, nur_papier)`: `im_weg` stehen dem noch
+    offenen Wechsel im Weg; `nur_papier` sind die bei fertigem Endzustand allein im Papier-Ordner erreichbaren
+    (die Sitzungs-Pruefung beim Start liest sie nicht). Kennt Orca einen stehenden Ordner noch nicht
+    (`selector_not_found`), entscheidet die vollstaendige, auf den Ordner gefilterte Liste (`lokaler_beleg`:
+    der Ordner steht hier)."""
     seiten = [(ordner, seite) for ordner, seite in ((stand.code_ordner, stand.code),
                                                     (stand.papier_ordner, stand.papier)) if ordner is not None]
-    gefunden = []
+    gefunden, im_code = [], False
     for ordner, _seite in seiten:
         try:
             try:
@@ -11280,32 +11282,36 @@ def _wechsel_belegt(naht, nr, stand):
                                   f"nichts vorgezogen: {exc}") from exc
         gefunden += [f"Sitzung {a.get('orcaSessionId') or 'ohne Id'} ({a.get('state')}) im Ordner {ordner}"
                      for a in erreichbar]
+        im_code = im_code or (ordner == stand.code_ordner and bool(erreichbar))
     if not gefunden:
-        return []
+        return [], []
     fertig = (stand.code_ordner is not None                  # Endzustand: ohne Papier-Zweig der Code-Ordner allein
               and (stand.papier is None or stand.papier_ordner is not None)
               and all(seite is None or naht.git("merge-base", "--is-ancestor", seite[1], "HEAD", cwd=ordner,
                                                 erlaubt=(0, 1)).returncode == 0
                       for ordner, seite in seiten))
-    return [] if fertig else gefunden
+    if not fertig:
+        return gefunden, []
+    return [], [] if im_code else gefunden
 
 
 def _wechsel_vorpruefung(naht, args, gilt=lambda stand: True):
     """Die EINE lesende Vorpruefung des Wechsels (Ordner, Zweige, Sitzungen) fuer den Befehl mit `--weg` und
-    jeden Hinweis, der ihn nennt. Rueckgabe `(Stand, im Weg stehende Sitzungen)`; passt der Stand nicht zu
-    `gilt`, ohne Sitzungs-Lesung `(Stand, None)`."""
+    jeden Hinweis, der ihn nennt. Rueckgabe `(Stand, im_weg, nur_papier)` wie `_wechsel_belegt`; passt der
+    Stand nicht zu `gilt`, ohne Sitzungs-Lesung `(Stand, None, None)`."""
     stand = weg_wechsel_pruefen(naht, args)
-    return stand, _wechsel_belegt(naht, args.nr, stand) if gilt(stand) else None
+    return (stand, *(_wechsel_belegt(naht, args.nr, stand) if gilt(stand) else (None, None)))
 
 
-def _hinweis_vorpruefung(naht, args, exc, gilt):
+def _hinweis_vorpruefung(naht, args, exc, gilt, unlesbar=lambda exc, grund: Abbruch(f"{exc}\n{grund}")):
     """Fuer einen Hinweis ohne `--weg`: `(Stand, Wegweisung, None)`, wenn der Befehl hier weiterfuehrt (ggf.
-    erst nach dem Beenden einer Sitzung), sonst `(None, None, Meldung)` mit dem urspruenglichen Abbruch."""
+    erst nach dem Beenden einer Sitzung), sonst `(None, None, Meldung)` mit dem urspruenglichen Abbruch, bei
+    unlesbarem Sitzungs-Stand mit `unlesbar(exc, grund)`."""
     mit_weg = SimpleNamespace(**{**vars(args), "weg": "ks-bau"})
     try:
-        stand, belegt = _wechsel_vorpruefung(naht, mit_weg, gilt)
+        stand, belegt, _nur_papier = _wechsel_vorpruefung(naht, mit_weg, gilt)
     except SitzungUnlesbar as grund:
-        return None, None, Abbruch(f"{exc}\n{grund}")
+        return None, None, unlesbar(exc, grund)
     except (Abbruch, OSError):
         return None, None, exc                   # der urspruengliche Abbruch bleibt, nur ohne Zusatz
     if belegt is None:
@@ -11320,9 +11326,12 @@ def _hinweis_vorpruefung(naht, args, exc, gilt):
 
 def _papier_wechsel_hinweis(naht, args, exc):
     """Halber Wechsel ohne `--weg`, der Papier-Zweig steht lokal ohne Ordner: `ruhen` fuehrt hier nicht weiter.
-    Fuehrt `--weg` weiter (dieselbe Vorpruefung), nennt die Meldung diesen Befehl; sonst bleibt `exc`."""
+    Fuehrt `--weg` weiter (dieselbe Vorpruefung), nennt die Meldung diesen Befehl; sonst bleibt `exc`. Bei
+    unlesbarem Sitzungs-Stand faellt `exc` weg: auch `ruhen` braeche daran ab."""
     stand, weiter, meldung = _hinweis_vorpruefung(
-        naht, args, exc, lambda s: s.code_ordner is not None and s.papier_lokal and s.papier_ordner is None)
+        naht, args, exc, lambda s: s.code_ordner is not None and s.papier_lokal and s.papier_ordner is None,
+        unlesbar=lambda _exc, grund: Abbruch(f"{grund}\nErst muss der Sitzungs-Stand lesbar sein, dann denselben "
+                                             "Befehl wiederholen."))
     if meldung is not None:
         return meldung
     return Abbruch(f"Ticket #{args.nr}: halber Wechsel, Papier-Zweig {stand.papier[0]} steht lokal ohne Ordner; "
@@ -11506,8 +11515,15 @@ def starten(naht, args):
     wechsel = getattr(args, "weg", None)         # nur `auf` kennt `--weg`; andere Aufrufer bauen `args` ohne
     # B'8.2p: vor der Weg-Erkennung und jeder Wirkung; bei jedem Aufruf mit `--weg`, ohne Abkuerzung "fertig".
     # Unter einer erreichbaren Sitzung wird nichts angelegt und nichts vorgezogen; steht der Endzustand schon,
-    # meldet der gewohnte Weg die Sitzung.
-    wstand, belegt = _wechsel_vorpruefung(naht, args) if wechsel else (None, [])
+    # meldet der gewohnte Weg die Sitzung im Code-Ordner. Eine Sitzung allein im Papier-Ordner saehe er nicht
+    # und startete eine zweite: sie wird hier gemeldet.
+    wstand, belegt, nur_papier = _wechsel_vorpruefung(naht, args) if wechsel else (None, [], [])
+    if nur_papier:
+        meldung = (f"Ticket #{args.nr}: erreichbar: {'; '.join(nur_papier)}; nichts gestartet"
+                   + (", Rolle nicht geaendert" if args.rolle else ""))
+        if worker:                                   # wie im Code-Ordner: Exit 1, niemand startet danach
+            raise Abbruch(meldung)
+        return meldung
     if belegt:
         raise Abbruch(f"Ticket #{args.nr}: erreichbar: {'; '.join(belegt)}; der Wechsel ist noch nicht fertig, "
                       "nichts angelegt, nichts vorgezogen. Sitzung beenden, dann denselben Befehl wiederholen: "
