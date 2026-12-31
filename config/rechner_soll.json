@@ -45,7 +45,9 @@
         {"id": "routine:KS-Links-Dienst", "soll": "vorhanden", "quelle": "scripts/link_fuer_hans.py:67 (AUTOSTART_NAME = KS-Links-Dienst); Plan-Fassung 3, Karte RV-6"}
       ],
       "einstellungen": [
-        {"id": "einstellung:autoCompactWindow", "soll": 1000000, "ort": "%USERPROFILE%\\.claude\\settings.json", "quelle": "Uebergabe https://github.com/Hans-Henschel/kalter-stern/issues/4646#issuecomment-7791484735 (Wert von Hans02; Datei selbst nicht gelesen); Plan BAUPLAN_SYS-RECHNERVERBUND-01.md Karte RV-4 (c); RV-6 setzt sie"}
+        {"id": "einstellung:autoCompactWindow", "soll": 1000000, "ort": "%USERPROFILE%\\.claude\\settings.json", "quelle": "Uebergabe https://github.com/Hans-Henschel/kalter-stern/issues/4646#issuecomment-7791484735 (Wert von Hans02; Datei selbst nicht gelesen); Plan BAUPLAN_SYS-RECHNERVERBUND-01.md Karte RV-4 (c); RV-6 setzt sie"},
+        {"id": "einstellung:model_context_window", "soll": 1000000, "ort": "%ProgramData%/OpenAI/Codex/config.toml", "quelle": "Fund O7a; Plan BAUPLAN_SYS-RECHNERVERBUND-01_T6109.md E9 (Werte vom Haupt-Rechner)"},
+        {"id": "einstellung:model_auto_compact_token_limit", "soll": 850000, "ort": "%ProgramData%/OpenAI/Codex/config.toml", "quelle": "Fund O7a; Plan BAUPLAN_SYS-RECHNERVERBUND-01_T6109.md E9 (Werte vom Haupt-Rechner)"}
       ],
       "anmeldungen": [
         {"id": "anmeldung:gh", "soll": "vorhanden", "pruefung": "nur Vorhanden-Pruefung (gh auth status: Exit und Abmelde-Text), nie Inhalt", "quelle": "docs/belege/4643_rechnerverbund/B_inventur.md 2.1 und 2.2 Zeile Anmeldungen"},

@@ -1,6 +1,6 @@
 # SYS-CODEX-WAECHTER-01 - Repo-lokale Codex-Projekt-Config.
 #
-# Die Codex-Hooks (PreToolUse) stehen NICHT hier, sondern ausschliesslich in der Benutzer-Datei ~/.codex/hooks.json (eingetragen von scripts/codex_haken_einrichten.py; die Projekt-Datei .codex/hooks.json ist leer):
+# Die Codex-Hooks (PreToolUse) stehen NICHT hier, sondern ausschliesslich in der System-Datei %ProgramData%/OpenAI/Codex/hooks.json (eingetragen von scripts/codex_haken_einrichten.py; die Projekt-Datei .codex/hooks.json ist leer). Rueckweg: dort den KS-Eintrag entfernen oder die Sicherungskopie zuruecklegen.
 # derselbe Hook in hooks.json UND config.toml feuert doppelt (gemessen 2026-10-16, Codex 0.144.1:
 # Marker-Zaehler 2; Codex warnt "prefer a single representation for this layer").
 #

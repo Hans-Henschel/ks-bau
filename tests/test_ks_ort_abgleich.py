@@ -1156,4 +1156,5 @@ def test_checkliste_codex_nennt_system_datei_und_neue_shell():
     assert "nur die System-Datei" in h["vorbereitet"]
     assert "KS_SYSTEM_ORT" in h["vorbereitet"] and "neue Shell" in h["vorbereitet"]
     assert "System-Datei beiseitelegen" in h["rueckweg"] and "Benutzer-Dateien" in h["rueckweg"]
+    assert "bestand sie schon: ihre Sicherungskopie" in h["rueckweg"]
     assert "~/.codex" not in " ".join(h.values())  # benutzerpfad-ok: prueft nur, dass der Text den Pfad nicht nennt
