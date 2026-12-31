@@ -94,6 +94,7 @@ def welt(tmp_path, monkeypatch):
     w = Welt(tmp_path)
     monkeypatch.setenv("LF_BASIC", "platzhalter")
     monkeypatch.setenv("LANGFUSE_BASE_URL", "http://langfuse.invalid")  # sonst: `dienst_hinweis`
+    monkeypatch.delenv("KS_OTEL_COLLECTOR_ENDPOINT", raising=False)
     for name, wert in (("CONFIG_PATH", w.config), ("PID_PATH", w.pid_datei),
                        ("STATE_DIR", w.pid_datei.parent), ("LOG_PATH", w.pid_datei.parent / "otelcol.log"),
                        ("_exe", lambda: str(w.exe)), ("_dienste_abfragen", w.abfragen_),
@@ -589,3 +590,58 @@ def test_erfolg_nur_fuer_den_gestarteten_prozess(welt, monkeypatch, fall):
         monkeypatch.setattr(oc.subprocess, "Popen", popen)
     assert oc.abgleichen()["zustand"] == "fehlschlag"
     assert welt.protokoll()[-1]["ereignis"] == "dienst_fehler"
+
+
+# Audit 3d58654bb57f, Runde 13 Punkt 2 (pythonw: stderr ist None). Nachbar: test_ausnahme_im_abgleich_steht_im_protokoll.
+def test_hauptordner_rueckfall_ohne_stderr(monkeypatch, tmp_path):
+    def kein_git(*a, **k):
+        raise OSError("kein git")
+
+    monkeypatch.setenv("KS_MAIN_ROOT", str(tmp_path / "leer"))
+    monkeypatch.setattr(oc.subprocess, "run", kein_git)
+    monkeypatch.setattr(oc, "_haupt_ordner_gemeldet", False)
+    monkeypatch.setattr(oc.sys, "stderr", None)
+    assert oc._haupt_ordner() == oc.REPO_ROOT
+
+
+# Audit 3d58654bb57f, cr-2 (Dienst unter anderem Programmnamen). Nachbar: test_laeuft_nichts_start_aus_kopie.
+@pytest.mark.parametrize("fall", ["anderer_name", "nicht_feststellbar", "nummer_neu_vergeben"])
+def test_lebende_nummer_vor_der_datei_bleibt(welt, monkeypatch, fall):
+    welt.lebend = {5: ("otelcol-alt", 500.0 if fall != "nummer_neu_vergeben" else 2000.0)}
+    welt.dienste = []
+    if fall == "nummer_neu_vergeben":  # das fremde Programm horcht nicht am Empfaenger
+        monkeypatch.setattr(oc, "erreichbar", lambda *a, **k: NEU in welt.lebend)
+    pid_schreiben(welt, "5\n")
+    os.utime(welt.pid_datei, (1500, 1500))
+    if fall == "nicht_feststellbar":
+        monkeypatch.setattr(oc, "_prozess_stand", lambda pid: oc.UNBEKANNT if pid == 5 else welt.stand(pid))
+    erg = oc.abgleichen()
+    if fall == "nummer_neu_vergeben":  # juenger als die Datei: nicht mehr der Dienst
+        assert erg["zustand"] == "gestartet"
+        return
+    assert erg["zustand"] == "nichts_getan" and welt.starts == [] and welt.signale == []
+    assert welt.pid_datei.read_text(encoding="ascii").strip() == "5"
+    (zeile,) = welt.protokoll()
+    assert zeile["ereignis"] == "dienst_fehler" and "PID 5" in zeile["grund"]
+
+
+# Audit 3d58654bb57f, cr-3 (Endpunkt zeigt woanders hin). Nachbar: test_ohne_sicheren_grund_wird_nichts_beendet.
+@pytest.mark.parametrize("laeuft", [True, False], ids=["ersatz", "erststart"])
+@pytest.mark.parametrize("ziel", ["http://sammler.invalid:4318", "http://127.0.0.1:9999",
+                                  "http://127.0.0.1:kaputt"])
+def test_fremder_empfaenger_ist_hindernis(welt, tmp_path, monkeypatch, ziel, laeuft):
+    monkeypatch.setenv("KS_OTEL_COLLECTOR_ENDPOINT", ziel)
+    welt.pfad = tmp_path / "alt.yaml"
+    if not laeuft:
+        welt.lebend.clear()
+    assert oc.abgleichen()["zustand"] == "nichts_getan"
+    assert welt.signale == [] and welt.starts == []
+    (zeile,) = welt.protokoll()
+    assert zeile["ereignis"] == "dienst_fehler" and "KS_OTEL_COLLECTOR_ENDPOINT" in zeile["grund"]
+
+
+@pytest.mark.parametrize("ziel", ["http://localhost:4318", "127.0.0.1"])
+def test_lokaler_empfaenger_ist_kein_hindernis(welt, monkeypatch, ziel):
+    monkeypatch.setenv("KS_OTEL_COLLECTOR_ENDPOINT", ziel)
+    welt.lebend.clear()
+    assert oc.abgleichen()["zustand"] == "gestartet"

@@ -11,7 +11,13 @@ Anmeldung, auch ohne Netz). `stop` ist unverändert; `ensure` ist nur um den Feh
 | Abfrage: richtiger Dienst | Nummer in die PID-Datei |
 | Abfrage: andere Einstellungsdatei, oder Datei jünger als der Prozess | prüfen (`validate`), sanft beenden, neu starten |
 | Abfrage: kein Dienst | prüfen, aus der Kopie starten |
-| Abfrage gescheitert, mehrere Dienste, `LF_BASIC` fehlt, `LANGFUSE_BASE_URL` fehlt beim Ersetzen, Datei ungültig, Zustandsordner oder Log nicht beschreibbar, PID-Datei nicht entfernbar | nichts beenden, nichts starten |
+| Abfrage gescheitert, mehrere Dienste, `LF_BASIC` fehlt, `LANGFUSE_BASE_URL` fehlt beim Ersetzen, Datei ungültig, Zustandsordner oder Log nicht beschreibbar, PID-Datei nicht entfernbar, `KS_OTEL_COLLECTOR_ENDPOINT` nicht auf `127.0.0.1`/`localhost` Port 4318 | nichts beenden, nichts starten |
+| Abfrage: kein Dienst, aber unter der Nummer der PID-Datei läuft ein Prozess, der älter ist als die Datei (oder sein Zustand ist nicht feststellbar) | PID-Datei bleibt, nichts starten, `dienst_fehler` |
+
+**Gesamtfrist:** `nachziehen()` wartet auf den ganzen Schritt (Import und `abgleichen`) höchstens `DIENST_FRIST_S`
+170 s ([Zeitrechnung](16_herzschlag.md)), dann `dienst_fehler` und Prozess-Ende; der Daemon-Faden endet mit dem Prozess.
+Bricht das mitten im Schritt ab, findet der nächste Takt einen schon gestarteten Dienst über die Abfrage.
+Der Aufruf von Hand hat diese Gesamtfrist nicht.
 
 **Sanftes Beenden:** Ein Hilfsprozess hängt sich an die Konsole des Dienstes und sendet `CTRL_BREAK`, nur wenn
 dort allein Dienst und Helfer hängen. Das Ende wird am Prozess belegt. Läuft er nach 30 s noch (Messung

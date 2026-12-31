@@ -76,7 +76,8 @@ Sicherung ab, nennt es ein Hinweis.
 
 **Fehler:** Die betroffene Aufgabe bekommt ihr vorheriges XML zurück (nur wenn sie nicht schon darauf steht), ein
 beendeter Dauerläufer startet wieder, auch wenn das Zurückschreiben scheitert und die Aufgabe nachweislich die alte
-ist. Vorher schon gewechselte Aufgaben bleiben gewechselt; die Meldung nennt sie.
+ist. Vorher schon gewechselte Aufgaben bleiben gewechselt; die Meldung nennt sie. Ist im Rückweg das Ende der
+neuen Fassung nicht belegt, wird das vorherige XML trotzdem eingespielt; nur der Neustart entfällt, mit `ACHTUNG` und Befehl.
 
 **Scheitert schon das Beenden:** Die Aufgabe ist noch unverändert. Läuft der Dauerläufer noch genau einmal,
 bleibt es dabei (erst nach zwei Sichtungen im Abstand eines Takts); läuft er nachweislich nicht und lief er vorher, wird er mit der alten Aufgabe gestartet; ist

@@ -479,14 +479,20 @@ class Umstellung:
             rest = ""
             if angelegt:
                 try:
+                    ende_offen = None
                     if dauer:
-                        self.beenden(name, namen, neu_rest)
+                        try:  # ein nicht belegtes Ende verhindert nur den Neustart, nicht das XML
+                            self.beenden(name, namen, neu_rest)
+                        except ABBRUECHE as fehler:
+                            ende_offen = hu._grund(fehler)
                     if not self._ist_noch(name, vorher):
                         try:
                             self._anlegen(name, vorher)
                         except ABBRUECHE:
                             if not self._ist_noch(name, vorher):
                                 raise
+                    if ende_offen:
+                        raise UmstellFehler(f"Fassung wieder eingespielt, aber kein Neustart: {ende_offen}")
                     if dauer and lief:
                         self.starten(name, namen, alt_rest, alt_skript, alt_ordner)
                     rest = "%s ist wieder wie vorher." % name

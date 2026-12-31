@@ -146,7 +146,8 @@ def _haupt_ordner():
                          % res.returncode)
         else:
             git_grund = "keine worktree-Zeile in der git-Ausgabe"
-    if not _haupt_ordner_gemeldet:
+    # Unter pythonw.exe ist stderr None: dort entfaellt die Meldung, der Rueckfall gilt.
+    if not _haupt_ordner_gemeldet and sys.stderr is not None:
         _haupt_ordner_gemeldet = True
         if ks_grund:
             kopf = "Hauptordner nicht ermittelbar - %s" % ks_grund
@@ -942,6 +943,15 @@ def _start_hindernis():
     """
     if not os.environ.get("LF_BASIC", "").strip():
         return "LF_BASIC fehlt in der Umgebung"
+    # Der neue Dienst horcht laut Einstellung lokal auf EMPFAENGER_PORT; anderswo gefragt, waere er
+    # nie bestaetigt. Der Wert wird nicht genannt: eine Adresse kann Zugangsdaten tragen.
+    try:
+        host, port = _empfaenger()
+    except ValueError:
+        host, port = None, None
+    if host not in (EMPFAENGER_HOST, "localhost") or port != EMPFAENGER_PORT:
+        return ("KS_OTEL_COLLECTOR_ENDPOINT zeigt nicht auf den lokalen Empfaenger "
+                f"{EMPFAENGER_HOST}:{EMPFAENGER_PORT}")
     exe = _exe()
     if not Path(exe).is_file():
         return "Programm nicht gefunden: %s" % exe
@@ -1125,6 +1135,16 @@ def _abgleich_schritt():
                      "aus der Einstellung senden; der alte Dienst laeuft weiter")
     if hindernis:
         return "nichts_getan", hindernis, "dienst_fehler"
+    if not dienste:
+        # Die Abfrage sucht nur den Programmnamen aus `_exe()`: lebt unter der gemerkten Nummer ein
+        # Prozess, der aelter ist als die Datei, kann das der Dienst unter anderem Namen sein.
+        pid = _pid_lesen()
+        stand = _prozess_stand(pid)
+        if stand == UNBEKANNT or (stand is not None and stand[1] <= PID_PATH.stat().st_mtime):
+            art = "Zustand nicht feststellbar" if stand == UNBEKANNT else f"Programm {stand[0]}"
+            grund = (f"PID {pid} aus der PID-Datei laeuft noch ({art}), die Abfrage findet keinen "
+                     f"{_prozess_name()}; PID-Datei bleibt, kein Start")
+            return "nichts_getan", grund, "dienst_fehler"
     # Vor dem Beenden: eine alte Nummer koennte spaeter einem fremden Programm gehoeren, und
     # ein Entfernen, das scheitert, darf keinen beendeten Dienst ohne Ersatz zuruecklassen.
     try:

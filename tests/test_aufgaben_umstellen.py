@@ -516,6 +516,28 @@ def test_gescheiterter_rueckweg_nennt_den_startbefehl(welt, klon, capsys):
     assert "schtasks /run /tn KS_lastwaechter" in capsys.readouterr().out
 
 
+# Audit eae72a1c8c20, cr-1 (Beenden im Rueckweg scheitert). Nachbar: test_gescheiterter_rueckweg_nennt_den_startbefehl.
+def test_rueckweg_spielt_fassung_auch_ohne_belegtes_ende_ein(welt, klon, capsys):
+    name = "KS_lastwaechter"
+    vorher = welt.aufgaben[name]
+    echt = welt.schtasks
+
+    def schtasks(*a):
+        ergebnis = echt(*a)
+        if a[0] == "/create" and name in a and not welt.haengt:
+            welt._starten(name)    # die neue Fassung laeuft an ...
+            welt.haengt.add(name)  # ... und endet nicht mehr
+            return 1, b"", "Zugriff verweigert"
+        return ergebnis
+
+    welt.schtasks = schtasks
+    assert lauf(welt, klon, "--ausfuehren") == 1
+    assert welt.aufgaben[name] == vorher
+    assert ("/run", name) not in welt.aufrufe
+    aus = capsys.readouterr().out
+    assert "ACHTUNG" in aus and "schtasks /run /tn KS_lastwaechter" in aus
+
+
 # Audit 47a658496fcb (Plan zaehlt mit mehreren Aufnahmen). Nachbar: test_nur_dauerhaft_unlesbar_ist_ein_hindernis.
 @pytest.mark.parametrize("fall,unlesbare_abfragen", [("schon_umgestellt", (1, 2)), ("deaktiviert", (2, 3))])
 def test_nur_eine_abfrage_sieht_unlesbar_kein_exit_0(welt, klon, capsys, fall, unlesbare_abfragen):
