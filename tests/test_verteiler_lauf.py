@@ -17,6 +17,7 @@ tor = rt.tor
 git = vt.git
 schreiben = vt.schreiben
 _landen_setup = rt._landen_setup
+_SUBPROCESS_RUN = subprocess.run
 
 pytestmark = [pytest.mark.rot_tor_echt, pytest.mark.schwer(
     warum_nicht_leichter='Git-Transport, echter pytest und eigener Worker sind das Pruefziel',
@@ -57,6 +58,55 @@ def test_roter_test_wortgleich_und_bericht_am_ort(welt, monkeypatch, capsys):
     cmd2 = [arg.replace(str(bericht), str(zweiter)) for arg in cmd]
     b = v.packen(v.LaufBefehl(cmd2, [zweiter], ticket), ticket_ordner=ticket)
     assert a['fingerabdruck'] == b['fingerabdruck']
+
+
+def test_unveraenderte_datei_mit_beispielwert_reist(welt):
+    """Bestand darf Muster enthalten; dieselbe Datei offen geaendert nicht."""
+    ticket = welt['ticket']
+    pfad = ticket / 'test_bestand.py'
+    inhalt = b'# Beispielwert: ' + b'ghp_' + b'A' * 36 + b'\ndef test_bestand():\n    pass\n'
+    schreiben(pfad, inhalt)
+    git(ticket, 'add', 'test_bestand.py')
+    git(ticket, '-c', 'core.hooksPath=NUL', 'commit', '-qm', 'Versionierter Beispielwert')
+    cmd = v.LaufBefehl([sys.executable, '-m', 'pytest', str(pfad) + '::test_bestand'], [], ticket)
+    a = v.packen(cmd, ticket_ordner=ticket)
+    assert v.w.lesen(ticket, a['eingabe'], 'test_bestand.py') == inhalt
+    schreiben(pfad, inhalt + b'# Offene Aenderung\n')
+    with pytest.raises(v.VerteilerFehler, match='Geheimnis-Treffer: test_bestand.py'):
+        v.packen(cmd, ticket_ordner=ticket)
+
+
+def test_testknoten_verteilt_nennt_denselben_fehler(welt, monkeypatch, capsys):
+    """Echtes test_node -> CLI -> Attrappe -> Worker -> Ticket, kein run-Ersatz."""
+    g = importlib.import_module('graph_prototype_w_graph2')
+    kanon = importlib.import_module('verteiler')
+    ticket = welt['ticket']
+    schreiben(ticket / 'config/verteiler.json', b'{"an":false}\n')
+    schreiben(ticket / 'test_rot.py', b'def test_rot():\n    assert 1 == 2, "E4-Testfehler"\n')
+    monkeypatch.delenv('PYTEST_ADDOPTS', raising=False)
+    monkeypatch.setenv('KS_START_KOORDINATION', 'aus')  # Hardware-Grenze; eigene Fixture-Orte.
+    # V1/H6: echter Graph-Verbraucher ist das Pruefziel, nicht ein CLI-Stub.
+    # Dessen laufender pytest bekommt wie im Produkt keine neue Stoppuhr;
+    # Git-/Listen-Helfer behalten ihre eigenen Prozessgrenzen.
+    monkeypatch.setattr(subprocess, 'run', _SUBPROCESS_RUN)
+    state = {'welle_id': 'TEST-E4', 'test_path': 'test_rot.py',
+             'workspace_root': str(ticket), 'uebernahme_tor_scharf': True}
+    with monkeypatch.context() as lokal:
+        lokal.setattr(kanon, 'aktiv', lambda: False)
+        vorher = g.test_node(state)
+    capsys.readouterr()
+    nachher = g.test_node(state)
+    log = capsys.readouterr().err
+    assert nachher['test_returncode'] == vorher['test_returncode'] == 1
+    assert nachher['rot_tor_exit'] is None
+    assert nachher['test_gelaufen_anzahl'] == vorher['test_gelaufen_anzahl'] == 1
+    assert nachher['test_rot_namen'] == vorher['test_rot_namen'] == ['test_rot.py::test_rot']
+    assert nachher['test_rot_block'] == vorher['test_rot_block']
+    assert any('E4-Testfehler' in z for z in nachher['test_rot_block'])
+    assert all(z in log for z in nachher['test_rot_block'])
+    akten = list((ticket / '_runtime/verteiler').glob('*.json'))
+    assert len(akten) == 1, 'Verteilter Test-Knoten muss einen echten Auftrag abholen'
+    assert json.loads(akten[0].read_text(encoding='utf-8'))['zustand'] == 'abgeholt'
 
 
 def test_lauf_unterscheidet_stoerung_von_rotem_test(monkeypatch, capsys):
@@ -141,7 +191,7 @@ def test_rot_vergleich_gegen_head_des_tickets(welt, monkeypatch, tor):
     schreiben(ticket / 'scripts/rot_vor_gruen.py', (
         'import json,subprocess,sys\n'
         'def git(*a):\n'
-        ' return subprocess.check_output(["git",*a], stdin=subprocess.DEVNULL).decode().strip()\n'
+        ' return subprocess.check_output(["git",*a], stdin=subprocess.DEVNULL, timeout=60).decode().strip()\n'
         'a=sys.argv; head=a[a.index("--head")+1]; base=a[a.index("--base")+1]\n'
         'info={"head":head,"base":base,"worker_head":git("rev-parse","HEAD"),'
         '"fork":git("merge-base","origin/main","HEAD"),'
