@@ -74,6 +74,174 @@ def welt(monkeypatch, capsys):
     return h, preise, prs, anfragen, run
 
 
+@pytest.mark.parametrize('paket', [False, True])
+def test_auftrag_ohne_erfasste_laeufe_hat_unbekannte_runden(welt, paket):
+    """Verify RED: leere Erfassung wird als null Runden im Median gezählt.
+    Betroffen: annahme_zeile.py, dieser Test, Doku 14; Abhängigkeiten:
+    mb-Leser, lauf_kosten-Modellregel, gh-GraphQL; weitere leer.
+    Nächster: test_pruefrunden_ohne_kennung_sind_nie_null hat Prüfläufe.
+    """
+    h, _, _, _, run = welt
+    if paket:
+        h.append(huelle('paket', anlass='sitzung', verbrauch_von=stamp(0),
+                        verbrauch_bis=stamp(10), verbrauch_nachrichten=1))
+    b = run('--ausgangswert', '--von', '2026-12-01', '--bis', '2026-12-01')
+    z, a = b['auftraege'][0], b['ausgangswert']
+    assert all(z['pruefrunden_unvollstaendig'].values())
+    assert z['nacharbeit_unvollstaendig'] and z['nacharbeit'] is None
+    assert a['median_audit_runden'] is None and a['audit_runden_unvollstaendig'] == 1
+    assert not a['listenpreis_summe_mindestwert']
+    assert not z['listenpreis_mindestwert']
+    s = run('41', json_ausgabe=False)
+    assert 'Audit unbekannt Runden' in s and 'Nacharbeit unbekannt' in s
+
+
+@pytest.mark.parametrize('teilweise', [False, True])
+def test_doppelt_gesendetes_paket_wird_gemeldet_und_einmal_gezaehlt(welt, teilweise):
+    """Verify RED: zwei ok-Exporte derselben Nachrichten verdoppeln den Preis.
+    Nächster: test_gescheiterter_paketversand_zaehlt_nicht_als_paket hat run_error.
+    """
+    h, preise, _, _, run = welt
+    for i, von, bis in [('a', 0, 20), ('b', 10 if teilweise else 0, 30 if teilweise else 20)]:
+        h.append(huelle(i, 40, anlass='sitzung', rolle='hauptsitzung',
+                        verbrauch_von=stamp(von), verbrauch_bis=stamp(bis),
+                        verbrauch_nachrichten='2' if i == 'b' else 2))
+        preise['spur-'+i] = 3
+    b = run('--ausgangswert', '--von', '2026-12-01', '--bis', '2026-12-01')
+    z = b['auftraege'][0]
+    assert z['sitzungs_pakete'] == (2 if teilweise else 1)
+    assert z['sitzungs_nachrichten'] == (4 if teilweise else 2)
+    assert z['listenpreis_usd'] == b['ausgangswert']['listenpreis_summe_usd'] == (6 if teilweise else 3)
+    assert z['doppelte_pakete'] == (0 if teilweise else 1)
+    assert z['moegliche_doppelungen'] == (1 if teilweise else 0)
+    assert ('mögliche Doppelung: 1' if teilweise else 'doppelte Pakete: 1') in run('41', json_ausgabe=False)
+
+
+def test_agy_ohne_gemini_verbraucht_kein_gemini_fenster(welt):
+    """Verify RED: fremdes agy-Modell halbiert Geminis Anteil.
+    Nächster: test_kontingent_anteil_nach_listenpreis_und_reset_getrennt kennt nur ein Modell.
+    """
+    h, preise, _, _, run = welt
+    for i, modell in [('g', 'agy/gemini-erfunden'), ('c', 'agy/claude-erfunden')]:
+        r = messlauf(i, 0, 10, 0, 0, 10, 10, konto='agy', model=modell)
+        r['metadata']['kontingent_start'] = r['metadata']['kontingent_start'].replace(':weekly', ':gemini-weekly')
+        r['output'] = r['output'].replace(':weekly', ':gemini-weekly')
+        h.append(r)
+        preise['spur-'+i] = 1
+    qs = {q['id']: q for q in run('41')['auftraege'][0]['kontingent']}
+    assert qs['g']['anteile'][0]['prozentpunkte'] == 10
+    assert qs['c']['anteile'] == []
+    assert 'kein Kontingent-Stand für dieses Modell' in qs['c']['ungewiss']
+
+
+def test_kontingent_rechnet_je_auftrag_nur_die_eigene_zeitspanne(monkeypatch):
+    """Verify RED: je Auftrag werden sämtliche Konto-Punkte erneut gelesen.
+    Nächster: test_kontingent_mangel_trifft_nur_ueberlappende_laeufe prüft Werte, keine Zugriffe.
+    V4: Instrumentierung zählt echte Parser-/Laufzugriffe, ersetzt keine Rechnung.
+    """
+    laeufe = [az.lauf(messlauf(str(i), i*100, 10, 0, i*100, 1, i*100+10),
+                       {'spur-'+str(i): 1}) for i in range(200)]
+    parser = az.punkte
+    aufrufe = []
+    def zaehlen(text):
+        aufrufe.append(text)
+        return parser(text)
+    monkeypatch.setattr(az, 'punkte', zaehlen)
+    index = az.KontingentIndex(laeufe)
+    einmal = len(aufrufe)
+    assert einmal == 2*len(laeufe)
+    class Zugriff(dict):
+        zugriffe = 0
+        def __getitem__(self, key):
+            type(self).zugriffe += 1
+            return super().__getitem__(key)
+    # Index hält dieselben Laufobjekte; die weitere Rechnung muss lokal bleiben.
+    laeufe = [Zugriff(r) for r in laeufe]
+    index = az.KontingentIndex(laeufe)
+    aufrufe.clear()
+    Zugriff.zugriffe = 0
+    for r in laeufe[:10]:
+        q = az.kontingent([r], laeufe, True, index=index)
+        assert q[0]['anteile'][0]['prozentpunkte'] == 1
+    assert not aufrufe
+    assert Zugriff.zugriffe < len(laeufe)*10
+
+
+@pytest.mark.parametrize('dauerhaft', [False, True])
+def test_abbruch_mitten_in_der_antwort_wird_wiederholt_und_benannt(welt, monkeypatch, capsys, dauerhaft):
+    """Verify RED: IncompleteRead entkommt als Traceback.
+    Nächster: test_netz_aussetzer_wird_einmal_laut_wiederholt benutzt OSError.
+    """
+    from http.client import IncompleteRead
+    echt = az.sb._anfrage
+    ereignisse = []
+    def lesen(*args, **kwargs):
+        ereignisse.append('lesen')
+        if dauerhaft or ereignisse.count('lesen') == 1:
+            raise IncompleteRead(b'', 7)
+        return echt(*args, **kwargs)
+    monkeypatch.setattr(az.sb, '_anfrage', lesen)
+    monkeypatch.setattr(az.time, 'sleep', lambda s: ereignisse.append(s))
+    rc = az.main(['41', '--json'], uhr=lambda: START)
+    aus = capsys.readouterr()
+    assert rc == (1 if dauerhaft else 0)
+    assert 5 in ereignisse and 'wiederholt' in aus.err
+    if dauerhaft:
+        b = json.loads(aus.out)
+        assert not b['vollstaendig'] and 'HTTPException' in b['fehler']
+
+
+def test_genannte_nummer_findet_die_frische_landung(welt, monkeypatch):
+    """Verify RED: explizite Nummer verlässt sich allein auf verzögerten Suchindex.
+    Nächster: test_frisch_gelandeter_pr_fehlt_im_suchindex_und_bleibt_doch nutzt --juengste.
+    """
+    h, _, _, anfragen, run = welt
+    h.append(huelle('frisch', 150))
+    echt = az._gh_json
+    def gh(args, cwd):
+        if args[:2] == ['pr', 'list']:
+            return ([pr()] if args[args.index('--repo')+1].endswith('/code') else []), ''
+        if args[:2] == ['api', 'graphql']:
+            anfragen.append(args)
+            rows = [pr(merge=200, number=2)] if 'name=papier' in args else [pr()]
+            return {'data': {'repository': {'pullRequests': {'nodes': rows, 'pageInfo': {
+                'hasNextPage': True, 'endCursor': 'nicht-weiter'}}}}}, ''
+        return echt(args, cwd)
+    monkeypatch.setattr(az, '_gh_json', gh)
+    z = run('41')['auftraege'][0]
+    assert z['landung'] == stamp(200) and z['anzahl'] == 1
+    assert z['nach_der_landung']['anzahl'] == 0
+    graph = [a for a in anfragen if isinstance(a, list) and a[:2] == ['api', 'graphql']]
+    assert len(graph) == 2 and not any('after=' in x for a in graph for x in a)
+
+
+@pytest.mark.parametrize('fall', ['fehlstart', 'offen', 'einzelpaket'])
+def test_kontingent_begrenzt_offene_laeufe_und_erkennt_nichtstarter(welt, fall):
+    """Verify RED: Fehlstart/offener Altlauf blockiert; Einzelnachricht verschwindet.
+    Nächster: test_kontingent_mangel_trifft_nur_ueberlappende_laeufe kennt keine dieser Formen.
+    """
+    h, preise, _, _, run = welt
+    h.append(messlauf('ziel', 0, 10, 0, 0, 10, 10))
+    preise['spur-ziel'] = 1
+    if fall == 'fehlstart':
+        r = huelle('fremd', 2, 1, set_id='42')
+        r['output'] = json.dumps(dict(run_status='run_error', duration_s=0))
+    elif fall == 'offen':
+        r = huelle('fremd', -az.KONTO_VORLAUF.total_seconds(), set_id='42')
+        r.pop('endTime')
+        r['output'] = json.dumps(dict(run_status='ok'))
+    else:
+        r = huelle('fremd', 5, anlass='sitzung', set_id='42',
+                   verbrauch_von=stamp(5), verbrauch_bis=stamp(5), verbrauch_nachrichten=1)
+    h.append(r)
+    q = run('41')['auftraege'][0]['kontingent'][0]
+    assert bool(q['anteile']) is (fall != 'einzelpaket')
+    if q['anteile']:
+        assert q['anteile'][0]['prozentpunkte'] == 10
+    else:
+        assert any('Laufzeit' in g for g in q['ungewiss'])
+
+
 @pytest.mark.parametrize('abdeckung', ['luecke', 'ganz', 'stillstand'])
 def test_kontingent_heisst_geschaetzt_und_nie_mindestens(welt, abdeckung):
     """Verify RED: kurze Laufzeit bekommt den ganzen Anstieg als Untergrenze.
@@ -215,7 +383,9 @@ def test_paket_ohne_nachrichtenzahl_ist_mindestwert(welt, zahl, bekannt):
         h.append(huelle('mit', anlass='sitzung', verbrauch_nachrichten='20'))
     z = run('41')['auftraege'][0]
     assert z['sitzungs_nachrichten'] == (20 if bekannt else None)
-    assert z['sitzungs_nachrichten_mindestwert']
+    # Auftrag letzte Nachbesserung: Mindestwert nur bei bekannter Summe;
+    # unbekannte Nachrichtenzahl bleibt None, nicht eine sichere Null.
+    assert z['sitzungs_nachrichten_mindestwert'] is bekannt
     assert ('Nachrichten mindestens 20' if bekannt else 'Nachrichten unbekannt') in run('41', json_ausgabe=False)
 
 
@@ -968,6 +1138,10 @@ def test_abgeschnittene_abfrage_ist_fehler_statt_kleiner_summe(monkeypatch):
     # Volle gh-Trefferseite ist kein Ende. Zweite Abfrage liefert den 31. PR.
     seiten = []
     def volle_seite(args, cwd):
+        # Neue Kopfseite an der gh-Grenze; die 31-Treffer-Prüfung bleibt.
+        if args[:2] == ['api', 'graphql']:
+            return {'data': {'repository': {'pullRequests': {'nodes': [], 'pageInfo': {
+                'hasNextPage': False, 'endCursor': None}}}}}, ''
         limit = int(args[args.index('--limit')+1])
         seiten.append(limit)
         n = 30 if limit == 30 else 31
