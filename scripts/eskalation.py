@@ -1218,13 +1218,18 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
     gebremst = pr.nur_gebremste_konten(sperren)
     leer_sperren = set(sperren) - gebremst
     merker_ausschliessen = (bau_rolle or lauf_rolle == "smoke") and not leer_merker_letzter_ausweg
+    ausschliessende_sperren = {konto for konto in leer_sperren
+                              if merker_ausschliessen
+                              or sperren[konto].get("grund") == pr.GRUND_GUTHABEN}
     if sperren:
-        hinten = set(sperren) - (leer_sperren if merker_ausschliessen else set())
-        fehlt = leer_sperren if merker_ausschliessen else set()
+        hinten = set(sperren) - ausschliessende_sperren
+        fehlt = ausschliessende_sperren
         melder("[wahl] HINWEIS: %d Konto/Route(n) stehen HINTEN, nicht draussen; "
                "%d Konto/Route(n) ausgeschlossen: %s"
                % (len(hinten), len(fehlt), ", ".join(
-                   "%s (%s)" % (k, "gebremst" if k in gebremst else "Kontingent-Sperre")
+                   "%s (%s)" % (k, "gebremst" if k in gebremst else
+                               "Guthaben leer" if sperren[k].get("grund") == pr.GRUND_GUTHABEN
+                               else "Kontingent-Sperre")
                    for k in sorted(sperren))))
     liste = kandidaten(slot, ausschluss_familien=ausschluss_familien,
                        **({"kandidaten_fn": kandidaten_fn} if kandidaten_fn is not None else {}),
@@ -1356,8 +1361,7 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
     for k in geeignet:
         # #6084: Leeres Guthaben schliesst immer aus, auch wo ein Leer-Merker
         # sonst nur nach hinten stellt (Nachpruefer, Holdout).
-        if k["konto"] in leer_sperren and (merker_ausschliessen
-                or sperren[k["konto"]].get("grund") == pr.GRUND_GUTHABEN):
+        if k["konto"] in ausschliessende_sperren:
             aus.append((k["cli"], k["model"], "Kontingent-Sperr-Merker"))
         else:
             frei.append(k)
@@ -1383,9 +1387,9 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
         for k, zeit in wartend:
             if grund_dagegen(k, rueckkehr=True) is None:
                 merker = (ks.merker_zeit(sperren[k["konto"]]["bis"])
-                          if k["konto"] in leer_sperren and (merker_ausschliessen
-                              or sperren[k["konto"]].get("grund") == pr.GRUND_GUTHABEN
-                              or (konten_hart and k["konto"] in gesperrte_konten)) else None)
+                          if k["konto"] in ausschliessende_sperren
+                          or (k["konto"] in leer_sperren and konten_hart
+                              and k["konto"] in gesperrte_konten) else None)
                 rueckkehr.append(ks.zeit_wahl([zeit, merker], spaeteste=True))
         bis = ks.zeit_wahl(rueckkehr)
     if frei:

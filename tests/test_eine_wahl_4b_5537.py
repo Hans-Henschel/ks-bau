@@ -247,6 +247,7 @@ def test_wahl_grund_ohne_pfade_und_rohtexte(monkeypatch, welt):
 def test_klassifikator_traegt_den_grund(monkeypatch, welt):
     """Echter Urteils-Worker bis zum Classifier-Kindstart, auch ohne Angabe."""
     import classifier
+    import verteiler
     import test_worker_urteile as ur
     aussen = ur.Fake(welt.root, [ur.vorschlag(101)])
     monkeypatch.setattr(aussen, "waehle", lambda **kw: es.waehle("worker", kontingent=False))
@@ -256,7 +257,7 @@ def test_klassifikator_traegt_den_grund(monkeypatch, welt):
         argv_liste.append(argv)
         return SimpleNamespace(returncode=0, stderr="", stdout=json.dumps(dict(
             raw_output=json.dumps(dict(wert="ja", sicherheit=0.9)), meta=dict(run_status="ok"))))
-    monkeypatch.setattr(classifier.subprocess, "run", lauf)
+    monkeypatch.setattr(verteiler, "lauf_vertreter", lauf)
     ws.urteile_lauf(aussen, {}, {"vorschlaege": aussen.vorschlaege}, "vorschlaege",
         ur.wv.kriterien, ur.wv.NEIN_KENNUNGEN, set(), ausgabe=lambda t: None)
     argv = argv_liste[0]
@@ -412,22 +413,36 @@ def test_holdout_nimmt_leer_gemerktes_konto_zuletzt(monkeypatch, welt):
     assert hp._erster_kandidat("bauer", ())["model"] == "test-a"
     # Die ausdrueckliche Lockerung gilt nur dem Holdout, nicht normalem Bau.
     assert es.waehle("bauer").model is None
+    # Guthaben ist auch fuer den Holdout kein letzter Ausweg (#6084).
+    sperren["konto-pi"]["grund"] = pr.GRUND_GUTHABEN
+    meldungen = []
+    wahl = es.waehle("bauer", leer_merker_letzter_ausweg=True,
+        zusaetzliche_freigabe={"recon"}, melder=meldungen.append)
+    assert wahl.model is None and wahl.kontingent_bis == bis
+    assert any("1 Konto/Route(n) stehen HINTEN" in t
+               and "1 Konto/Route(n) ausgeschlossen" in t
+               and "Guthaben leer" in t for t in meldungen)
+    with pytest.raises(RuntimeError, match=ks.bis_kurz(bis)):
+        hp._erster_kandidat("bauer", ())
 
 
-@pytest.mark.parametrize("rolle", ["bauer", "worker"])
-def test_sperr_meldung_bleibt_laut(monkeypatch, welt, rolle):
+@pytest.mark.parametrize("rolle", ["bauer", "worker", "go_nachpruefung", "go_sichtung"])
+@pytest.mark.parametrize("grund", ["kontingent_erschoepft", pr.GRUND_GUTHABEN])
+def test_sperr_meldung_bleibt_laut(monkeypatch, welt, rolle, grund):
     bis = datetime(2099, 1, 1, tzinfo=timezone.utc)
     monkeypatch.setattr(pr, "sperren_auswerten", lambda *a, **kw: {
         "konto-pi": dict(bis=bis.timestamp(), grund=pr.GRUND_BREMSE),
-        "konto-opencode": dict(bis=bis.timestamp(), grund="kontingent_erschoepft")})
+        "konto-opencode": dict(bis=bis.timestamp(), grund=grund)})
     meldungen = []
-    assert es.waehle(rolle, melder=meldungen.append).model == "test-c"
+    # Nachpruefer starten nur pi/opencode, nicht den freien claude-Zugang.
+    erwartet = "test-a" if rolle in ("go_nachpruefung", "go_sichtung") else "test-c"
+    assert es.waehle(rolle, melder=meldungen.append).model == erwartet
     text = "\n".join(meldungen)
-    assert "gebremst" in text and "Kontingent-Sperre" in text
-    assert "1 Konto/Route(n)" in text if rolle == "bauer" else "2 Konto/Route(n)" in text
-    assert "HINTEN" in text
-    if rolle == "bauer":
-        assert "ausgeschlossen" in text
+    assert "gebremst" in text
+    assert ("Guthaben leer" if grund == pr.GRUND_GUTHABEN else "Kontingent-Sperre") in text
+    ausgeschlossen = rolle == "bauer" or grund == pr.GRUND_GUTHABEN
+    assert (f"{1 if ausgeschlossen else 2} Konto/Route(n) stehen HINTEN" in text)
+    assert (f"{1 if ausgeschlossen else 0} Konto/Route(n) ausgeschlossen" in text)
 
 
 # Runde 6, notwendigkeit: muss. Kartenfehler darf keinen ganzen Lauf
