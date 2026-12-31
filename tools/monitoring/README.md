@@ -715,18 +715,22 @@ gh api repos/Hans-Henschel/kalter-stern/actions/runners --jq '.runners[]|.name+"
 
 **Ebene A – für Hans.** Sehr kurze Programme (git, bash, gh …) starten und enden zwischen zwei 15-s-Proben; der Exporter sieht sie fast nie (nur wenn ein Scrape zufällig in ihre Lebenszeit fällt), ihre Last fehlt in der Prozess-Zuordnung. Ein kleiner Dauer-Beobachter (`docs/befunde/w8_ruhe/startmessung.py`, Dauer-Modus) schaut alle 2 Sekunden nach (gewählter Takt, siehe Takt-Wahl unten), zählt die CPU-Zeit solcher Programme (Lebensdauer unter 15 s) und schreibt sie in eine Messdatei, die Prometheus mitliest. Es ist eine **Untergrenze** (zwischen zwei Blicken Gestartetes fehlt). Die Aufgabe legst nur Du an (unten), sie ist erst nach Deinem Handgriff aktiv.
 
+Nachfolger in der Werkzeug-Kopie ist `scripts/kurzlebig_messen.py` (gleiche Schalter und Reihen-Namen; die
+Aufgabe stellt `scripts/aufgaben_umstellen.py` um, `docs/tech/scripts/16_2_aufgaben_umstellen.md`).
+
 **Ebene B – Technik.** Metriken (Textfile `C:\prometheus\textfile\ks_kurzlebig.prom`, alle 15 s atomar neu geschrieben, Zähler seit Skriptstart):
 
 - `ks_kurzlebig_cpu_seconds_total{name}` — CPU-Sekunden (user+system, letzter gesehener Stand) beendeter Prozesse mit Lebensdauer unter 15 s; höchstens 20 Namen, Rest unter `name="andere"`.
 - `ks_kurzlebig_starts_total{name}` — Anzahl dieser Prozesse.
 - `ks_kurzlebig_eigen_cpu_seconds_total` — CPU des Beobachters selbst (in der Host-Last enthalten).
+- `ks_kurzlebig_schreibfehler_total` — ausgesetzte Schreibversuche seit Start, weil die Messdatei gesperrt war (nur `kurzlebig_messen.py`).
 - `ks_kurzlebig_letzter_lauf_timestamp_seconds` — Lebenszeichen; veraltet = Beobachter läuft nicht.
 
 Für GL-4a (Last ohne Zuordnung): `sum(rate(ks_kurzlebig_cpu_seconds_total[5m]))` = CPU-Kerne durch kurzlebige Prozesse; `sum(rate(ks_kurzlebig_eigen_cpu_seconds_total[5m]))` = Eigenlast. Grenzen und Standardwerte stehen im Docstring des Skripts. Restrisiko Doppelzählung: ein Prozess unter 15 s, den der Exporter trotzdem einmal sah, steht in beiden Quellen.
 
 **Takt-Wahl (Messung 3, `docs/befunde/w8_ruhe/auswertung.md`, Rohdaten `messung3_schritt{1,2}.prom/.json`):** je 300 s, nacheinander, Host im Mittel ≈ 80 %. Takt 1 s: Eigenlast 190,3 CPU-s (0,63 Kern), erfasst 504,3 CPU-s, Verhältnis 0,38. Takt 2 s: Eigenlast 109,5 CPU-s (0,36 Kern), erfasst 432,9 CPU-s, Verhältnis 0,25. Gewählt ist **2 s**: weniger Eigenlast je erfasster CPU-Sekunde, bei 86 % der erfassten CPU von 1 s. Wer die Trefferquote höher gewichtet, setzt `--schritt 1` (je ein Fenster, keine Wiederholung; Last fremder Sitzungen war verschieden).
 
-**Handgriff für Hans** (Nicht-Admin-PowerShell reicht für eine Aufgabe des eigenen Benutzers nicht immer; sonst Admin-PowerShell, wie bei `KS_prometheus`). Erst nach Veröffentlichung, Skript liegt dann im Hauptordner; Muster der Aufgaben `\KS_prometheus` und `\KS_windows_exporter` (Benutzer `hansh`, S4U, BootTrigger):
+**Handgriff für Hans** (Nicht-Admin-PowerShell reicht für eine Aufgabe des eigenen Benutzers nicht immer; sonst Admin-PowerShell, wie bei `KS_prometheus`). Erst nach Veröffentlichung, Skript liegt dann im Hauptordner; Muster der Aufgaben `\KS_prometheus` und `\KS_windows_exporter` (Benutzer `hansh`, S4U, BootTrigger). Dies ist die Ersteinrichtung vor der Umstellung; nach [`aufgaben_umstellen.py`](../../docs/tech/scripts/16_2_aufgaben_umstellen.md) (#5849) lädt die Aufgabe `kurzlebig_messen.py` aus dem `ks-bau`-Klon:
 
 ```powershell
 $ErrorActionPreference = 'Stop'

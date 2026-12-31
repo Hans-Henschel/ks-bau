@@ -1259,6 +1259,14 @@ Text: `docs/tech/scripts/15_ci_skripte_des_github_testlaufs.md`
 `scripts/runner_zustand.py ist|abgleich` (#3127 E5): Runner-Metadaten und Soll-Abgleich,
 nur meldend, Exit immer 0; Aufrufe, Grenzen und Rückweg in §15g der Detail-Datei.
 
+## 16.2 Geplante Aufgaben umstellen — `scripts/aufgaben_umstellen.py` *(SYS-WORKER-01 #5849, E1)*
+
+Text: `docs/tech/scripts/16_2_aufgaben_umstellen.md`
+
+## 16.3 Sammel-Dienst abgleichen — `scripts/otel_collector.py abgleichen` *(SYS-WORKER-01 #5849, E2)*
+
+Text: `docs/tech/scripts/16_3_sammel_dienst_abgleichen.md`
+
 ## Wartezeit-Zählung — `scripts/zu_hans.py` *(SYS-REVIEWBOT-01 B1, #4978)*
 
 `python scripts/zu_hans.py --stunden [--seit ISO] [--bericht DATEI.jsonl]` zählt nur lesend Wartestunden je ISO-Woche (Europe/Berlin) und Grund (`zielkarte|admin|sonst`, Zuordnung `STUNDEN_ZUORDNUNG` in `scripts/zu_hans_zaehlung.py`) als JSONL (`{"woche","grund","stunden","faelle","offen"}`; offene Halte zählen bis zum Zählzeitpunkt und stehen unter `offen`); jede Abfrage-Obergrenze endet sichtbar als `unvollstaendig` mit Exit 2, nie still gekürzt.

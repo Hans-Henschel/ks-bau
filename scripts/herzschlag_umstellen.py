@@ -42,8 +42,8 @@ VERMERK_NAME = "vorher_keine_aufgabe.txt"
 # eine Sperre bleibt, ebenso wenn die Aufgabe spaeter fehlt; nur der Rueckweg setzt ihn zurueck.
 VERMERK_OFFEN = "vorher keine Aufgabe\n"
 VERMERK_EINGERICHTET = "vorher keine Aufgabe; eingerichtet\n"
-# 1200 s = PT20M | 20 s Sperre + 240 s Abruf + zweiter Abruf und Merge + bis 504 s anmelden laut
-# Doku = rund 764 s, Reserve BAUCH | so lange darf ein Lauf der neuen Aufgabe dauern; dieselbe Zahl
+# 1200 s = PT20M | 20 s Sperre + 240 s Abruf + zweiter Abruf und Merge + bis 504 s anmelden
+# + bis 170 s Dienst-Abgleich (Gesamtfrist, siehe 16_herzschlag.md) = rund 934 s, Reserve BAUCH | so lange darf ein Lauf der neuen Aufgabe dauern; dieselbe Zahl
 # begrenzt das Warten auf eine laufende Aufgabe (deren eigene Grenze gilt, wenn sie kleiner ist).
 AUFGABE_GRENZE_S = 1200
 # Ein ganzer Aufgaben-Lauf + ein Takt PT5M (BAUCH) | danach "noch nicht bestaetigt".
@@ -267,6 +267,15 @@ class Aussen:
 
     def schlaf(self, sekunden):
         time.sleep(sekunden)
+
+
+def venv_ordner(aussen, programm):
+    """Ordner von `programm`, wenn es aus einer virtuellen Umgebung stammt, sonst None."""
+    ordner = ntpath.dirname(programm.strip('"'))
+    if ordner and any(aussen.datei_da(ntpath.join(o, "pyvenv.cfg"))
+                      for o in (ordner, ntpath.dirname(ordner))):
+        return ordner
+    return None
 
 
 # --- XML der Aufgabe ---------------------------------------------------------
@@ -963,9 +972,8 @@ class Umstellung:
             quelle = self.quelle(aktuell)
             if quelle is None:
                 return None
-            ordner = ntpath.dirname(_anmelden_aktion(_baum(quelle))[0].strip('"'))
-            if ordner and any(self.a.datei_da(ntpath.join(o, "pyvenv.cfg"))
-                              for o in (ordner, ntpath.dirname(ordner))):
+            ordner = venv_ordner(self.a, _anmelden_aktion(_baum(quelle))[0])
+            if ordner:
                 return "die Aufgabe nutzt eine virtuelle Python-Umgebung (%s)" % ordner
 
         def vor_ersteinrichtung():

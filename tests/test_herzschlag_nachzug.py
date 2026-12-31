@@ -9,12 +9,15 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
+import types
 
 import pytest
 
 from _prozess import TOT, griffe_bis_testende, halte
 from _warten import warte_bis
 import herzschlag_nachzug as hn
+import otel_collector as oc
 import welle_merge as wm
 from start_hilfe import verborgen_kwargs
 
@@ -47,6 +50,14 @@ def umgebung(monkeypatch):
     # nachziehen() setzt diese Werte; so stellt monkeypatch den alten Stand wieder her.
     for name in hn.GIT_UMGEBUNG:
         monkeypatch.setenv(name, "vorher")
+
+
+@pytest.fixture(autouse=True)
+def abgleiche(monkeypatch):
+    # nachziehen() ruft den Sammel-Dienst-Abgleich (#5849): nie den echten Dienst anfassen.
+    aufrufe = []
+    monkeypatch.setattr(oc, "abgleichen", lambda: aufrufe.append(1))
+    return aufrufe
 
 
 @pytest.fixture
@@ -152,13 +163,81 @@ def test_kaputtes_welle_merge_protokolliert_und_endet_mit_0(tmp_path, kaputt):
     skripte.mkdir(parents=True)
     shutil.copy(hn.__file__, skripte / "herzschlag_nachzug.py")
     (skripte / "welle_merge.py").write_text(kaputt, encoding="utf-8")
-    p = subprocess.run([sys.executable, "-B", str(skripte / "herzschlag_nachzug.py")],
+    # Eigener Prozess: Attrappe statt des echten Dienst-Abgleichs (#5849).
+    (skripte / "otel_collector.py").write_text("def abgleichen():\n    pass\n", encoding="utf-8")
+    p =subprocess.run([sys.executable, "-B", str(skripte / "herzschlag_nachzug.py")],
                        capture_output=True, stdin=subprocess.DEVNULL, timeout=GIT_S,
                        **verborgen_kwargs())
     assert p.returncode == 0, p.stderr
     start, ende = zeilen(tmp_path)
     assert (start["ereignis"], ende["ereignis"]) == ("nachzug_start", "nachzug_fehler")
     assert ende["grund"].startswith(("SyntaxError", "ImportError"))
+
+
+def test_nachziehen_ruft_abgleichen_und_haelt_anmelden_nicht_auf(monkeypatch, tmp_path, abgleiche):
+    """Faengt: kein Abgleich nach (auch gescheitertem) Abruf; sein Fehler haelt `anmelden` auf."""
+    klon = str(tmp_path / "kein-repo")  # Abruf scheitert wie ohne Netz
+    assert hn.nachziehen(klon) == 0
+    assert abgleiche == [1]
+
+    def kaputt():
+        raise RuntimeError("Dienst kaputt")
+
+    monkeypatch.setattr(oc, "abgleichen", kaputt)
+    assert hn.nachziehen(klon) == 0
+    ende = zeilen(tmp_path)[-1]
+    assert (ende["ereignis"], ende["grund"]) == ("dienst_fehler", "RuntimeError: Dienst kaputt")
+
+
+# Audit 3d58654bb57f, gc-r0-s1-v0-1 (blockiertes Laufwerk). Nachbar: test_nachziehen_ruft_abgleichen_und_haelt_anmelden_nicht_auf.
+def test_haengender_abgleich_endet_an_der_frist(monkeypatch, tmp_path):
+    weiter = threading.Event()
+    # 5 s Deckel: ohne Frist im Code kehrt der Aufruf so rot zurueck statt zu haengen.
+    monkeypatch.setattr(oc, "abgleichen", lambda: weiter.wait(5))
+    monkeypatch.setattr(hn, "DIENST_FRIST_S", 0.05, raising=False)
+    try:
+        assert hn.nachziehen(str(tmp_path / "kein-repo")) == 0
+        ende = zeilen(tmp_path)[-1]
+    finally:
+        weiter.set()
+    assert ende["ereignis"] == "dienst_fehler" and "Frist" in ende["grund"]
+
+
+# Audit 3d58654bb57f, gc-r0-s1-v0-1. Nachbar: test_kaputtes_welle_merge_protokolliert_und_endet_mit_0.
+@pytest.mark.parametrize("wo", ["import", "lauf"])
+def test_prozess_endet_trotz_haengendem_faden(tmp_path, wo):
+    """Echter Prozess: er endet an der Frist, und der haengende Faden laeuft danach nicht weiter."""
+    skripte = tmp_path / "klon" / "scripts"
+    skripte.mkdir(parents=True)
+    shutil.copy(hn.__file__, skripte / "herzschlag_nachzug.py")
+    (skripte / "welle_merge.py").write_text("raise ImportError('fehlt')\n", encoding="utf-8")
+    marke = tmp_path / "weitergelaufen"
+    haengen = ("import threading\nthreading.Event().wait(20)\n"
+               f"open({str(marke)!r}, 'w').close()\n")
+    attrappe = (haengen + "def abgleichen():\n    pass\n" if wo == "import" else
+                "def abgleichen():\n" + "".join("    " + z + "\n" for z in haengen.splitlines()))
+    (skripte / "otel_collector.py").write_text(attrappe, encoding="utf-8")
+    lauf = ("import sys; sys.path.insert(0, sys.argv[1]); import herzschlag_nachzug as hn; "
+            "hn.DIENST_FRIST_S = 0.2; raise SystemExit(hn.main())")
+    p = subprocess.run([sys.executable, "-B", "-c", lauf, str(skripte)], capture_output=True,
+                       stdin=subprocess.DEVNULL, timeout=GIT_S, check=False, **verborgen_kwargs())
+    assert p.returncode == 0, p.stderr
+    assert not marke.exists()
+    ende = zeilen(tmp_path)[-1]
+    assert ende["ereignis"] == "dienst_fehler" and "Frist" in ende["grund"]
+
+
+# Audit e6422dd7cdef (Faden startet nicht). Nachbar: test_nachziehen_ruft_abgleichen_und_haelt_anmelden_nicht_auf.
+def test_faden_startet_nicht_bleibt_exit_0(monkeypatch, tmp_path, abgleiche):
+    class Voll(threading.Thread):
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(hn, "threading", types.SimpleNamespace(Thread=Voll))
+    assert hn.nachziehen(str(tmp_path / "kein-repo")) == 0
+    ende = zeilen(tmp_path)[-1]
+    assert (ende["ereignis"], ende["grund"]) == ("dienst_fehler", "RuntimeError: can't start new thread")
+    assert abgleiche == []
 
 
 def test_klon_kommt_aus_dem_skriptpfad(monkeypatch, tmp_path):

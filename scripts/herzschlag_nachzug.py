@@ -5,6 +5,10 @@ Erste Aktion der Anmelde-Aufgabe, vor `anmelden`; laeuft unter pythonw.exe (stde
 kann None sein). Endet immer mit 0, damit ein Fehler hier `anmelden` nicht aufhaelt.
 Der Klon leitet sich aus `__file__` ab. Zeilen in `herzschlag_runner.jsonl`:
 `nachzug_start`, dann `nachzug_neu`, `nachzug_unveraendert` oder `nachzug_fehler`.
+Danach (#5849) `otel_collector.abgleichen()`; nur bei Anlass folgt eine Zeile
+`dienst_gestartet`, `dienst_ersetzt` oder `dienst_fehler`, dazu `dienst_hinweis`, wenn ohne
+`LANGFUSE_BASE_URL` gestartet wurde. Ein laufender Dienst wird ohne sie nur ersetzt, wenn am
+Vorgabewert aus der Einstellung jemand antwortet, sonst `dienst_fehler`.
 
 Oben nur Standardbibliothek: Ein kaputtes Repo-Modul muss als `nachzug_fehler` im
 Protokoll landen, nicht als Absturz beim Laden.
@@ -16,13 +20,19 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 
 # Ablage wie `ablage_zustand.ordner()`, hier ohne Import (siehe Modulkopf).
 ORDNER_ENV = "KS_ABLAGE_ORDNER"
 PROTOKOLL_NAME = "herzschlag_runner.jsonl"
+# 170 s Gesamtfrist fuer den Dienst-Abgleich samt Import: 156 s Summe der Einzelgrenzen (siehe
+# docs/tech/scripts/16_herzschlag.md) + 5 s `git worktree list` beim Import (GIT_WORKTREE_TIMEOUT)
+# + 9 s Reserve (BAUCH). Folge bei Ablauf: `dienst_fehler`, `anmelden` laeuft, naechster Takt prueft neu.
+DIENST_FRIST_S = 170
 # 240 s, Plan #5840 a (BAUCH). Grenze des ersten Abrufs: ohne sie koennte das Limit
 # der Aufgabe (PT20M = 1200 s) mitten in den Merge fallen oder `anmelden` (bis 504 s)
-# abschneiden. 20 + 240 + 504 s lassen dem zweiten Abruf und Merge rund 430 s.
+# abschneiden. 20 + 240 + 504 s, dazu bis DIENST_FRIST_S (170 s)
+# `abgleichen`, lassen dem zweiten Abruf und Merge rund 266 s.
 # Folge bei Ablauf: kein Merge in diesem Takt.
 ABRUF_S = 240
 # 20 s, `PRECHECK_SPERRE_S` in worker_automationen. Folge: Sperre belegt -> naechster Takt.
@@ -127,7 +137,27 @@ def nachziehen(klon):
             _protokoll("nachzug_unveraendert", stand=neu)
     except Exception as exc:  # noqa: BLE001 - Aufgaben-Grenze: Grund protokollieren, Exit 0
         _protokoll("nachzug_fehler", grund="%s: %s" % (type(exc).__name__, exc))
+    # Eigener Block: auch ohne Netz soll der Sammel-Dienst zur vorhandenen Kopie passen.
+    # Daemon-Faden mit Frist wie `ensure_dienst()`: ein blockiertes Laufwerk (schon beim Import)
+    # haelt weder den Takt noch das Prozess-Ende auf.
+    try:
+        faden = threading.Thread(target=_dienst_abgleichen, daemon=True)
+        faden.start()
+        faden.join(DIENST_FRIST_S)
+        if faden.is_alive():
+            _protokoll("dienst_fehler", grund=f"Abgleich ueberschritt die Frist ({DIENST_FRIST_S} s); "
+                                              "nicht abgewartet, naechster Takt prueft neu")
+    except Exception as exc:  # noqa: BLE001 - auch ein Faden, der nicht startet, haelt `anmelden` nicht auf
+        _protokoll("dienst_fehler", grund=f"{type(exc).__name__}: {exc}")
     return 0
+
+
+def _dienst_abgleichen():
+    try:
+        from otel_collector import abgleichen
+        abgleichen()
+    except Exception as exc:  # noqa: BLE001 - Aufgaben-Grenze: Grund protokollieren, `anmelden` laeuft danach
+        _protokoll("dienst_fehler", grund="%s: %s" % (type(exc).__name__, exc))
 
 
 def main():
