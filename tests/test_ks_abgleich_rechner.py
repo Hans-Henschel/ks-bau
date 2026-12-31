@@ -10,7 +10,9 @@ import importlib.metadata
 import io
 import json
 import os
+import re
 import shutil
+import site
 import threading
 import subprocess
 import sys
@@ -1210,8 +1212,13 @@ def test_fragen_aus_soll():
         "KS-Herzschlag-Anmeldung", "KS_windows_exporter", "KS_lastwaechter", "KS_wartezeit",
         "KS_cswap_auto", "KS-Links-Dienst", "KS_kurzlebig"]
     assert fragen["pfade"] == [otelcol, {"id": "pfad:hauptklon", "art": "ordner", "pfad": "D:/00_AI_Projekte/01_Bau_System/Bau_System"}]
-    assert fragen["einstellungen"] == [{"id": "einstellung:autoCompactWindow", "ort": "%USERPROFILE%\\.claude\\settings.json",
-                                        "schluessel": "autoCompactWindow"}]
+    codex = "%ProgramData%/OpenAI/Codex/config.toml"
+    assert fragen["einstellungen"] == [
+        {"id": "einstellung:autoCompactWindow", "ort": "%USERPROFILE%\\.claude\\settings.json",
+         "schluessel": "autoCompactWindow"},
+        {"id": "einstellung:model_context_window", "ort": codex, "schluessel": "model_context_window", "soll": 1000000},
+        {"id": "einstellung:model_auto_compact_token_limit", "ort": codex,
+         "schluessel": "model_auto_compact_token_limit", "soll": 850000}]
     assert fragen["ablage"] is True and fragen["anmeldung"] == ["gh", "claude", "codex", "opencode", "pi", "agy", "tailscale"]
     assert "mcp" not in json.dumps(fragen) and vorab == {}
     # RV-6-W2 E5b: hans02 hat bewusst keine Runner; der Eintrag bleibt eine Frage mit leerer Namensliste.
@@ -1248,6 +1255,13 @@ def test_fragen_aus_soll():
     json.dumps(fragen)  # muss als Text in den Quelltext des Sammlers passen
 
 
+def _gepackt(fragen):
+    """Der python-Text, wie der Fern-Weg ihn sendet (zlib): roh passt der Quelltext seit T6109 E9 nicht mehr in eine
+    Windows-Befehlszeile."""
+    befehl = kar._fern_befehl(str(WURZEL), fragen)
+    return re.search(r"python -c '(.*)'; \$ksExit", befehl).group(1).replace("''", "'")
+
+
 def test_sammler_zeile_aus_quelltext(tmp_path, monkeypatch):
     # Faengt: Sammler, der Modul-Namen der Datei braucht (Quelltext laeuft allein per python -c), mehr als eine
     # KS_ABGLEICH_IST-Zeile auf stdout, Dateiinhalt in der Ausgabe.
@@ -1258,9 +1272,8 @@ def test_sammler_zeile_aus_quelltext(tmp_path, monkeypatch):
     fragen = _fragen(pfade=[{"id": "pfad:o", "art": "ordner", "pfad": str(tmp_path / "ordner")}],
                      einstellungen=[{"id": "einstellung:autoCompactWindow", "ort": str(settings), "schluessel": "autoCompactWindow"}],
                      ablage=True)
-    quelltext = kar.sammler_quelltext(fragen)
-    lauf = subprocess.run([sys.executable, "-c", quelltext], cwd=WURZEL, capture_output=True, stdin=subprocess.DEVNULL,
-                          timeout=120, **verborgen_kwargs())  # H6: Haenger endet als roter Test
+    lauf = subprocess.run([sys.executable, "-c", _gepackt(fragen)], cwd=WURZEL, capture_output=True,
+                          stdin=subprocess.DEVNULL, timeout=120, **verborgen_kwargs())  # H6: Haenger endet als roter Test
     aus, fehl = lauf.stdout.decode("utf-8"), lauf.stderr.decode("utf-8", "replace")
     assert lauf.returncode == 0, aus + fehl
     zeilen = aus.splitlines()
@@ -2332,3 +2345,207 @@ def test_haken_ort_im_werkzeug_klon_ist_nicht_messbar(tmp_path, monkeypatch):
     assert vorab == {}
     assert [(e["ist"], e["lage"], e["hinweis"]) for e in kar.sammle(fragen, wurzel=WURZEL)] == [
         (None, "nicht_messbar", "Haken-Ort nicht bestimmbar")] * 2
+
+
+# --------------------------------------------------------------------------- #
+# T6109 E9: Codex-Fenstergroesse und abgeschaltete Haken. Alle Dateien sind Attrappen unter tmp_path.
+# --------------------------------------------------------------------------- #
+FENSTER = {"model_context_window": 1000000, "model_auto_compact_token_limit": 850000}
+
+
+@pytest.fixture
+def _konto_unter_tmp(tmp_path, monkeypatch):
+    """ProgramData, Home und APPDATA unter tmp_path: nie die echten Codex-Ordner."""
+    userbase = site.getuserbase()   # vor dem Umbiegen gemessen
+    basis = tmp_path / "_konto"
+    for name, teil in (("ProgramData", "programdata"), ("USERPROFILE", "heim"), ("HOME", "heim"),
+                       ("APPDATA", "appdata")):
+        (basis / teil).mkdir(parents=True, exist_ok=True)
+        monkeypatch.setenv(name, str(basis / teil))
+    monkeypatch.setenv("PYTHONUSERBASE", userbase)   # Benutzer-Pakete des Kindprozesses bleiben auffindbar
+    return types.SimpleNamespace(
+        system=basis / "programdata" / "OpenAI" / "Codex" / "config.toml",
+        benutzer=basis / "heim" / ".codex" / "config.toml",
+        orca=basis / "appdata" / "orca" / "codex-accounts" / "kennung-7f3a9" / "home" / "config.toml")
+
+
+def _toml(pfad, text, kodierung="utf-8"):
+    pfad.parent.mkdir(parents=True, exist_ok=True)
+    pfad.write_bytes(text.encode(kodierung))
+
+
+def _werte_text(werte):
+    return "".join("%s = %s\n" % paar for paar in werte.items())
+
+
+def _fenster_fragen():
+    return _fragen(einstellungen=[{"id": "einstellung:" + k, "ort": "%ProgramData%/OpenAI/Codex/config.toml",
+                                   "schluessel": k, "soll": v} for k, v in FENSTER.items()])
+
+
+def _fenster_ist(fenster, grenze):
+    return {"einstellung:model_context_window": fenster, "einstellung:model_auto_compact_token_limit": grenze}
+
+
+def test_fenster_datei_fehlt(_konto_unter_tmp):
+    # Faengt: stille Luecke - ohne System-Datei gelten die Benutzer-Werte als "gleich".
+    _toml(_konto_unter_tmp.benutzer, _werte_text(FENSTER))
+    ergebnis = kar.sammle(_fenster_fragen(), wurzel=WURZEL)
+    assert _ist(ergebnis) == _fenster_ist("fehlt", "fehlt")
+    assert {z["lage"] for z in ergebnis} == {"gemessen"}
+    _toml(_konto_unter_tmp.system, "[x]\na = 1\n")   # Datei da, Werte fehlen
+    assert _ist(kar.sammle(_fenster_fragen(), wurzel=WURZEL)) == _fenster_ist("fehlt", "fehlt")
+
+
+def test_fenster_ohne_tomllib_nicht_messbar(_konto_unter_tmp, monkeypatch):
+    # Faengt: ohne jede config.toml meldet ein Python ohne tomllib "fehlt" statt "nicht messbar".
+    monkeypatch.setitem(sys.modules, "tomllib", None)   # Import wirft wie vor Python 3.11
+    ergebnis = kar.sammle(_fenster_fragen(), wurzel=WURZEL)
+    assert {z["lage"] for z in ergebnis} == {"nicht_messbar"} and len(ergebnis) == 2
+    assert all("tomllib fehlt" in str(z) for z in ergebnis)
+
+
+def test_fenster_benutzer_wert_ueberstimmt(_konto_unter_tmp, monkeypatch):
+    # Faengt: falsches Ist - ein Benutzer-Wert ueberstimmt unbemerkt, oder er verdeckt einen falschen System-Wert.
+    welt = _konto_unter_tmp
+    _toml(welt.system, _werte_text(FENSTER))
+    assert _ist(kar.sammle(_fenster_fragen(), wurzel=WURZEL)) == _fenster_ist(1000000, 850000)
+    _toml(welt.orca, "model_context_window = 300000\n")
+    vorher = welt.orca.read_bytes()
+    assert _ist(kar.sammle(_fenster_fragen(), wurzel=WURZEL)) == _fenster_ist(300000, 850000)
+    assert welt.orca.read_bytes() == vorher
+    _toml(welt.system, _werte_text(dict(FENSTER, model_context_window=5)))
+    _toml(welt.orca, _werte_text(FENSTER))
+    assert _ist(kar.sammle(_fenster_fragen(), wurzel=WURZEL)) == _fenster_ist(5, 850000)
+    _toml(welt.system, "\ufeff" + _werte_text(FENSTER).replace("\n", "\r\n"))
+    assert _ist(kar.sammle(_fenster_fragen(), wurzel=WURZEL)) == _fenster_ist(1000000, 850000)
+    for pfad, text, kodierung in ((welt.orca, "kaputt [", "utf-8"), (welt.system, _werte_text(FENSTER), "utf-16")):
+        _toml(pfad, text, kodierung)
+        ergebnis = kar.sammle(_fenster_fragen(), wurzel=WURZEL)
+        assert {(z["ist"], z["lage"]) for z in ergebnis} == {(None, "nicht_messbar")}
+        _toml(welt.orca, "")
+        _toml(welt.system, _werte_text(FENSTER))
+    monkeypatch.setenv("ProgramData", "")   # Ort nicht aufloesbar: nie "fehlt"
+    assert _ist(kar.sammle(_fenster_fragen(), wurzel=WURZEL)) == _fenster_ist(None, None)
+
+
+def test_fenster_mehrere_abweichende_benutzer_werte(_konto_unter_tmp):
+    # Faengt: die Begruendung fuer einen Benutzer-Wert verdeckt einen zweiten, anderen falschen Wert.
+    welt = _konto_unter_tmp
+    zid = "einstellung:model_context_window"
+    zeilen = [{"id": zid, "soll": 1000000, "quelle": "q"}]
+    eintraege = {zid: {"id": zid, "ist": "300000", "grund": "begruendet", "quelle": "q"}}
+
+    def urteil():
+        ergebnis = kar.sammle(_fenster_fragen(), wurzel=WURZEL)
+        assert kar._fern_ist_form(ergebnis) is not None
+        return _ist(ergebnis)[zid], kar._vergleiche(zeilen, ergebnis, eintraege, {})[0][0]["status"]
+
+    _toml(welt.system, _werte_text(FENSTER))
+    _toml(welt.benutzer, "model_context_window = 300000\n")
+    assert urteil() == (300000, "begruendet")
+    _toml(welt.orca, "model_context_window = 300000\n")   # gleicher Wert: bleibt eine Zahl
+    assert urteil() == (300000, "begruendet")
+    _toml(welt.orca, "model_context_window = 5000\n")
+    assert urteil() == ("300000, 5000", "unbegruendet")
+    _toml(welt.orca, 'model_context_window = "%s"\n' % GEHEIM)
+    assert urteil() == ("300000, str", "unbegruendet")
+
+
+def test_fenster_ausgabe_nur_zahlen(_konto_unter_tmp, capsys):
+    # Faengt: fremder Datei-Inhalt (Werte, Parser-Text) in Ergebnis oder Ausgabe; NameError im gesendeten Quelltext.
+    welt = _konto_unter_tmp
+    _toml(welt.system, _werte_text(FENSTER) + 'fremd = "%s"\n' % GEHEIM)
+    _toml(welt.benutzer, 'model_context_window = "%s"\n[x]\ny = "%s"\n' % (GEHEIM, GEHEIM))
+    ergebnis = kar.sammle(_fenster_fragen(), wurzel=WURZEL)
+    assert _ist(ergebnis) == _fenster_ist("str", 850000)
+    _kein_geheimnis(ergebnis, capsys)
+    assert kar._fern_ist_form(ergebnis) is not None
+    lauf = subprocess.run([sys.executable, "-c", _gepackt(_fenster_fragen())], cwd=WURZEL,
+                          capture_output=True, stdin=subprocess.DEVNULL, timeout=120, **verborgen_kwargs())
+    aus, fehl = lauf.stdout.decode("utf-8"), lauf.stderr.decode("utf-8", "replace")
+    assert lauf.returncode == 0, aus + fehl
+    assert _ist(json.loads(aus[len("KS_ABGLEICH_IST "):])) == _fenster_ist("str", 850000)
+    assert GEHEIM not in aus + fehl
+    _toml(welt.benutzer, 'x = "%s' % GEHEIM)
+    ergebnis = kar.sammle(_fenster_fragen(), wurzel=WURZEL)
+    assert _ist(ergebnis) == _fenster_ist(None, None)
+    _kein_geheimnis(ergebnis, capsys)
+
+
+def test_haken_abgeschaltet_ist_anders(tmp_path, monkeypatch, _konto_unter_tmp):
+    # Faengt: hooks = false in einer benutzten config.toml meldet "gleich"; der Fern-Weg verwirft die Meldung.
+    welt = _HakenWelt(tmp_path, monkeypatch)
+    _schreibe_json(welt.system, welt.richtig())
+    namen = [e["name"] for e in welt.fragen()["haken"][0]["erwartet"]]
+    system = welt.system.parent / "config.toml"
+    benutzer = welt.benutzer.parent / "config.toml"
+    orca = welt.orca / "codex-accounts" / "kennung-7f3a9" / "home" / "config.toml"
+    for pfad in (system, benutzer, orca):
+        _toml(pfad, "[features]\nhooks = true\n")
+    assert welt.messen()["ist"] == "vorhanden"
+    for pfad in (system, benutzer, orca):
+        _toml(pfad, "[features]\n")
+    # Audit 8ddd4863a931: der Benutzer-Wert gewinnt; der System-Wert zaehlt nur in Ordnern ohne eigenen Wert.
+    beide = "anders: Haken abgeschaltet; Orca-Profil: anders: Haken abgeschaltet"
+    for pfad, soll in ((system, beide), (benutzer, "anders: Haken abgeschaltet"),
+                       (orca, "Orca-Profil: anders: Haken abgeschaltet")):
+        _toml(pfad, "\ufeff[features]\r\nhooks = false\r\n")
+        zeile = welt.messen()
+        assert (zeile["ist"], zeile["lage"]) == (soll, "gemessen")
+        assert "kennung-7f3a9" not in json.dumps(zeile)
+        assert kar._fern_ist_form([zeile], {"haken:codex": namen}) is not None
+        _toml(pfad, "[features]\n")
+        assert welt.messen()["ist"] == "vorhanden"
+    for pfad in (system, benutzer):
+        _toml(pfad, "[features]\nhooks = false\n")
+    _toml(orca, "[features]\nhooks = true\n")
+    assert welt.messen()["ist"] == "anders: Haken abgeschaltet"   # ohne Doppelnennung
+    _toml(orca, "kaputt [")
+    zeile = welt.messen()
+    assert (zeile["ist"], zeile["lage"]) == (None, "nicht_messbar")
+
+
+def _schalter_welt(tmp_path, monkeypatch):
+    """(welt, system, benutzer, orca): richtige System-Haken, dazu die drei config.toml-Orte."""
+    welt = _HakenWelt(tmp_path, monkeypatch)
+    _schreibe_json(welt.system, welt.richtig())
+    return (welt, welt.system.parent / "config.toml", welt.benutzer.parent / "config.toml",
+            welt.orca / "codex-accounts" / "kennung-7f3a9" / "home" / "config.toml")
+
+
+def test_haken_abgeschaltet_benutzer_wert_gewinnt(tmp_path, monkeypatch, _konto_unter_tmp):
+    # Faengt: falscher Alarm, obwohl jeder Codex-Ordner die System-Abschaltung mit true ueberstimmt.
+    welt, system, benutzer, orca = _schalter_welt(tmp_path, monkeypatch)
+    _toml(system, "[features]\nhooks = false\n")
+    for pfad in (benutzer, orca):
+        _toml(pfad, "[features]\nhooks = true\n")
+    assert welt.messen()["ist"] == "vorhanden"
+    _toml(orca, "[features]\n")   # ohne eigenen Wert gilt der System-Wert
+    assert welt.messen()["ist"] == "Orca-Profil: anders: Haken abgeschaltet"
+
+
+def test_haken_abgeschaltet_mischt_erst_die_dateien(tmp_path, monkeypatch, _konto_unter_tmp):
+    # Faengt: Schalter je Datei statt gemischt - "hooks" der System-Datei geht vor "codex_hooks" des Benutzers.
+    welt, system, benutzer, orca = _schalter_welt(tmp_path, monkeypatch)
+    _toml(system, "[features]\nhooks = false\n")
+    for pfad in (benutzer, orca):
+        _toml(pfad, "[features]\ncodex_hooks = true\n")
+    assert welt.messen()["ist"] == "anders: Haken abgeschaltet; Orca-Profil: anders: Haken abgeschaltet"
+    _toml(system, "[features]\nhooks = true\n")
+    for pfad in (benutzer, orca):
+        _toml(pfad, "[features]\ncodex_hooks = false\n")
+    assert welt.messen()["ist"] == "vorhanden"
+
+
+def test_haken_abgeschaltet_alter_name(tmp_path, monkeypatch, _konto_unter_tmp):
+    # Faengt: der alte Schalter-Name codex_hooks schaltet ab und der Abgleich meldet "vorhanden".
+    welt, system, benutzer, _orca = _schalter_welt(tmp_path, monkeypatch)
+    for pfad in (system, benutzer):
+        _toml(pfad, "[features]\ncodex_hooks = false\n")
+        assert welt.messen()["ist"] == "anders: Haken abgeschaltet"
+        _toml(pfad, "[features]\ncodex_hooks = false\nhooks = true\n")   # beide: hooks gilt
+        assert welt.messen()["ist"] == "vorhanden"
+        _toml(pfad, "[features]\ncodex_hooks = 0\n")   # kein Wahrheitswert
+        assert welt.messen()["ist"] == "vorhanden"
+        _toml(pfad, "[features]\n")

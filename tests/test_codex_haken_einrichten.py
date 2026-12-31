@@ -716,7 +716,8 @@ def test_system_datei_zuerst_dann_benutzer_eintraege_weg(tmp_path, monkeypatch):
 
     monkeypatch.setattr(modul, "atomic_write_text", merke)
     assert modul.main(["--schreiben"]) == 0
-    assert reihenfolge == [modul.system_datei(), codex / "hooks.json", konto / "hooks.json"]
+    assert reihenfolge == [modul.system_datei(), codex / "hooks.json", konto / "hooks.json",
+                           modul.system_datei().with_name("config.toml")]   # E9: Schritt 3 zuletzt
     assert _ziele(_gelesen(modul.system_datei()), "PreToolUse") == ["gate", "helferstart", "marke"]
     for heim in (codex, konto):
         assert _gelesen(heim / "hooks.json") == {"hooks": {"Stop": [FREMD_STOP]}}
@@ -780,8 +781,10 @@ def test_trockenlauf_ohne_diff_nennt_noetige_aenderung(tmp_path, monkeypatch, ca
     datei = _ordner(codex, hooks_json=MIT_KS) / "hooks.json"
     konto = _ordner(orca / "codex-accounts" / "k" / "home", hooks_json=MIT_KS) / "hooks.json"
     assert modul.main(["--ohne-diff"]) == 0
-    erster, zweiter = capsys.readouterr().out.split("Schritt 2")
+    erster, rest = capsys.readouterr().out.split("Schritt 2")
+    zweiter, dritter = rest.split("Schritt 3")
     assert erster.count("Aenderung noetig") == 1 and zweiter.count("Aenderung noetig") == 2
+    assert dritter.count("Aenderung noetig") == 1 and "+++ " not in dritter
     assert "KS-Gruppen an Position" not in zweiter and "+++ " not in erster + zweiter
     assert not modul.system_datei().exists()
     assert [p.read_text(encoding="utf-8") for p in (datei, konto)] == [MIT_KS, MIT_KS]
@@ -789,7 +792,7 @@ def test_trockenlauf_ohne_diff_nennt_noetige_aenderung(tmp_path, monkeypatch, ca
     capsys.readouterr()
     assert modul.main(["--ohne-diff"]) == 0
     aus = capsys.readouterr().out
-    assert "Aenderung noetig" not in aus and aus.count("Keine Aenderung") == 3
+    assert "Aenderung noetig" not in aus and aus.count("Keine Aenderung") == 4
     assert "stehen bereits so" not in aus.split("Schritt 2")[1]
 
 
@@ -840,6 +843,8 @@ def test_administrator_aufruf_nur_fuer_system_datei(tmp_path, monkeypatch, capsy
     # Erster Aufruf (Administrator): nur die System-Datei, keine Benutzer-Datei.
     assert modul.main(["--datei", str(system), "--schreiben"]) == 0
     assert datei.read_text(encoding="utf-8") == MIT_KS
+    # E9: auch die config.toml traegt der Administrator ein; Schritt 3 hat dann nichts zu schreiben.
+    system.with_name("config.toml").write_text(FENSTER_TEXT, encoding="utf-8")
     vorher = (system.read_bytes(), system.stat().st_mtime_ns, sorted(os.listdir(system.parent)))
     # Zweiter Aufruf ohne Schreibrecht: die System-Datei wird nur gelesen, Schritt 2 laeuft.
     monkeypatch.setattr(modul, "atomic_write_text", ohne_recht)
@@ -870,3 +875,154 @@ def test_ohne_schreibrecht_kein_haenger(tmp_path, monkeypatch, capsys):
     assert datei.read_text(encoding="utf-8") == MIT_KS
     err = capsys.readouterr().err
     assert "PermissionError" in err and "Administrator" in err
+
+
+# --- T6109 E9: Codex-Fenstergroesse in der System-config.toml ----------------------------------------------
+
+FENSTER_TEXT = "model_context_window = 1000000\nmodel_auto_compact_token_limit = 850000\n"
+
+
+def _fenster_welt(tmp_path, monkeypatch, inhalt=None):
+    """(modul, codex-Ordner, config.toml der System-Ebene); `inhalt` als Bytes vorab."""
+    modul, codex, _orca = _welt(tmp_path, monkeypatch)
+    ziel = modul.system_datei().with_name("config.toml")
+    if inhalt is not None:
+        ziel.parent.mkdir(parents=True)
+        ziel.write_bytes(inhalt)
+    return modul, codex, ziel
+
+
+def _kopien(ziel):
+    return sorted(ziel.parent.glob("config.toml.ks-sicherung-*"))
+
+
+def test_fenster_einrichter_legt_fehlende_datei_an(tmp_path, monkeypatch):
+    modul, codex, ziel = _fenster_welt(tmp_path, monkeypatch)
+    assert modul.main(["--schreiben"]) == 0
+    assert ziel.read_bytes() == FENSTER_TEXT.encode()
+    assert not _kopien(ziel) and not (codex / "config.toml").exists()
+
+
+def test_fenster_fremde_tabelle_bleibt(tmp_path, monkeypatch):
+    alt = b'\xef\xbb\xbf[x]\r\na = "b"\r\n'
+    modul, _codex, ziel = _fenster_welt(tmp_path, monkeypatch, alt)
+    assert modul.main(["--schreiben"]) == 0
+    neu = FENSTER_TEXT.replace("\n", "\r\n").encode()
+    assert ziel.read_bytes() == b"\xef\xbb\xbf" + neu + alt[3:]
+    assert len(_kopien(ziel)) == 1 and _kopien(ziel)[0].read_bytes() == alt
+
+
+def test_fenster_zweiter_lauf_aendert_nichts(tmp_path, monkeypatch, capsys):
+    modul, _codex, ziel = _fenster_welt(tmp_path, monkeypatch, b"[x]\na = 1\n")
+    assert modul.main(["--schreiben"]) == 0
+    vorher = (ziel.read_bytes(), ziel.stat().st_mtime_ns, sorted(os.listdir(ziel.parent)))
+    capsys.readouterr()
+    assert modul.main(["--schreiben"]) == 0
+    assert (ziel.read_bytes(), ziel.stat().st_mtime_ns, sorted(os.listdir(ziel.parent))) == vorher
+    assert "Keine Aenderung" in capsys.readouterr().out.split("Schritt 3")[1]
+
+
+def test_fenster_abweichende_zeile_ersetzt_sonst_abbruch(tmp_path, monkeypatch, capsys):
+    alt = (b"# kopf\nmodel_context_window  =  300_000  # alt\nmodel_auto_compact_token_limit = 850000\n"
+           b"[x]\nmodel_context_window = 7\n")
+    modul, _codex, ziel = _fenster_welt(tmp_path, monkeypatch, alt)
+    assert modul.main(["--schreiben"]) == 0
+    assert ziel.read_bytes() == alt.replace(b"300_000", b"1000000")
+    for unpassend in (b'model_context_window = "GEHEIM"\n', b'"model_context_window" = 5\n',
+                      b"model_context_window = 1.0\n", b"model_context_window = true\n",
+                      b'a = """\nmodel_context_window = 5\n"""\nmodel_context_window = 5 \n"b" = 1\n'
+                      b'"model_auto_compact_token_limit" = 5\n'):
+        ziel.write_bytes(unpassend)
+        kopien = _kopien(ziel)
+        capsys.readouterr()
+        assert modul.main(["--schreiben"]) == 2, unpassend
+        assert ziel.read_bytes() == unpassend and _kopien(ziel) == kopien
+        aus = capsys.readouterr()
+        assert "GEHEIM" not in aus.out + aus.err and "Abbruch" in aus.err
+
+
+def test_fenster_ohne_schreibrecht_anleitung_ersetzt_statt_doppelt(tmp_path, monkeypatch, capsys):
+    # Faengt: die Anleitung "Zeilen eintragen" erzeugt bei vorhandenem Schluessel ein doppeltes TOML.
+    alt = b"model_context_window = 300000\n"
+    modul, _codex, ziel = _fenster_welt(tmp_path, monkeypatch, alt)
+    echt = modul.atomic_write_text
+
+    def ohne_recht(pfad, text, **kw):
+        if pfad == ziel:
+            raise PermissionError(13, "gesperrt", str(pfad))
+        return echt(pfad, text, **kw)
+
+    monkeypatch.setattr(modul, "atomic_write_text", ohne_recht)
+    assert modul.main(["--schreiben"]) == 2
+    err = capsys.readouterr().err
+    assert "Administrator" in err and FENSTER_TEXT in err
+    assert "nur die Zahl ersetzen" in err and "nur fehlende Zeilen" in err
+    assert ziel.read_bytes() == alt
+
+
+@pytest.mark.parametrize("inhalt", [b'x = "GEHEIM', FENSTER_TEXT.encode("utf-16")])
+def test_fenster_unlesbar_bleibt_unberuehrt(tmp_path, monkeypatch, capsys, inhalt):
+    modul, _codex, ziel = _fenster_welt(tmp_path, monkeypatch, inhalt)
+    assert modul.main(["--schreiben"]) == 2
+    assert ziel.read_bytes() == inhalt and not _kopien(ziel)
+    aus = capsys.readouterr()
+    assert "Abbruch" in aus.err and "GEHEIM" not in aus.out + aus.err and "Traceback" not in aus.err
+
+
+@pytest.mark.parametrize("argumente", [[], ["--ohne-diff"]])
+def test_fenster_trockenlauf_schreibt_und_zeigt_nichts(tmp_path, monkeypatch, capsys, argumente):
+    alt = b'model_context_window = 5\nfremd = "GEHEIM"\n'
+    modul, codex, ziel = _fenster_welt(tmp_path, monkeypatch, alt)
+    benutzer = _ordner(codex, config_toml="model_context_window = 5\n") / "config.toml"
+    vorher = benutzer.read_bytes()
+    assert modul.main(argumente) == 0
+    aus = capsys.readouterr().out
+    assert "Aenderung noetig" in aus.split("Schritt 3")[1]
+    assert "GEHEIM" not in aus and "fremd =" not in aus and "model_context_window = 5" not in aus
+    assert ziel.read_bytes() == alt and not _kopien(ziel)
+    assert modul.main(["--schreiben"]) == 0
+    assert benutzer.read_bytes() == vorher and sorted(os.listdir(codex)) == ["config.toml"]
+
+
+def test_fenster_ort_und_werte_aus_soll_datei(tmp_path, monkeypatch):
+    soll = json.loads((REPO / "config" / "rechner_soll.json").read_text(encoding="utf-8"))
+    zeilen = [z for z in soll["schichten"]["verbund"]["einstellungen"]
+              if z["id"] in ("einstellung:model_context_window", "einstellung:model_auto_compact_token_limit")]
+    modul, _codex, ziel = _fenster_welt(tmp_path, monkeypatch)
+    assert len(zeilen) == 2 and {z["ort"] for z in zeilen} == {modul.SYSTEM_EINSTELLUNGEN}
+    assert modul.main(["--schreiben"]) == 0
+    assert ziel.read_text(encoding="utf-8") == "".join(
+        "%s = %d\n" % (z["id"].split(":")[1], z["soll"]) for z in zeilen)
+    # andere Soll-Zahlen werden uebernommen; fehlende oder keine Ganzzahlen: nichts schreiben
+    ersatz = tmp_path / "soll.json"
+    monkeypatch.setattr(modul, "SOLL_DATEI", ersatz)
+    for zeile, zahl in zip(zeilen, (11, 7)):
+        zeile["soll"] = zahl
+    soll["schichten"]["verbund"]["einstellungen"] = zeilen
+    ersatz.write_text(json.dumps(soll), encoding="utf-8")
+    assert modul.main(["--schreiben"]) == 0
+    assert ziel.read_text(encoding="utf-8") == "model_context_window = 11\nmodel_auto_compact_token_limit = 7\n"
+    vorher = ziel.read_bytes()
+    zeilen[0]["soll"] = "11"
+    ersatz.write_text(json.dumps(soll), encoding="utf-8")
+    assert modul.main(["--schreiben"]) == 2 and ziel.read_bytes() == vorher
+    # eine einzelne Zeile oder eine unlesbare Soll-Datei bleibt ein Abbruch; gar keine Zeile ist seit
+    # Audit 8ddd4863a931 Exit 0 statt 2 (test_fenster_ohne_soll_zeilen_kein_fehler)
+    zeilen[0]["soll"] = 11
+    soll["schichten"]["verbund"]["einstellungen"] = zeilen[:1]
+    ersatz.write_text(json.dumps(soll), encoding="utf-8")
+    assert modul.main(["--schreiben"]) == 2 and ziel.read_bytes() == vorher
+    ersatz.write_text("{kaputt", encoding="utf-8")
+    assert modul.main(["--schreiben"]) == 2 and ziel.read_bytes() == vorher
+
+
+def test_fenster_ohne_soll_zeilen_kein_fehler(tmp_path, monkeypatch, capsys):
+    # Faengt: Installation ohne Fenster-Vorgabe (neutraler Export) endet immer mit Exit 2.
+    modul, _codex, ziel = _fenster_welt(tmp_path, monkeypatch)
+    ersatz = tmp_path / "soll.json"
+    ersatz.write_text(json.dumps({"schichten": {"verbund": {}}}), encoding="utf-8")
+    monkeypatch.setattr(modul, "SOLL_DATEI", ersatz)
+    assert modul.main(["--schreiben"]) == 0
+    assert not ziel.exists()
+    aus = capsys.readouterr()
+    assert "keine Fensterwerte vorgegeben" in aus.out.split("Schritt 3")[1] and "Abbruch" not in aus.err

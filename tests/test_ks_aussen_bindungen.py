@@ -818,6 +818,7 @@ def test_system_datei_von_codex_wird_mitgezaehlt(tmp_path, monkeypatch, capsys):
     start = ("import runpy, sys; sys.modules['yaml'] = None; skript = sys.argv[1]; "
              "sys.argv = [skript, '--help']; runpy.run_path(skript, run_name='__main__')")
     p = subprocess.run([sys.executable, "-c", start, ab.__file__], cwd=str(tmp_path), capture_output=True,
-                       text=True, encoding="utf-8", errors="replace", timeout=60, **verborgen_kwargs())
+                       text=True, encoding="utf-8", errors="replace", timeout=60, stdin=subprocess.DEVNULL,
+                       **verborgen_kwargs())
     assert p.returncode == 0, p.stderr
     assert p.stdout.startswith("usage:"), p.stdout[:200]
