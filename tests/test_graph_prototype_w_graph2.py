@@ -2810,6 +2810,7 @@ def test_wb3_a_kontra_node_argv_byte_genau(monkeypatch, tmp_path):
         sys.executable, str(gp.KONTRA_SCRIPT), "run",
         "--native", "claude",
         "--plan-doc", _wb3_plan_doc_pfad(doc),
+        "--set-id", "ticket-9010",  # #6085: Ticket-Kennung fuer die Zeile `familien`
     ]]
 
     # Zwei Plan-Docs -> zwei Paare, Reihenfolge wie im Claim.
@@ -2821,6 +2822,7 @@ def test_wb3_a_kontra_node_argv_byte_genau(monkeypatch, tmp_path):
         "--native", "claude",
         "--plan-doc", _wb3_plan_doc_pfad("docs/a.md"),
         "--plan-doc", _wb3_plan_doc_pfad("docs/b.md"),
+        "--set-id", "ticket-9010",
     ]]
 
 
@@ -2940,6 +2942,7 @@ def test_wb3_a_gegencheck_node_argv_byte_genau(monkeypatch, tmp_path):
         "--native", "claude",
         "--prompt-file", _wb3_plan_doc_pfad(doc),
         "--pruef-art", "plan",
+        "--set-id", "ticket-9010",  # #6085: Ticket-Kennung fuer die Zeile `familien`
     ]]
 
 

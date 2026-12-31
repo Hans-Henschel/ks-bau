@@ -6666,7 +6666,9 @@ def _wieder_ticket_lesen(nr, kurz):
     daten, grund = halte_tafel.ticket_mit_kommentaren_lesen(
         nr, zeit=WIEDER_GH_ZEIT if kurz else GH_ZEITLIMIT)
     if grund is not None:
-        grund = re.sub(r"^ABBRUCH:\s*", "", grund).replace(" Nichts angelegt.", "").strip()
+        text = re.sub(r"^ABBRUCH:\s*", "", grund).replace(" Nichts angelegt.", "").strip()
+        grund = (halte_tafel.GhGrund(text, grund.art)  # die Art bleibt fuer die Tafel-Zeile
+                 if isinstance(grund, halte_tafel.GhGrund) else text)
     return daten, grund
 
 
@@ -6988,7 +6990,7 @@ def _wieder_tafel_lesen(kurz):
     if meldungen:
         hinweis = "; ".join(meldungen)
         if daten is None:
-            grund = "%s; %s" % (grund, hinweis)
+            grund = halte_tafel.grund_mit_zusatz(grund, hinweis)
         else:
             daten = {**daten, "_wieder_hinweis": "; ".join(
                 x for x in (daten.get("_wieder_hinweis"), hinweis) if x)}

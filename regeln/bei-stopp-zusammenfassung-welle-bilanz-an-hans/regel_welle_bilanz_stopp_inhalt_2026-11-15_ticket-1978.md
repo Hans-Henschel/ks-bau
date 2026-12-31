@@ -55,6 +55,7 @@ Das **Chat-Template** unten gilt für den Status-an-Hans-Output am Welle-Ende (u
 - **Was jetzt bei Dir liegt:** 1-2 Sätze. Welche Entscheidung/Aktion jetzt bei Hans liegt (Router allein, Absichts-Satz — die Maschine lässt das Feld leer).
 - **Modelle je Rolle:** feste Zeile — Bau · Kontra · Treue (kein GO/NO-GO, sondern „geprüft von N von 2") · Plan-Gegencheck · Audit, je mit Modell + Urteil
   (GO / NO-GO / Ausfall). Nicht gelaufene/unbestimmbare Rolle: `nicht bestimmbar` statt weglassen.
+  Hat wegen `familien=aus` dieselbe Familie geprüft, steht bei der Rolle „gleiche Familie (familien=aus)“.
 ```
 
 **Reihenfolge-Regel:** Die Bilanz ist die **Stopp-Zusammenfassung am Welle-Ende** und steht VOR der knappen Buchhaltung (Landungs-Status, PR, Ticket-Stand usw.) — nicht umkehrbar, Hans liest die Bilanz zuerst.
