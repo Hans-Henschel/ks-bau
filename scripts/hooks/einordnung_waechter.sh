@@ -11,6 +11,10 @@ case "$0" in
 esac
 SCRIPT="$SCRIPT_DIR/einordnung_waechter.py"
 WAECHTER=einordnung_waechter
+# Innere Zeitgrenze 9 s: Werkzeug-Grenze 10 s (.claude/settings.json), 1 s bleibt fuer
+# Huelle und Ausfallweg. Antwortet die Pruefung nicht (137), gilt der Ausfallweg.
+GRENZE=9
+ZEITPROG=/usr/bin/timeout
 # cat puffert grosse Edit-Inhalte zuegig; ohne PATH bleibt POSIX-read.
 EINGABE_RC=0
 if command -v cat >/dev/null 2>&1; then
@@ -28,9 +32,18 @@ if [ "$EINGABE_RC" = 0 ] && [ -f "$SCRIPT" ]; then
     for cand in python3 python py; do
         if command -v "$cand" >/dev/null 2>&1; then
             PYBIN=$cand
-            AUS="$(printf '%s' "$EINGABE" | "$PYBIN" "$SCRIPT" 2>/dev/null)"; RC=$?
+            # Fester Pfad; fehlt das Programm, laeuft Python ohne innere Grenze.
+            if [ -x "$ZEITPROG" ]; then set -- "$ZEITPROG" -s KILL "$GRENZE"; else set --; fi
+            AUS="$(printf '%s' "$EINGABE" | "$@" "$PYBIN" "$SCRIPT" 2>/dev/null)"; RC=$?
             case "$RC" in
-                0) [ -z "$AUS" ] || printf '%s\n' "$AUS"; exit 0 ;;
+                0)
+                    if [ -n "$AUS" ]; then
+                        printf '%s\n' "$AUS"
+                    elif [ "$#" = 0 ]; then
+                        TEXT="$WAECHTER: innere Zeitgrenze fehlt, Pfad $ZEITPROG"
+                        printf '{"systemMessage":"%s","hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":"%s"}}\n' "$TEXT" "$TEXT"
+                    fi
+                    exit 0 ;;
                 49|126|127) continue ;;
                 *) break ;;
             esac
