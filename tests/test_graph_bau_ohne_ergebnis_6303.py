@@ -180,6 +180,25 @@ def test_ohne_testdiff_prueft_auch_ohne_bericht(welt, monkeypatch, tmp_path, ber
     assert gp.route_nach_pruefen(state) == "eskalation_node"
 
 
+def test_pruefung_ohne_testdiff_erreicht_eskalation(welt, monkeypatch, tmp_path):
+    # E: Der echte Graph muss den erfolgreichen Einlass zur Eskalation verdrahten;
+    # der direkte Routen-Aufruf allein bemerkt eine falsche Graph-Kante nicht.
+    state, _ = welt
+    _diff(monkeypatch, tmp_path, False)
+    monkeypatch.setattr(gp.subprocess, "run", lambda *a, **k:
+                        CompletedProcess(a, 0, "GO", ""))
+    graph = gp.build_graph(str(tmp_path / "route.sqlite"))
+    config = {"configurable": {"thread_id": "pruef-route"}}
+    state["teil"] = gp._teile.teil_pruefen("pruefung", "pruefung")
+    graph.update_state(config, state, as_node="plan_node")
+    final = graph.invoke(None, config, interrupt_before=["eskalation_node"])
+    assert final["pruefen_returncode"] == 0
+    assert not final.get("abbruch_grund")
+    assert graph.get_state(config).next == ("eskalation_node",)
+    final = graph.invoke(None, config, interrupt_after=["eskalation_node"])
+    assert final["eskalation_log"][-1]["quelle"] == "pruefung"
+
+
 @pytest.mark.parametrize("chronik", ["keine Ausgabe", "fehlender_volltext", "vorhandener_volltext"])
 def test_alter_bericht_oeffnet_die_pruefung_nicht(welt, monkeypatch, tmp_path, chronik):
     # Verify RED A: sachfremder Runtime-Bericht oeffnet trotz leerer Chronik-Runde.
