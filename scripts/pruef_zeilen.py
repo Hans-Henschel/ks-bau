@@ -641,13 +641,17 @@ def _plan_gc_teil(laeufe, wurzel):
             if not isinstance(v, dict):
                 continue
             fs = _findings(v.get("report"))
+            zahl = {}
             for f in fs:
                 name = _modell_name(f)
-                if name not in reihenfolge:
-                    reihenfolge.append(name)
+                # #6085: familien=aus laesst dasselbe Modell zweimal pruefen.
+                zahl[name] = zahl.get(name, 0) + 1
+                platz = (name, zahl[name])
+                if platz not in reihenfolge:
+                    reihenfolge.append(platz)
                 if f.get("verdict") in ("GO", "NO-GO") \
                         and f.get("adapter_exit") == 0 and f.get("returncode") == 0:
-                    verdikt[name] = f["verdict"]
+                    verdikt[platz] = f["verdict"]
                 if f.get("verdict") == "NO-GO":
                     # gegencheck._judge bewahrt bei gekuerztem raw_output
                     # die volle Antwort separat auf. Nie aus dem Tail zitieren:
@@ -670,8 +674,8 @@ def _plan_gc_teil(laeufe, wurzel):
             if lp and lp not in logs:
                 logs.append(lp)
         zusatz = " (%s)" % lauf.get("plan_doc") if len(laeufe) > 1 else ""
-        urteile += [(n, verdikt.get(n, "fehlt: kein auswertbares Urteil") + zusatz)
-                    for n in reihenfolge]
+        urteile += [(p[0], verdikt.get(p, "fehlt: kein auswertbares Urteil") + zusatz)
+                    for p in reihenfolge]
     return {"station": "plan-gc", "pruef_kennung": _kennung(ids, "plan-gc"),
             "urteile": urteile, "einwaende": einwaende,
             "fundstelle": " · ".join(logs)}

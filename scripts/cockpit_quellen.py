@@ -95,6 +95,7 @@ HALT_BEZEICHNUNG = {
     'h4': 'Änderung an Kern, Regeln, Hooks', 'h5': 'Einwand von Gewicht',
     'h7': 'Kontext-Halte-Schwelle', 'start': 'Ticket-Start',
     'beispiele': 'Beispiel-Abnahme', 'abschluss': 'Schließen und Löschen', 'sonstig': 'Rest',
+    'familien': 'Prüfer-Familien (kein Halt)',
     'vertretung': 'Review-Bot (nur Anzeige, kein Halt)',
 }
 # E22 §11.15.4: Wort und Tooltip aus Entwurf build.py, KLAR.

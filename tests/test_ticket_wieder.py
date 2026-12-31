@@ -615,7 +615,7 @@ def test_tafel_zeile_zeigt_abweichungen_und_ticket_vorrang(welt, capsys):
     welt.tafel = ({"body": "", "comments": [_kommentar("Halte-Tafel: h5=semi h7=aus")]}, None)
     welt.kommentare = [_kommentar("Halte-Tafel: start=aus, h5=aus")]
     assert _tafel_zeilen(welt.lauf(capsys, "--kurz")[1]) == [
-        "Halte-Tafel: an: h4, beispiele, abschluss, sonstig"
+        "Halte-Tafel: an: h4, beispiele, abschluss, sonstig, familien"
         " · aus: h5 (Ticket), h7, start (Ticket)"]
 
 
