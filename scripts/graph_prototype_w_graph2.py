@@ -2654,29 +2654,36 @@ def pruefen_node(state: GraphState) -> dict:
     # Overrides kommen keine `--pruefer-override`/`--effort-slot`-Teile dazu.
     # 77-t1308: ausdrueckliche/Eskalations-Overrides gewinnen je Slot.
     overrides = state.get("pruefer_override") or []
+    pins = []
     if (state.get("pruefer_paar_fest")
             and state.get("pruefer_paar_bauer") == bau_modell):
+        gesetzte_slots = {int(i) for i, _, _ in overrides}
+        pins.extend(e for e in state["pruefer_paar_fest"]
+                    if int(e[0]) not in gesetzte_slots)
+    pins.extend(overrides)
+    # #6084: Paar-Pins und Eskalations-/Denkstufen-Pins sind automatische
+    # Festlegungen. Nur die unveraenderten Vorgaben des Aufrufers sind Proben.
+    vorgaben = state.get("aufrufer_vorgaben")
+    ausdruecklich = {tuple(e) for e in vorgaben["pruefer_override"]} if vorgaben else set()
+    freie_slots = set()
+    if pins:
         import pruefer_rotation
         sperren = pruefer_rotation.lies_sperren()
-        gesetzte_slots = {int(i) for i, _, _ in overrides}
-        for idx, cli, model in state.get("pruefer_paar_fest") or []:
-            if int(idx) not in gesetzte_slots:
-                # #6084: ein automatisch festgehaltenes Paar ist kein
-                # ausdruecklicher Override auf ein Konto ohne Guthaben.
-                konto = gegencheck.konto(model, cli=cli)
-                if sperren.get(konto, {}).get("grund") == pruefer_rotation.GRUND_GUTHABEN:
-                    sys.stderr.write(
-                        "[PRUEFEN] Konto %s: Guthaben leer (%s); "
-                        "automatischer Pruefer-Platz %d wird frei gewaehlt.\n"
-                        % (konto, pruefer_rotation.GRUND_GUTHABEN, int(idx)))
-                    continue
-                cmd += ["--pruefer-override", "%d=%s:%s" % (int(idx), cli, model)]
-    for eintrag in overrides:
-        idx, cli, model = eintrag
+    for idx, cli, model in pins:
+        konto = gegencheck.konto(model, cli=cli)
+        if ((idx, cli, model) not in ausdruecklich
+                and sperren.get(konto, {}).get("grund") == pruefer_rotation.GRUND_GUTHABEN):
+            sys.stderr.write(
+                "[PRUEFEN] Konto %s: Guthaben leer (%s); "
+                "automatischer Pruefer-Platz %d wird frei gewaehlt.\n"
+                % (konto, pruefer_rotation.GRUND_GUTHABEN, int(idx)))
+            freie_slots.add(int(idx))
+            continue
         cmd += ["--pruefer-override", "%d=%s:%s" % (int(idx), cli, model)]
     for eintrag in state.get("effort_override") or []:
         idx, wert = eintrag
-        cmd += ["--effort-slot", "%d=%s" % (int(idx), wert)]
+        if int(idx) not in freie_slots:
+            cmd += ["--effort-slot", "%d=%s" % (int(idx), wert)]
     # W7/S7.1: die Chronik der Pruefer-Wechsel ins BEFUNDPAKET reichen. Rein
     # beschreibend — gesteuert wird ausschliesslich ueber --pruefer-override
     # zwei Zeilen darueber. Ohne Vermerke kommt kein `--wechsel-vermerk`-Teil

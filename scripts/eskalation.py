@@ -1098,7 +1098,7 @@ def kandidaten(rolle, ausschluss_familien=(), *, kandidaten_fn=None,
     # (ausser Guthaben bleibt der Merker ein Rang-Merkmal; Guthaben und
     # laut Stand leere Konten sind bereits oben ausgeschlossen).
     hinten = {k: v for k, v in sperren.items()
-              if kontingent is False or v.get("grund") != pruefer_rotation.GRUND_GUTHABEN}
+              if v.get("grund") != pruefer_rotation.GRUND_GUTHABEN}
     if hinten:
         # P0 "keine stillen Limits": wer nach hinten sortiert, sagt es laut.
         gebremst = pruefer_rotation.nur_gebremste_konten(sperren)
