@@ -5029,40 +5029,19 @@ def test_war8_sperre_laesst_nur_feste_vorlage_zu(monkeypatch, tmp_path):
         assert gesehen == [], "gesperrte Vorlage hat den Modellstart erreicht"
 
 
-def _audit_steuerbaum(tmp_path, kopf_zeilen, rolle="ks-maschine"):
-    """Kleiner Audit-Steuerbaum: opencode.json mit permission-Block, AGENTS.md,
-    eine Rollendatei mit dem gegebenen Kopf (Zeilenliste)."""
-    root = tmp_path / ("steuer_" + rolle)
-    (root / ".opencode" / "agent").mkdir(parents=True)
-    (root / "AGENTS.md").write_text("AGENTS", encoding="utf-8")
-    (root / "opencode.json").write_text(
-        json.dumps({"permission": {"edit": "deny", "bash": "deny"}}), encoding="utf-8")
-    (root / ".opencode" / "agent" / (rolle + ".md")).write_text(
-        os.linesep.join(["---", *kopf_zeilen, "---", "", "Rollenkoerper", ""]),
-        encoding="utf-8")
-    return root
-
-
-def test_audit_maschinenrolle_behaelt_websuche_sperre(tmp_path):
-    # Fehler: eine Maschinenrolle mit permission-, aber ohne tools-Block
-    # verliert ihre Websuche-Sperre im Audit-Overlay (agent["permission"] fehlt).
-    root = _audit_steuerbaum(tmp_path, [
-        "description: Maschinenrolle",
-        "mode: all",
-        "permission:",
-        "  websearch: deny",
-    ])
+def test_audit_maschinenrolle_behaelt_websuche_sperre():
+    # Fehler: die echte Rollendatei .opencode/agent/ks-maschine.md (permission-
+    # Block ohne tools-Block) faellt im Audit-Weg durch oder das Overlay gibt
+    # der Maschinenrolle mehr Rechte als `websearch: deny`.
+    # Nachbar test_6053_rolle_ohne_rechte_klare_meldung prueft denselben Zweig
+    # an einer Attrappen-Rolle; hier laeuft die echte Rolle mit der echten
+    # Steuer-Konfig des Repos durch `_audit_opencode_rolle()` — nur dieser Weg
+    # faengt einen Rollenkopf, den der Audit-Pfad ablehnt (unbekanntes Feld,
+    # ungueltiger mode), und ein Overlay, das Rechte ueber die Sperre hinaus
+    # erteilt.
     _permission, agent, _instructions = ca._audit_opencode_rolle(
-        root, "ks-maschine", maschinen_default=True)
-    assert agent["permission"]["websearch"] == "deny"
-    # Ohne beide Bloecke bleibt das Verhalten gleich: keine eigenen Rechte.
-    leer = _audit_steuerbaum(tmp_path, [
-        "description: Maschinenrolle",
-        "mode: all",
-    ], rolle="ks-ohne-bloecke")
-    _permission, agent_leer, _instructions = ca._audit_opencode_rolle(
-        leer, "ks-ohne-bloecke", maschinen_default=True)
-    assert "permission" not in agent_leer
+        _REPO, ca.OC_MASCHINEN_ROLLE, maschinen_default=True)
+    assert agent["permission"] == {"websearch": "deny"}
 
 
 def test_pi_weist_maschinenrolle_weiter_ab():
