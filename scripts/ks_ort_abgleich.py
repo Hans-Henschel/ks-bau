@@ -58,6 +58,7 @@ GRUNDKOPIE = "_haupt"                    # Quelle: scripts/ticket_sitzung.py GRU
 PROJEKT_DATEI = "ks-projekt.json"        # Quelle: scripts/ticket_sitzung.py PROJEKT_DATEI
 # Quelle: docs/worker/newsfeed.md:54 (`KS-Worker-<name>`) und Bauplan 8.3 (`KS-Herzschlag-Anmeldung`).
 AUFGABEN_NAMEN = {
+    "cockpit_uebersetzer": "KS_cockpit_uebersetzer",  # Ticket #5209
     "herzschlag_anmeldung": "KS-Herzschlag-Anmeldung",
     "modell_hinweise": "KS-Modell-Hinweise",
 }
