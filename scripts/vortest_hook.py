@@ -16,6 +16,9 @@ Programm-Baum (PYTHONPATH nur dessen scripts/ und Wurzel, Python -P); Plan-Pfade
 Prüf-Programm; Docwacht nennt das geladene __file__. Ohne --baum bestimmt eine geerbte
 KS_PAPIER_ROOT NICHT den Git-Baum. kernanker ist ausschliesslich mit --baum erlaubt und braucht
 keinen PRE_COMMIT-Bereich. --mit-tests nur bei befund-schutz mit --baum startet dessen Test-Anteil.
+--baum muss nichtleer und die aufgeloeste Git-Wurzel sein; sonst Exit 1.
+Git und Kinder erhalten wurzeln._git_umgebung(), Kinder ohne PYTEST_ADDOPTS/PYTEST_PLUGINS.
+gitleaks wird vorher absolut aufgeloest und darf nicht im geprueften Baum liegen.
 Mit --baum sind Kleber-Ausfaelle immer Exit 1; keine neue Uebersetzung von Kindprozess-Codes.
 Die bestehende Ausnahme secret Code 3 (nur Kern-Budget ausgefallen) bleibt unveraendert.
 
@@ -119,6 +122,7 @@ if str(SKRIPTE) not in sys.path:
     sys.path.insert(0, str(SKRIPTE))
 
 from ci_meldung import ausfall_warnung  # noqa: E402, F401
+import wurzeln  # noqa: E402
 
 _IMPORT_FEHLER = None
 try:
@@ -178,8 +182,10 @@ def _lauf(befehl, repo=REPO):
     baum = _BAUM.get()
     umgebung = {}
     if baum is not None:
-        umgebung["env"] = dict(os.environ, KS_PAPIER_ROOT=str(baum), REPO_ROOT=str(baum),
+        umgebung["env"] = dict(wurzeln._git_umgebung(), KS_PAPIER_ROOT=str(baum), REPO_ROOT=str(baum),
                                PYTHONPATH=os.pathsep.join((str(SKRIPTE), str(REPO))))
+        for name in ("PYTEST_ADDOPTS", "PYTEST_PLUGINS"):
+            umgebung["env"].pop(name, None)
         repo = baum
     p = subprocess.run(befehl, cwd=str(repo), stdin=subprocess.DEVNULL, capture_output=True,
                        text=True, encoding="utf-8", errors="replace", **umgebung, **verborgen_kwargs())
@@ -200,8 +206,9 @@ def _lauf(befehl, repo=REPO):
 
 
 def _git(*args):
+    umgebung = {"env": wurzeln._git_umgebung()} if _BAUM.get() is not None else {}
     p = subprocess.run(["git", *args], cwd=str(_BAUM.get() or REPO), stdin=subprocess.DEVNULL, capture_output=True,
-                       text=True, encoding="utf-8", errors="replace", **verborgen_kwargs())
+                       text=True, encoding="utf-8", errors="replace", **umgebung, **verborgen_kwargs())
     return p.returncode, p.stdout.strip(), p.stderr.strip()
 
 
@@ -466,7 +473,11 @@ def pruefe(name):
         if not programm:
             raise HookFehler("gitleaks fehlt (KS_GITLEAKS nicht gesetzt, nicht im PATH)")
         if _BAUM.get() is not None:
-            detail_ausgabe("Prüf-Programm: %s" % Path(programm).resolve())
+            programm = Path(programm).resolve()
+            if programm.is_relative_to(_BAUM.get()):
+                raise HookFehler("gitleaks darf nicht aus dem geprueften Baum stammen")
+            programm = str(programm)
+            detail_ausgabe("Prüf-Programm: %s" % programm)
         return _lauf([programm, "git", "--redact", "--no-banner", "--verbose", "--log-opts=%s" % text, "."])
     if name == "befund-schutz":
         optionen = [] if _MIT_TESTS.get() else ["--ohne-tests"]
@@ -508,10 +519,9 @@ def main(argv=None):
     try:
         if "--baum" in argv:
             pos = argv.index("--baum")
-            baum = Path(argv[pos + 1]).resolve()
+            from befunde_schutz import pruef_repo
+            baum = pruef_repo(argv[pos + 1])
             del argv[pos:pos + 2]
-            if not baum.is_dir():
-                raise ValueError("--baum ist kein Ordner")
         if "--mit-tests" in argv:
             argv.remove("--mit-tests")
             mit_tests = True
@@ -521,7 +531,7 @@ def main(argv=None):
             raise ValueError("Pruefung mit diesem Baum-Aufruf nicht erlaubt")
         if mit_tests and (argv[0] != "befund-schutz" or baum is None):
             raise ValueError("--mit-tests nur fuer befund-schutz mit --baum")
-    except (ValueError, IndexError) as exc:
+    except (ValueError, IndexError, OSError, subprocess.SubprocessError) as exc:
         print("Aufruf: vortest_hook.py <%s> [--baum <Ordner>] [--mit-tests]: %s"
               % ("|".join((*PRUEFUNGEN, "kernanker")), exc), file=sys.stderr)
         return 1

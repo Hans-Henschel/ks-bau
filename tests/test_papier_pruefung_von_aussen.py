@@ -53,9 +53,9 @@ def _prozess(repo, skript, *args):
 def _gitleaks(repo, monkeypatch):
     # V4: gitleaks ist die fremde CLI-Grenze. Der Ersatz prueft CWD und liefert
     # kontrollierte Codes; die eigentliche Secret-Erkennung wird hier nicht behauptet.
-    stub = repo / "leaks.py"
+    stub = repo.parent / "leaks.py"
     stub.write_text("from pathlib import Path\nimport sys\nassert Path('docs/x.md').is_file()\nsys.exit(1 if Path('fund').exists() else 0)\n", encoding="utf-8")
-    launcher = repo / ("leaks.cmd" if os.name == "nt" else "leaks")
+    launcher = repo.parent / ("leaks.cmd" if os.name == "nt" else "leaks")
     launcher.write_text((f'@"{sys.executable}" "{stub}" %*\n' if os.name == "nt"
                          else f'#!/bin/sh\nexec "{sys.executable}" "{stub}" "$@"\n'), encoding="utf-8")
     launcher.chmod(0o755)
@@ -180,15 +180,16 @@ def test_kernanker_nur_mit_baum(repo, monkeypatch):
 
 @pytest.mark.parametrize("name", ["docwacht", "papier-check", "kernanker", "befund-schutz", "secret", "schrumpf", "gitleaks"])
 @pytest.mark.parametrize("code", [0, 1, 2, 3, 4, 7])
-def test_exit_codes_unveraendert(tmp_path, monkeypatch, name, code):
-    repo = tmp_path
+def test_exit_codes_unveraendert(repo, monkeypatch, name, code):
     monkeypatch.setattr(vortest_hook, "bereich", lambda: ("B", "K", "B"))
     monkeypatch.setattr(vortest_hook, "index_pruefen", lambda *a: None)
     monkeypatch.setattr(vortest_hook, "geaenderte_papiere", lambda *a: (["docs/BAUPLAN_X.md"], ["docs/x.md"]))
     monkeypatch.setenv("KS_GITLEAKS", sys.executable)
     # Nur Kindprozess-Grenze ersetzt, Auswahl/Code-Rueckgabe und -P bleiben echt.
-    monkeypatch.setattr(vortest_hook.subprocess, "run", lambda *a, **k: SimpleNamespace(
-        returncode=code, stdout="", stderr=""))
+    echt = subprocess.run
+    monkeypatch.setattr(vortest_hook.subprocess, "run", lambda befehl, **k: (
+        echt(befehl, **k) if befehl[0] == "git" else SimpleNamespace(
+            returncode=code, stdout="", stderr="")))
     erwartet = 0 if name == "secret" and code == 3 else code  # vorhandene Budget-Ausfall-Regel
     assert vortest_hook.main([name, "--baum", str(repo)]) == erwartet
     if name == "befund-schutz":
@@ -268,6 +269,7 @@ def test_attrappen_werden_nicht_geladen(repo, monkeypatch, name):
     ("programm", False), ("code_eingang", False), ("beleg_code_eingang", False),
     ("ausfuehrbar", False), ("verweis", False), ("liste_fehlt", None), ("liste_kaputt", None),
     ("schub", True), ("schub_angepasst", True), ("schub_plus_beleg", True),
+    ("schub_150", True), ("schub_umlaut", True),
     ("schub_docs_nennt", True), ("schub_zurueck", False), ("schub_anderer_ordner", False),
     ("schub_neu_geschrieben", False), ("schub_ausfuehrbar", False),
     *[("lese_" + o, False) for o in ("bench_data", "pruefer_messung", "pruefreihe2", "gobias", "welle_stats", "tempo_1169", "cockpit_w9")],
@@ -283,7 +285,11 @@ def test_mit_archiv_wie_werkstatt(repo, capsys, fall, erwartet):
             alt, neu = neu, alt
         if fall == "schub_anderer_ordner":
             alt = "docs/tech/PLAN_X.md"
+        if fall == "schub_umlaut":
+            alt, neu = "docs/vorhaben/a/Prü.md", "_archive/a/Prü.md"
         vorab = {alt: inhalt}
+        if fall == "schub_150":
+            vorab.update({f"docs/vorhaben/a/PLAN_{i:03}.md": inhalt + str(i) for i in range(149)})
         if fall.startswith("nennt_"):
             vorab[fall.removeprefix("nennt_")] = "PLAN_X.md\n"
         if fall == "schub_docs_nennt":
@@ -291,6 +297,9 @@ def test_mit_archiv_wie_werkstatt(repo, capsys, fall, erwartet):
         _aendern(repo, vorab)
         (repo / neu).parent.mkdir(parents=True, exist_ok=True)
         (repo / alt).rename(repo / neu)
+        if fall == "schub_150":
+            for i in range(149):
+                (repo / f"docs/vorhaben/a/PLAN_{i:03}.md").rename(repo / f"_archive/a/PLAN_{i:03}.md")
         if fall == "schub_angepasst":
             dateien[neu] = inhalt + "Nachtrag\n"
         elif fall == "schub_neu_geschrieben":
@@ -354,3 +363,86 @@ def test_mit_archiv_wie_werkstatt(repo, capsys, fall, erwartet):
     else:
         assert rc == 0, aus.err
         assert aus.out.splitlines() == [f"nur_docs={str(erwartet).lower()}"]
+
+
+@pytest.mark.parametrize("fall", ["leer", "unterordner", "kein_git", "fehlt", "gitleaks_im_baum"])
+def test_ungueltiger_baum_endet_hart(repo, monkeypatch, fall):
+    ziel = {"leer": "", "unterordner": str(repo / "docs"),
+            "kein_git": str(repo.parent), "fehlt": str(repo / "fehlt")}.get(fall, str(repo))
+    if fall == "gitleaks_im_baum":
+        _aendern(repo, {"docs/x.md": "zwei\n", "leaks.cmd": "@exit /b 0\n"})
+        monkeypatch.setenv("KS_GITLEAKS", str(repo / "leaks.cmd"))
+        monkeypatch.setenv("PRE_COMMIT_FROM_REF", "HEAD~1")
+        monkeypatch.setenv("PRE_COMMIT_TO_REF", "HEAD")
+        assert vortest_hook.main(["gitleaks", "--baum", ziel]) == 1
+    else:
+        assert vortest_hook.main(["kernanker", "--baum", ziel]) == 1
+        liste = repo.parent / "pfade.txt"
+        liste.write_text("docs/x.md\n", encoding="utf-8")
+        assert befunde_schutz.main(["--repo", ziel, "--dateien", str(liste)]) == 1
+
+
+@pytest.mark.parametrize("variable", [*befunde_schutz.wurzeln._GIT_LEAK_VARS, "PYTEST_ADDOPTS", "PYTEST_PLUGINS"])
+def test_geerbte_umgebung_wirkt_nicht(repo, monkeypatch, variable, capsys):
+    _aendern(repo, {"docs/befunde/probe.md": "Prosa\n"})
+    monkeypatch.setenv(variable, "--collect-only" if variable == "PYTEST_ADDOPTS" else "falscher-ort")
+    monkeypatch.setenv("PRE_COMMIT_FROM_REF", "HEAD~1")
+    monkeypatch.setenv("PRE_COMMIT_TO_REF", "HEAD")
+    echt = subprocess.run
+    kinder = []
+    def prozess(befehl, **kwargs):
+        if befehl[0] != "git":
+            kinder.append(kwargs["env"])
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        return echt(befehl, **kwargs)
+    monkeypatch.setattr(subprocess, "run", prozess)
+    assert vortest_hook.main(["befund-schutz", "--baum", str(repo), "--mit-tests"]) == 0
+    assert befunde_schutz.main(["--repo", str(repo), "--basis", "HEAD~1", "--kopf", "HEAD"]) == 0
+    assert len(kinder) == 3
+    assert all(variable not in env for env in kinder)
+    assert all(env["KS_PAPIER_ROOT"] == str(repo.resolve()) for env in kinder)
+
+
+@pytest.mark.parametrize("fall", ["sauber", "collect_only", "plugin", "union", "union_attr"])
+def test_befund_tests_echter_weg_mit_attrappe(repo, monkeypatch, capfd, fall):
+    _akten_sauber(repo)
+    shutil.copyfile(ROOT / ".gitattributes", repo / ".gitattributes")
+    spur = repo / "fremder_test_geladen"
+    _schreiben(repo, {"tests/test_t2304_beispiele.py": (
+        f"from pathlib import Path\nPath({str(spur)!r}).touch()\nraise RuntimeError('ATTRAPPE')\n")})
+    _ok(repo, "add", "-A")
+    _ok(repo, "commit", "-qm", "akten")
+    if fall in ("union", "union_attr"):
+        _schreiben(repo, {".gitattributes": "docs/befunde/*.md merge=union\n"})
+    if fall == "collect_only":
+        monkeypatch.setenv("PYTEST_ADDOPTS", "--collect-only")
+    if fall == "plugin":
+        monkeypatch.setenv("PYTEST_PLUGINS", "nicht_vorhandenes_plugin")
+    monkeypatch.setenv("PRE_COMMIT_FROM_REF", "HEAD~1")
+    monkeypatch.setenv("PRE_COMMIT_TO_REF", "HEAD")
+    # V4: nur die teure Dateiauswahl kuerzen; hook, main, check und pytest laufen echt.
+    node = "tests/test_t2304_beispiele.py::" + {
+        "union": "test_beispiel_3_rebase_loeschen_gegen_aendern_endet_mit_konflikt",
+        "union_attr": "test_beispiel_3_keine_der_fuenf_akten_hat_union",
+    }.get(fall, "test_beispiel_4_echte_akten_haben_keine_marker_zeile")
+    echt = subprocess.run
+    gestartet = []
+    def prozess(befehl, **kwargs):
+        if any(Path(str(a)).name == "befunde_schutz.py" for a in befehl):
+            index = next(i for i, a in enumerate(befehl) if Path(str(a)).name == "befunde_schutz.py")
+            code = (f"import sys; sys.path.insert(0, {str(ROOT / 'scripts')!r}); "
+                    f"import befunde_schutz as b; b.TESTDATEIEN=({node!r},); "
+                    "sys.exit(b.main(sys.argv[1:]))")
+            befehl = [sys.executable, "-P", "-X", "utf8", "-c", code, *befehl[index + 1:]]
+            gestartet.append(befehl)
+        kwargs.setdefault("timeout", 120)
+        return echt(befehl, **kwargs)
+    monkeypatch.setattr(subprocess, "run", prozess)
+    rc = vortest_hook.main(["befund-schutz", "--baum", str(repo), "--mit-tests"])
+    text = capfd.readouterr().out
+    assert rc == (2 if fall in ("union", "union_attr") else 0), text
+    assert len(gestartet) == 1
+    assert "Prüf-Programm: " + str(ROOT / node) in text
+    assert ("1 failed" if fall in ("union", "union_attr") else "1 passed") in text
+    assert not spur.exists(), text
+    assert "ATTRAPPE" not in text

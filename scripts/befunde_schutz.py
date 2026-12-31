@@ -19,7 +19,10 @@ Dazu (GL-5 Landung 3, E8) die Option `--ohne-tests`: nur `befunde.py check`, ohn
 Programme und Testdateien bleiben absolut aus dem eigenen Programm-Baum; Python -P und ein
 PYTHONPATH nur aus dessen scripts/ und Wurzel verhindern Imports aus dem Papier-Baum.
 KS_PAPIER_ROOT und REPO_ROOT zeigen fuer die Kinder auf --repo; eine geerbte KS_BEFUNDE_DIR
-wird dabei nicht benutzt. Die Ausgabe nennt befunde.py und die tatsaechlich gestarteten Testdateien.
+wird dabei nicht benutzt. Git-Variablen werden mit wurzeln._git_umgebung() bereinigt;
+Kinder erben weder PYTEST_ADDOPTS noch PYTEST_PLUGINS. --repo muss nichtleer und die
+aufgeloeste Git-Wurzel sein (Windows: Gross-/Kleinschreibung egal), sonst Exit 1.
+Die Ausgabe nennt befunde.py und die tatsaechlich gestarteten Testdateien.
 
 Ausgabe (letzte Zeile `befunde_schutz=...`) und Exit:
   befunde_schutz=entfaellt          Exit 0  kein Befund-Pfad geaendert
@@ -65,14 +68,31 @@ def betrifft_befunde(pfade: Iterable[str]) -> bool:
     return any(_norm(p).startswith(BEFUND_PRAEFIX) for p in pfade)
 
 
-def geaenderte_pfade(basis: str, kopf: str, *, repo: str = ".") -> list[str]:
+def pruef_repo(wert: str) -> Path:
+    """Ein ausdruecklicher Pruefbaum muss die aufgeloeste Git-Wurzel sein."""
+    if not wert:
+        raise ValueError("leerer Pruefbaum")
+    repo = Path(wert).resolve()
+    ergebnis = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=repo,
+                              env=wurzeln._git_umgebung(), capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
+                              timeout=GIT_ZEITGRENZE_S, check=False)
+    if ergebnis.returncode or not ergebnis.stdout.strip():
+        raise ValueError("Pruefbaum ist keine lesbare Git-Wurzel")
+    wurzel = Path(ergebnis.stdout.strip()).resolve()
+    if os.path.normcase(str(repo)) != os.path.normcase(str(wurzel)):
+        raise ValueError("Pruefbaum muss die Git-Wurzel sein")
+    return repo
+
+
+def geaenderte_pfade(basis: str, kopf: str, *, repo: str = ".", env=None) -> list[str]:
     """Pfade, die `kopf` gegenueber `basis` hinzufuegt/kopiert/aendert/umbenennt (Zielpfad)/Typ-aendert."""
     befehl = ["git", "-C", repo, "-c", "core.quotePath=false", "diff", "--name-only",
               "--no-renames", "--diff-filter=ACMRT", basis, kopf]
     try:
         ergebnis = subprocess.run(befehl, capture_output=True, text=True, encoding="utf-8",
                                   errors="replace", stdin=subprocess.DEVNULL,
-                                  timeout=GIT_ZEITGRENZE_S, check=False)
+                                  timeout=GIT_ZEITGRENZE_S, check=False, env=env)
     except (OSError, subprocess.SubprocessError) as exc:
         raise RuntimeError("git nicht startbar: %s" % exc) from exc
     if ergebnis.returncode != 0:
@@ -160,14 +180,19 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--ohne-tests", action="store_true",
                    help="nur befunde.py check, keine Befund-Testdateien (Vortest-Pruefreihe)")
     a = p.parse_args(argv)
-    repo = Path(a.repo).resolve() if a.repo is not None else REPO
-    env = (dict(os.environ, KS_PAPIER_ROOT=str(repo), REPO_ROOT=str(repo),
+    try:
+        repo = pruef_repo(a.repo) if a.repo is not None else REPO
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        _ausgabe("befunde_schutz=fehler: Aufruf: %s" % exc)
+        return 1
+    env = (dict(wurzeln._git_umgebung(), KS_PAPIER_ROOT=str(repo), REPO_ROOT=str(repo),
                 PYTHONPATH=os.pathsep.join((str(REPO / "scripts"), str(REPO))))
            if a.repo is not None else None)
     if a.repo is not None:
         _ausgabe("Prüf-Programm: %s" % (REPO / "scripts/befunde.py"))
         # Ein fremder Baum ist ausdruecklich gewaehlt: keine geerbte Akten-Sandbox.
-        env.pop("KS_BEFUNDE_DIR", None)
+        for name in ("KS_BEFUNDE_DIR", "PYTEST_ADDOPTS", "PYTEST_PLUGINS"):
+            env.pop(name, None)
     git_form = a.basis is not None or a.kopf is not None
     if a.dateien is not None and git_form:
         _ausgabe("befunde_schutz=fehler: Aufruf: --dateien und --basis/--kopf schliessen sich aus")
@@ -180,7 +205,7 @@ def main(argv: list[str] | None = None) -> int:
             text = Path(a.dateien).read_text(encoding="utf-8")
             pfade = [_norm(z.strip()) for z in text.splitlines() if z.strip()]
         else:
-            pfade = geaenderte_pfade(a.basis, a.kopf, repo=str(repo))
+            pfade = geaenderte_pfade(a.basis, a.kopf, repo=str(repo), **({"env": env} if env is not None else {}))
     except (RuntimeError, OSError, UnicodeDecodeError) as exc:
         _ausgabe("befunde_schutz=fehler: %s" % exc)
         return 1
