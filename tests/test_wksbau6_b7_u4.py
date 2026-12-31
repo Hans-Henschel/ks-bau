@@ -252,7 +252,7 @@ def test_beleg_freigabe_startet_ohne_papier_variable_keinen_prozess(
     Naechster Bestand: T7-73 prueft getrennte Orte, verbietet aber keine Prozesse;
     test_worker_ablage_reparatur prueft die andere Grenze (Wegwerf-Zeitplan).
     """
-    from test_cockpit_uebersetzer import kurz_modul, freigabe_eintrag
+    from test_cockpit_uebersetzer import beleg_schreiben, kurz_modul, freigabe_eintrag
 
     kurz = kurz_modul()
     root = tmp_path / ort
@@ -272,7 +272,7 @@ def test_beleg_freigabe_startet_ohne_papier_variable_keinen_prozess(
     basis = papier if papier_variable == "getrennt" else root
     beleg = basis / relativ
     beleg.parent.mkdir(parents=True)
-    beleg.write_text("{}", encoding="utf-8")
+    beleg_schreiben(beleg)
     freigabe.write_text(json.dumps({"handgriff": freigabe_eintrag(relativ)}), encoding="utf-8")
 
     def verboten(*args, **kwargs):
