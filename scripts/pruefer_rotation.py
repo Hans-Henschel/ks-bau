@@ -105,6 +105,7 @@ SPERRE_STD_S = 3 * 3600.0
 #: als letzter Ausweg weiter waehlbar; kein Kontingent-Fenster.
 BREMSE_S = 30 * 60.0
 GRUND_BREMSE = "gleichzeitig_gebremst"
+GRUND_GUTHABEN = "guthaben_leer"
 #: Harte Obergrenze JEDER Sperre. WERT: 24 h Â· QUELLE: Hans-Entscheid 2026-08-13
 #: (*"da zb Codex oft schon frueher wieder freigibt, gegen die eigene Ansage"*) Â·
 #: KONSEQUENZ: eine vom Anbieter genannte laengere Frist wird gekappt â€” lieber
@@ -727,7 +728,7 @@ def merke_sperre(konto, grund="", beleg="", dauer_s=None, pfad=None,
     NICHT die Hersteller-Familie — ein leeres Konto darf kein volles Geschwister-
     Konto derselben Marke mitreissen. Die Datei-Struktur bleibt unveraendert.
 
-    KEIN AUSSCHLUSS, nur ein Rang-Merkmal (`sortiere(..., gesperrt=...)`): der
+    Ausser GRUND_GUTHABEN nur ein Rang-Merkmal (`sortiere(..., gesperrt=...)`): der
     Eintrag schiebt das Konto ans Ende der Kandidatenliste. Damit kann die
     fail-closed-Paarbildung (`gegencheck._fuelle_paar`) im Notfall weiterhin auf
     sie zurueckgreifen, statt die Pflichtpruefung mangels zweiter Familie
@@ -739,6 +740,10 @@ def merke_sperre(konto, grund="", beleg="", dauer_s=None, pfad=None,
     vollstaendig mit dessen eigener Zeit ersetzt. `limit_info={}` aktiviert das davon getrennte, UNGEDECKELTE
     Anbieter-Fenster und erhaelt nach erfolgreichem Schreiben `fenster_ende`,
     `gemeldet`, `neu`. Pruefung und Markierung passieren unter demselben Schloss.
+
+    #6084: GRUND_GUTHABEN schliesst in der automatischen Wahl ganz aus.
+    Eine neue Guthaben-Absage setzt genau SPERRE_MAX_S; andere Gruende
+    erhalten ihre aktive Zeit, ihren Grund und ihren Beleg unveraendert.
 
     `(False, None)`, wenn das Schloss nicht zu bekommen war oder die Datei nicht
     schreibbar ist — dann verhaelt sich das System wie bisher. Fail-soft mit
@@ -784,16 +789,28 @@ def merke_sperre(konto, grund="", beleg="", dauer_s=None, pfad=None,
         if (alt and grund == GRUND_BREMSE and alt.get("grund") != GRUND_BREMSE
                 and float(alt.get("bis") or 0) > jetzt):
             return True, float(alt["bis"])
-        if alt and float(alt.get("bis") or 0) >= bis and limit_info is None:
+        guthaben_aktiv = (alt and alt.get("grund") == GRUND_GUTHABEN
+                          and float(alt["bis"]) > jetzt)
+        if (alt and float(alt.get("bis") or 0) >= bis and limit_info is None
+                and grund != GRUND_GUTHABEN and not guthaben_aktiv):
             return True, float(alt["bis"])     # laengere Sperre bleibt stehen
         from ausfall_beleg import schwaerze
-        bis = max(bis, float((alt or {}).get("bis") or 0))
+        if grund == GRUND_GUTHABEN:
+            bis = jetzt + SPERRE_MAX_S
+        elif guthaben_aktiv:
+            bis = float(alt["bis"])
+        else:
+            bis = max(bis, float((alt or {}).get("bis") or 0))
         eintrag = dict(alt or {})
-        eintrag.update({"bis": bis, "grund": str(grund or ""),
-                        "beleg": schwaerze(beleg)[:400]})
+        if not guthaben_aktiv or grund == GRUND_GUTHABEN:
+            eintrag.update({"bis": bis, "grund": str(grund or ""),
+                            "beleg": schwaerze(beleg)[:400]})
         info = {}
         if limit_info is not None:
             ende = (alt or {}).get("fenster_ende", "unbekannt")
+            if grund == GRUND_GUTHABEN:
+                # Eigene Wiederwahlzeit, kein belegtes Anbieterfenster (#6084).
+                ende = "unbekannt"
             neu = jetzt + fenster_dauer if fenster_dauer is not None else None
             if (isinstance(ende, (int, float)) and ende > jetzt):
                 if neu is not None and neu < ende - fenster_toleranz_s:
@@ -989,7 +1006,9 @@ def sortiere(kandidaten, rolle="pruefer", gesperrt=None, kategorie=None):
     lazy geladen; faellt sie aus, hat niemand einen Kategorie-Rang und die
     Sortierung faellt fail-soft auf die Namens-Ordnung zurueck. `abgestellt` und
     `gesperrt`/`kontingent_hinten` sind reine 'nach-hinten'-Flags; der
-    Merker ist NIE Ausschluss (Stand-Filter und smoke stehen in gegencheck).
+    Sortierer selbst schliesst nicht aus. Ausnahme im Wahl-Weg: ein aktiver
+    Guthaben-Grund wird vor der Sortierung ausgeschlossen (wie Stand-Filter
+    und smoke in gegencheck).
     """
     if kategorie is None:
         kategorie = _kategorie_quelle()

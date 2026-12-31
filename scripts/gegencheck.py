@@ -580,9 +580,11 @@ def konto(model, cli=None):
     (`model_registry.konto`) fuer die realistischen Faelle, statt ein divergentes
     nacktes `<cli>` zu liefern.
 
-    Der MERKER (`lies_sperren`) ist fail-soft und sortiert nur nach hinten
+    Der MERKER (`lies_sperren`) ist fail-soft und sortiert sonst nur nach hinten
     (`rang_gesperrt`) bzw. ueberspringt einen Slot in der Ersatz-Kette (der
     Kandidat BLEIBT in der Reserve; Ausnahme `smoke` in `kandidaten_pruefer`).
+    Ausnahme Guthaben: ein aktiver Guthaben-Grund schliesst das ganze Konto
+    aus der automatischen Wahl aus, auch als letzten Ausweg.
     Die Stand-Bewertung (`kontingent_stand`, E3) schliesst ein als `leer`
     bewertetes Konto dagegen aus der Wahl aus; `ungewiss`+`hinten` bleibt
     waehlbar (`kontingent_hinten`). Weicht ein
@@ -860,7 +862,8 @@ def kandidaten_pruefer(native_key, kandidaten_fn=None, zuletzt=None, melder=None
                        sortier_fn=None, rotation_pfad=None, bau_modell=None,
                        karte_fn=None, statistik=None, freigabe=STANDARD_FREIGABE,
                        cli_filter=None, pruef_art=None, freigabe_fn=None,
-                       kontingent=None, kontingent_gegenrechnung=False):
+                       kontingent=None, kontingent_gegenrechnung=False,
+                       _sperren=None):
     """Geordnete Pruefer-Kandidaten fuer diesen Native (bester zuerst).
 
     Drei Schritte, jeder mit eigener Begruendung:
@@ -918,14 +921,17 @@ def kandidaten_pruefer(native_key, kandidaten_fn=None, zuletzt=None, melder=None
     stand_lesbar = bool(stand and stand.get("lesbar"))
     # SYS-KONTINGENT-SPERRE-01: die Sperren werden gelesen, bevor die Kandidaten
     # laufen — smoke schliesst nur leere Konten aus, keine kurze Bremse
-    # (#6187); fuer alle anderen Arten sortieren sie nur (nach dem Loop).
-    sperren = pruefer_rotation.lies_sperren(rotation_pfad)
+    # (#6187). #6084: belegtes Guthaben schliesst bei jeder automatischen Art
+    # aus; reine Gegenrechnung startet keinen Kandidaten.
+    sperren = (pruefer_rotation.lies_sperren(rotation_pfad)
+               if _sperren is None else _sperren)
     gebremst = pruefer_rotation.nur_gebremste_konten(sperren)
     # Die reine Gegenrechnung hebt nur Kontingent-Filter auf, keine Freigabe.
     smoke_ausschluss = (pruef_art == "smoke" and bool(sperren)
                        and not kontingent_gegenrechnung)
     kontingent_aus = []          # (cli, model, familie, bis) der ausgeschlossenen
     kontingent_leer = []         # (cli, model, familie, bis) der Stand-Ausgeschlossenen
+    guthaben_leer = []           # Teilmenge: nur wegen Guthaben ausgeschlossen (#6084)
     kontingent_gemeldet = set()
     erlaubte_clis = _erlaubte_lese_clis(pruef_art, cli_filter, wahl=True)
     sperr_nr = {}
@@ -983,17 +989,33 @@ def kandidaten_pruefer(native_key, kandidaten_fn=None, zuletzt=None, melder=None
             kontingent_wert = kontingent_stand.bewerte(stand, cli, model, kto)
             if kontingent_wert["status"] == "leer":
                 bis = kontingent_stand.zeitpunkt(kontingent_wert)
-                if smoke_ausschluss and kto in sperren and kto not in gebremst:
-                    # Frei erst nach BEIDEN Leer-Sperren; eine Bremse zaehlt nicht.
+                if (kto in sperren and kto not in gebremst
+                        and (smoke_ausschluss or sperren[kto].get("grund")
+                             == pruefer_rotation.GRUND_GUTHABEN)):
                     merker_bis = kontingent_stand.merker_zeit(sperren[kto].get("bis"))
                     bis = kontingent_stand.zeit_wahl([bis, merker_bis], spaeteste=True)
                 if kto not in kontingent_gemeldet:
                     kontingent_gemeldet.add(kto)
-                    melder(kontingent_stand.uebersprungen_meldung(kontingent_wert))
+                    melder(kontingent_stand.uebersprungen_meldung(
+                        dict(kontingent_wert, bis=bis.isoformat())))
+                    melder("[gegencheck] Konto %s: Wiederwahl ab %s (Stand und Merker)."
+                           % (kto, kontingent_stand.bis_kurz(bis)))
                 ausgeschlossen.append((cli, model, "Kontingent bis %s (laut Stand leer)"
                                        % kontingent_stand.bis_kurz(bis)))
                 kontingent_leer.append((cli, model, fam, bis))
                 continue
+        if (kontingent is not False and not kontingent_gegenrechnung
+                and sperren.get(kto, {}).get("grund") == pruefer_rotation.GRUND_GUTHABEN):
+            bis = kontingent_stand.merker_zeit(sperren[kto]["bis"])
+            if kto not in kontingent_gemeldet:
+                kontingent_gemeldet.add(kto)
+                melder("[gegencheck] Konto %s: Guthaben leer; Wiederwahl ab %s."
+                       % (kto, kontingent_stand.bis_kurz(bis)))
+            kontingent_leer.append((cli, model, fam, bis))
+            guthaben_leer.append((cli, model, fam, bis))
+            ausgeschlossen.append((cli, model, "Kontingent bis %s (Guthaben leer)"
+                                   % kontingent_stand.bis_kurz(bis)))
+            continue
         if smoke_ausschluss:
             # #3839 E10b: der Praxis-Lauf (smoke) zieht kein Konto mit
             # unabgelaufener Kontingent-Sperre — ein Lauf auf ein nachweislich
@@ -1043,6 +1065,7 @@ def kandidaten_pruefer(native_key, kandidaten_fn=None, zuletzt=None, melder=None
         # `nicht_pruefbar` im Bericht.
         statistik["kontingent_ausgeschlossen"] = list(kontingent_aus)
         statistik["kontingent_leer"] = list(kontingent_leer)
+        statistik["guthaben_leer"] = list(guthaben_leer)
 
     if unbelegt:
         gezeigt = ", ".join(sorted(unbelegt)[:RECHERCHE_MELDUNG_MAX])
@@ -1060,9 +1083,12 @@ def kandidaten_pruefer(native_key, kandidaten_fn=None, zuletzt=None, melder=None
     # BENANNTE AUSNAHME (#3839 E10b): bei `pruef_art == "smoke"` (Praxis-Lauf, kein
     # Urteil ueber Code) schliesst die Wahl leere, nicht nur gebremste Konten aus;
     # das Ergebnis ist dann sichtbar NICHT-PRUEFBAR und gibt das Schliessen nie frei,
-    # es wird also keine Pflichtpruefung verhindert. plan und audit bleiben beim Sortieren.
+    # es wird also keine Pflichtpruefung verhindert. #6084: Guthaben ist bereits
+    # fuer alle Arten entfernt und darf nicht als "nur hinten" gemeldet werden.
     hinten = {k: v for k, v in sperren.items()
-              if not (smoke_ausschluss and any(
+              if (kontingent is False or kontingent_gegenrechnung
+                  or v.get("grund") != pruefer_rotation.GRUND_GUTHABEN)
+              and not (smoke_ausschluss and any(
                   konto(m, cli=c) == k for c, m, _f, _b in kontingent_aus))}
     if hinten:
         melder("[gegencheck] HINWEIS: %d Konto/Route(n) stehen HINTEN, nicht draussen: %s"
@@ -1436,6 +1462,7 @@ def waehle_pairing(key, pruefer_override=None, kandidaten_fn=None,
     # Schloss. Beide Zuege (Normal-Topf und Zen-Reserve) nutzen denselben Stand.
     import kontingent_stand                                  # noqa: PLC0415
     stand = kontingent_stand.lies()
+    sperren = pruefer_rotation.lies_sperren(rotation_pfad)
     # `quelle_container` haelt die aktuelle Kandidatenquelle: normal `roh`, im
     # E3-Notfall `roh + ZEN_RESERVE` (unten). `_waehle` liest sie indirekt, damit
     # die Reserve-Wiederholung DIESELBE Auswahl-Mechanik unter demselben Schloss
@@ -1475,7 +1502,8 @@ def waehle_pairing(key, pruefer_override=None, kandidaten_fn=None,
                                        freigabe=freigabe, bau_modell=bau_modell,
                                        cli_filter=cli_filter, pruef_art=pruef_art,
                                        freigabe_fn=freigabe_fn, kontingent=kontingent_wert,
-                                       kontingent_gegenrechnung=gegenrechnung)
+                                       kontingent_gegenrechnung=gegenrechnung,
+                                       _sperren=sperren)
         ausgenommen = _einzelpruefer_familiensperren(
             key, pruef_art, pruef_stufe, bau_modell)
         if ausgenommen:
@@ -1543,8 +1571,18 @@ def waehle_pairing(key, pruefer_override=None, kandidaten_fn=None,
     # E3: ein ausdruecklich gesetzter Pruefer ist keine Wahl — er startet auch
     # auf einem leeren Konto, mit lautem Hinweis samt Rueckkehr-Zeit.
     for _platz, (o_cli, o_model) in (pruefer_override or {}).items():
-        wert = kontingent_stand.bewerte(
-            stand, o_cli, o_model, konto(o_model, cli=o_cli))
+        o_konto = konto(o_model, cli=o_cli)
+        wert = kontingent_stand.bewerte(stand, o_cli, o_model, o_konto)
+        if sperren.get(o_konto, {}).get("grund") == pruefer_rotation.GRUND_GUTHABEN:
+            bis = kontingent_stand.zeit_wahl([
+                kontingent_stand.merker_zeit(sperren[o_konto]["bis"]),
+                kontingent_stand.zeitpunkt(wert) if wert["status"] == "leer" else None],
+                spaeteste=True)
+            auswahl_melder("[gegencheck] Override: Konto %s: Guthaben leer; "
+                           "automatische Wiederwahl ab %s; bewusste Probe startet."
+                            % (o_konto, kontingent_stand.bis_kurz(bis)))
+            if wert["status"] == "leer":
+                wert = dict(wert, bis=bis.isoformat())
         if wert["status"] == "leer":
             auswahl_melder(kontingent_stand.override_meldung(wert))
 
@@ -1577,7 +1615,8 @@ def waehle_pairing(key, pruefer_override=None, kandidaten_fn=None,
         # ein Smoke-Merker der fehlenden Familie allein verhindert Zen nicht.
         passend_leer = any(
             fam not in (statistik.get("familien") or ())
-            for _cli, _model, fam, _bis in statistik.get("kontingent_leer") or [])
+            for _cli, _model, fam, _bis in statistik.get("kontingent_leer") or []
+            if (_cli, _model, fam, _bis) not in (statistik.get("guthaben_leer") or []))
         if passend_leer and kontingent_bis is not None:
             melder("[gegencheck] HINWEIS: Kontingent ist der Grund — leere "
                    "Konten uebersprungen, frei ab %s; die Zen-Notfall-Reserve "
@@ -4338,14 +4377,15 @@ def _merke_kontingent_sperren(findings, verworfen=None, pfad=None, melder=None,
         melder("[gegencheck] WARNUNG: Kontingent-Sperre nicht setzbar (%s: %s) — "
                "Verhalten wie bisher." % (type(exc).__name__, exc))
         return []
-    meldungen, gesehen = [], {}
+    meldungen, gesehen, weiche_meldungen = [], {}, []
+    befunde = list(findings or []) + list(verworfen or [])
     # Die ganze Schleife unter EINEM Schirm (Audit-Beobachtung 2026-08-13,
     # gpt-5.4/deepseek): die aufgerufenen Funktionen werfen im Normalbetrieb
     # nicht, aber der Merker ist eine Verbesserung der Reihenfolge — er darf
     # unter KEINEN Umstaenden einen fertigen Befund kosten. Ohne diesen Schirm
     # waere die Zusicherung "kostet nie einen Befund" nur fast wahr.
     try:
-        for f in list(findings or []) + list(verworfen or []):
+        for f in befunde:
             # Vor dem Kontingent-Etikett pruefen: selbst ein falsch gesetztes
             # `kontingent_erschoepft` darf aus der Bremse kein Limit machen.
             if ist_gleichzeitig_bremse(f):
@@ -4357,9 +4397,9 @@ def _merke_kontingent_sperren(findings, verworfen=None, pfad=None, melder=None,
                         dauer_s=pruefer_rotation.BREMSE_S, pfad=pfad,
                         melder=melder, jetzt=jetzt)
                     if ok:
-                        melder("[gegencheck] Konto %s gleichzeitig gebremst; "
-                               "hinten bis %s (laengere Sperre geht vor, kein Ausschluss)."
-                               % (kto, _iso_kurz(bis)))
+                        weiche_meldungen.append((kto, "[gegencheck] Konto %s gleichzeitig gebremst; "
+                                "hinten bis %s (laengere Sperre geht vor, kein Ausschluss)."
+                                % (kto, _iso_kurz(bis)), False))
                 continue
             ja, beleg = ist_anbieter_absage(f)
             if not ja:
@@ -4371,19 +4411,30 @@ def _merke_kontingent_sperren(findings, verworfen=None, pfad=None, melder=None,
             kto = konto(f.get("model"), cli=f.get("cli"))
             if not kto:
                 continue
-            if kto in gesehen:
-                f.update(gesehen[kto])
-                continue
-            info = {}
             # Fuer die Dauer den UNGEKUERZTEN belegten Kanal verwenden; die
             # vorhandene Absage-Funktion liefert absichtlich nur 400 Zeichen.
             text = "\n".join(_anbieter_zeilen(f))
             if (f.get("strukturierter_fehler_art") == "provider"
                     and (f.get("strukturierter_fehler_text") or "").startswith(beleg)):
                 text += "\n" + f["strukturierter_fehler_text"]
-            dauer = adapter_puls.reset_dauer_s(text)
+            import eskalation                                # noqa: PLC0415
+            # #6084: Beleg und Bremse je Zeile pruefen. Ein anderer belegter
+            # Limit-Text macht eine daneben zitierte Bremse nicht zu Guthaben.
+            guthaben_zeile = next(
+                (z for z in text.splitlines()
+                 if "insufficient credits" in z.lower()
+                 and not eskalation._MUSTER_ABSAGE_GLEICHZEITIG.search(z)), None)
+            guthaben = guthaben_zeile is not None
+            if kto in gesehen and (not guthaben or gesehen[kto].get("guthaben_wiederwahl")):
+                f.update(gesehen[kto])
+                continue
+            if guthaben:
+                beleg = guthaben_zeile.strip()[:400]
+            info = {}
+            dauer = None if guthaben else adapter_puls.reset_dauer_s(text)
             ok, bis = pruefer_rotation.merke_sperre(
-                kto, grund="kontingent_erschoepft", beleg=beleg,
+                kto, grund=(pruefer_rotation.GRUND_GUTHABEN if guthaben
+                            else "kontingent_erschoepft"), beleg=beleg,
                 dauer_s=dauer, pfad=pfad, melder=melder, jetzt=jetzt,
                 limit_info=info,
                 fenster_toleranz_s=(pruefer_rotation.FENSTER_TOLERANZ_TAG_S
@@ -4394,9 +4445,22 @@ def _merke_kontingent_sperren(findings, verworfen=None, pfad=None, melder=None,
                 f.update(ausfall_art="Limit", limit_konto=kto,
                          fenster_ende=_iso_kurz(ende) if ende != "unbekannt" else ende)
                 gesehen[kto] = {k: f[k] for k in ("ausfall_art", "limit_konto", "fenster_ende")}
+                if guthaben:
+                    import kontingent_stand
+                    f["guthaben_wiederwahl"] = kontingent_stand.bis_kurz(
+                        kontingent_stand.merker_zeit(bis))
+                    gesehen[kto]["guthaben_wiederwahl"] = f["guthaben_wiederwahl"]
+                    zeile = ("[gegencheck] Konto %s: Guthaben leer; automatische "
+                             "Wiederwahl ab %s (eigene Zurueckstellung, Anbieter-Reset unbekannt)."
+                             % (kto, f["guthaben_wiederwahl"]))
+                    melder(zeile)
+                    if info.get("neu"):
+                        meldungen.append(zeile)
+                    continue
                 if not info.get("neu"):
-                    melder("[gegencheck] Konto %s steht hinten bis %s (kein Ausschluss)."
-                           % (kto, _iso_kurz(bis)))
+                    weiche_meldungen.append((kto,
+                        "[gegencheck] Konto %s steht hinten bis %s (kein Ausschluss)."
+                        % (kto, _iso_kurz(bis)), False))
                     continue
                 fenster = ("bis %s (Quelle: Anbieter-Text)" % _iso_kurz(ende)
                            if ende != "unbekannt" else
@@ -4405,8 +4469,28 @@ def _merke_kontingent_sperren(findings, verworfen=None, pfad=None, melder=None,
                           "Wiederversuch nach der Zurueckstellung bis %s; "
                           "die Prueferwahl weicht auf andere freigegebene Wege aus "
                           "(kein Ausschluss)." % (kto, fenster, _iso_kurz(bis)))
+                weiche_meldungen.append((kto, zeile, True))
+        # #6084: erst der Endstand des Kontos gilt fuer ALLE Befunde dieses
+        # Laufs. Fruehere weiche Absagen duerfen keine zu fruehe Rueckkehr melden.
+        aktive = pruefer_rotation.lies_sperren(pfad, jetzt=jetzt)
+        guthaben = {k: v for k, v in aktive.items()
+                    if v.get("grund") == pruefer_rotation.GRUND_GUTHABEN}
+        import kontingent_stand
+        for f in befunde:
+            kto = konto(f.get("model"), cli=f.get("cli"))
+            if kto in guthaben and (ist_anbieter_absage(f)[0] or ist_gleichzeitig_bremse(f)):
+                eintrag = guthaben[kto]
+                f.update(ausfall_art="Limit", limit_konto=kto,
+                         fenster_ende=(_iso_kurz(eintrag["fenster_ende"])
+                                      if eintrag.get("fenster_ende", "unbekannt") != "unbekannt"
+                                      else "unbekannt"),
+                         guthaben_wiederwahl=kontingent_stand.bis_kurz(
+                             kontingent_stand.merker_zeit(eintrag["bis"])))
+        for kto, zeile, berichten in weiche_meldungen:
+            if kto not in guthaben:
                 melder(zeile)
-                meldungen.append(zeile)
+                if berichten:
+                    meldungen.append(zeile)
     except Exception as exc:                                 # noqa: BLE001
         melder("[gegencheck] WARNUNG: Kontingent-Sperre abgebrochen (%s: %s) — "
                "der Befund bleibt unberuehrt, das Verhalten ist wie bisher."
@@ -4466,8 +4550,15 @@ def _nicht_pruefbar_nach_lauf(findings):
                and (ist_anbieter_absage(f)[0] or ist_anbieter_stoerung(f)[0])
                for f in gescheitert):
         return None
-    bis = [str(f.get("fenster_ende")) for f in gescheitert
-           if f.get("fenster_ende") not in (None, "", "unbekannt")]
+    # Eigene Wiederwahl bleibt getrennt vom unbelegten Anbieterfenster im
+    # Finding; kontingent_bis behaelt sein bestehendes Zeitformat.
+    bis = [str(f["guthaben_wiederwahl"])
+           for f in gescheitert if f.get("guthaben_wiederwahl")]
+    # #6084: ein anderes Anbieterfenster bleibt als Beleg erhalten, verkuerzt
+    # aber nicht die aktive Guthaben-Zurueckstellung desselben Befunds.
+    bis += [str(f.get("fenster_ende")) for f in gescheitert
+            if not f.get("guthaben_wiederwahl")
+            and f.get("fenster_ende") not in (None, "", "unbekannt")]
     return min(bis) if bis else "unbekannt"
 
 
