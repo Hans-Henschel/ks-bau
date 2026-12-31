@@ -180,6 +180,41 @@ def test_ohne_testdiff_prueft_auch_ohne_bericht(welt, monkeypatch, tmp_path, ber
     assert gp.route_nach_pruefen(state) == "eskalation_node"
 
 
+@pytest.mark.parametrize("bau_lief", [False, True])
+def test_berichtsuche_unterscheidet_fehlende_und_leere_chronik(
+        welt, monkeypatch, tmp_path, bau_lief):
+    # Verify RED: ein direkter Alt-Aufrufer ohne Chronik verliert die Dateisuche.
+    # Ein echter Bau setzt den Chronik-Schluessel auch bei leerer Ausgabe;
+    # dann darf derselbe Altbericht den Pruefer gerade nicht starten.
+    state, runtime = welt
+    _diff(monkeypatch, tmp_path, True)
+    state["teil"] = gp._teile.teil_pruefen("bau", "pruefung")
+    assert "bau_bericht" not in state
+    (runtime / "build_alt_out.txt").write_text(
+        "# Grund: Bericht-Volltext\n# Lauf-Rolle: bauer\nAltbericht", encoding="utf-8")
+    if bau_lief:
+        state.update(welle_id="TEST-6303", build_cli="opencode", build_model="m",
+                     build_task_file=str(tmp_path / "auftrag.md"),
+                     build_out_dir=str(tmp_path))
+        monkeypatch.setattr(gp.subprocess, "run", lambda *a, **k:
+                            CompletedProcess(a, 0, "", ""))
+        state.update(gp.build_node(state))
+        assert "bau_bericht" in state
+        assert not state["bau_bericht"].strip()
+    aufrufe = []
+    monkeypatch.setattr(gp.subprocess, "run", lambda *a, **k:
+                        aufrufe.append(a) or CompletedProcess(a, 0, "GO", ""))
+    updates = gp.pruefen_node(state)
+    if bau_lief:
+        assert not aufrufe
+        assert "Bau-Bericht fehlt" in updates["abbruch_grund"]
+        assert "Bau-Chronik" in updates["abbruch_grund"]
+    else:
+        assert len(aufrufe) == 1
+        assert updates["pruefen_returncode"] == 0
+        assert not updates.get("abbruch_grund")
+
+
 def test_pruefung_ohne_testdiff_erreicht_eskalation(welt, monkeypatch, tmp_path):
     # E: Der echte Graph muss den erfolgreichen Einlass zur Eskalation verdrahten;
     # der direkte Routen-Aufruf allein bemerkt eine falsche Graph-Kante nicht.

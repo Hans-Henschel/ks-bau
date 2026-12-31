@@ -2621,9 +2621,13 @@ def pruefen_node(state: GraphState) -> dict:
     # Auftrag (die Pruefer stehen im Steuer-Ordner, ein Audit ohne Diff waere
     # ein Audit ohne Bau), dazu die abgenommenen Beispiele des Plans.
     _wurzel, _ = arbeits_wurzel_mit_herkunft(state)
+    # build_node setzt bau_bericht auch bei voellig leerer Ausgabe. Nur diese
+    # vorhandene Chronik bindet die Suche; ein direkter Alt-Aufrufer ohne
+    # Chronik hat keinen Bau durchlaufen. Die Teil-Tafel allein beschreibt
+    # den geplanten Weg, nicht einen bereits ausgefuehrten Bau.
     _bericht, bericht_grund = _bau_bericht_pruefen(
         _wurzel, state.get("bau_bericht", ""),
-        _teile.station_lief(state.get("teil"), "bau"))
+        "bau_bericht" in state and _teile.station_lief(state.get("teil"), "bau"))
     if bericht_grund is not None:
         # Vor dem Temp-Auftrag und vor jedem Pruefer-Aufruf: nichts angelegt,
         # nichts zu wiederholen. Alte Pruefwerte sind kein neues Ergebnis.
