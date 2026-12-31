@@ -410,7 +410,7 @@ def test_unverwandter_server_holt_keine_fremde_historie(welt, monkeypatch):
 
 def _zwei_gleichzeitig(monkeypatch, ist_schritt, erster, zweiter):
     """Haelt den ersten Vertreter im Schritt fest, bis der zweite wartet oder eindringt."""
-    from scripts import adapter_puls
+    adapter_puls = v.adapter_puls
     drin, weiter = threading.Event(), threading.Event()
     eindringlinge, echt_git, echt_puls = [], w.git, adapter_puls.schreibe_puls
 
@@ -3144,7 +3144,7 @@ def test_abholen_laeuft_unter_ablage_sperre(welt, monkeypatch):
 def test_abbruch_beendet_den_ganzen_baum_vor_der_aktensuche(tmp_path, monkeypatch, capsys, beleg):
     """Huelle plus Enkel: beim Akten-Scan lebt keiner mehr; ohne Beleg sagt es die Meldung."""
     import psutil
-    from scripts import adapter_puls
+    adapter_puls = v.adapter_puls
     from _warten import warte_bis as warte
     monkeypatch.setattr(v, 'aktiv', lambda *_a: True)
     monkeypatch.setattr(v, 'ticket_ordner_hier', lambda *_a: tmp_path)
@@ -3579,7 +3579,7 @@ def test_zweiter_durchgang_fragt_stumme_liste_nicht_je_akte(tmp_path, monkeypatc
 @pytest.mark.parametrize('beleg', ['belegt', 'unbelegt', 'kill_wirft'])
 def test_unbestaetigtes_baum_ende_wird_gemeldet(monkeypatch, capsys, beleg):
     """Gemeinsamer Helfer aller Abbruchwege: meldet das unbelegte Ende und wirft nie."""
-    from scripts import adapter_puls
+    adapter_puls = v.adapter_puls
 
     def kill(_proc, **_kw):
         if beleg == 'kill_wirft':

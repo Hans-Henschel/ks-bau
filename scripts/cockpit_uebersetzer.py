@@ -44,6 +44,13 @@ PAUSEN_LAEUFE = 1
 # Fehler beenden den Lauf; ein erfolgreicher Adapter-Aufruf setzt zurueck.
 # Folge: kurze Stoerung bekommt zwei weitere Stapel, kein Lauf voller Fehler.
 MAX_TECHNIK_SERIE = 3
+# #5209 Runde 2, Router-Entscheid: 1, 2, 4, 8, danach 16 ruhende Laeufe.
+# Obergrenze 16 = 4 Stunden bei 15-Minuten-Takt (⚠ BAUCH).
+# Dauerfehler: hoechstens rund 9 Laeufe mit je 3 Aufrufen am ersten Tag,
+# etwa 1 USD bei 0,04 USD/Aufruf (gemessen 2026-12-30: 0,237 USD/6 Aufrufe).
+# Folge: neue Eintraege warten bis zu 4 Stunden; Seite zeigt Originaltext.
+TECHNIK_PAUSEN = (1, 2, 4, 8, 16)
+MAX_TECHNIK_PAUSE = TECHNIK_PAUSEN[-1]
 
 
 class LaufFehler(Exception):
@@ -256,6 +263,20 @@ def _objekt(pfad):
 
 def _lauf(ziel, args, zeile):
     probe = args.stichprobe is not None
+    technik_pfad = ziel / "uebersetzer_technik.json"
+    technik = {"serie": 0, "pause": 0}
+    if not probe:
+        try:
+            technik = _objekt(technik_pfad)
+            if (set(technik) != {"serie", "pause"}
+                    or type(technik["serie"]) is not int or technik["serie"] < 0
+                    or type(technik["pause"]) is not int
+                    or not 0 <= technik["pause"] <= MAX_TECHNIK_PAUSE):
+                raise ValueError("Technikzustand ungueltig")
+        except FileNotFoundError:
+            pass  # Erstlauf: noch kein Technikzustand vorhanden.
+        except (OSError, ValueError):
+            raise LaufFehler("Technik-Speicher unlesbar; kein Versand") from None
     if probe:
         sorten = {args.stichprobe}
     else:
@@ -342,16 +363,26 @@ def _lauf(ziel, args, zeile):
         if len(erlaubt) < args.anzahl:
             raise LaufFehler("Stichprobe: nicht genug erlaubte verschiedene echte Eintraege")
         erlaubt = erlaubt[:args.anzahl]
+    if not probe and erlaubt and technik["pause"] > 0:
+        technik["pause"] -= 1
+        atomar(technik_pfad, json.dumps(technik) + "\n")
+        zeile.setdefault("hinweise", []).append(
+            f"Pause nach technischem Fehler, noch {technik['pause']} Laeufe")
+        if verworfen or verworfen_pfad.exists():
+            atomar(verworfen_pfad, json.dumps(verworfen, ensure_ascii=False) + "\n")
+        return None
     leer = ziel / "uebersetzer_leer"
     leer.mkdir(exist_ok=True)
     if leer.resolve() == ROOT or ROOT in leer.resolve().parents or any(leer.iterdir()):
         raise LaufFehler("Arbeitsordner uebersetzer_leer muss leer und ausserhalb des Repos sein")
     belege = []
     technik_serie = 0
+    technik_im_lauf = False
 
     def technik_fehler(antwort, meta, stapel, zusatz="", laufweit=False):
-        nonlocal technik_serie
+        nonlocal technik_serie, technik_im_lauf
         technik_serie += 1
+        technik_im_lauf = True
         zeile["fehler"].append(_adapter_fehler(antwort, meta, stapel) + zusatz)
         code = _grund_code(meta.get("abbruch_grund"))
         # Grund-Codes: cli_adapter.py:5723-5745; Claude-result mit
@@ -396,6 +427,13 @@ def _lauf(ziel, args, zeile):
                     "--claude-setting-sources", "project", "--workspace-root", str(leer),
                     "--control-root", str(leer), "--lauf-rolle", "worker",
                     "--prompt-fassung", kurz.PROMPT_FASSUNG, "--prompt-file", str(prompt_pfad)]
+            if not probe and zeile["aufrufe"] == 0:
+                # #5209 Runde 3: vor dem ersten Versand dauerhaft vormerken.
+                # Abbruch/Schreibfehler hinterlassen die Pause; erst nach allen
+                # Speichern darf ein technisch fehlerfreier Lauf sie loeschen.
+                technik["serie"] += 1
+                technik["pause"] = TECHNIK_PAUSEN[min(technik["serie"], len(TECHNIK_PAUSEN)) - 1]
+                atomar(technik_pfad, json.dumps(technik) + "\n")
             zeile["aufrufe"] += 1
             zeile["eintraege"] += len(stapel)
             antwort = adapter_starten(argv)
@@ -462,6 +500,8 @@ def _lauf(ziel, args, zeile):
     atomar(cache_pfad, json.dumps(cache, ensure_ascii=False) + "\n")
     if verworfen or verworfen_pfad.exists():
         atomar(verworfen_pfad, json.dumps(verworfen, ensure_ascii=False) + "\n")
+    if zeile["aufrufe"] and not technik_im_lauf:
+        atomar(technik_pfad, json.dumps({"serie": 0, "pause": 0}) + "\n")
     return None
 
 
