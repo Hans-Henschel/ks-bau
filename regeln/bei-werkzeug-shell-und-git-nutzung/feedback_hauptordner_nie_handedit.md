@@ -10,7 +10,7 @@ maschinell geprüft: ""
 
 ## Kern-Regel
 
-Der Hauptordner `G:/00_AI_Projekte/01_Bau_System/Bau_System` ist NUR Koordinations-Stelle + `main`. Ticket-Sitzungen bauen + editieren ausschließlich in ihrem eigenen Ticket-Ordner, am alten Ort `<Hauptordner>.worktrees/<nr>` oder am neuen Ort `<Ort>/ks-bau/<nr>` (`<Hauptordner>` = der Hauptordner, oben mit seinem festen Schutzort genannt; `<Ort>`: `docs/referenz/REFERENZ_Wurzel-Vertrag.md`, „Alter und neuer Ort“).
+Der Hauptordner `G:/00_AI_Projekte/01_Bau_System/Bau_System` ist NUR Koordinations-Stelle + `main`. Ticket-Sitzungen bauen + editieren ausschließlich in ihrem eigenen Ticket-Ordner, am alten Ort `<Hauptordner>.worktrees/<nr>` oder am neuen Ort `<Ort>/ks-bau/<nr>` (`<Hauptordner>` = der Hauptordner, oben mit seinem festen Schutzort genannt; `<Ort>`: `docs/referenz/REFERENZ_Wurzel-Vertrag.md`, „Alter und neuer Ort“). Papier wird im eigenen Papier-Ordner bearbeitet, am alten Ort `<Hauptordner>.fremd/kalter-stern/<nr>` oder am neuen Ort `<Ort>/kalter-stern/<nr>`; auf dem alten Weg ist Code- und Papier-Ordner derselbe. „Eigener Ticket-Ordner“ meint hier und unten beide, den Code- und den Papier-Ordner.
 
 - **Plan-Docs (AGENTS.md, `regeln/`, `docs/vorhaben/`, Memos) immer im Ticket-Ordner bearbeiten**, dann committen + über `python scripts/ticket_sitzung.py landen <nr>` auf `main` bringen. Der Hauptordner-Worktree wird durch den ff-Nachzug der Landung aktualisiert — nie mit der Hand.
 - **Niemals den Hauptordner mit der Hand editieren** und schon gar nicht ungespeichert hinterlassen. Dasselbe gilt für die Grundkopie von `ks-bau`, heute `<Hauptordner>.fremd/ks-bau/_haupt`, später `<Ort>/ks-bau/_haupt`, und für die von `kalter-stern`, heute der Hauptordner selbst, später `<Ort>/kalter-stern/_haupt`.
