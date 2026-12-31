@@ -118,13 +118,19 @@ keine Änderung am Takt-Python. Echter Doppelklick und Bedienprobe bleiben E8b-5
   `preiskachel()` nachziehen, an `rk_bringt` „neuer Preis wird noch eingerechnet“
   anhängen. Dann höchstens ein laufender und ein folgender Quellenlauf über
   `sammeln_quelle('realkosten', ...)`; unveränderte Quellgrenze **120 s**
-  (Erzeuger V2). Dieselbe `realkosten.lock` umfasst im Sammler Lesen bis
-  Austausch, im Sofortschritt ebenfalls. Der Sofortschritt wartet **0 s** auf
-  diese Sperre (`SOFORT_SPERR_WARTEN_S`; Auftrag Nachbesserung: höchstens 1 s).
-  Ist sie belegt, antwortet der Dienst sofort mit dem neuen Stand und „Die
-  Übersicht rechnet gerade nach“. Der vorgemerkte Arbeiter liest danach unter
-  der Sperre den neuesten Listenstand für den Preisteil, auch ohne Langfuse.
-  Nach einem vollen Lauf ergänzt er nur noch nicht eingerechnete Änderungen.
+  (Erzeuger V2). Dieselbe `realkosten.lock` schützt nur Lesen, Zusammenführen
+  und Schreiben der Datei, im Takt wie im Dienst; nie den Quellprozess.
+  Vor jedem Austausch setzt der Sammler den Preisteil aus der jetzt gültigen
+  Liste mit `preisteil()` / `preiskachel()` neu ein, auch im Quellenfehlerweg.
+  Hat sich die Liste seit Laufbeginn geändert, bleibt an `rk_bringt` der Hinweis
+  „neuer Preis wird noch eingerechnet“. Ein erfolgreicher Folgelauf mit seit
+  Beginn unveränderter Liste entfernt ihn. Eine beim Zusammenführen unlesbare
+  Liste ergibt wie beim Quellenleser einen unlesbaren Preisteil, keine Summe.
+  Der Sofortschritt schreibt die neue Summe vor der Antwort; er wartet weiterhin
+  **0 s** auf die kurze Dateisperre (`SOFORT_SPERR_WARTEN_S`; Nachbesserung 1:
+  höchstens 1 s). Nur im Störfall einer belegten Dateisperre meldet die Antwort
+  „Die Übersicht rechnet gerade nach“. Der vorgemerkte Arbeiter holt den
+  Preisschritt nach, auch ohne Langfuse.
   `eingabe_sperre` umfasst nur das Schreiben. `index.json` bleibt unberührt.
   Ohne Langfuse-Zugang kein voller Lauf und keine Überschreibung guter
   Ertragszahlen; Hinweis „Was das Abo bringt rechnet beim nächsten Durchlauf nach.“

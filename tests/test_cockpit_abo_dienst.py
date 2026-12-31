@@ -287,6 +287,36 @@ def test_w16_unlesbare_liste_bleibt(welt):
     assert welt.liste.read_bytes() == vor
 
 
+def test_w16_uebersicht_neu_waehrend_quellenlauf(welt, monkeypatch):
+    # Nachbar: test_w16_antwort_waehrend_nachrechnen prueft nur die HTTP-Summe.
+    # Neu: die echte Uebersichtsdatei muss VOR Ende der Quelle aktuell sein.
+    import subprocess
+    drin, frei = threading.Event(), threading.Event()
+    def prozess(befehl, **kw):
+        d = rq.lesen(jetzt=JETZT)
+        drin.set()
+        assert frei.wait(TEST_DECKEL_S), 'Quelle nicht freigegeben'
+        kw['stdout'].write(json.dumps(d).encode('utf-8'))
+        return subprocess.CompletedProcess(befehl, 0)
+    monkeypatch.setattr(ce, 'quellprozess', prozess)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        job = pool.submit(ce.sammeln_quelle, 'realkosten', ['Test-Quelle'], welt.ziel)
+        try:
+            assert drin.wait(TEST_DECKEL_S)
+            status, _, aus = anfrage(welt, 'POST', '/eingabe', daten=zahlung())
+            assert status == 200 and aus['art'] == 'gespeichert'
+            assert aus['stand']['summe'] == 45
+            d = json.loads(welt.pfad.read_text(encoding='utf-8'))['daten']
+            assert d['preisliste']['kosten']['bekannt_eur'] == 45
+            assert d['kacheln']['rk_zahlt']['text'] == '45 €'
+            assert ad.PREIS_WARNUNG in d['kacheln']['rk_bringt']['pillen']
+            assert ad.PREIS_WARNUNG in d['kacheln']['rk_bringt']['detail']['hinweise']
+            assert not job.done(), 'Probe muss waehrend des Quellenlaufs lesen'
+        finally:
+            frei.set()
+        assert job.result(TEST_DECKEL_S)['zustand'] == 'ok'
+
+
 def test_w16_uebersicht_sofort_gleich(welt):
     # Nachbar: Quelle prueft die Kachel, neu: echter POST + index bytegleich.
     index = welt.ziel / 'assets/daten/index.json'
@@ -397,7 +427,9 @@ def _liste_setzen(welt, abos, *, journal=None, aufladbar=None):
 
 
 def test_w16_antwort_waehrend_nachrechnen(welt, monkeypatch):
-    # Nachbar: test_w16_haengende_verbindung_blockiert_nicht; neu: Quellensperre.
+    # Stoerfall: ein fremder Schreiber haelt die Dateisperre laenger.
+    # Normale Quellen halten sie NICHT mehr; das prueft der echte Sammlertest.
+    # Die Antwort und weitere Eingaben duerfen auch im Stoerfall nicht haengen.
     drin, frei = threading.Event(), threading.Event()
     def quelle(*a, **k):
         with ce.lauf_sperre(welt.ziel, 'realkosten.lock'):

@@ -47,8 +47,8 @@ import langfuse_modelle as lm
 
 # Wert/Quelle/Folge: Bauplan W13 E8c, Entscheid Schutz, Wertetabelle.
 ABO_PORT = ce.ABO_PORT  # Gemeinsamer Wert, Bauplan Schutz-Wertetabelle.
-# Auftrag E8c-2/Nachbesserung 1: hoechstens 1 s auf Quellen-Sperre. Gewaehlt
-# 0 s: nie auf Quellenlauf warten; der vorgemerkte Nachzug uebernimmt Schritt 1.
+# Stoerfall-Grenze unveraendert 0 s (Nachbesserung 1: hoechstens 1 s).
+# Normale Quellenlaeufe halten diese kurze Dateisperre nicht mehr.
 SOFORT_SPERR_WARTEN_S = 0.0
 COCKPIT_PORT = 8080  # Bestehender Glance-Standard, KS_COCKPIT_PORT ueberstimmt.
 MAX_ANFRAGE_BYTE = 2048  # BAUCH: ca. 120 Byte je Eingabe; groesser -> 413.
@@ -57,7 +57,7 @@ VERBINDUNG_S = 10  # BAUCH: haengende Verbindungen sammeln sich; nur diese endet
 LETZTE_EINGABEN = 8  # Entwurf A: die letzten acht, Journal bleibt vollstaendig.
 MERKMAL_BYTES = 32  # Schutz Regel 4: token_urlsafe(32), neu je Dienststart.
 CODE_PRUEF_TAKT_S = 0.5  # Python serve_forever-Standard; Nachzug naechster Takt.
-PREIS_WARNUNG = 'neuer Preis wird noch eingerechnet'
+PREIS_WARNUNG = rq.PREIS_WARNUNG
 MONATE = 'Januar Februar März April Mai Juni Juli August September Oktober November Dezember'.split()
 AKTIONEN = {
     'preis': ('anbieter name betrag ab', lambda f, h: ['preis', f['anbieter'], f['name'], f['betrag'], 'ab', f['ab']]),
@@ -236,12 +236,12 @@ def stand(ziel, nachzug, *, jetzt=None):
         liste_stand=liste['journal'][-1]['zeit'] if liste['journal'] else None, uebersicht=uebersicht)
 
 
-def uebersicht_sofort(ziel, *, jetzt=None, warten=False, nur_wenn_neuer=False):
-    """Kurzer Versuch; False heisst belegt, der vorgemerkte Arbeiter uebernimmt.
+def uebersicht_sofort(ziel, *, jetzt=None, warten=False):
+    """Nur Datei lesen, aktuellen Preis einsetzen und schreiben unter Sperre.
 
-    Der Arbeiter wartet ausserhalb der HTTP-Antwort und liest erst UNTER der
-    Quellensperre neu. So kann kein vorher begonnener Quellenlauf zuletzt einen
-    alten Listenstand hinterlassen; dies gilt auch ohne Langfuse-Zugang.
+    False meldet den Stoerfall einer belegten Dateisperre. Der vorgemerkte
+    Arbeiter uebernimmt dann ausserhalb der HTTP-Antwort, auch ohne Langfuse.
+    Jeder Quellenlauf setzt vor seinem Schreiben selbst den neuesten Preis ein.
     """
     with ExitStack() as stack:
         try:
@@ -256,14 +256,7 @@ def uebersicht_sofort(ziel, *, jetzt=None, warten=False, nur_wenn_neuer=False):
         p = rq.preisteil(jetzt=jetzt, konten=konten)
         if not p['lesbar']:
             raise rk.QuelleNichtLesbar(p['hinweis'])
-        if nur_wenn_neuer and p['stand'] == daten['preisliste']['stand']:
-            return True  # Voller Lauf hat genau diesen Preis bereits eingerechnet.
-        daten['preisliste'] = p
-        daten['kacheln']['rk_zahlt'] = rq.preiskachel(p, konten)
-        bringt = daten['kacheln']['rk_bringt']
-        if PREIS_WARNUNG not in bringt['pillen']:
-            bringt['pillen'].append(PREIS_WARNUNG)
-            bringt['detail']['hinweise'].append(PREIS_WARNUNG)
+        rq.preisteil_einsetzen(daten, p, nachrechnen=True)
         ce.json_schreiben(pfad, h)
         return True
 
@@ -312,9 +305,10 @@ class Nachzug:
                 if self.angeschlossen:
                     h = ce.sammeln_quelle('realkosten', [sys.executable, str(ce.ROOT / 'scripts/cockpit_quellen.py'), 'realkosten'], self.ziel)
                     fehler = None if h['zustand'] == 'ok' else 'Nachrechnen fehlgeschlagen'
-                # Auch ein im Takt vor der Eingabe gestarteter Lauf darf die
-                # neue Summe nicht verdraengen. Kein Netz im reinen Preisschritt.
-                uebersicht_sofort(self.ziel, warten=True, nur_wenn_neuer=self.angeschlossen)
+                else:
+                    # Nur der Stoerfall-Nachzug ohne Langfuse braucht Schritt 1.
+                    # Volle Laeufe fuehren Preise selbst vor dem Schreiben zusammen.
+                    uebersicht_sofort(self.ziel, warten=True)
             except Exception:  # Grenze des Hintergrund-Auftrags: niemals Daten ins Log.
                 fehler = 'Nachrechnen fehlgeschlagen'
             with self.cv:

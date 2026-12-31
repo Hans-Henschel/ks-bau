@@ -693,6 +693,32 @@ def langfuse_details(daten):
     return daten
 
 
+PREIS_WARNUNG = 'neuer Preis wird noch eingerechnet'
+
+
+def preisstand(p):
+    """Listeninhalt ohne kontenabhaengige Anzeige; auch Hand-Aenderungen erkennen."""
+    return {k: p[k] for k in ('lesbar', 'stand', 'posten', 'kurs', 'kursdatum')}
+
+
+def preisteil_einsetzen(daten, p, *, nachrechnen):
+    """Gemeinsamer Dateischritt fuer Dienst und Sammler, ohne Quellenaufruf."""
+    daten['preisliste'] = p
+    daten['kacheln']['rk_zahlt'] = preiskachel(p, daten.get('konten_orca'))
+    if not p['lesbar']:
+        # Derselbe Vertrag wie lesen(): ohne Liste kein Verhaeltnis und
+        # keine Annahmerechnung, auch nicht versteckt in der Detailansicht.
+        daten['verhaeltnisse'] = {}
+        daten['annahme'] = None
+        daten['kacheln']['rk_bringt'] = kacheln(daten)['rk_bringt']
+    bringt = daten['kacheln']['rk_bringt']
+    for hinweise in (bringt['pillen'], bringt['detail']['hinweise']):
+        if nachrechnen and PREIS_WARNUNG not in hinweise:
+            hinweise.append(PREIS_WARNUNG)
+        elif not nachrechnen and PREIS_WARNUNG in hinweise:
+            hinweise.remove(PREIS_WARNUNG)
+
+
 def _preise_unlesbar():
     return {'lesbar': False, 'hinweis': 'Quelle nicht lesbar: Preisliste',
             'kosten': None, 'kurs': None, 'kursdatum': None, 'stand': None, 'posten': []}

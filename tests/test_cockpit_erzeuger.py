@@ -54,9 +54,98 @@ def test_w16_abo_port_ungueltig_legt_sammler_nicht_lahm(tmp_path, monkeypatch, w
     assert aufrufe == ['wartende']
 
 
+@pytest.mark.parametrize('modus', ['ok', 'exit', 'liste_unlesbar', 'hand'])
+def test_w16_alter_lauf_schreibt_neuen_preisteil(w16_welt, monkeypatch, modus):
+    # Nachbar: test_w16_sammler_und_dienst_gleichzeitig prueft den Endpreis,
+    # nicht den Hinweis auf einen noch mit altem Preis berechneten Ertrag.
+    from concurrent.futures import ThreadPoolExecutor
+    import cockpit_abo_dienst as ad
+    import cockpit_realkosten as rk
+    import cockpit_realkosten_quelle as rq
+    from test_cockpit_claude_verbrauch import JETZT
+    gelesen, frei = threading.Event(), threading.Event()
+    folgelauf = False
+    def prozess(befehl, **kw):
+        d = rq.lesen(jetzt=JETZT)
+        gelesen.set()
+        assert frei.wait(10), 'Quelle nicht freigegeben'
+        kw['stdout'].write(json.dumps(d).encode('utf-8'))
+        return subprocess.CompletedProcess(befehl, 1 if modus == 'exit' and not folgelauf else 0)
+    monkeypatch.setattr(ce, 'quellprozess', prozess)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        job = pool.submit(ce.sammeln_quelle, 'realkosten', ['Test-Quelle'], w16_welt.ziel)
+        try:
+            assert gelesen.wait(10)
+            if modus == 'hand':
+                # Auch ein legitimer externer Listen-Schreiber ohne Journal
+                # darf nicht allein wegen stand=None als unveraendert gelten.
+                import ablage_zustand as az
+                def hand(d):
+                    d['abos'][0]['betrag'] = 35
+                    return d
+                assert az.aendere(rk.ABLAGE_NAME, hand, lambda t: pytest.fail(t))
+            else:
+                assert rk.ausfuehren(['aufladung', 'Command Code', JETZT.date().isoformat(), '25'])[0] == 0
+            gueltige_liste = w16_welt.liste.read_bytes()
+            if modus == 'liste_unlesbar':
+                w16_welt.liste.write_bytes(b'{kaputt')
+        finally:
+            frei.set()
+        h = job.result(10)
+    d = json.loads(w16_welt.pfad.read_text(encoding='utf-8'))['daten']
+    assert h['zustand'] == ('ausgefallen' if modus == 'exit' else 'ok') and h['daten'] == d
+    if modus == 'liste_unlesbar':
+        assert d['preisliste'] == rq.preisteil(jetzt=JETZT)
+        assert d['preisliste']['kosten'] is None
+        assert d['kacheln']['rk_zahlt']['text'] == 'noch nicht belastbar'
+        assert d['kacheln']['rk_zahlt']['grund'] == 'Quelle nicht lesbar: Preisliste'
+        assert d['verhaeltnisse'] == {} and d['annahme'] is None
+        bringt = dict(d['kacheln']['rk_bringt'])
+        bringt['pillen'] = [p for p in bringt['pillen'] if p != ad.PREIS_WARNUNG]
+        bringt['detail'] = {**bringt['detail'], 'hinweise': [p for p in bringt['detail']['hinweise'] if p != ad.PREIS_WARNUNG]}
+        assert bringt == rq.kacheln(d, jetzt=JETZT)['rk_bringt']
+        w16_welt.liste.write_bytes(gueltige_liste)
+    else:
+        assert d['preisliste']['kosten']['bekannt_eur'] == 45
+        assert d['kacheln']['rk_zahlt']['text'] == '45 €'
+    assert ad.PREIS_WARNUNG in d['kacheln']['rk_bringt']['pillen']
+    assert ad.PREIS_WARNUNG in d['kacheln']['rk_bringt']['detail']['hinweise']
+    # Ein weiterer unveraenderter Lauf rechnet wirklich neu und entfernt ihn.
+    folgelauf = True
+    ce.sammeln_quelle('realkosten', ['Test-Quelle'], w16_welt.ziel)
+    d = json.loads(w16_welt.pfad.read_text(encoding='utf-8'))['daten']
+    assert ad.PREIS_WARNUNG not in d['kacheln']['rk_bringt']['pillen']
+    assert ad.PREIS_WARNUNG not in d['kacheln']['rk_bringt']['detail']['hinweise']
+
+
+def test_w16_sperre_nur_beim_schreiben(w16_welt, monkeypatch):
+    # Nachbar: test_e3_sperre_belegt_ohne_warten prueft nur die OS-Sperre.
+    # Neu: freier Zugriff im Quellprozess, gesperrter Zugriff beim Austausch.
+    import cockpit_realkosten_quelle as rq
+    from test_cockpit_claude_verbrauch import JETZT
+    phasen = []
+    def prozess(befehl, **kw):
+        with ce.lauf_sperre(w16_welt.ziel, 'realkosten.lock', warten=False):
+            phasen.append('Quelle frei')
+        kw['stdout'].write(json.dumps(rq.lesen(jetzt=JETZT)).encode('utf-8'))
+        return subprocess.CompletedProcess(befehl, 0)
+    echt = ce.json_schreiben
+    def schreiben(pfad, h):
+        with pytest.raises(BlockingIOError), ce.lauf_sperre(w16_welt.ziel, 'realkosten.lock', warten=False):
+            pass
+        phasen.append('Austausch gesperrt')
+        return echt(pfad, h)
+    monkeypatch.setattr(ce, 'quellprozess', prozess)
+    monkeypatch.setattr(ce, 'json_schreiben', schreiben)
+    h = ce.sammeln_quelle('realkosten', ['Test-Quelle'], w16_welt.ziel)
+    assert h['zustand'] == 'ok'
+    assert phasen == ['Quelle frei', 'Austausch gesperrt']
+
+
 def test_w16_sammler_und_dienst_gleichzeitig(w16_welt, monkeypatch):
-    # Nachbar: test_v26_sperre; neu: realkosten-Lesen bis Schreiben umfasst
-    # dieselbe Sperre wie der echte HTTP-Schritt 1. Kein Schlafen.
+    # Altes Soll: Lesen bis Quellenende gesperrt, danach Preis-Nachzug.
+    # Neues Soll (Router E8c-2): Quelle frei, sofort neue Datei und am Ende
+    # Zusammenfuehren unter kurzer Sperre. Kein Schlafen.
     from concurrent.futures import ThreadPoolExecutor
     import cockpit_realkosten as rk
     import cockpit_realkosten_quelle as rq
@@ -86,12 +175,15 @@ def test_w16_sammler_und_dienst_gleichzeitig(w16_welt, monkeypatch):
             antwort = eingabe.result(10)
             assert antwort[2]['art'] == 'gespeichert'
             assert antwort[2]['stand']['summe'] == 45
-            assert 'rechnet gerade nach' in antwort[2]['stand']['uebersicht']['meldung']
+            d = json.loads(w16_welt.pfad.read_text(encoding='utf-8'))['daten']
+            assert d['preisliste']['kosten']['bekannt_eur'] == 45
+            assert d['kacheln']['rk_zahlt']['text'] == '45 €'
+            assert not sammler.done()
         finally:
             frei.set()
         assert sammler.result(10)['zustand'] == 'ok'
         assert eingabe.result(10)[2]['art'] == 'gespeichert'
-    # Der vorgemerkte Preisschritt muss nach dem alten Quellenlauf fertig sein.
+    # Auch der zuletzt schreibende alte Quellenlauf behaelt den neuen Preis.
     w16_welt.dienst.nachzug.schliessen()
     d = json.loads(w16_welt.pfad.read_text(encoding='utf-8'))['daten']
     assert d['preisliste']['kosten']['bekannt_eur'] == 45

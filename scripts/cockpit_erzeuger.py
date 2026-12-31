@@ -15,7 +15,7 @@ import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import date, datetime
 from pathlib import Path
 
@@ -771,17 +771,12 @@ def quellprozess(befehl, *, stdout, stderr, timeout):
 
 
 def sammeln_quelle(quelle, befehl, ziel, *, zeitgrenze=ZEITGRENZE_S, uhr=jetzt_iso):
-    """E8c: Sperre umfasst Lesen, Prozess und Austausch, auch im Takt."""
-    if quelle != 'realkosten':
-        return _sammeln_quelle(quelle, befehl, ziel, zeitgrenze=zeitgrenze, uhr=uhr)
-    Path(ziel).mkdir(parents=True, exist_ok=True)
-    with lauf_sperre(ziel, 'realkosten.lock'):
-        return _sammeln_quelle(quelle, befehl, ziel, zeitgrenze=zeitgrenze, uhr=uhr)
+    """E8c: Quelle ohne Dateisperre; kurzer gesperrter Lese-/Schreibschritt."""
+    return _sammeln_quelle(quelle, befehl, ziel, zeitgrenze=zeitgrenze, uhr=uhr)
 
 
-def _sammeln_quelle(quelle, befehl, ziel, *, zeitgrenze=ZEITGRENZE_S, uhr=jetzt_iso):
-    pfad = Path(ziel) / "assets" / "daten" / (quelle + ".json")
-    pfad.parent.mkdir(parents=True, exist_ok=True)
+def _alte_huelle(pfad, quelle):
+    """Aufrufer haelt bei realkosten die kurze Dateisperre."""
     alt = None
     alt_fehler = None
     if pfad.exists():
@@ -802,6 +797,21 @@ def _sammeln_quelle(quelle, befehl, ziel, *, zeitgrenze=ZEITGRENZE_S, uhr=jetzt_
             alt = kandidat
         except (ValueError, UnicodeError, TypeError, KeyError, OSError) as exc:
             alt_fehler = f"Alte Hülle nicht lesbar: {exc}"
+    return alt, alt_fehler
+
+
+def _quell_dateisperre(quelle, ziel):
+    return lauf_sperre(ziel, 'realkosten.lock') if quelle == 'realkosten' else nullcontext()
+
+
+def _sammeln_quelle(quelle, befehl, ziel, *, zeitgrenze=ZEITGRENZE_S, uhr=jetzt_iso):
+    pfad = Path(ziel) / 'assets/daten' / (quelle + '.json')
+    pfad.parent.mkdir(parents=True, exist_ok=True)
+    with _quell_dateisperre(quelle, ziel):
+        alt, alt_fehler = _alte_huelle(pfad, quelle)
+    if quelle == 'realkosten':
+        from cockpit_realkosten_quelle import preisteil, preisstand, preisteil_einsetzen
+        preis_beginn = preisstand(preisteil())
     versuch, start = uhr(), time.monotonic()
     if quelle in ("system", "leistung"):
         # E6/V13: Prometheus exakt zur späteren erzeugt_um-Zeit abfragen,
@@ -881,38 +891,47 @@ def _sammeln_quelle(quelle, befehl, ziel, *, zeitgrenze=ZEITGRENZE_S, uhr=jetzt_
             modus = {"reissleine": True, "vollprobe_um": time.time()}
             json_schreiben(messpfad, modus)
             fehler = ("ungueltig", f"Ticket-Merkzettel: {exc}; Merkzettel neu angelegt (Reißleine aktiv)")
-    if fehler is None:
-        huelle = {"schema": 1, "quelle": quelle,
-                  "erzeugt_um": versuch if quelle in ("system", "leistung") else uhr(), "versuch_um": versuch,
-                  "zustand": "ok", "fehler": None, "dauer_s": time.monotonic() - start, "daten": daten}
-    else:
-        seit = versuch
-        if alt is not None and alt["zustand"] == "ausgefallen":
-            seit = alt["fehler"]["seit"]
-        huelle = {"schema": 1, "quelle": quelle, "erzeugt_um": None if alt is None else alt["erzeugt_um"],
-                  "versuch_um": versuch, "zustand": "ausgefallen",
-                  "fehler": {"art": fehler[0], "text": " ".join(fehler[1].splitlines()), "seit": seit},
-                  "dauer_s": time.monotonic() - start, "daten": None if alt is None else alt["daten"]}
-    if quarantaene_diagnose is not None:
-        # Additive Diagnose der aktuellen Lesung, auch bei letzter guter Zahl.
-        huelle.update(quarantaene_diagnose)
-    if quelle == "tickets":
-        # E8: Einschränkung in der Hülle, auch bei Ausfall/letzter guter Zahl.
-        huelle["kommentare_eingeschraenkt"] = (
-            bool(huelle["daten"] is not None and huelle["daten"].get("kommentare_eingeschraenkt"))
-            or bool(modus is not None and modus["reissleine"]))
-    try:
-        json_schreiben(pfad, huelle)
-    except PermissionError as exc:
-        # Die gesperrte Datei kann auch keine Fehlerhülle aufnehmen. Der
-        # Rückgabewert und index.json tragen den Ausfall statt job.result()
-        # den gesamten Lauf abbrechen zu lassen. Keine erfundene neue Zahl.
-        text = f"V9-R1: Quelldatei nach Wiederholungen nicht ersetzbar: {exc}"
-        huelle.update(zustand="ausgefallen", erzeugt_um=None if alt is None else alt["erzeugt_um"],
-                      daten=None if alt is None else alt["daten"],
-                      fehler={"art": "exit", "text": text, "seit": versuch}, schreibfehler=True)
-        print(f"{quelle}: {text}", file=sys.stderr, flush=True)
-    return huelle
+    with _quell_dateisperre(quelle, ziel):
+        if quelle == 'realkosten':
+            # Ein Dienst kann waehrend der Quelle bereits neu geschrieben haben.
+            # Auch im Fehlerweg zaehlt nur die JETZT gueltige letzte gute Huelle.
+            alt, _ = _alte_huelle(pfad, quelle)
+        if fehler is None:
+            huelle = {"schema": 1, "quelle": quelle,
+                      "erzeugt_um": versuch if quelle in ("system", "leistung") else uhr(), "versuch_um": versuch,
+                      "zustand": "ok", "fehler": None, "dauer_s": time.monotonic() - start, "daten": daten}
+        else:
+            seit = versuch
+            if alt is not None and alt["zustand"] == "ausgefallen":
+                seit = alt["fehler"]["seit"]
+            huelle = {"schema": 1, "quelle": quelle, "erzeugt_um": None if alt is None else alt["erzeugt_um"],
+                      "versuch_um": versuch, "zustand": "ausgefallen",
+                      "fehler": {"art": fehler[0], "text": " ".join(fehler[1].splitlines()), "seit": seit},
+                      "dauer_s": time.monotonic() - start, "daten": None if alt is None else alt["daten"]}
+        if quelle == 'realkosten' and huelle['daten'] is not None:
+            d = huelle['daten']
+            p = preisteil(konten=d.get('konten_orca'))
+            preisteil_einsetzen(d, p, nachrechnen=(fehler is not None or not p['lesbar']
+                                                 or preisstand(p) != preis_beginn))
+            schema_pruefen(quelle, d)
+        if quarantaene_diagnose is not None:
+            # Additive Diagnose der aktuellen Lesung, auch bei letzter guter Zahl.
+            huelle.update(quarantaene_diagnose)
+        if quelle == "tickets":
+            # E8: Einschraenkung in der Huelle, auch bei Ausfall/letzter guter Zahl.
+            huelle["kommentare_eingeschraenkt"] = (
+                bool(huelle["daten"] is not None and huelle["daten"].get("kommentare_eingeschraenkt"))
+                or bool(modus is not None and modus["reissleine"]))
+        try:
+            json_schreiben(pfad, huelle)
+        except PermissionError as exc:
+            # Datei nicht ersetzbar: Rueckgabe/Index tragen den Ausfall weiter.
+            text = f"V9-R1: Quelldatei nach Wiederholungen nicht ersetzbar: {exc}"
+            huelle.update(zustand="ausgefallen", erzeugt_um=None if alt is None else alt["erzeugt_um"],
+                          daten=None if alt is None else alt["daten"],
+                          fehler={"art": "exit", "text": text, "seit": versuch}, schreibfehler=True)
+            print(f"{quelle}: {text}", file=sys.stderr, flush=True)
+        return huelle
 
 
 def tafel_lauf(ziel, *, befehl=None, uhr=jetzt_iso):
