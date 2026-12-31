@@ -2018,8 +2018,13 @@ def build_node(state: GraphState) -> dict:
     # Ohne gesetzte Marke bleibt die Rueckgabe fuer Alt-Aufrufer unveraendert.
     if state.get("einwaende_entschieden"):
         marke_updates["einwaende_entschieden"] = False
-    fp, grund, _anzeige = _plan_pruefwert(plan_wurzel(state), state.get("plan_docs"))
-    marke_updates["plan_fp_bau"] = fp if state.get("plan_docs") else None
+    # Ohne Plan-Dokumente gibt es weder Papier zu suchen noch zu binden.
+    # Insbesondere ist ein Bau-Unterprozess-Ergebnis kein Git-Wurzel-Beleg.
+    if state.get("plan_docs"):
+        fp, grund, _anzeige = _plan_pruefwert(plan_wurzel(state), state["plan_docs"])
+    else:
+        fp, grund = None, "keine Plan-Papiere"
+    marke_updates["plan_fp_bau"] = fp
     if not marke_updates["plan_fp_bau"]:
         sys.stderr.write("[BAU] Plan-Stand nicht vergleichbar: %s; plan_fp_bau=None\n"
                          % (grund or "keine Plan-Papiere"))
@@ -10920,9 +10925,14 @@ def main(argv: Optional[list] = None) -> int:
     if fehler:
         print("[BEISPIEL] ⛔ %s — Lauf nicht gestartet." % fehler)
         return 1
-    initial_state["beispiel_lauf"] = _beispiel_lauf_erkennen(
-        plan_wurzel(initial_state), initial_state["plan_docs"], args.beispiel_auftrag,
-        initial_state["welle_id"], test_basis=plan_test_basis(initial_state))
+    # Ohne Dokumente kann kein Beispiel-Block gefunden werden. Ein expliziter
+    # Beispiel-Auftrag ohne Dokument wurde oben bereits abgewiesen.
+    if initial_state["plan_docs"]:
+        initial_state["beispiel_lauf"] = _beispiel_lauf_erkennen(
+            plan_wurzel(initial_state), initial_state["plan_docs"], args.beispiel_auftrag,
+            initial_state["welle_id"], test_basis=plan_test_basis(initial_state))
+    else:
+        initial_state["beispiel_lauf"] = False
 
     # W-GRAPH-B7: --plan-auftrag wird VOR dem Lauf geprueft — ein von vornherein
     # ungueltiger Aufruf darf keinen Schreib-Lauf kosten und nie still ignoriert
