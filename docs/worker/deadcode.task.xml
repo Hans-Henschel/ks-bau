@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Windows-Aufgabe "KS-Worker-deadcode" (SYS-WORKER-01, W9-E2, Ticket #1904).
+  Anlage durch @@{EIGENTUEMER_NAME} (Z7), nicht automatisch:
+      python scripts/ks_ort_abgleich.py erzeugen (Option Ort = <ORT>, Option Ziel = <ZIEL>; Aufruf im Skript-Kopf)
+      schtasks /create /tn "KS-Worker-deadcode" /xml <ZIEL>\aufgaben\deadcode.task.xml
+  Voraussetzung: python -m pip install -r requirements-worker.txt (vulture, dead, radon); sonst endet der Lauf laut
+  mit Fehlerkommentar und Marke am Worker-Ticket.
+  Rhythmus (monatlich, am 1. um 05:00) und Modus (StartWhenAvailable an, nur bei angemeldetem Benutzer)
+  sind VORGABE des Routers bis @@{EIGENTUEMER_NAME}' Wahl (BAUCH: Uhrzeit ohne Messwert); Regeln stehen nicht hier, sondern im Starter.
+  ExecutionTimeLimit PT0S = keine Stoppuhr (der Windows-Standard waere 72 h, ein stilles Limit).
+  Achtung IgnoreNew: ein haengender Lauf wird nie abgebrochen und unterdrueckt jeden weiteren Monatsstart (siehe Bauplan W9, Pipeline-Werte "Stoppuhr").
+  Die Aufgabe ruft nur den Starter auf; Startort ist der Hauptordner.
+  Datei ist ASCII/UTF-8; meldet schtasks einen Kodierungsfehler, vorher nach UTF-16 umwandeln.
+-->
+<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>KS Worker deadcode: ruft nur python scripts/worker_start.py deadcode auf (SYS-WORKER-01 W9)</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <CalendarTrigger>
+      <StartBoundary>@@{START_DEADCODE}</StartBoundary>
+      <Enabled>true</Enabled>
+      <ScheduleByMonth>
+        <DaysOfMonth>
+          <Day>1</Day>
+        </DaysOfMonth>
+        <Months>
+          <January />
+          <February />
+          <March />
+          <April />
+          <May />
+          <June />
+          <July />
+          <August />
+          <September />
+          <October />
+          <November />
+          <December />
+        </Months>
+      </ScheduleByMonth>
+    </CalendarTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Enabled>true</Enabled>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>python</Command>
+      <Arguments>scripts/worker_start.py deadcode</Arguments>
+      <WorkingDirectory>{KS_SYSTEM_ORT}\@@{WERKZEUG_ORDNER}</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>
