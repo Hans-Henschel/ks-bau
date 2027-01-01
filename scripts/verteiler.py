@@ -93,8 +93,7 @@ def lauf_befehl(befehl, ordner, *, ergebnisse=(), steuer_ordner=None):
         steuer = verteiler_ticket(ROOT)
     if steuer is None:
         return befehl
-    wurzel = (Path(steuer).resolve() if Path(ordner).resolve().is_relative_to(Path(steuer).resolve())
-              else ticket_ordner_hier(ordner))
+    wurzel = ticket_ordner_hier(ordner)
     if wurzel is None or (wurzel != Path(steuer).resolve() and not _projekt_packbar(wurzel)):
         return befehl
     return [sys.executable, str(ROOT / 'scripts/verteiler.py'), 'lauf',
@@ -161,6 +160,8 @@ def _lauf(args, parser):
         ticket = ticket_ordner_hier() if args.steuer_root is None else ticket_ordner_hier(args.steuer_root)
         if ticket is None:
             raise VerteilerFehler('Aufruf-Ordner ohne Git-Stamm')
+        if not (ticket / 'config/verteiler.json').is_file():
+            raise VerteilerFehler('lauf braucht den Steuer-Ordner: --steuer-root angeben')
         argv = LaufBefehl(befehl, args.ergebnis, ticket)
         try:
             ergebnis = vertreten(argv, ticket_ordner=ticket, puls_datei=None)
@@ -317,16 +318,15 @@ def _projekt_packen(root, steuer, puls_datei):
     funde = w.pruefen(daten, scan, geheim)
     if funde:
         raise VerteilerFehler('Geheimnis-Treffer im Projekt: ' + ', '.join(funde), 3)
-    # Live origin-Refs statt Tracking-Refs als Vertrauensnachweis. Der Server
-    # ist hier origin: der Helfer prueft, schiebt aber selbst niemals.
-    bekannt = _oertliche_commits_pruefen(dict(stand, server=origin), puls_datei,
-                                         nur_klon_refs=True)
     stand['summen'] = {p: w.summe(daten[p]) if p in daten else None for p in geaendert}
     eingefroren = dict(daten, **{p: None for p in geaendert if p not in daten})
-    return stand, {'dateien': eingefroren, 'bekannt': bekannt}
+    return stand, {'dateien': eingefroren}
 
 
 def _projekt_buendel(stand, inhalte, puls_datei):
+    # Netz erst NACH der lokalen Aktensuche; auch halbe Uebernahmen bleiben offline auffindbar.
+    inhalte['bekannt'] = _oertliche_commits_pruefen(
+        dict(stand, server=stand['origin']), puls_datei, nur_klon_refs=True)
     with _ablage_sperre(Path(stand['ticket_ordner']), puls_datei):
         return _projekt_buendel_gesperrt(stand, inhalte)
 
@@ -348,6 +348,8 @@ def _projekt_buendel_gesperrt(stand, inhalte):
             pfad = Path(tmp) / 'projekt.bundle'
             w.git(root, 'bundle', 'create', str(pfad), '--stdin',
                   eingabe=('\n'.join(refs + ['^' + sha for sha in inhalte['bekannt']]) + '\n').encode())
+            if pfad.stat().st_size > w.DATEI_GRENZE:
+                raise VerteilerFehler('Projekt-Buendel ueber 100 MiB (GitHub-Grenze; E7)')
             roh = pfad.read_bytes()
         finally:
             for name in refs:
@@ -1094,7 +1096,9 @@ def main(argv=None):
     import argparse
     p = argparse.ArgumentParser(description='Verteilte Auftraege starten oder abbrechen')
     unter = p.add_subparsers(dest='befehl', required=True)
-    unter.add_parser('abbrechen').add_argument('--ticket', required=True)
+    abbruch = unter.add_parser('abbrechen')
+    abbruch.add_argument('--ticket', required=True)
+    abbruch.add_argument('--steuer-root')
     lauf = unter.add_parser('lauf')
     lauf.add_argument('--steuer-root')
     lauf.add_argument('--ergebnis', action='append', default=[])
@@ -1107,9 +1111,25 @@ def main(argv=None):
         p.error('--ticket erwartet eine Ticket-Nummer (<nr>, #<nr> oder ticket-<nr>)')
     nummer = treffer.group(1)
     wurzel = ticket_ordner_hier()
-    # Die Marke erreicht einen noch packenden Aufruf nur im Ticket-Ordner.
-    fremd = wurzel is None or _zweig_ticket(wurzel) != nummer
-    ergebnisse = abbrechen_ticket(nummer, [] if wurzel is None else [wurzel], melden=print)
+    # Projekt-Zweig bestimmt die Nummer, Steuerbaum beherbergt Marke und Akten.
+    if args.steuer_root is not None:
+        steuer = ticket_ordner_hier(args.steuer_root)
+    elif wurzel is not None and (wurzel / 'config/verteiler.json').is_file():
+        steuer = wurzel
+    else:
+        steuer = ticket_ordner_hier(ROOT)
+    ordner = list(dict.fromkeys(r for r in (wurzel, steuer) if r is not None))
+    zugeordnet = any(_zweig_ticket(r) == nummer for r in ordner)
+    if not zugeordnet:
+        for pfad in _akten(ordner):
+            try:
+                if _akte_lesen(pfad).get('ticket_nr') == nummer:
+                    zugeordnet = True
+                    break
+            except (OSError, ValueError, KeyError):
+                pass  # abbrechen_ticket meldet die unlesbare Akte, niemals stiller Erfolg.
+    fremd = not zugeordnet or steuer is None or not (steuer / 'config/verteiler.json').is_file()
+    ergebnisse = abbrechen_ticket(nummer, ordner, melden=print)
     for zeile in abbruch_zeilen(ergebnisse):
         print(zeile)
     if not ergebnisse:
@@ -1177,6 +1197,8 @@ def _beigabe(pfad, blind, geheim):
 def _genannte_eingaben(root, pfad, daten, geheim, *, nur_ignoriert):
     """Genannte Eingaben: nur ignoriertes Extra lesen, nie sauberen Bestand."""
     rel = pfad.relative_to(root).as_posix()
+    if rel == '.':
+        return set()  # Wurzel ist Arbeitsort, niemals ein genannter Eingabebaum.
     if pfad.is_dir():
         namen = {p.decode('utf-8') for p in w.git(
             root, '--literal-pathspecs', 'ls-files', '--others', '--ignored',
@@ -1254,7 +1276,7 @@ def _ablage_sperre(ticket, puls_datei):
 
 def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetzen=False,
            puls_datei=None):
-    """Nur lokal packen; schiebt NICHT. Rueckgabe ist die persistierte Akte.
+    """Packen ohne Schieben; nach lokaler Aktensuche ggf. Projekt-origin pruefen.
 
     server ersetzt fuer Tests das Pflichtziel transport_server; nie origin.
     blind_ordner ist der ausdruecklich erlaubte externe Treue-Ordner.
@@ -1344,8 +1366,9 @@ def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetze
             pfad = _pfadwert(wert)
             if projekt_root is not None and pfad.is_relative_to(projekt_root):
                 rel = pfad.relative_to(projekt_root).as_posix()
-                projekt['genannte_ziele'].append(rel)
-                if arg == '--out-dir':
+                if rel != '.':
+                    projekt['genannte_ziele'].append(rel)
+                if arg == '--out-dir' and rel != '.':
                     projekt['ausgabe_ziele'].append(rel)
                 if arg in DATEI_ARGUMENTE or (rel.startswith('_runtime/') and pfad.exists()):
                     _genannte_eingaben(projekt_root, pfad, projekt_daten['dateien'], geheim,
@@ -1360,14 +1383,11 @@ def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetze
                 raise VerteilerFehler('Wurzel ohne Git-Stand: ' + str(pfad))
             if pfad.is_relative_to(ticket):
                 rel = pfad.relative_to(ticket).as_posix()
-                genannte_ziele.add(rel)
+                if rel != '.':
+                    genannte_ziele.add(rel)
                 if arg in DATEI_ARGUMENTE or (rel.startswith('_runtime/') and pfad.exists()):
-                    bei = _beigabe(pfad, False, geheim)
-                    for p, b64 in bei['dateien'].items():
-                        ziel = (pfad.parent if bei['datei'] else pfad) / p
-                        relativ = ziel.relative_to(ticket).as_posix()
-                        daten[relativ] = base64.b64decode(b64)
-                        pruef_extra.add(relativ)
+                    pruef_extra.update(_genannte_eingaben(ticket, pfad, daten, geheim,
+                                                         nur_ignoriert=False))
                 if arg in ('--prompt-file', '--papier-datei'):
                     texte.append(rel)
                 if rel.startswith('_runtime/'):
@@ -1443,6 +1463,8 @@ def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetze
                 # Freitext, etwa Base64 oder ein ungueltiger Dateiname, ist kein Pfad.
                 continue
             rel = voll.relative_to(basis).as_posix()
+            if rel == '.':
+                continue
             teile = [p.casefold() for p in Path(rel).parts]
             if '.git' in teile or teile[:2] == ['_runtime', 'verteiler']:
                 continue
@@ -1471,33 +1493,35 @@ def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetze
                 hinweise.append(hinweis)
                 print(hinweis, file=sys.stderr, flush=True)
         if not nur_hinweis and (voll.is_file() or (ist_ordner and rel.startswith('_runtime/'))):
-            bei = _beigabe(voll, False, geheim)
-            for name, b64 in bei['dateien'].items():
-                ziel = (voll.parent if bei['datei'] else voll) / name
-                relativ = ziel.relative_to(ticket).as_posix()
-                daten[relativ] = base64.b64decode(b64)
-                pruef_extra.add(relativ)
+            pruef_extra.update(_genannte_eingaben(ticket, voll, daten, geheim, nur_ignoriert=False))
+    # Strukturierte Ausgabeziele sind keine Eingaben. Auch eine bereits
+    # existierende ignorierte Zieldatei darf hier nicht nachtraeglich mitreisen.
+    ausgabe_pfade = {_pfadwert(wert) for arg, wert in werte.items() if arg == '--out-dir'}
     # Bestehende Pfadargumente ausserhalb der erlaubten Liste nicht still verlieren.
     for arg in befehl[1:]:
         if (arg == ticket.as_posix() or
                 (arg.startswith('-') and (lauf is None or '=' not in arg))):
             continue
         voll = _pfadwert(arg) if lauf is None else _lauf_pfadwert(arg)
-        if voll is None:
+        if voll is None or voll in ausgabe_pfade:
             continue
         if lauf is not None and voll.is_relative_to(ticket):
             if voll.relative_to(ticket).as_posix() in lauf['ergebnisse']:
                 continue  # Output-only: weder Eingabe lesen noch als solche pruefen.
-        if projekt_root is not None and voll.is_relative_to(projekt_root):
-            if lauf is not None:
-                projekt['genannte_ziele'].append(voll.relative_to(projekt_root).as_posix())
-                _genannte_eingaben(projekt_root, voll, projekt_daten['dateien'], geheim,
-                                  nur_ignoriert=True)
+        basis = projekt_root if projekt_root is not None and voll.is_relative_to(projekt_root) else ticket
+        if voll == basis:
             continue
-        if lauf is not None and voll.is_dir() and voll.is_relative_to(ticket) and voll != ticket:
-            rel = voll.relative_to(ticket).as_posix()
-            pruef_extra.update(_genannte_eingaben(ticket, voll, daten, geheim, nur_ignoriert=True))
-            genannte_ziele.add(rel)
+        if lauf is not None and voll.is_relative_to(basis):
+            rel = voll.relative_to(basis).as_posix()
+            if basis == projekt_root:
+                projekt['genannte_ziele'].append(rel)
+                _genannte_eingaben(basis, voll, projekt_daten['dateien'], geheim, nur_ignoriert=True)
+            elif rel not in lauf['ergebnisse']:
+                pruef_extra.update(_genannte_eingaben(basis, voll, daten, geheim, nur_ignoriert=True))
+                genannte_ziele.add(rel)
+            continue
+        if basis == projekt_root:
+            continue
         elif voll.exists() and voll.is_file() and voll.is_relative_to(ticket):
             rel = voll.relative_to(ticket).as_posix()
             if w.beiwerk(rel) or (lauf is not None and rel in set(pfade) - geaendert):
@@ -1583,7 +1607,7 @@ def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetze
     if lauf is not None:
         identitaet['lauf_umgebung'] = lauf['umgebung']
     if projekt is not None:
-        identitaet['projekt'] = {k: projekt[k] for k in ('ticket_ordner', 'head', 'origin', 'origin_main')}
+        identitaet['projekt'] = {k: projekt[k] for k in ('ticket_ordner', 'head', 'origin')}
     identitaet = w.summe(json.dumps(identitaet, sort_keys=True).encode())
     text_summen = [text_summe(daten[p]) for p in texte]
     fp = w.summe(json.dumps({'identitaet': identitaet, 'dateien': fingerprint_daten,
@@ -1811,36 +1835,70 @@ def _hol_puls(a, puls_datei, schritt):
                                  'zustand': 'holt', 'text': text, 'last_activity_at': time.time()})
 
 
-def _projekt_uebernahme(a, ergebnis, ref):
+def _datei_uebernahme(a, stand, p, ziel, daten, rueckkarte, meldungen, ergebnis_ordner, *,
+                       text=False, papier=False, papier_rueckkarte=None):
+    """Ein Konflikt-/Ignoriert-/Textpfad-Vertrag fuer Steuerbaum und Werkstueck."""
+    root = Path(stand['ticket_ordner'])
+    voll = w.sicherer_pfad(root, ziel)
+    if daten is None and voll.is_dir() and ziel not in ergebnis_ordner:
+        raise VerteilerFehler('verteiler_konflikt: Ordner am Loeschziel: ' + ziel +
+                             '; Auftrag: ' + a['auftrag'])
+    if daten is not None and text:
+        daten = _papier_inhalt(daten, rueckkarte)
+    aktuell_daten = voll.read_bytes() if voll.is_file() else None
+    aktuell = None if aktuell_daten is None else w.summe(aktuell_daten)
+    neu = None if daten is None else w.summe(daten)
+    alt = stand['summen'].get(p) if ziel == p or papier else None
+    if papier and aktuell_daten is not None:
+        original = _papier_inhalt(aktuell_daten, {z: q for q, z in papier_rueckkarte.items()})
+        if w.summe(original) == alt:
+            alt = aktuell
+    umgeleitet = False
+    if ziel == p and p not in stand['summen'] and aktuell_daten is not None and aktuell != neu:
+        ignoriert = w.git(root, '--literal-pathspecs', 'ls-files', '--others', '--ignored',
+                          '--exclude-standard', '-z', '--', p)
+        if ignoriert:
+            # Bei zwei Staenden koennen beide denselben relativen Dateinamen
+            # liefern. Getrennte Namensraeume verhindern Kollisionen im Aktenbaum.
+            raum = ('steuer/' if root == Path(a['ticket_ordner']) else 'projekt/') if 'projekt' in a else ''
+            ziel = '_runtime/verteiler/' + a['auftrag'] + '/' + raum + p
+            voll = w.sicherer_pfad(a['ticket_ordner'], ziel)
+            meldungen.append('[verteiler] Vorhandene ignorierte Datei bleibt: ' +
+                             (root / p).as_posix() + '; Ergebnis: ' + voll.as_posix())
+            aktuell = w.summe(voll.read_bytes()) if voll.is_file() else None
+            alt = None
+            umgeleitet = True
+    passend = aktuell == alt
+    if not umgeleitet and ziel == p and p not in stand['summen'] and aktuell != neu:
+        eintrag = w.git(root, '--literal-pathspecs', 'ls-tree', '-z', stand['head'], '--', p)
+        passend = aktuell is None and (not eintrag or eintrag.split()[1] == b'tree')
+        if eintrag and aktuell_daten is not None:
+            blob = w.textgit(root, 'hash-object', '--path=' + p, '--stdin', eingabe=aktuell_daten)
+            kopf, name = eintrag.rstrip(b'\0').split(b'\t', 1)
+            passend = name.decode('utf-8') == p and kopf.split()[2].decode() == blob
+    if aktuell != neu and not passend:
+        art = 'Projekt' if root != Path(a['ticket_ordner']) else 'Konflikt'
+        raise VerteilerFehler('verteiler_konflikt: ' + art + ', nichts uebernommen: ' + p +
+                             '; Auftrag: ' + a['auftrag'])
+    return (voll, daten, aktuell == neu), neu, umgeleitet
+
+
+def _projekt_uebernahme(a, ergebnis, ref, rueckkarte, meldungen):
     """Nur planen; keine Platte schreiben, bis BEIDE Staende konfliktfrei sind."""
     projekt = a['projekt']
-    root = Path(projekt['ticket_ordner'])
     schreiben, summen = [], {}
     resultate = ergebnis['projekt']['dateien']
     ergebnis_ordner = {elter.as_posix() for p, wert in resultate.items() if wert is not None
                        for elter in Path(p).parents}
     for p, vorhanden in resultate.items():
-        voll = w.sicherer_pfad(root, p)
-        if voll.is_dir() and vorhanden is None and p not in ergebnis_ordner:
-            raise VerteilerFehler('verteiler_konflikt: Ordner am Projekt-Loeschziel: ' + p)
         daten = (None if vorhanden is None else
                  w.lesen(a['ticket_ordner'], ref, w.META + '/projekt_ergebnis/' + p))
-        aktuell_daten = voll.read_bytes() if voll.is_file() else None
-        aktuell = None if aktuell_daten is None else w.summe(aktuell_daten)
-        neu = None if daten is None else w.summe(daten)
-        passend = aktuell == projekt['summen'].get(p)
-        if p not in projekt['summen']:
-            eintrag = w.git(root, '--literal-pathspecs', 'ls-tree', '-z', projekt['head'], '--', p)
-            passend = aktuell is None and (not eintrag or eintrag.split()[1] == b'tree')
-            if eintrag and aktuell_daten is not None:
-                blob = w.textgit(root, 'hash-object', '--path=' + p, '--stdin', eingabe=aktuell_daten)
-                kopf, name = eintrag.rstrip(b'\0').split(b'\t', 1)
-                passend = name.decode('utf-8') == p and kopf.split()[2].decode() == blob
-        if aktuell != neu and not passend:
-            raise VerteilerFehler('verteiler_konflikt: Projekt, nichts uebernommen: ' + p +
-                                 '; Auftrag: ' + a['auftrag'])
-        summen[p] = neu
-        schreiben.append((voll, daten, aktuell == neu))
+        plan, neu, umgeleitet = _datei_uebernahme(
+            a, projekt, p, p, daten, rueckkarte, meldungen, ergebnis_ordner,
+            text=p in projekt['texte'])
+        if not umgeleitet:
+            summen[p] = neu
+        schreiben.append(plan)
     return schreiben, summen
 
 
@@ -1869,13 +1927,7 @@ def uebernehmen(a, *, pause=time.sleep, puls_datei=None):
     if ergebnis['zuweisung'] != a['zuweisung']:
         raise VerteilerFehler('Ergebnis gehoert zu anderer Zuweisung')
     schreiben = []
-    if 'projekt' in a:
-        a['projekt_ergebnis_summen'] = {}
-        if 'projekt' in ergebnis:
-            schreiben, a['projekt_ergebnis_summen'] = _projekt_uebernahme(a, ergebnis, ref)
     meldungen = []
-    ignoriert = {p.decode('utf-8') for p in w.git(
-        ticket, 'ls-files', '--others', '--ignored', '--exclude-standard', '-z').split(b'\0') if p}
     # Papier-Felder sind optional fuer vor dieser Erweiterung angelegte Akten.
     papier_ordner = a.get('papier_ordner', [])
     papier_aktuell = a.get('papier_aktuell', papier_ordner)
@@ -1892,6 +1944,11 @@ def uebernehmen(a, *, pause=time.sleep, puls_datei=None):
                             '@eingabetext/' + str(n) for n, p in enumerate(a['texte'])})
     papier_fp_rel = {p: '_runtime/@papier/' + str(n) for n, p in enumerate(papier_ordner)}
     ergebnis_summen = {}
+    if 'projekt' in a:
+        a['projekt_ergebnis_summen'] = {}
+        if 'projekt' in ergebnis:
+            schreiben, a['projekt_ergebnis_summen'] = _projekt_uebernahme(
+                a, ergebnis, ref, rueckkarte, meldungen)
 
     def zielpfad(p):
         neu = w.ersetzen(p, papier_relkarte)
@@ -1921,53 +1978,18 @@ def uebernehmen(a, *, pause=time.sleep, puls_datei=None):
             schreiben.append((voll, daten, aktuell == neu))
             continue
         ziel = zielpfad(p)
-        voll = w.sicherer_pfad(ticket, ziel)
-        if vorhanden is None and voll.is_dir() and ziel not in ergebnis_ordner:
-            raise VerteilerFehler('verteiler_konflikt: Ordner am Loeschziel: ' + ziel +
-                                 '; Auftrag: ' + a['auftrag'] + '; Ergebnis-Ref: ' + a['ergebnis_ref'])
         daten = None if vorhanden is None else w.lesen(ticket, ref, p)
         papier = any(p == q or p.startswith(q + '/') for q in papier_ordner)
-        if daten is not None and (p in a['texte'] or papier):
-            # Geaenderte Text-Eingaben enthalten noch Worker-Pfade; vor Hash und
-            # Schreiben zurueckuebersetzen. Unveraenderte Eingaben fehlen im Delta.
-            daten = _papier_inhalt(daten, rueckkarte)
-        aktuell_daten = voll.read_bytes() if voll.is_file() else None
-        aktuell = w.summe(aktuell_daten) if aktuell_daten is not None else None
-        alt = a['summen'].get(p) if ziel == p or papier else None
-        if papier and aktuell_daten is not None:
-            # Eingaben duerfen Pfade auf den neuen Papierordner enthalten.
-            # Zum Konfliktvergleich wieder in die Originalschreibweise bringen.
-            original = _papier_inhalt(aktuell_daten, {z: q for q, z in papier_rueckkarte.items()})
-            if w.summe(original) == alt:
-                alt = aktuell
-        neu = None if daten is None else w.summe(daten)
-        if ziel == p and p not in a['summen'] and p in ignoriert and aktuell != neu:
-            ziel = '_runtime/verteiler/' + a['auftrag'] + '/' + p
-            voll = w.sicherer_pfad(ticket, ziel)
-            meldungen.append('[verteiler] Vorhandene ignorierte Datei bleibt: ' +
-                             (ticket / p).as_posix() + '; Ergebnis: ' + voll.as_posix())
-            aktuell = w.summe(voll.read_bytes()) if voll.is_file() else None
-            alt = None
-        passend = aktuell == alt
-        if ziel == p and p not in a['summen'] and aktuell != neu:
-            # Saubere Dateien sind durch HEAD vertreten. hash-object benutzt
-            # die echten Checkout-Regeln, insbesondere CRLF/Clean-Filter.
-            eintrag = w.git(ticket, '--literal-pathspecs', 'ls-tree', '-z', a['head'], '--', p)
-            passend = aktuell is None and (not eintrag or eintrag.split()[1] == b'tree')
-            if eintrag and aktuell_daten is not None:
-                blob = w.textgit(ticket, 'hash-object', '--path=' + p, '--stdin',
-                                 eingabe=aktuell_daten)
-                kopf, name = eintrag.rstrip(b'\0').split(b'\t', 1)
-                passend = name.decode('utf-8') == p and kopf.split()[2].decode() == blob
-        if aktuell != neu and not passend:
-            raise VerteilerFehler('verteiler_konflikt: Konflikt, nichts uebernommen: ' + ziel +
-                                 '; Auftrag: ' + a['auftrag'] + '; Ergebnis-Ref: ' + a['ergebnis_ref'])
+        plan, neu, umgeleitet = _datei_uebernahme(
+            a, a, p, ziel, daten, rueckkarte, meldungen, ergebnis_ordner,
+            text=p in a['texte'] or papier, papier=papier, papier_rueckkarte=papier_rueckkarte)
+        voll, daten, erledigt = plan
         if papier:
             ergebnis_summen[w.ersetzen(p, papier_fp_rel)] = (
                 None if daten is None else w.summe(_papier_inhalt(daten, papier_fpkarte)))
-        elif ziel == p:
+        elif ziel == p and not umgeleitet:
             ergebnis_summen[p] = neu
-        schreiben.append((voll, daten, aktuell == neu))
+        schreiben.append((voll, daten, erledigt))
         rueckkarte[str(Path(ergebnis['kopie']) / p).replace('\\', '/')] = voll.as_posix()
     # Nur im Weg stehende Zielordner untersuchen, niemals den ganzen Bestand.
     loeschen = {voll for voll, daten, _ in schreiben if daten is None}
@@ -2071,13 +2093,14 @@ def _oertliche_commits_pruefen(a, puls_datei=None, *, nur_klon_refs=False):
                 felder = zeile.split()
                 if len(felder) == 3 and felder[1] == 'commit':
                     bekannt.add(felder[0])
-        # Tracking-Refs sind kein Nachweis. Fremde Transport-Historie nie holen;
-        # nur origin darf fehlendes HEAD liefern, ohne Ref/FETCH_HEAD zu schreiben.
+        # Tracking-Refs sind kein Nachweis. Fehlende veroeffentlichte origin-
+        # Spitzen nachholen, auch ohne HEAD-Zeile; Transport-Geschichte nie holen.
         for sha, name in origin_refs:
-            if name == 'HEAD' and sha not in bekannt:
+            if sha not in bekannt and (name == 'HEAD' or name.startswith(('refs/heads/', 'refs/tags/'))):
                 w.git(ticket, 'fetch', '-q', '--no-tags', '--no-write-fetch-head',
                       '--refmap=', origin, sha)
-                bekannt.add(sha)
+                commit = w.textgit(ticket, 'rev-parse', sha + '^{commit}')
+                bekannt.add(commit)
         startpunkte = [a['head']]
         if a['origin_main'] is not None:
             startpunkte.append(a['origin_main'])
@@ -2265,10 +2288,4 @@ def vertreten(argv, *, ticket_ordner, puls_datei):
 
 if __name__ == '__main__':
     code = main()
-    if os.name == 'nt' and code > 0x7fffffff:
-        # sys.exit konvertiert ueber signed C-int; Windows-Prozesscodes sind DWORD.
-        import ctypes
-        sys.stdout.flush()
-        sys.stderr.flush()
-        ctypes.windll.kernel32.ExitProcess(ctypes.c_uint32(code))
-    sys.exit(code)
+    w.prozess_ende(code)

@@ -707,7 +707,7 @@ def _fuehre_schritt(schritt, *, stille_max, ressourcen, befund) -> SchrittErgebn
     import verteiler  # Ein Adapter-Schritt kann verteilt laufen.
     # Alles Vorbereitende VOR dem Start: zwischen Popen und Aufraeumschutz darf
     # kein Aufruf liegen, in dem ein Abbruch das Kind liegen liesse.
-    ordner = functools.partial(verteiler.akten_ordner, schritt.cwd)  # erst beim Abbruch
+    ordner = functools.partial(verteiler.akten_ordner, schritt.cwd, argv=schritt.argv)  # erst beim Abbruch
     kennung = None
     ereignisse = queue.Queue()
     letzte = [start]
