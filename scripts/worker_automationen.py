@@ -737,7 +737,7 @@ GLEICH_FELDER = (("name",), ("rrule",), ("timezone",), ("enabled",), ("missedRun
 
 def _klon_ziel():
     """(Werkzeug-Kopie, laeuft dieses Skript aus ihr). Von anderswo liegt sie im Fremd-Ordner (`KLON_PAAR`)
-    oder nach dem Umbenennen unter `<Ort>/ks-bau/_haupt` (`wurzeln.code_grundkopie`)."""
+    oder nach dem Umbenennen am neuen Ort (`wurzeln.code_grundkopie`)."""
     hier = _HERE.parent
     if wurzeln.ist_werkzeug_klon(hier):
         wurzeln.loesch_schutz(hier)     # ohne KS_SYSTEM_ORT gaelte die Kopie als Hauptordner: nichts gefunden
