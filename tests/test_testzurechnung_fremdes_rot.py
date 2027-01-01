@@ -131,10 +131,10 @@ def test_eigenes_rot_zaehlt(tmp_path, monkeypatch, capsys, variante, _projekt):
     if variante == "umgebungspfad":
         test = "import os, runpy\n\ndef test_wert():\n    assert runpy.run_path(os.environ['BELEG_MODUL'])['wert']() == 2\n"
     if variante == "junit-kuerzung":
-        # pytest 9.2: ganze Folgezeilen fallen ohne Auslassungspunkte aus message;
-        # nur der Hinweis auf den Elementtext belegt die unvollstaendige Meldung.
+        # Die Meldung traegt die Kuerzungs-Marke selbst: so wird der Schutz
+        # unabhaengig von pytest 9.1.1/9.2.0 und deren JUnit-Kuerzung geprueft.
         basis, kopf = ROT, ROT + "\n# Bau\n"
-        test = "def test_wert():\n    raise ValueError('kurz\\n' + 'x' * 600 + '\\nende')\n"
+        test = "def test_wert():\n    raise ValueError('full report in element text\\n' + 'x' * 600 + '\\nende')\n"
     p = _projekt(tmp_path, basis, kopf, test)
     if variante == "umgebungspfad":
         monkeypatch.setenv("BELEG_MODUL", str(p / "modul.py"))
@@ -373,7 +373,7 @@ def test_code_vor_pytest_start_wird_bemerkt(tmp_path, monkeypatch, _projekt):
 
     p = _projekt(tmp_path)
     env = tmp_path / "umgebung"
-    venv.EnvBuilder(with_pip=False, system_site_packages=True).create(env)
+    venv.EnvBuilder(with_pip=False, system_site_packages=False).create(env)
     python = env / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     probe = subprocess.run([str(python), "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
                            check=True, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
