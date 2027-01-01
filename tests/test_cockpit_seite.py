@@ -2969,9 +2969,9 @@ def e5b_seite(tmp_path, monkeypatch, e5b_quellen, e5b_limits):
     # Auch e5b_quellen ersetzt _kommando. Limits braucht den echten Helfer;
     # seine eigene Fixture ersetzt die Prozessgrenze vor jedem Lesen.
     monkeypatch.setattr('cockpit_orca_limits._kommando', _e5b_limits_kommando)
-    liste = {'abos': [dict(anbieter='Claude', bezeichnung=k, betrag=180, ab=None, bis=None)
+    liste = {'abos': [dict(anbieter='Claude', bezeichnung=k, betrag=137, ab=None, bis=None)
                      for k in ('A', 'B', 'C')] + [dict(anbieter=a, bezeichnung=a, betrag=b,
-                     ab=None, bis=None) for a, b in [('Agy', 20), ('opencode-go', 40), ('Command Code', 10)]],
+                     ab=None, bis=None) for a, b in [('Agy', 17), ('opencode-go', 29), ('Command Code', 7)]],
              'aufladungen': [], 'aufladbar': ['Command Code'], 'kurs': None,
              'journal': [{'zeit': '2026-12-21T04:24:00+01:00'}]}
     monkeypatch.setattr(rk, 'lade_preisliste_gesperrt', lambda: deepcopy(liste))
@@ -3295,7 +3295,7 @@ def test_e5c_zahlt_cent_und_kein_abo(e5b_seite):
     def cent(liste, c, u):
         liste['aufladungen'] = [dict(anbieter='Command Code', datum='2026-12-15', betrag=12.5)]
     dom, _, _ = e5b_seite(vorbereiten=cent)
-    assert dom.select_one('#p-rk_zahlt .rk-kopf b').get_text(strip=True) == '622,50 €'
+    assert dom.select_one('#p-rk_zahlt .rk-kopf b').get_text(strip=True) == '476,50 €'
     def leer(liste, c, u):
         for abo in liste['abos']:
             abo['bis'] = '2026-10-31'
@@ -3522,7 +3522,7 @@ def test_e5b_zahlt_beispiel1(e5b_seite):
     k = dom.select_one('#p-rk_zahlt')
     assert k is not None, 'Was Du zahlst fehlt'
     text = k.get_text(' ', strip=True)
-    for s in ('610 € bekannte Posten', '10 € plus Aufladungen unbekannt', 'Preis fehlt',
+    for s in ('464 € bekannte Posten', '7 € plus Aufladungen unbekannt', 'Preis fehlt',
               'Monatspreise laut Deiner Liste, nicht aus Rechnungen', 'noch nicht belastbar',
               'Was noch fehlt, damit die Summe stimmt'):
         assert s in text
@@ -3561,10 +3561,10 @@ def test_e5b_bringt_verhaeltnis_und_gruende(e5b_seite):
     assert k is not None
     text = k.get_text(' ', strip=True)
     # E5b2: doppelte Erklaer-Kopfzeile entfaellt zugunsten einer Kennzahl.
-    for s in ('1 € = 50,9 €', 'Preis fehlt',
-              'Aufladungen unbekannt', '21.11.2026', '20.12.2026', '532,60 €', '27.134,41 €'):
+    for s in ('1 € = 66,9 €', 'Preis fehlt',
+              'Aufladungen unbekannt', '21.11.2026', '20.12.2026', '405,37 €', '27.134,41 €'):
         assert s in text
-    assert r['verhaeltnisse']['Claude']['wert'] == pytest.approx(50.947, abs=.01)
+    assert r['verhaeltnisse']['Claude']['wert'] == pytest.approx(66.937, abs=.01)
 
 
 def test_w16_seitenfixture_kontenliste(e5b_quellen, e5b_limits, monkeypatch, request):
@@ -3605,7 +3605,7 @@ def test_e5b_bringt_tatsache_und_annahme(e5b_seite):
     assert k is not None
     text = k.get_text(' ', strip=True)
     for s in ('Tatsache zur Entscheidung', '3 von 3 Claude-Konten', '3,4 Tage', '4,1 Tage',
-              '2,6 Tage', 'Annahmerechnung', '9.045 €', '177,53 €', 'vorläufig'):
+              '2,6 Tage', 'Annahmerechnung', '9.045 €', '135,12 €', 'vorläufig'):
         assert s in text
     assert not re.search(r'\breicht\b', text)
 
@@ -3613,8 +3613,8 @@ def test_e5b_bringt_tatsache_und_annahme(e5b_seite):
 def test_e5b_ausfall_limits_nur_eigene_kachel(e5b_seite):
     dom, _, _ = e5b_seite(limits_aus=True)
     assert dom.select_one('#p-rk_zahlt') and dom.select_one('#p-rk_bringt')
-    assert '610 €' in dom.select_one('#p-rk_zahlt').get_text()
-    assert '50,9' in dom.select_one('#p-rk_bringt').get_text()
+    assert '464 €' in dom.select_one('#p-rk_zahlt').get_text()
+    assert '66,9' in dom.select_one('#p-rk_bringt').get_text()
     assert 'Quelle nicht lesbar' in dom.select_one('#p-rk_voll').get_text()
     assert 'Quelle nicht lesbar' in dom.select_one('#p-rk_bringt .rk-tatsache').get_text()
 
@@ -3625,7 +3625,7 @@ def test_e5b_ausfall_preisliste_und_langfuse(e5b_seite):
     assert 'Quelle nicht lesbar' in dom.select_one('#p-rk_zahlt').get_text()
     assert '2 von 3 voll' in dom.select_one('#p-rk_voll').get_text()
     dom, _, _ = e5b_seite(lf_aus=True)
-    assert '50,9' in dom.select_one('#p-rk_bringt').get_text()
+    assert '66,9' in dom.select_one('#p-rk_bringt').get_text()
     assert 'Quelle nicht lesbar' in dom.select_one('#p-rk_bringt').get_text()
 
 
@@ -7269,7 +7269,7 @@ def test_e6_abo_seiten_vollstaendig(e5b_seite):
         assert w['text'] in zahlt[anbieter]
         assert all(p in zahlt[anbieter] for p in w['pillen'])
     assert '01.01.2026' in zahlt['Claude · Alt'] and '28.02.2026' in zahlt['Claude · Alt']
-    assert '180 €' in zahlt['Claude · A'] and 'offen' in zahlt['Claude · A']
+    assert '137 €' in zahlt['Claude · A'] and 'offen' in zahlt['Claude · A']
     aufladung = zahlt['Command Code · Aufladung']
     assert '15.12.2026' in aufladung and '30 €' in aufladung
     voll_seite = e5b_seite.seite('rk_voll')
@@ -7466,7 +7466,7 @@ def test_e6_suche_und_reihenfolge(e5b_seite):
             werte = page.locator('.detail-liste .dl-sortwert[data-wert="wert"]').evaluate_all(
                 'ns=>ns.map(n=>n.dataset.inhalt)')
             zahlen = [float(w) for w in werte if w]
-            assert zahlen[:2] == [540, 180] and zahlen == sorted(zahlen, reverse=True)
+            assert zahlen[:2] == [411, 137] and zahlen == sorted(zahlen, reverse=True)
             page.set_viewport_size(dict(width=700, height=900))
             for ident in E6_IDS:
                 page.goto(e5b_seite.url + '/' + ident + '-detail')

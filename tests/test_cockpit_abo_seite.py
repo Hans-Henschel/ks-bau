@@ -49,10 +49,10 @@ def liste():
     def abo(p, n, b):
         return dict(anbieter=p, bezeichnung=n, betrag=b, ab=None, bis=None)
     d = rk._leer()
-    d['abos'] = [abo('Command Code', 'Abo', 10), abo('Claude', 'Claude A', 180),
-                 abo('Claude', 'Claude B', 180), abo('Claude', 'Claude C', 180),
-                 abo('Claude', 'Viertes Konto', None), abo('ChatGPT/Codex', 'Abo', 100),
-                 abo('opencode-go', 'Abo', 40), abo('Agy', 'Abo', 20)]
+    d['abos'] = [abo('Command Code', 'Abo', 7), abo('Claude', 'Claude A', 137),
+                 abo('Claude', 'Claude B', 137), abo('Claude', 'Claude C', 137),
+                 abo('Claude', 'Viertes Konto', None), abo('ChatGPT/Codex', 'Abo', 83),
+                 abo('opencode-go', 'Abo', 29), abo('Agy', 'Abo', 17)]
     d['aufladbar'] = ['Command Code']
     return d
 
@@ -148,7 +148,7 @@ def welt(rahmen, tmp_path, monkeypatch):
 def oeffne(w, *, eingabe=True):
     w.page.goto(w.url + '/rk_zahlt-detail')
     if eingabe:
-        expect(w.page.locator('[data-summe]')).to_have_text('710\u00a0€')
+        expect(w.page.locator('[data-summe]')).to_have_text('547\u00a0€')
     else:
         expect(w.page.locator('.ae-aus')).to_contain_text('Eintragen geht gerade nicht')
     return w.page
@@ -187,9 +187,9 @@ def test_w16_vier_anliegen(welt):
     expect(p.locator('.ae-fehlt li').first).to_contain_text('Command Code')
     aufladen(p, '50')
     gespeichert(p)
-    summe(p, 760)
+    summe(p, 597)
     preis(p, 'Claude A', '200')
-    summe(p, 780)
+    summe(p, 660)
     p.get_by_role('button', name='Claude C beenden', exact=True).click()
     p.get_by_role('button', name='Abo beenden', exact=True).click()
     expect(p.get_by_role('button', name='Doch behalten')).to_be_visible()
@@ -198,12 +198,12 @@ def test_w16_vier_anliegen(welt):
     p.get_by_label('Preis im Monat', exact=True).fill('22')
     p.get_by_label('Preis im Monat', exact=True).press('Enter')
     gespeichert(p)
-    summe(p, 802)
+    summe(p, 682)
     assert any(a['anbieter'] == 'Testdienst' and a['betrag'] == 22 for a in welt.preise()['abos'])
     assert any(a['bezeichnung'] == 'Claude C' and a['bis'] == '2026-12-31' for a in welt.preise()['abos'])
     uebersicht = welt.ctx.new_page()
     uebersicht.goto(welt.url + '/uebersicht')
-    expect(uebersicht.locator('#p-rk_zahlt .rk-kopf b')).to_have_text('802 €')
+    expect(uebersicht.locator('#p-rk_zahlt .rk-kopf b')).to_have_text('682 €')
     expect(uebersicht.locator('#p-rk_bringt')).to_contain_text('neuer Preis wird noch eingerechnet')
     uebersicht.close()
     # Ein ueber Nacht offenes Heute-Feld darf nicht den gestrigen Tag buchen.
@@ -213,7 +213,7 @@ def test_w16_vier_anliegen(welt):
     f = p.get_by_label('Command Code aufgeladen mit', exact=True)
     f.fill('17')
     f.press('Enter')
-    summe(p, 819)
+    summe(p, 699)
     assert welt.preise()['aufladungen'][-1]['datum'] == '2026-12-21'
     p.locator('.ae-verlauf summary').click()
     expect(p.locator('.ae-verlauf time').first).to_have_text('heute um 00:30 Uhr')
@@ -222,17 +222,17 @@ def test_w16_vier_anliegen(welt):
 def test_w16_preis_ab_januar_steht_an_der_zeile(welt):
     p = oeffne(welt)
     preis(p, 'Claude A', '200', 'Ab Januar')
-    summe(p, 710)
+    summe(p, 547)
     expect(p.locator('.ae-anb', has_text='Claude A')).to_contain_text('ab 1. Januar 200 €')
-    expect(p.get_by_label('Claude A, Preis im Monat', exact=True)).to_have_value('180')
+    expect(p.get_by_label('Claude A, Preis im Monat', exact=True)).to_have_value('137')
 
 
 def test_w16_zweimal_denselben_preis(welt):
     p = oeffne(welt)
     preis(p, 'Claude A', '200')
-    summe(p, 730)
+    summe(p, 610)
     preis(p, 'Claude A', '190')
-    summe(p, 720)
+    summe(p, 600)
     assert [a['betrag'] for a in welt.preise()['abos'] if a['bezeichnung'] == 'Claude A' and a['ab'] == '2026-12-01'] == [190]
     assert not any(a['betrag'] == 200 for a in welt.preise()['abos'])
 
@@ -240,7 +240,7 @@ def test_w16_zweimal_denselben_preis(welt):
 def test_w16_nachfrage_nein_bucht_nicht(welt):
     p = oeffne(welt)
     aufladen(p, '50')
-    summe(p, 760)
+    summe(p, 597)
     p.get_by_role('button', name='Command Code aufgeladen', exact=True).click()
     f = p.get_by_label('Command Code aufgeladen mit', exact=True)
     expect(f).to_have_value('50')
@@ -249,7 +249,7 @@ def test_w16_nachfrage_nein_bucht_nicht(welt):
     assert len(welt.preise()['aufladungen']) == 1
     p.get_by_role('button', name='Nein', exact=True).click()
     expect(p.get_by_role('button', name='Nein', exact=True)).to_have_count(0)
-    summe(p, 760)
+    summe(p, 597)
     assert len(welt.preise()['aufladungen']) == 1
 
 
@@ -276,7 +276,7 @@ def test_w16_konto_ohne_preis_als_aufgabe(welt, monkeypatch):
     f.fill('90')
     f.press('Enter')
     gespeichert(p)
-    summe(p, 800)
+    summe(p, 637)
     expect(p.locator('.ae-fehlt li').filter(has_text='Viertes Konto')).to_have_count(0)
     assert next(a for a in welt.preise()['abos'] if a['bezeichnung'] == 'Viertes Konto')['betrag'] == 90
     # HTTP-Vertrag deklariert summe als Zahl|null: nie selbst zu 0 rechnen.
@@ -298,10 +298,10 @@ def test_w16_doch_behalten(welt):
 def test_w16_rueckgaengig_mit_fremder_eingabe(welt):
     p = oeffne(welt)
     aufladen(p, '25')
-    summe(p, 735)
+    summe(p, 572)
     assert rk.ausfuehren(['preis', 'Agy', 'Abo', '30', 'ab', '2026-12-01'])[0] == 0
     p.locator('#ae-meldung button').click()
-    summe(p, 720)
+    summe(p, 560)
     expect(p.locator('#ae-meldung')).to_contain_text('Zurückgenommen: Command Code')
     assert not welt.preise()['aufladungen']
     assert any(a['anbieter'] == 'Agy' and a['betrag'] == 30 for a in welt.preise()['abos'])
@@ -330,7 +330,7 @@ def test_w16_dienst_aus_beim_oeffnen(welt):
     # Geprueft werden die echten lesbaren Preiszeilen, nicht eine neue UI-Annahme.
     expect(p.locator('.dl-rk')).to_be_visible()
     expect(p.locator('.rk-seite')).to_contain_text('Claude A')
-    expect(p.locator('.rk-seite')).to_contain_text('180 €')
+    expect(p.locator('.rk-seite')).to_contain_text('137 €')
     expect(p.locator('.ae')).to_have_count(0)
 
 
@@ -391,12 +391,12 @@ def test_w16_tastatur_und_schmal(welt):
     p.keyboard.type('200')
     expect(f).to_have_value('200')
     f.press('Escape')
-    expect(f).to_have_value('180')
+    expect(f).to_have_value('137')
     expect(f).to_be_focused()
     f.click()
     p.keyboard.type('190')
     f.press('Enter')
-    summe(p, 720)
+    summe(p, 600)
     expect(f).to_be_focused()
     f.press('Tab')
     assert p.evaluate('document.activeElement.tagName') != 'BODY'
@@ -408,7 +408,7 @@ def test_w16_tastatur_und_schmal(welt):
     expect(p.get_by_label('Command Code aufgeladen mit', exact=True)).to_be_focused()
     p.keyboard.type('50')
     p.keyboard.press('Enter')
-    summe(p, 770)
+    summe(p, 650)
     assert p.evaluate('document.documentElement.scrollWidth <= innerWidth')
     p.get_by_role('button', name='Command Code aufgeladen', exact=True).click()
     p.get_by_label('Command Code aufgeladen mit', exact=True).press('Enter')
@@ -427,7 +427,7 @@ def test_w16_name_mit_html_bleibt_text(welt):
     h = p.get_by_role('heading', name='<b>Testdienst</b>', exact=True)
     expect(h).to_be_visible()
     expect(h.locator('b')).to_have_count(0)
-    summe(p, 722)
+    summe(p, 559)
 
 
 @pytest.mark.parametrize('ausgang', ['unklar', 'nicht_gespeichert', 'abgewiesen', 'netz'])
@@ -468,7 +468,7 @@ def test_w16_fehler_nach_bestaetigter_doppelzahlung(welt, monkeypatch, ausgang):
     assert len(welt.preise()['aufladungen']) == vorher
 
 
-@pytest.mark.parametrize('neuer_wert', ['210', '180'])
+@pytest.mark.parametrize('neuer_wert', ['210', '137'])
 def test_w16_tippen_waehrend_des_speicherns(welt, monkeypatch, neuer_wert):
     # Nachbar: test_w16_meldung_nach_ausgang; neue Eingabe vor erster Antwort.
     p = oeffne(welt)
@@ -494,7 +494,7 @@ def test_w16_tippen_waehrend_des_speicherns(welt, monkeypatch, neuer_wert):
     expect(f).to_have_value(neuer_wert)
     assert any(a['bezeichnung'] == 'Claude A' and a['betrag'] == 200 for a in welt.preise()['abos'])
     f.press('Enter')
-    summe(p, 530 + int(neuer_wert))
+    summe(p, 410 + int(neuer_wert))
 
 
 def test_w16_meldung_ohne_doppelten_vorsatz(welt, monkeypatch):
@@ -523,7 +523,7 @@ def test_w16_gespeichert_ohne_stand_liest_nach(welt, monkeypatch):
     f.press('Enter')
     expect(p.locator('#ae-meldung')).to_contain_text('Gespeichert, aber die Anzeige')
     expect(p.locator('.ae[aria-busy]')).to_have_count(0)
-    summe(p, 730)
+    summe(p, 610)
     expect(f).to_have_value('200')
 
 
@@ -538,7 +538,7 @@ def test_w16_unklare_eintraege_heissen_nicht_zurueckgenommen(welt):
     assert az.aendere(rk.ABLAGE_NAME, alt, lambda t: pytest.fail(t))
     p = welt.page
     p.goto(welt.url + '/rk_zahlt-detail')
-    expect(p.locator('[data-summe]')).to_have_text('735\u00a0€')
+    expect(p.locator('[data-summe]')).to_have_text('572\u00a0€')
     p.locator('.ae-verlauf summary').click()
     expect(p.locator('.ae-verlauf')).not_to_contain_text('zurückgenommen')
     expect(p.locator('.ae-verlauf')).to_contain_text('Zeit unbekannt')
@@ -703,7 +703,7 @@ def test_w16_klick_ueberlebt_neuzeichnen(welt, aktion, bedienung):
         f.fill('50')
         f.press('Enter')
     gespeichert(p)
-    summe(p, 770)
+    summe(p, 610)
     assert len(welt.preise()['aufladungen']) == 1
     assert welt.preise()['aufladungen'][0]['betrag'] == 50
 
@@ -735,7 +735,7 @@ def test_w16_neuer_stand_kommt_nach_dem_klick_an(welt, ende):
         assert rk.ausfuehren(['preis', 'Agy', 'Abo', '40', 'ab', '2026-12-01'])[0] == 0
         hintergrund_lesen(p)
         assert griff.evaluate('(n) => n.isConnected'), 'Gedrueckter Knopf wurde ersetzt'
-        summe(p, 730)  # der neue Stand steht schon waehrend des Drucks da
+        summe(p, 570)  # der neue Stand steht schon waehrend des Drucks da
         if ende == 'aussen':
             p.mouse.move(1, 1)
         elif ende == 'pointercancel':
@@ -744,7 +744,7 @@ def test_w16_neuer_stand_kommt_nach_dem_klick_an(welt, ende):
             p.evaluate("document.dispatchEvent(new PointerEvent('pointercancel', {pointerId:1, bubbles:true}))")
     finally:
         p.mouse.up()
-    summe(p, 730)  # letzter Stand, niemals der erste (720).
+    summe(p, 570)  # letzter Stand, niemals der erste (560).
     if ende != 'aussen':
         expect(p.get_by_label('Command Code aufgeladen mit', exact=True)).to_be_focused()
     else:
@@ -755,12 +755,12 @@ def test_w16_neuer_stand_kommt_nach_dem_klick_an(welt, ende):
         expect(f).to_have_value('200')
         p.locator('.ae-form').filter(has=p.get_by_label('Ab Dezember', exact=True)).get_by_role('button', name='Speichern', exact=True).click()
         gespeichert(p)
-        summe(p, 750)
+        summe(p, 633)
     f_laden = p.get_by_label('Command Code aufgeladen mit', exact=True)
     f_laden.fill('50')
     f_laden.press('Enter')
     gespeichert(p)
-    erwartet = 800 if ende == 'change_fokus' else 780
+    erwartet = 683 if ende == 'change_fokus' else 620
     summe(p, erwartet)
     uebersicht = welt.ctx.new_page()
     try:
@@ -870,12 +870,12 @@ def test_w16_gleicher_betrag_anderer_beginn(welt):
     f = p.get_by_label('Claude A, Preis im Monat', exact=True)
     f.fill('185')
     p.get_by_label('Ab Januar', exact=True).check()
-    f.fill('180')
+    f.fill('137')
     expect(p.get_by_label('Ab Januar', exact=True)).to_be_checked()
     f.press('Enter')
     gespeichert(p)
     januar = [b for b, ab, _ in abos(welt, 'Claude', 'Claude A') if ab and ab >= '2027-01-01']
-    assert januar == [180]
+    assert januar == [137]
 
 
 def test_w16_geplantes_abo_beenden(welt):
@@ -910,7 +910,7 @@ def test_w16_preis_in_einer_luecke(welt):
     # Nachbar: test_w16_preis_ueber_eine_luecke prueft den Speicher, nicht die Vorgabe.
     def luecke(d):
         d['abos'] = [a for a in d['abos'] if a['anbieter'] != 'Agy'] + [
-            dict(anbieter='Agy', bezeichnung='Abo', betrag=20, ab=None, bis='2026-12-10'),
+            dict(anbieter='Agy', bezeichnung='Abo', betrag=17, ab=None, bis='2026-12-10'),
             dict(anbieter='Agy', bezeichnung='Abo', betrag=30, ab='2027-01-05', bis=None)]
         return d
     assert az.aendere(rk.ABLAGE_NAME, luecke, lambda t: pytest.fail(t))
@@ -921,8 +921,8 @@ def test_w16_preis_in_einer_luecke(welt):
     expect(p.get_by_label('Ab Beginn (5. Januar)', exact=True)).to_be_checked()
     f.press('Enter')
     gespeichert(p)
-    assert abos(welt, 'Agy') == [(20, None, '2026-12-10'), (35, '2027-01-05', None)]
-    summe(p, 710)
+    assert abos(welt, 'Agy') == [(17, None, '2026-12-10'), (35, '2027-01-05', None)]
+    summe(p, 547)
 
 
 def test_w16_leerer_kontoname_wird_genannt(welt):
@@ -958,7 +958,7 @@ def test_w16_ausfall_vor_dem_senden_ist_nicht_unklar(welt):
     with dienst_wieder(welt):
         f.press('Enter')  # genau ein Enter nach der Rueckkehr
         gespeichert(p)
-        summe(p, 730)
+        summe(p, 610)
 
 
 def test_w16_ungespeichertes_feld_ist_erkennbar(welt, monkeypatch):
@@ -975,7 +975,7 @@ def test_w16_ungespeichertes_feld_ist_erkennbar(welt, monkeypatch):
     gespeichert(p)
     expect(offen).to_have_count(1)
     expect(a).to_have_value('200')
-    assert abos(welt, 'Claude', 'Claude A') == [(180, None, None)]
+    assert abos(welt, 'Claude', 'Claude A') == [(137, None, None)]
     # Zweites Enter waehrend des Speicherns: der Hinweis ueberlebt die Antwort.
     erreicht, frei_ = antwort_halten(monkeypatch)
     try:
@@ -999,17 +999,17 @@ def test_w16_fokus_nach_knopf_bleibt_nah(welt):
     expect(p.get_by_role('button', name='Doch behalten', exact=True)).to_be_focused()
     preis(p, 'Claude A', '200')
     p.locator('#ae-meldung button').click()
-    summe(p, 710)
+    summe(p, 547)
     expect(p.get_by_label('Claude A, Preis im Monat', exact=True)).to_be_focused()
     p.locator('.ae-fehlt li').filter(has_text='Command Code').get_by_role('button', name='Jetzt eintragen').click()
     f = p.get_by_label('Command Code aufgeladen mit', exact=True)
     f.fill('25')
     f.press('Enter')
-    summe(p, 735)
+    summe(p, 572)
     expect(p.get_by_role('button', name='Command Code aufgeladen', exact=True)).to_be_focused()
     p.locator('.ae-verlauf summary').click()
     p.locator('.ae-verlauf button').first.click()
-    summe(p, 710)
+    summe(p, 547)
     expect(p.locator('.ae-verlauf button').first).to_be_focused()
     p.get_by_role('button', name='Es gab keine', exact=True).click()
     expect(p.get_by_role('button', name='Command Code aufgeladen', exact=True)).to_be_focused()
@@ -1115,7 +1115,7 @@ def test_w16_auswahl_ueberlebt_neuzeichnen(welt, ziel, bedienung):
             p.mouse.up()
         else:
             p.keyboard.up('Space')
-    summe(p, 720)  # der neue Stand ist gezeichnet
+    summe(p, 560)  # der neue Stand ist gezeichnet
     expect(feld_).to_be_checked()
     p.locator('.ae-form').get_by_role('button', name='Speichern', exact=True).click()
     gespeichert(p)
@@ -1138,7 +1138,7 @@ def test_w16_langer_druck_sperrt_nicht(welt, ende):
     }""", ende)
     assert rk.ausfuehren(['preis', 'Agy', 'Abo', '30', 'ab', '2026-12-01'])[0] == 0
     hintergrund_lesen(p)
-    summe(p, 720)  # neuer Stand kommt ohne folgenden click an
+    summe(p, 560)  # neuer Stand kommt ohne folgenden click an
     p.get_by_role('button', name='Command Code aufgeladen', exact=True).click()
     expect(p.get_by_label('Command Code aufgeladen mit', exact=True)).to_be_visible()
 
@@ -1153,7 +1153,7 @@ def test_w16_knoten_bleiben_beim_zeichnen(welt):
     assert rk.ausfuehren(['aufladung', 'Command Code', '2026-12-18', '15'])[0] == 0
     p = welt.page
     p.goto(welt.url + '/rk_zahlt-detail')
-    expect(p.locator('[data-summe]')).to_have_text('725\u00a0€')
+    expect(p.locator('[data-summe]')).to_have_text('562\u00a0€')
     p.get_by_role('button', name='Command Code aufgeladen', exact=True).click()
     p.get_by_label('Gestern', exact=True).check()
     p.get_by_role('button', name='Neues Abo', exact=True).click()
@@ -1168,7 +1168,7 @@ def test_w16_knoten_bleiben_beim_zeichnen(welt):
     griffe = p.query_selector_all('.ae [data-k], .ae [data-act]')
     assert rk.ausfuehren(['preis', 'Agy', 'Abo', '30', 'ab', '2026-12-01'])[0] == 0
     hintergrund_lesen(p)
-    summe(p, 735)
+    summe(p, 575)
     weg = [g.evaluate('n => n.outerHTML') for g in griffe if not g.evaluate('n => n.isConnected')]
     assert not weg, weg
     assert f.evaluate('n => [document.activeElement === n, n.value, n.selectionStart, n.selectionEnd, n.selectionDirection]') == [True, '1234', 1, 3, 'backward']
@@ -1190,7 +1190,7 @@ def test_w16_tipp_auf_touch_ueberlebt_neuen_stand(welt):
         fehler = []
         p.on('pageerror', lambda e: fehler.append(str(e)))
         p.goto(welt.url + '/rk_zahlt-detail')
-        summe(p, 710)
+        summe(p, 547)
         finger = ctx.new_cdp_session(p)
         def tippen(ziel, agy, erwartet):
             p.evaluate('document.fonts.ready')
@@ -1206,12 +1206,12 @@ def test_w16_tipp_auf_touch_ueberlebt_neuen_stand(welt):
                 finger.send('Input.dispatchTouchEvent', {'type': 'touchEnd', 'touchPoints': []})
             summe(p, erwartet)
             return griff
-        knopf = tippen(p.get_by_role('button', name='Command Code aufgeladen', exact=True), '30', 720)
+        knopf = tippen(p.get_by_role('button', name='Command Code aufgeladen', exact=True), '30', 560)
         f = p.get_by_label('Command Code aufgeladen mit', exact=True)
         expect(f).to_be_visible()
         assert knopf.evaluate('n => n.isConnected'), 'Getippter Knopf wurde ersetzt'
         f.fill('50')
-        chip = tippen(p.get_by_label('Gestern', exact=True), '40', 730)
+        chip = tippen(p.get_by_label('Gestern', exact=True), '40', 570)
         expect(p.get_by_label('Gestern', exact=True)).to_be_checked()
         assert chip.evaluate('n => n.isConnected'), 'Getippte Auswahl wurde ersetzt'
         expect(f).to_have_value('50')
@@ -1290,7 +1290,7 @@ def test_w16_auswahl_in_gespeichertem_formular(welt, monkeypatch):
         frei_.set()
     gespeichert(p)
     p.mouse.up()
-    summe(p, 760)  # Rundreise zur Seite: change waere jetzt gelaufen.
+    summe(p, 597)  # Rundreise zur Seite: change waere jetzt gelaufen.
     assert [(a['betrag'], a['datum']) for a in welt.preise()['aufladungen']] == [(50, '2026-12-20')]
     # pageerror prueft die Fixture beim Abbau.
 
@@ -1301,7 +1301,7 @@ def test_w16_formular_ohne_zeile_bleibt_nicht_unsichtbar(welt):
     p = oeffne(welt)
     assert rk.ausfuehren(['abo', 'Probedienst', 'Abo', '22', 'neu', 'ab', '2026-12-01'])[0] == 0
     p.clock.run_for(61000)
-    summe(p, 732)
+    summe(p, 569)
     # Nur geoeffnet, nichts getippt: das Formular faellt mit der Zeile weg.
     p.get_by_role('button', name='Probedienst beenden', exact=True).click()
     p.locator('.ae-verlauf summary').click()
@@ -1330,7 +1330,7 @@ def test_w16_formular_ohne_zeile_bleibt_nicht_unsichtbar(welt):
 def test_w16_ausblick_mit_leerzeichen(welt):
     p = oeffne(welt)
     preis(p, 'Claude A', '200', 'Ab Januar')
-    expect(p.locator('.ae-a-oben .ae-stand')).to_contain_text('Abos ab Januar: 730\u00a0€ statt 710\u00a0€')
+    expect(p.locator('.ae-a-oben .ae-stand')).to_contain_text('Abos ab Januar: 610\u00a0€ statt 547\u00a0€')
 
 
 def test_w16_gespeichert_auch_wenn_nachlesen_scheitert(welt, monkeypatch):
@@ -1356,13 +1356,13 @@ def test_w16_gespeichert_auch_wenn_nachlesen_scheitert(welt, monkeypatch):
     oben = p.locator('.ae-a-oben .ae-stand')
     expect(oben).to_contain_text('letzte Stand')
     expect(f).to_have_value('200')
-    summe(p, 710)
+    summe(p, 547)
     f.press('Enter')
     expect(p.locator('#ae-meldung')).to_contain_text('Speichern ist gesperrt')
     assert len(posts) == 1
     p.unroute('**/stand')
     p.clock.run_for(60000)  # der Takt liest wieder einen Stand
-    summe(p, 730)
+    summe(p, 610)
     expect(f).to_have_value('200')
     expect(oben).not_to_contain_text('letzte Stand')
     # Ohne Preisfeld (Aufladung): der bestaetigte Betrag steht beim letzten Stand.
@@ -1393,8 +1393,8 @@ def test_w16_summenwechsel_nach_nachlesen_sichtbar(welt, monkeypatch):
     expect(p.locator('.ae[aria-busy]')).to_have_count(0)
     p.unroute('**/stand')
     p.clock.run_for(60000)  # der Takt liest wieder einen Stand
-    summe(p, 730)
-    expect(p.locator('[data-delta]')).to_have_text('+20\u00a0€')
+    summe(p, 610)
+    expect(p.locator('[data-delta]')).to_have_text('+63\u00a0€')
 
 
 def test_w16_hinweis_passt_zum_formular(welt):
@@ -1427,7 +1427,7 @@ def test_w16_gespeichert_ohne_stand_zeigt_das_gesendete(welt, monkeypatch):
     d = welt.preise()
     d['abos'] = [a for a in d['abos'] if a['bezeichnung'] != 'Claude B']
     d['abos'] += [dict(anbieter='Claude', bezeichnung=n, betrag=b, ab=ab, bis=bis) for n, b, ab, bis in [
-        ('Claude B', None, None, '2026-12-09'), ('Claude B', 180, '2026-12-10', None),
+        ('Claude B', None, None, '2026-12-09'), ('Claude B', 137, '2026-12-10', None),
         ('Claude D', 50, '2027-01-01', None)]]
     assert az.aendere(rk.ABLAGE_NAME, lambda _: d, lambda t: pytest.fail(t))
     echt = ad.stand
@@ -1483,11 +1483,11 @@ def test_w16_gespeichert_ohne_stand_zeigt_das_gesendete(welt, monkeypatch):
     frueher.fill('170')
     frueher.press('Enter')
     gesperrt(frueher, '170')
-    expect(zeile).to_have_value('180')  # Der laufende Abschnitt behaelt seinen Preis.
+    expect(zeile).to_have_value('137')  # Der laufende Abschnitt behaelt seinen Preis.
     expect(summe_feld).to_have_text(vorher)
     neuer_stand()
     expect(frueher).to_have_count(0)
-    expect(zeile).to_have_value('180')
+    expect(zeile).to_have_value('137')
 
 
 def test_w16_hoher_betrag_nein_behaelt_formular(welt):

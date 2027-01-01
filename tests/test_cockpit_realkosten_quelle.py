@@ -1143,7 +1143,7 @@ def daten(tmp_path, monkeypatch):
          'modelle_ohne_preis': [], 'preis_stand': {},
          'heute': {'tag': heute, 'modelle': {MODELL: {'usd': 2., 'tokens': 100,
                     'anbieter': 'ChatGPT/Codex', 'ohne_preis': 0}}, 'text': 'heute bisher'}}
-    liste = {'abos': [{'anbieter': a, 'bezeichnung': a, 'betrag': 180 if a == 'Claude' else 20,
+    liste = {'abos': [{'anbieter': a, 'bezeichnung': a, 'betrag': 137 if a == 'Claude' else 17,
                        'ab': None, 'bis': None} for a in rk.BEKANNTE_ANBIETER],
              'aufladungen': [], 'aufladbar': [], 'kurs': None, 'journal': []}
     rows = [{'time_dimension': t.isoformat() + 'T00:00:00Z', 'providedModelName': OPUS,

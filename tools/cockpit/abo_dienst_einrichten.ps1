@@ -26,11 +26,15 @@ function Invoke-AufgabenBefehl {
 }
 
 function Get-DienstKontext {
-    $pythonw = (Get-Command pythonw.exe -CommandType Application -ErrorAction Stop).Source
-    $python = Join-Path (Split-Path -Parent $pythonw) 'python.exe'
-    if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
+    # Der Suchpfad kann mehrere Treffer liefern: der erste mit python.exe daneben gilt.
+    $pythonw = Get-Command pythonw.exe -CommandType Application -All -ErrorAction Stop |
+        ForEach-Object { $_.Source } |
+        Where-Object { Test-Path -LiteralPath (Join-Path (Split-Path -Parent $_) 'python.exe') -PathType Leaf } |
+        Select-Object -First 1
+    if (-not $pythonw) {
         throw 'python.exe neben pythonw.exe fehlt. Nichts wurde eingerichtet.'
     }
+    $python = Join-Path (Split-Path -Parent $pythonw) 'python.exe'
     # Bestehender Ausgabeort-/Port-Vertrag, keine zweite Pfad- oder Port-Vorgabe.
     # Nur Modulimport und Aufloesung, kein Dienststart und kein Preislisten-Zugriff.
     $code = "import sys,json; sys.path.insert(0,sys.argv[1]); import cockpit_erzeuger as ce; print(json.dumps(dict(ziel=str(ce.ausgabeort()),port=ce.port_lesen('KS_ABO_PORT',ce.ABO_PORT),cockpit_port=ce.port_lesen('KS_COCKPIT_PORT',ce.PORT))))"
@@ -89,11 +93,22 @@ function Test-AboAntwort {
     return $false
 }
 
+function Test-AufgabeVorhanden {
+    param([hashtable]$ZielAufgabe)
+    try {
+        Invoke-AufgabenBefehl 'Get-ScheduledTask' $ZielAufgabe | Out-Null
+    } catch {
+        # Nur diese Kennung heisst "gibt es nicht"; alles andere bleibt ein Fehler.
+        if ($_.FullyQualifiedErrorId -notlike 'CmdletizationQuery_NotFound*') { throw }
+        return $false
+    }
+    return $true
+}
+
 function Stop-AlteAufgabe {
     param([hashtable]$ZielAufgabe)
     # Eine laufende Aufgabe behielte Arbeitsordner, Umgebung und Code.
-    $suche = $ZielAufgabe + @{ErrorAction='SilentlyContinue'}
-    if (-not (Invoke-AufgabenBefehl 'Get-ScheduledTask' $suche)) { return $true }
+    if (-not (Test-AufgabeVorhanden $ZielAufgabe)) { return $true }
     Invoke-AufgabenBefehl 'Stop-ScheduledTask' $ZielAufgabe | Out-Null
     $uhr = [Diagnostics.Stopwatch]::StartNew()
     while ((Invoke-AufgabenBefehl 'Get-ScheduledTask' $ZielAufgabe).State -eq 'Running') {
@@ -113,11 +128,7 @@ function Invoke-AboEinrichtung {
         $zielAufgabe = @{TaskName=$script:Aufgabe; TaskPath='\'}
         if ($Entfernen) {
             if ($NurZeigen) { Write-Host "NUR ZEIGEN: nur $script:Aufgabe in \ stoppen und entfernen."; return 0 }
-            try {
-                Invoke-AufgabenBefehl 'Get-ScheduledTask' $zielAufgabe | Out-Null
-            } catch {
-                # Nur diese Kennung heisst "gibt es nicht"; alles andere bleibt ein Fehler.
-                if ($_.FullyQualifiedErrorId -notlike 'CmdletizationQuery_NotFound*') { throw }
+            if (-not (Test-AufgabeVorhanden $zielAufgabe)) {
                 Write-Host "$script:Aufgabe war nicht eingerichtet; nichts geaendert."
                 return 0
             }

@@ -180,8 +180,8 @@ def test_w16_alter_lauf_schreibt_neuen_preisteil(w16_welt, monkeypatch, modus):
         assert bringt == rq.kacheln(d, jetzt=JETZT)['rk_bringt']
         w16_welt.liste.write_bytes(gueltige_liste)
     else:
-        assert d['preisliste']['kosten']['bekannt_eur'] == 45
-        assert d['kacheln']['rk_zahlt']['text'] == '45 €'
+        assert d['preisliste']['kosten']['bekannt_eur'] == 42
+        assert d['kacheln']['rk_zahlt']['text'] == '42 €'
     assert ad.PREIS_WARNUNG in d['kacheln']['rk_bringt']['pillen']
     assert ad.PREIS_WARNUNG in d['kacheln']['rk_bringt']['detail']['hinweise']
     # Ein weiterer unveraenderter Lauf rechnet wirklich neu und entfernt ihn.
@@ -248,10 +248,10 @@ def test_w16_sammler_und_dienst_gleichzeitig(w16_welt, monkeypatch):
             assert gespeichert.wait(10)
             antwort = eingabe.result(10)
             assert antwort[2]['art'] == 'gespeichert'
-            assert antwort[2]['stand']['summe'] == 45
+            assert antwort[2]['stand']['summe'] == 42
             d = json.loads(w16_welt.pfad.read_text(encoding='utf-8'))['daten']
-            assert d['preisliste']['kosten']['bekannt_eur'] == 45
-            assert d['kacheln']['rk_zahlt']['text'] == '45 €'
+            assert d['preisliste']['kosten']['bekannt_eur'] == 42
+            assert d['kacheln']['rk_zahlt']['text'] == '42 €'
             assert not sammler.done()
         finally:
             frei.set()
@@ -260,8 +260,8 @@ def test_w16_sammler_und_dienst_gleichzeitig(w16_welt, monkeypatch):
     # Auch der zuletzt schreibende alte Quellenlauf behaelt den neuen Preis.
     w16_welt.dienst.nachzug.schliessen()
     d = json.loads(w16_welt.pfad.read_text(encoding='utf-8'))['daten']
-    assert d['preisliste']['kosten']['bekannt_eur'] == 45
-    assert d['kacheln']['rk_zahlt']['text'] == '45 €'
+    assert d['preisliste']['kosten']['bekannt_eur'] == 42
+    assert d['kacheln']['rk_zahlt']['text'] == '42 €'
 
 
 def test_w16_platzhalter_fuer_eingabe(tmp_path, monkeypatch):
@@ -1485,7 +1485,7 @@ def test_w16_aelterer_lauf_ueberschreibt_neueren_nicht(w16_welt, monkeypatch, ae
     assert aus == h
     assert (h['versuch_um'], h['zustand'], h['fehler']) == (spaet, 'ok', None)
     assert h['daten']['indiz']['hinweis'] == 'neuer Lauf'
-    assert h['daten']['preisliste']['kosten']['bekannt_eur'] == 45
+    assert h['daten']['preisliste']['kosten']['bekannt_eur'] == 42
     assert rq.PREIS_WARNUNG in h['daten']['kacheln']['rk_bringt']['pillen']
 
 

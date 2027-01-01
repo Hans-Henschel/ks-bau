@@ -50,7 +50,7 @@ def welt(tmp_path, monkeypatch, daten):
     monkeypatch.setattr(rq, 'preisteil', lambda *, jetzt=None, **kw: preisteil(jetzt=JETZT if jetzt is None else jetzt, **kw))
     liste = rk._leer()
     liste['abos'] = [dict(anbieter='Claude', bezeichnung='A', betrag=10, ab=None, bis=None),
-                     dict(anbieter='Command Code', bezeichnung='Abo', betrag=10, ab=None, bis=None)]
+                     dict(anbieter='Command Code', bezeichnung='Abo', betrag=7, ab=None, bis=None)]
     liste['aufladbar'] = ['Command Code']
     assert az.aendere(rk.ABLAGE_NAME, lambda d: deepcopy(liste), lambda t: pytest.fail(t))
     ziel = tmp_path / 'cockpit'
@@ -190,7 +190,7 @@ def test_w16_eigene_seite_darf_schreiben(welt, monkeypatch):
     assert aus['meldung'] == 'Gespeichert'
     assert headers['Access-Control-Allow-Origin'] == welt.origin
     assert len(_LADER()['aufladungen']) == 1
-    assert aus['stand']['summe'] == 45 and 'merkmal' not in aus['stand']
+    assert aus['stand']['summe'] == 42 and 'merkmal' not in aus['stand']
     assert aus['stand']['verlauf'][0]['zeit'] == aus['gespeichert']['zeit']
 
 
@@ -273,7 +273,7 @@ def test_w16_fehler_vor_und_nach_dem_schreiben(welt, monkeypatch, zeit):
         assert aus['meldung'] == 'Gespeichert, aber die Anzeige ließ sich nicht erneuern'
         assert len(_LADER()['aufladungen']) == 1
         if zeit != 'stand':
-            assert aus['stand']['summe'] == 45
+            assert aus['stand']['summe'] == 42
 
 
 def test_w16_haengende_verbindung_blockiert_nicht(welt):
@@ -311,10 +311,10 @@ def test_w16_uebersicht_neu_waehrend_quellenlauf(welt, monkeypatch):
             assert drin.wait(TEST_DECKEL_S)
             status, _, aus = anfrage(welt, 'POST', '/eingabe', daten=zahlung())
             assert status == 200 and aus['art'] == 'gespeichert'
-            assert aus['stand']['summe'] == 45
+            assert aus['stand']['summe'] == 42
             d = json.loads(welt.pfad.read_text(encoding='utf-8'))['daten']
-            assert d['preisliste']['kosten']['bekannt_eur'] == 45
-            assert d['kacheln']['rk_zahlt']['text'] == '45 €'
+            assert d['preisliste']['kosten']['bekannt_eur'] == 42
+            assert d['kacheln']['rk_zahlt']['text'] == '42 €'
             assert ad.PREIS_WARNUNG in d['kacheln']['rk_bringt']['pillen']
             assert ad.PREIS_WARNUNG in d['kacheln']['rk_bringt']['detail']['hinweise']
             assert not job.done(), 'Probe muss waehrend des Quellenlaufs lesen'
@@ -451,7 +451,7 @@ def test_w16_antwort_waehrend_nachrechnen(welt, monkeypatch):
         welt.dienst.nachzug.anstossen()
         try:
             assert drin.wait(TEST_DECKEL_S)
-            for betrag, summe in [('25', 45), ('30', 75)]:
+            for betrag, summe in [('25', 42), ('30', 72)]:
                 d = zahlung()
                 d['betrag'] = betrag
                 job = pool.submit(anfrage, welt, 'POST', '/eingabe', daten=d)
@@ -480,7 +480,7 @@ def test_w16_antwort_waehrend_nachrechnen(welt, monkeypatch):
         try:
             assert angehalten.wait(TEST_DECKEL_S)
             zweite = pool.submit(anfrage, welt, 'POST', '/eingabe', daten=d2).result(TEST_DECKEL_S)
-            assert zweite[0] == 200 and zweite[2]['stand']['summe'] == 150
+            assert zweite[0] == 200 and zweite[2]['stand']['summe'] == 147
             assert not erste.done(), 'Erste Anfrage ist noch im Anzeigeschritt'
         finally:
             weiter.set()
@@ -488,18 +488,18 @@ def test_w16_antwort_waehrend_nachrechnen(welt, monkeypatch):
         assert '35 €' in aus['gespeichert']['text']
         assert aus['gespeichert']['zeit'] != zweite[2]['gespeichert']['zeit']
     welt.dienst.nachzug.schliessen()
-    assert json.loads(welt.pfad.read_text(encoding='utf-8'))['daten']['preisliste']['kosten']['bekannt_eur'] == 150
+    assert json.loads(welt.pfad.read_text(encoding='utf-8'))['daten']['preisliste']['kosten']['bekannt_eur'] == 147
 
 
 @pytest.mark.parametrize('segmente,preis,notizen', [
-    ([(None, '2026-12-14', 180), ('2026-12-15', None, 200)], '200', ['bis 14. Dezember 180 €', 'ab 15. Dezember 200 €']),
-    ([(None, '2026-12-14', 180)], '180', ['endete am 14. Dezember']),
-    ([(None, '2026-09-30', 170), ('2026-10-01', '2026-10-31', 180)], '180', ['Zurzeit kein laufendes Abo', 'endete am 31. Oktober']),
-    ([(None, '2026-12-10', 180), ('2026-12-25', None, 200)], '200', ['Zurzeit kein laufendes Abo', 'ab 25. Dezember 200 €', 'kein Abo vom 11. Dezember bis 24. Dezember']),
-    ([(None, '2026-12-10', 180), ('2026-12-15', None, 200)], '200', ['kein Abo vom 11. Dezember bis 14. Dezember']),
-    ([(None, '2026-10-31', 180), ('2027-02-01', None, 200)], '200', ['Zurzeit kein laufendes Abo', 'ab 1. Februar 2027 200 €']),
+    ([(None, '2026-12-14', 137), ('2026-12-15', None, 200)], '200', ['bis 14. Dezember 137 €', 'ab 15. Dezember 200 €']),
+    ([(None, '2026-12-14', 137)], '137', ['endete am 14. Dezember']),
+    ([(None, '2026-09-30', 170), ('2026-10-01', '2026-10-31', 137)], '137', ['Zurzeit kein laufendes Abo', 'endete am 31. Oktober']),
+    ([(None, '2026-12-10', 137), ('2026-12-25', None, 200)], '200', ['Zurzeit kein laufendes Abo', 'ab 25. Dezember 200 €', 'kein Abo vom 11. Dezember bis 24. Dezember']),
+    ([(None, '2026-12-10', 137), ('2026-12-15', None, 200)], '200', ['kein Abo vom 11. Dezember bis 14. Dezember']),
+    ([(None, '2026-10-31', 137), ('2027-02-01', None, 200)], '200', ['Zurzeit kein laufendes Abo', 'ab 1. Februar 2027 200 €']),
     ([('2027-01-01', None, 200)], '200', ['beginnt am 1. Januar 2027']),
-    ([(None, '2026-12-04', 180), ('2026-12-05', '2026-12-14', 190), ('2026-12-15', '2026-12-31', 200), ('2027-01-01', None, 210)], '200', ['bis 4. Dezember 180 €', 'ab 5. Dezember 190 €', 'ab 15. Dezember 200 €', 'ab 1. Januar 2027 210 €']),
+    ([(None, '2026-12-04', 137), ('2026-12-05', '2026-12-14', 190), ('2026-12-15', '2026-12-31', 200), ('2027-01-01', None, 210)], '200', ['bis 4. Dezember 137 €', 'ab 5. Dezember 190 €', 'ab 15. Dezember 200 €', 'ab 1. Januar 2027 210 €']),
 ])
 def test_w16_stand_je_abo_zeile(welt, segmente, preis, notizen):
     # Nachbar: test_w16_uebersicht_sofort_gleich prueft nur Summen, keine Zeile.
@@ -520,10 +520,10 @@ def test_w16_erstpreis_trifft_die_richtige_stelle(welt, beginn, ende):
     assert status == 200
     aufgabe = next(x for x in st['aufgaben'] if x['art'] == 'erstpreis')
     assert aufgabe['ab'] == beginn
-    d = dict(aktion='erstpreis', anbieter='Claude', name='A', betrag='180', ab=beginn or '')
+    d = dict(aktion='erstpreis', anbieter='Claude', name='A', betrag='137', ab=beginn or '')
     status, _, aus = anfrage(welt, 'POST', '/eingabe', daten=d)
     assert status == 200 and aus['art'] == 'gespeichert'
-    assert [(a['ab'], a['bis'], a['betrag']) for a in _LADER()['abos']] == [(beginn, ende, 180), (folge, None, 200)]
+    assert [(a['ab'], a['bis'], a['betrag']) for a in _LADER()['abos']] == [(beginn, ende, 137), (folge, None, 200)]
     # Alte Aufgaben duerfen nach fremdem Preis-Nachtrag nichts ueberschreiben.
     vor = welt.liste.read_bytes()
     assert anfrage(welt, 'POST', '/eingabe', daten=d)[0] == 422
@@ -550,7 +550,7 @@ def test_w16_neues_abo_mit_laufendem_namen(welt):
     status, _, aus = anfrage(welt, 'POST', '/eingabe', daten=d)
     assert status == 422 and 'anderen Namen' in aus['meldung']
     assert welt.liste.read_bytes() == vor
-    _liste_setzen(welt, [(None, '2026-10-31', 180)])
+    _liste_setzen(welt, [(None, '2026-10-31', 137)])
     assert anfrage(welt, 'POST', '/eingabe', daten=d)[0] == 200
     assert len(_LADER()['abos']) == 2
 
@@ -826,7 +826,7 @@ def test_w16_konto_ohne_preis_nur_eine_aufgabe(welt):
 def test_w16_anbieter_andere_schreibweise(welt):
     # Nachbar: test_w16_neues_abo_mit_laufendem_namen; Anbieter ohne Abo.
     code, _, aus = anfrage(welt, 'POST', '/eingabe', daten=dict(aktion='neu',
-        anbieter='agy', name='Abo', betrag='20', ab='2026-12-01', aufladbar='nein'))
+        anbieter='agy', name='Abo', betrag='17', ab='2026-12-01', aufladbar='nein'))
     assert code == 200
     assert any(a['anbieter'] == 'Agy' for a in rk.lade_preisliste()['abos'])
     assert not any(a['anbieter'] == 'agy' for a in rk.lade_preisliste()['abos'])
@@ -963,7 +963,7 @@ def test_w16_uebersicht_fehlt_noch_ist_kein_fehler(welt, lage):
     vor = welt.pfad.read_bytes() if welt.pfad.exists() else None
     status, _, aus = anfrage(welt, 'POST', '/eingabe', daten=zahlung())
     assert status == 200 and aus['art'] == 'gespeichert', aus
-    assert aus['stand']['summe'] == 45
+    assert aus['stand']['summe'] == 42
     assert (welt.pfad.read_bytes() if welt.pfad.exists() else None) == vor
 
 
@@ -1004,7 +1004,7 @@ def test_w16_schreibfehler_der_uebersicht_wird_nachgeholt(welt, monkeypatch):
     with n.cv:
         assert n.cv.wait_for(lambda: not n.aktiv and not n.folge, TEST_DECKEL_S)
     d = json.loads(welt.pfad.read_text(encoding='utf-8'))['daten']
-    assert d['kacheln']['rk_zahlt']['text'] == '45 €'
+    assert d['kacheln']['rk_zahlt']['text'] == '42 €'
 
 
 def test_w16_preis_aendern_trifft_das_laufende_abo(welt):
@@ -1086,7 +1086,7 @@ def test_w16_lesen_stoert_speichern_nicht(welt, monkeypatch):
 
 def test_w16_ohne_laufendes_abo_null_euro(welt):
     # Nachbar: test_w16_stand_je_abo_zeile prueft nur die Zeile, keine Summe.
-    def setzen(bis, betrag=20):
+    def setzen(bis, betrag=17):
         d = rk._leer()
         d['abos'] = [dict(anbieter=a, bezeichnung='Abo', betrag=betrag, ab=None, bis='2026-11-30')
                      for a in rk.BEKANNTE_ANBIETER]
@@ -1097,6 +1097,6 @@ def test_w16_ohne_laufendes_abo_null_euro(welt):
     st = setzen('2026-11-30')
     assert (st['summe'], st['abos_jetzt'], st['abos_naechst']) == (0, 0, 0)
     st = setzen('2026-12-31')  # Das letzte laufende Abo endet zum Monatsende.
-    assert (st['summe'], st['abos_jetzt'], st['abos_naechst']) == (20, 20, 0)
+    assert (st['summe'], st['abos_jetzt'], st['abos_naechst']) == (17, 17, 0)
     st = setzen(None, None)  # Laeuft ohne Preis: wirklich noch offen.
     assert st['abos_naechst'] is None
