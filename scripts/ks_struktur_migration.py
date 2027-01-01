@@ -17,9 +17,12 @@ import argparse
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -68,6 +71,7 @@ class Lokal:
 
     def __init__(self, naht):
         self.naht = naht
+        self.halter_prozesse = getattr(naht, "halter_prozesse", halter_prozesse)
 
     def orca(self, *args):
         return self.naht.orca(*args, "--environment", "local")
@@ -75,8 +79,95 @@ class Lokal:
     def git(self, *args, **kw):
         return self.naht.git(*args, **kw)
 
-    def halter_messen(self, pfad):
-        return self.naht.halter_messen(pfad)
+
+# --- Prozess-Messung ------------------------------------------------------------------------------
+# `ot.Naht.halter_messen` fragt zusaetzlich den Restart Manager ueber jede Datei und braucht bei tausenden
+# Dateien Minuten. Hier laeuft nur der Prozess-Teil; eine offene Datei ohne Freigabe laesst das Umbenennen
+# in `git worktree move` scheitern, ohne etwas zu aendern.
+class _Gemerkt:
+    """Ein psutil-Prozess, dessen Lesungen (auch ihre Fehler) je Lauf nur einmal geschehen."""
+
+    def __init__(self, prozess):
+        self._prozess, self._merk = prozess, {}
+        self.pid = prozess.pid
+
+    def _lies(self, was, **kw):
+        if was not in self._merk:
+            try:
+                self._merk[was] = (True, getattr(self._prozess, was)(**kw))
+            except Exception as exc:  # noqa: BLE001 - derselbe Fehler geht unten wieder an den Aufrufer
+                self._merk[was] = (False, exc)
+        gelungen, wert = self._merk[was]
+        if not gelungen:
+            raise wert
+        return wert
+
+    def cwd(self):
+        return self._lies("cwd")
+
+    def exe(self):
+        return self._lies("exe")
+
+    def cmdline(self):
+        return self._lies("cmdline")
+
+    def username(self):
+        return self._lies("username")
+
+    def name(self):
+        return self._lies("name")
+
+    def open_files(self):
+        return self._lies("open_files")
+
+    def children(self, recursive=True):
+        return self._lies("children", recursive=recursive)
+
+
+class Prozessliste:
+    """psutil-Ersatz fuer `ot.prozess_halter`: EINE Prozess-Liste fuer alle Ordner eines Laufs."""
+
+    def __init__(self, ps):
+        self.ps = ps
+        self.Error, self.AccessDenied = ps.Error, ps.AccessDenied
+        self.NoSuchProcess, self.ZombieProcess = ps.NoSuchProcess, ps.ZombieProcess
+        self._liste, self._je_pid, self._eltern = None, {}, None
+
+    def process_iter(self):
+        if self._liste is None:
+            self._liste = [self._je_pid.setdefault(p.pid, _Gemerkt(p)) for p in self.ps.process_iter()]
+        return self._liste
+
+    def Process(self, pid):
+        if pid not in self._je_pid:
+            self._je_pid[pid] = _Gemerkt(self.ps.Process(pid))
+        return self._je_pid[pid]
+
+    def eltern(self):
+        if self._eltern is None:
+            self._eltern = [_Gemerkt(p) for p in self.ps.Process().parents()]
+        return self._eltern
+
+    def anderer_benutzer(self, prozess):
+        """True: fremder Benutzer oder System (dort ist schon der Name nicht lesbar)."""
+        try:
+            name = prozess.username()
+        except self.AccessDenied:
+            return True
+        return os.path.normcase(name) != os.path.normcase(self.ps.Process(os.getpid()).username())
+
+
+def prozess_liste():
+    import psutil
+    return Prozessliste(psutil)
+
+
+def halter_prozesse(pfad, liste):
+    """Treffer und Messfehler des Prozess-Teils; Aufrufer samt Eltern prueft `bed_eltern`."""
+    befund = ot.HalterBefund()
+    eigene = {os.getpid(), *(p.pid for p in liste.eltern())}
+    ot.prozess_halter(Path(pfad), liste, eigene, befund)
+    return befund
 
 
 # --- Lesen ----------------------------------------------------------------------------------------
@@ -441,8 +532,11 @@ def plan(projekte, naht):
 
 # --- verschieben ----------------------------------------------------------------------------------
 # Was eine Messung oder ein Schritt an den Systemgrenzen werfen kann; "nicht messbar" ist nie Entwarnung.
-MESSFEHLER = FEHLER + (ValueError, KeyError, TypeError, ImportError, SyntaxError, SystemExit)
+MESSFEHLER = FEHLER + (ValueError, KeyError, TypeError, ImportError, SyntaxError, SystemExit, sqlite3.Error)
 ANDERS = {"neu": "alt", "alt": "neu"}
+# Ein gerade verschobener Ordner steht nicht sofort in Orcas Liste: hoechstens 3 Lesungen, also 4 s je Ticket.
+ORCA_LESUNGEN = 3
+ORCA_PAUSE_S = 2
 # Papier zuerst: in dieser Reihenfolge wird gemessen und verschoben.
 SEITEN = (("Papier", wurzeln.PAPIER_ORDNERNAME), ("Code", wurzeln.CODE_ORDNERNAME))
 _PAPIER_ABSCHNITT = re.compile(r"^## Papier[ \t]*\r?$.*?(?=^## |\Z)", re.MULTILINE | re.DOTALL)
@@ -577,10 +671,27 @@ def bed_sitzungen(naht, s):
     return ["erreichbare Sitzung %s in %s" % (e.get("orcaSessionId"), s.ist) for e in erreichbar]
 
 
-def bed_halter(naht, s):
-    befund = naht.halter_messen(s.ist)
+def bed_halter(naht, s, liste):
+    befund = naht.halter_prozesse(s.ist, liste)
     gruende = ["Prozess haelt %s: %s (PID %s)" % (s.ist, name, pid) for pid, name in befund.treffer]
     return gruende + ["Halter in %s nicht messbar: %s" % (s.ist, f) for f in befund.fehler]
+
+
+def bed_eltern(s, liste):
+    """Steht ein Eltern-Prozess des Aufrufs im Ordner? `prozess_halter` laesst die eigenen Eltern aus."""
+    gruende = []
+    for p in liste.eltern():
+        try:
+            if ot.im_orca_ordner(p.cwd(), s.ist):
+                gruende.append("Eltern-Prozess %s steht in %s" % (p.pid, s.ist))
+        except liste.NoSuchProcess:
+            continue
+        except liste.AccessDenied:
+            if not liste.anderer_benutzer(p):
+                gruende.append("Arbeitsordner des Eltern-Prozesses %s nicht lesbar" % p.pid)
+        except (liste.Error, OSError) as exc:
+            gruende.append("Arbeitsordner des Eltern-Prozesses %s nicht lesbar: %s" % (p.pid, exc))
+    return gruende
 
 
 def _laufwerk(pfad):
@@ -638,23 +749,54 @@ def offener_halt(gs, welle, set_id, ordner):
     # Die Quittung nennt einen festen Pfad; nach einem Umzug liegt die Datei im Ordner selbst.
     for db in (quittung.get("checkpoint_db"), str(wurzeln.runtime_pfad(ordner, "graph_checkpoints.sqlite"))):
         if db and os.path.isfile(db):
-            faden = gs._gp().faden_steuere_stand(db, welle)
-            if faden["fehler"]:
-                return ["Halt des Bau-Graphen nicht messbar: %s" % faden["fehler"]]
-            return ["Bau-Graph wartet auf Antwort in %s" % ordner] if faden["next"] else []
+            stand = faden_lesen(gs, db, welle)
+            if stand["fehler"]:
+                return ["Halt des Bau-Graphen nicht messbar: %s" % stand["fehler"]]
+            wartet = stand["vorhanden"] and not stand["ende"]
+            return ["Bau-Graph wartet auf Antwort in %s" % ordner] if wartet else []
     return ["Halt des Bau-Graphen nicht messbar: Checkpoint-Datei fehlt in %s" % ordner]
 
 
-def lies_orca(naht, seiten):
-    pfad = next((s.ist for s in seiten if s.name == "Code" and s.ist), None)
+def faden_lesen(gs, db, welle):
+    """`checkpoint_stand` fuer eine Datei in einem anderen Ticket-Ordner: das Original wird nur mit
+    `mode=ro` geoeffnet und vor dem Lesen wieder geschlossen; gelesen wird eine Kopie im Temp-Ordner."""
+    with tempfile.TemporaryDirectory() as temp:
+        kopie = os.path.join(temp, "faden.sqlite")
+        with closing(sqlite3.connect(Path(db).resolve().as_uri() + "?mode=ro", uri=True)) as quelle:
+            with closing(sqlite3.connect(kopie)) as ziel:
+                quelle.backup(ziel)
+        return gs._gp().checkpoint_stand(kopie, welle)
+
+
+def lies_orca(naht, seiten=()):
+    pfad = next((s.ist for s in seiten if s.name == "Code" and s.ist), None) or code_klon()
     return ot.orca_eintraege(naht, "Orca-Liste unvollstaendig", lokaler_pfad=pfad)
 
 
-def messen(naht, nr, nach):
-    """Alle Bedingungen eines Tickets, frisch gelesen. Steht schon beides am Ziel, zaehlen nur Ort und
-    Git-Eintrag."""
+@dataclass
+class Vorrat:
+    """Was fuer alle Tickets eines Durchgangs nur einmal gelesen wird."""
+    haupt: dict
+    listen: dict
+    eintraege: list | None
+    orca_fehler: str
+    prozesse: object = None
+
+
+def lies_vorrat(naht):
     haupt = grundkopien()
     listen = {name: baeume(naht, pfad) for name, pfad in haupt.items()}
+    try:
+        return Vorrat(haupt, listen, lies_orca(naht), "")
+    except MESSFEHLER as exc:
+        return Vorrat(haupt, listen, None, str(exc))
+
+
+def messen(naht, nr, nach, vorrat=None):
+    """Alle Bedingungen eines Tickets, ohne `vorrat` frisch gelesen. Steht schon beides am Ziel, zaehlen
+    nur Ort und Git-Eintrag. Die teure Prozess-Messung laeuft nur, wenn sonst nichts dagegen steht."""
+    vorrat = vorrat or lies_vorrat(naht)
+    haupt, listen = vorrat.haupt, vorrat.listen
     alt_weg = alte_wege(listen)
     if nr in alt_weg:
         return Befund(nr, [], ["Ordner des alten Wegs: %s" % alt_weg[nr]])
@@ -665,11 +807,7 @@ def messen(naht, nr, nach):
         gruende += messe("%s-Ort" % name, bed_ort, s)
         gruende += messe("%s-Git-Eintrag" % name, bed_registriert, s, listen[name])
         seiten.append(s)
-    befund = Befund(nr, seiten, gruende)
-    try:
-        befund.eintraege = lies_orca(naht, seiten)
-    except MESSFEHLER as exc:
-        befund.orca_fehler = str(exc)
+    befund = Befund(nr, seiten, gruende, vorrat.eintraege, vorrat.orca_fehler)
     if befund.fertig:
         return befund
     if befund.orca_fehler:
@@ -681,11 +819,25 @@ def messen(naht, nr, nach):
         if os.path.isdir(s.ist):
             gruende += messe("git status in %s" % s.ist, bed_sauber, naht, s)
             gruende += messe("Sitzungen in %s" % s.ist, bed_sitzungen, naht, s)
-            gruende += messe("Halter in %s" % s.ist, bed_halter, naht, s)
         gruende += messe("Laufwerk", bed_laufwerk, s)
         gruende += messe("Standort", bed_standort, s)
     gruende += messe("Bau-Graph", bed_graph, nr, vorhanden)
+    if not gruende:
+        try:
+            vorrat.prozesse = vorrat.prozesse or prozess_liste()
+        except MESSFEHLER as exc:
+            gruende.append("Prozesse nicht messbar: %s" % exc)
+            return befund
+        for s in vorhanden:
+            gruende += messe("Halter in %s" % s.ist, prozess_gruende, naht, s, vorrat.prozesse)
     return befund
+
+
+def prozess_gruende(naht, s, liste):
+    try:
+        return bed_halter(naht, s, liste) + bed_eltern(s, liste)
+    except (liste.Error, OSError) as exc:
+        return ["Prozesse in %s nicht messbar: %s" % (s.ist, exc)]
 
 
 def verschiebe(naht, befund):
@@ -728,38 +880,85 @@ def orca_schalter(befund, s, alt, neu, neue, frisch):
     return erg
 
 
-def orca_offen(naht, befund, frisch):
-    """(offene `worktree set`-Aufrufe, fehlende neue Eintraege)."""
+def set_aufruf(pfad, schalter):
+    return ["worktree", "set", "--worktree", "path:" + pfad, *schalter]
+
+
+def orca_befehle(aufrufe):
+    return ["Handgriff: %s" % subprocess.list2cmdline(["orca", *a, "--json"]) for a in aufrufe]
+
+
+def orca_lesen_bis_da(naht, befund, seiten, lesungen):
+    """Liest die Liste, bis jeder verlangte neue Eintrag da ist, hoechstens `lesungen`-mal. Verlangt ist
+    er nur, wo es am alten Ort einen gab."""
+    for lesung in range(1, lesungen + 1):
+        jetzt = lies_orca(naht, befund.seiten)
+        if lesung == lesungen or all(ot.eintrag_finden(jetzt, s.ziel) is not None
+                                     or ot.eintrag_finden(befund.eintraege, s.quelle) is None for s in seiten):
+            return jetzt
+        time.sleep(ORCA_PAUSE_S)
+
+
+def orca_offen(naht, befund, frisch, seiten=None, jetzt=None, lesungen=1):
+    """(offene `worktree set`-Aufrufe, fehlende neue Eintraege) der `seiten` (Vorgabe: beide)."""
     if befund.eintraege is None:
         raise Vorbedingung("Orca-Liste nicht lesbar: %s" % befund.orca_fehler, ORCA_HANDGRIFF)
-    jetzt = lies_orca(naht, befund.seiten)
+    seiten = befund.seiten if seiten is None else seiten
+    if jetzt is None:
+        jetzt = orca_lesen_bis_da(naht, befund, seiten, lesungen)
     neue, fehlt, aufrufe = {}, [], []
     for s in befund.seiten:
         eintrag = ot.eintrag_finden(jetzt, s.ziel)
         if eintrag is not None:
             neue[s.name] = eintrag
-    for s in befund.seiten:
+    for s in seiten:
         alt, neu = ot.eintrag_finden(befund.eintraege, s.quelle), neue.get(s.name)
         if neu is None:
-            if alt is not None or s.name in frisch:
+            if alt is not None:
                 fehlt.append(s.ziel)
             continue
         schalter = orca_schalter(befund, s, alt, neu, neue, s.name in frisch)
         if schalter:
-            aufrufe.append(["worktree", "set", "--worktree", "path:" + s.ziel, *schalter])
+            aufrufe.append(set_aufruf(s.ziel, schalter))
         # Kinder: wer heute oder vor dem Verschieben auf den alten Ordner zeigte.
         frueher = {ot.norm(e["path"]) for e in befund.eintraege
                    if gleicher_pfad(ot.worktree_pfad_teil(e.get("parentWorktreeId")), s.quelle)}
         for kind in jetzt:
+            # Die eigenen, jetzt verschobenen Ordner regelt `orca_schalter`; ein frueher verschobener
+            # Geschwister-Ordner zeigt noch auf den alten Eintrag und wird wie ein Kind umgehaengt.
             if (kind.get("hostId") != "local" or not os.path.isdir(kind["path"])
                     or kind.get("parentWorktreeId") == neu["id"]
-                    or any(gleicher_pfad(kind["path"], x.ziel) for x in befund.seiten)):
+                    or any(gleicher_pfad(kind["path"], x.ziel) for x in befund.seiten
+                           if x is s or x.name in frisch)):
                 continue
             if (ot.norm(kind["path"]) in frueher
                     or gleicher_pfad(ot.worktree_pfad_teil(kind.get("parentWorktreeId")), s.quelle)):
-                aufrufe.append(["worktree", "set", "--worktree", "path:" + kind["path"],
-                                "--parent-worktree", "id:" + neu["id"]])
+                aufrufe.append(set_aufruf(kind["path"], ["--parent-worktree", "id:" + neu["id"]]))
     return aufrufe, fehlt
+
+
+def orca_sofort(naht, befund, gezogen):
+    """Nach einem Abbruch: Orca-Angaben der schon verschobenen Ordner nachziehen. Zeilen fuer die Ausgabe;
+    wirft nie, damit der erste Fehler sichtbar bleibt."""
+    namen = frozenset(s.name for s in gezogen)
+    aufrufe = []
+    try:
+        for s in gezogen:
+            s.ist = s.ziel
+        # Aus den alten Eintraegen: gilt auch, wenn Orca jetzt gar nicht antwortet.
+        for s in gezogen:
+            alt = ot.eintrag_finden(befund.eintraege, s.quelle)
+            schalter = orca_schalter(befund, s, alt, {}, {}, True) if alt is not None else []
+            if schalter:
+                aufrufe.append(set_aufruf(s.ziel, schalter))
+        aufrufe, _ = orca_offen(naht, befund, namen, gezogen, lesungen=ORCA_LESUNGEN)
+        for aufruf in aufrufe:
+            naht.orca(*aufruf)
+        aufrufe, fehlt = orca_offen(naht, befund, namen, gezogen)
+        return (["kein Orca-Eintrag fuer %s | Handgriff: orca worktree list --json" % p for p in fehlt]
+                + orca_befehle(aufrufe))
+    except Exception as exc:  # noqa: BLE001 - darf den ersten Fehler nicht verdecken
+        return ["Orca-Nachzug: %s" % exc] + orca_befehle(aufrufe)
 
 
 def auftrag_offen(befund):
@@ -794,7 +993,7 @@ def nachzug_offen(naht, befund, frisch):
         if auftrag_offen(befund):
             offen.append("Papier-Pfad in Auftrag.md")
         offen += ["Claude-Verlauf %s" % s.ist for _, _, s in verlauf_offen(befund)]
-        aufrufe, fehlt = orca_offen(naht, befund, frisch)
+        aufrufe, fehlt = orca_offen(naht, befund, frisch, jetzt=befund.eintraege)
         offen += [subprocess.list2cmdline(["orca", *a]) for a in aufrufe]
         offen += ["kein Orca-Eintrag fuer %s" % p for p in fehlt]
     except MESSFEHLER + (kv.VerlaufFehler,) as exc:
@@ -803,8 +1002,9 @@ def nachzug_offen(naht, befund, frisch):
 
 
 def nachziehen(naht, befund, frisch):
-    """(erledigt-Zahl, Fehler mit Handgriff). Jeder Teil laeuft auch, wenn ein anderer scheitert."""
-    zahl, fehler = 0, []
+    """(erledigt-Zahl, Fehler mit Handgriff, Pfade ohne neuen Orca-Eintrag). Jeder Teil laeuft auch, wenn
+    ein anderer scheitert."""
+    zahl, fehler, fehlt = 0, [], []
     try:
         auftrag = auftrag_offen(befund)
         if auftrag:
@@ -825,19 +1025,17 @@ def nachziehen(naht, befund, frisch):
         fehler.append("Claude-Verlauf: %s | Handgriff: python scripts/ks_claude_verlauf.py pruefen" % exc)
     aufrufe = []
     try:
-        aufrufe, fehlt = orca_offen(naht, befund, frisch)
+        aufrufe, fehlt = orca_offen(naht, befund, frisch, lesungen=ORCA_LESUNGEN)
         for aufruf in aufrufe:
             naht.orca(*aufruf)
         if aufrufe:
             rest, fehlt = orca_offen(naht, befund, frisch)
-            fehler += ["Orca nicht uebernommen | Handgriff: %s"
-                       % subprocess.list2cmdline(["orca", *a, "--json"]) for a in rest]
+            fehler += ["Orca nicht uebernommen | %s" % zeile for zeile in orca_befehle(rest)]
             zahl += len(aufrufe) - len(rest)
-        fehler += ["kein Orca-Eintrag fuer %s | Handgriff: orca worktree list --json" % p for p in fehlt]
     except MESSFEHLER as exc:
         fehler.append("Orca: %s" % exc)
-        fehler += ["Handgriff: %s" % subprocess.list2cmdline(["orca", *a, "--json"]) for a in aufrufe]
-    return zahl, fehler
+        fehler += orca_befehle(aufrufe)
+    return zahl, fehler, fehlt
 
 
 # --- Ablauf ---------------------------------------------------------------------------------------
@@ -861,45 +1059,52 @@ def zeige_befund(naht, befund):
 
 
 def zieh_um(naht, befund, nach):
-    """Ein Ticket: verschieben und nachziehen. True: alles erledigt."""
+    """Ein Ticket: verschieben und nachziehen. "erledigt" | "ohne eintrag" (verschoben, Orca fuehrt den
+    neuen Ordner nicht; der Sammel-Lauf geht weiter) | "fehler"."""
     nr = befund.nr
     frisch = frozenset(s.name for s in befund.seiten if not s.am_ziel)
     if frisch:
         try:
             verschiebe(naht, befund)
         except MESSFEHLER as exc:
+            gezogen = [s for s in befund.seiten if s.name in frisch
+                       and os.path.lexists(s.ziel) and not os.path.lexists(s.quelle)]
+            nachtrag = orca_sofort(naht, befund, gezogen) if gezogen else []
             sag("FEHLER #%s beim Verschieben: %s" % (nr, exc), sys.stderr)
+            for zeile in nachtrag:
+                sag("#%s: %s" % (nr, zeile), sys.stderr)
             for s in befund.seiten:
                 steht = [p for p in (s.quelle, s.ziel) if os.path.lexists(p)]
                 sag("#%s: %s steht an: %s" % (nr, s.name, " und ".join(steht) or "keinem der beiden Orte"),
                     sys.stderr)
             sag("weiter:  %s" % befehl_verschieben(nr, nach), sys.stderr)
             sag("zurueck: %s" % befehl_verschieben(nr, ANDERS[nach]), sys.stderr)
-            return False
+            return "fehler"
         for s in befund.seiten:
             s.ist = s.ziel
-    zahl, fehler = nachziehen(naht, befund, frisch)
-    if fehler:
+    zahl, fehler, fehlt = nachziehen(naht, befund, frisch)
+    ohne = ["kein Orca-Eintrag fuer %s | Handgriff: orca worktree list --json" % p for p in fehlt]
+    if fehler or ohne:
         sag("#%s: am Ziel, aber Nachzug unvollstaendig" % nr, sys.stderr)
-        for zeile in fehler:
+        for zeile in fehler + ohne:
             sag("#%s: %s" % (nr, zeile), sys.stderr)
         sag("nachholen: %s" % befehl_verschieben(nr, nach), sys.stderr)
-        return False
+        return "fehler" if fehler else "ohne eintrag"
     if frisch:
         sag("#%s: verschoben" % nr)
     elif zahl:
         sag("#%s: Nachzug nachgeholt" % nr)
-    return True
+    return "erledigt"
 
 
 def verschieben(naht, tickets, nach, ja_echt):
     """Exit 0: Vorschau oder alles Gewuenschte erledigt. 2: ein genanntes Ticket erfuellt eine Bedingung
     nicht (oder nichts messbar), nichts veraendert. 1: Fehler nach Beginn."""
     try:
-        listen = {name: baeume(naht, pfad) for name, pfad in grundkopien().items()}
-        alt_weg = alte_wege(listen)
-        nummern = list(dict.fromkeys(tickets)) if tickets else kandidaten(listen, alt_weg)
-        befunde = [messen(naht, nr, nach) for nr in nummern]
+        vorrat = lies_vorrat(naht)
+        alt_weg = alte_wege(vorrat.listen)
+        nummern = list(dict.fromkeys(tickets)) if tickets else kandidaten(vorrat.listen, alt_weg)
+        befunde = [messen(naht, nr, nach, vorrat) for nr in nummern]
     except MESSFEHLER as exc:
         sag("ABBRUCH, nichts geaendert: %s" % exc, sys.stderr)
         return 2
@@ -907,8 +1112,9 @@ def verschieben(naht, tickets, nach, ja_echt):
     if alt_weg:
         sag("Ordner des alten Wegs (werden nicht verschoben):")
         for nr in sorted(alt_weg, key=int):
-            sag("#%s: %s | Handgriff: python scripts/orca_ticket.py ruhen %s, dann auf %s --weg ks-bau; "
-                "oder ende %s" % (nr, alt_weg[nr], nr, nr, nr))
+            sag("#%s: %s | Handgriff: python scripts/orca_ticket.py ruhen --ticket %s --hans-wort "
+                "\"<Wortlaut>\", dann python scripts/orca_ticket.py auf %s --weg ks-bau; oder "
+                "python scripts/orca_ticket.py ende --ticket %s" % (nr, alt_weg[nr], nr, nr, nr))
     sag("Zahlen: %d ziehen um, %d bleiben, %d am Ziel, %d alter Weg"
         % (arten.count("zieht um"), arten.count("bleibt"), arten.count("am Ziel"), len(alt_weg)))
     if tickets and "bleibt" in arten:
@@ -918,7 +1124,7 @@ def verschieben(naht, tickets, nach, ja_echt):
         sag("VORSCHAU, nichts veraendert. Ausfuehren: %s%s"
             % (befehl_verschieben(None, nach), "".join(" --ticket %s" % n for n in dict.fromkeys(tickets or ()))))
         return 0
-    gewirkt = False
+    gewirkt, ohne_eintrag = False, []
     for erster, art in zip(befunde, arten):
         if art == "bleibt":
             continue
@@ -933,8 +1139,14 @@ def verschieben(naht, tickets, nach, ja_echt):
                 return 1 if gewirkt else 2
             continue
         gewirkt = gewirkt or not befund.fertig
-        if not zieh_um(naht, befund, nach):
+        ergebnis = zieh_um(naht, befund, nach)
+        if ergebnis == "fehler":
             return 1
+        if ergebnis == "ohne eintrag":
+            ohne_eintrag.append("#%s" % befund.nr)
+    if ohne_eintrag:
+        sag("Verschoben, aber ohne neuen Orca-Eintrag: %s" % ", ".join(ohne_eintrag), sys.stderr)
+        return 1
     return 0
 
 

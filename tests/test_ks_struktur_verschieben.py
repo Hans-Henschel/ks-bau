@@ -2,12 +2,14 @@
 
 Testgrenze: faengt halb verschobene Tickets, Eingriff unter laufender Arbeit und Wirkung ohne Freigabe;
 faengt nicht das Verhalten der echten Orca-App und andere Rechner. Echtes git an Mini-Repos in tmp_path
-mit gesetztem KS_SYSTEM_ORT; Orca und Halter-Messung sind nachgebaut.
+mit gesetztem KS_SYSTEM_ORT; Orca ist nachgebaut, die Prozess-Messung meist auch (echt im Sperr-Test).
 """
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
+import psutil
 import pytest
 
 import ks_struktur_migration as sm
@@ -43,6 +45,8 @@ class Rechner:
         self.git_bricht = None      # Repo-Name, dessen naechstes `worktree move` scheitert
         self.aufrufe = []
         self.gits = []
+        self.liste_zusatz = {}      # normierter Pfad -> "prunable" | None (None: Block fehlt in der Liste)
+        self.unsichtbar = set()     # normierte Pfade, die Orca (noch) nicht fuehrt
         self._naht = sm.ot.Naht()
 
     # --- git ---
@@ -51,13 +55,28 @@ class Rechner:
         if args[:2] == ("worktree", "move") and self.git_bricht and gleich(cwd, self.haupt[self.git_bricht]):
             self.git_bricht = None
             raise sm.ot.Abbruch("git worktree move: verweigert")
-        return self._naht.git(*args, cwd=cwd, zeit=60, **kw)    # 60 s: Haenger wird rot (H6)
+        p = self._naht.git(*args, cwd=cwd, zeit=60, **kw)       # 60 s: Haenger wird rot (H6)
+        if args[:2] == ("worktree", "list") and self.liste_zusatz:
+            bloecke = []
+            for block in p.stdout.split("\0\0"):
+                pfad = block.split("\0")[0].partition(" ")[2]
+                if pfad and sm.ot.norm(pfad) in self.liste_zusatz:
+                    zusatz = self.liste_zusatz[sm.ot.norm(pfad)]
+                    if zusatz is None:
+                        continue
+                    block += "\0" + zusatz
+                bloecke.append(block)
+            p.stdout = "\0\0".join(bloecke)
+        return p
 
     def bewegungen(self):
         return [a for a, _ in self.gits if a[:2] == ("worktree", "move")]
 
     # --- Halter ---
     def halter_messen(self, pfad):
+        raise AssertionError("die volle Messung (Restart Manager ueber jede Datei) ist unbezahlbar")
+
+    def halter_prozesse(self, pfad, liste):
         befund = sm.ot.HalterBefund()
         treffer, fehler = self.halter.get(sm.ot.norm(pfad), ([], []))
         befund.treffer.extend(treffer)
@@ -74,7 +93,8 @@ class Rechner:
                 e = {"id": "%s::%s" % (name, pfad), "path": pfad, "hostId": "local",
                      "displayName": os.path.basename(pfad), "linkedIssue": None, "parentWorktreeId": None}
                 e.update(self.meta.get(sm.ot.norm(pfad), {}))
-                erg.append(e)
+                if sm.ot.norm(pfad) not in self.unsichtbar:
+                    erg.append(e)
         return erg
 
     def eintrag(self, pfad):
@@ -156,8 +176,36 @@ def stand(welt):
     for wurzel, unter, namen in os.walk(welt.ort):
         unter[:] = [u for u in unter if u not in (".git", "_betrieb", "claude")]
         erg.append(Path(wurzel).as_posix())
-        erg.extend((Path(wurzel) / n).as_posix() for n in namen if n != ".git")
+        # -wal/-shm legt SQLite auch beim nur lesenden Oeffnen an.
+        erg.extend((Path(wurzel) / n).as_posix() for n in namen
+                   if n != ".git" and not n.endswith(("-wal", "-shm")))
     return sorted(erg)
+
+
+def graph_stand(code, monkeypatch, nach_knoten):
+    """Echte Checkpoint-Datei des Graphen im Ticket-Ordner, Stand nach dem Knoten `nach_knoten`."""
+    import graph_prototype_w_graph2 as gp
+
+    db = code / "_runtime" / "graph_checkpoints.sqlite"
+    with monkeypatch.context() as mp:
+        mp.setattr(gp, "REPO_ROOT", code)       # der Graph legt nur im eigenen Ordner ab
+        graph = gp.build_graph(str(db))
+        try:
+            graph.update_state({"configurable": {"thread_id": "ticket-7"}}, {"welle_id": "ticket-7"},
+                               as_node=nach_knoten)
+        finally:
+            graph.checkpointer.conn.close()
+    return db
+
+
+def eltern_prozess(cwd, benutzer=None):
+    """Nachgebauter Eltern-Prozess; `cwd=None`: Arbeitsordner nicht lesbar."""
+    def lies_cwd():
+        if cwd is None:
+            raise psutil.AccessDenied(999999)
+        return str(cwd)
+    name = benutzer or psutil.Process().username()
+    return SimpleNamespace(pid=999999, cwd=lies_cwd, username=lambda: name)
 
 
 def am_ort(r, nr, welcher):
@@ -196,8 +244,6 @@ def test_paar_zieht_um_und_zurueck(r, welt, capsys):
 
 
 def test_verletzte_bedingung_laesst_alles_stehen(r, welt, monkeypatch, capsys):
-    import graph_starter as gs
-
     code, papier = paar(r, "7")
     neu_code = orte(welt, "7")[0][1]
 
@@ -240,22 +286,25 @@ def test_verletzte_bedingung_laesst_alles_stehen(r, welt, monkeypatch, capsys):
         pfad = quittung(**felder)
         return pfad.unlink
 
-    def offener_halt():
-        class Faden:
-            @staticmethod
-            def faden_steuere_stand(db, welle):
-                return {"fehler": None, "next": ["go"]}
-        mp = pytest.MonkeyPatch()
-        mp.setattr(gs, "_gp", lambda: Faden)
-        faden = datei(code / "_runtime" / "graph_checkpoints.sqlite")
-        pfad = quittung(ende={"run_id": "l1", "exit_code": 2, "finished_at": "2000-01-01T00:01:00+00:00"},
+    def halt_quittung():
+        return quittung(ende={"run_id": "l1", "exit_code": 2, "finished_at": "2000-01-01T00:01:00+00:00"},
                         pid=999999999)
 
+    def offener_halt():
+        faden = graph_stand(code, monkeypatch, "plan_node")
+        pfad = halt_quittung()
+
         def zurueck():
-            mp.undo()
             pfad.unlink()
             faden.unlink()
         return zurueck
+
+    def liste(wo, zusatz):
+        r.liste_zusatz[sm.ot.norm(wo)] = zusatz
+        return r.liste_zusatz.clear
+
+    def eltern(prozess):
+        return mit_patch(psutil.Process, "parents", lambda self: [prozess])
 
     def halter(wo, befund):
         r.halter[sm.ot.norm(wo)] = befund
@@ -297,6 +346,10 @@ def test_verletzte_bedingung_laesst_alles_stehen(r, welt, monkeypatch, capsys):
         "anderes laufwerk": lambda: mit_patch(sm, "_laufwerk", lambda p: str(p)),
         "aufrufer steht drin": lambda: mit_patch(cwd=code),
         "skript liegt drin": lambda: mit_patch(sm, "_SKRIPTE", str(papier / "scripts")),
+        "prunable": lambda: liste(code, "prunable weg"),
+        "nicht in der git-liste": lambda: liste(papier, None),
+        "eltern-prozess drin": lambda: eltern(eltern_prozess(code / "_runtime")),
+        "eltern-prozess unlesbar": lambda: eltern(eltern_prozess(None)),
     }
     for name, setzen in faelle.items():
         zuruecksetzen = setzen()
@@ -307,19 +360,71 @@ def test_verletzte_bedingung_laesst_alles_stehen(r, welt, monkeypatch, capsys):
             assert stand(welt) == vorher, name
         finally:
             zuruecksetzen()
+    # Ein beendeter Graph und ein unlesbarer Prozess eines anderen Benutzers halten nichts auf.
+    graph_stand(code, monkeypatch, "abschluss_node")
+    halt_quittung()
+    monkeypatch.setattr(psutil.Process, "parents",
+                        lambda self: [eltern_prozess(None, benutzer="anderer-benutzer")])
     capsys.readouterr()
     assert lauf(r, "--ticket", "7", "--ja-echt") == 0, text(capsys)      # ohne Verletzung zieht es um
+    am_ort(r, "7", 1)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="nur Windows verweigert das Umbenennen bei offener Datei")
+def test_gesperrter_ordner_bleibt_ganz_am_alten_ort(r, welt, monkeypatch, capsys):
+    import ctypes
+    from ctypes import wintypes
+
+    code, papier = paar(r, "7")
+    paar(r, "8")
+    gesperrt = papier / "_runtime" / "offen.bin"       # `_runtime/` ist in den Mini-Repos ignoriert
+    ordner(gesperrt.parent)
+    gesperrt.write_bytes(b"x")
+
+    # Steht schon ein Grund fest, entfaellt die Prozess-Messung.
+    (code / "schmutz.txt").write_text("x", encoding="utf-8")
+    gemessen = []
+    r.halter_prozesse = lambda pfad, liste: gemessen.append(pfad) or sm.ot.HalterBefund()
+    assert lauf(r, "--ticket", "7") == 2 and gemessen == []
+    (code / "schmutz.txt").unlink()
+
+    # Die echte schnelle Messung, mit EINER Prozess-Liste fuer alle Ordner eines Laufs.
+    r.halter_prozesse = sm.halter_prozesse
+    echt, gelesen = psutil.process_iter, []
+    monkeypatch.setattr(psutil, "process_iter", lambda *a, **k: gelesen.append(1) or echt(*a, **k))
+    assert lauf(r) == 0 and len(gelesen) == 1
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                   wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    griff = kernel.CreateFileW(str(gesperrt), 0x80000000, 0, None, 3, 0, None)     # ohne Freigabe
+    assert griff not in (None, wintypes.HANDLE(-1).value)
+    try:
+        for _, neu in orte(welt, "7"):
+            ordner(neu.parent)              # das leere Eltern-Dach legt der Umzug vorher an; es bleibt
+        vorher = stand(welt)
+        assert lauf(r, "--ticket", "7", "--ja-echt") == 1, text(capsys)
+        assert stand(welt) == vorher and r.setzungen() == []
+        am_ort(r, "7", 0)
+    finally:
+        kernel.CloseHandle(griff)
+    assert lauf(r, "--ticket", "7", "--ja-echt") == 0, text(capsys)
     am_ort(r, "7", 1)
 
 
 def test_abbruch_zwischen_papier_und_code_wird_zu_ende_gefuehrt(r, welt, capsys):
     import ticket_sitzung as ts
 
-    paar(r, "7")
+    code, papier = paar(r, "7")
     paar(r, "8")
+    neu_papier = welt.ort / "kalter-stern" / "7"
+    r.meta[sm.ot.norm(papier)] = {"displayName": "Papier sieben", "parentWorktreeId": r.eintrag(code)["id"]}
     r.git_bricht = "code"
     assert lauf(r, "--ja-echt") == 1
     ausgabe = text(capsys)
+    assert r.eintrag(neu_papier)["displayName"] == "Papier sieben"         # sofort nachgezogen
     assert "verschieben --ticket 7 --nach neu --ja-echt" in ausgabe
     assert "verschieben --ticket 7 --nach alt --ja-echt" in ausgabe
     assert (welt.dach / "7").is_dir() and (welt.ort / "kalter-stern" / "7").is_dir()
@@ -330,6 +435,36 @@ def test_abbruch_zwischen_papier_und_code_wird_zu_ende_gefuehrt(r, welt, capsys)
     am_ort(r, "7", 1)
     auftrag = (welt.ort / "ks-bau" / "7" / "Auftrag.md").read_text(encoding="utf-8")
     assert "#7: `%s`" % (welt.ort / "kalter-stern" / "7") in auftrag
+    neu_code = r.eintrag(welt.ort / "ks-bau" / "7")["id"]
+    assert r.eintrag(neu_papier)["parentWorktreeId"] == neu_code
+
+    # Gelingt der sofortige Nachzug nicht: fertige Befehle, und der erste Fehler bleibt sichtbar.
+    neu_acht = welt.ort / "kalter-stern" / "8"
+    r.meta[sm.ot.norm(welt.ablage / "kalter-stern" / "8")] = {"displayName": "Papier acht"}
+    r.git_bricht, r.orca_aus = "code", ("worktree", "set")
+    capsys.readouterr()
+    assert lauf(r, "--ticket", "8", "--ja-echt") == 1
+    ausgabe = text(capsys)
+    assert "orca worktree set --worktree path:%s" % neu_acht.as_posix() in ausgabe
+    assert "git worktree move: verweigert" in ausgabe
+    r.orca_aus = False
+    r.git_bricht = "code"                   # auch eine stumme Orca-Liste nimmt die Befehle nicht weg
+    assert lauf(r, "--ticket", "8", "--nach", "alt", "--ja-echt") == 0
+    r.meta[sm.ot.norm(welt.ablage / "kalter-stern" / "8")] = {"displayName": "Papier acht"}
+    echt = r.git
+
+    def git_dann_stumm(*args, **kw):
+        if args[:2] == ("worktree", "move") and r.git_bricht == "code" and gleich(kw["cwd"], r.haupt["code"]):
+            r.orca_aus = True
+        return echt(*args, **kw)
+
+    r.git = git_dann_stumm
+    r.git_bricht = "code"
+    capsys.readouterr()
+    assert lauf(r, "--ticket", "8", "--ja-echt") == 1
+    ausgabe = text(capsys)
+    assert "orca worktree set --worktree path:%s" % neu_acht.as_posix() in ausgabe
+    assert "git worktree move: verweigert" in ausgabe
 
 
 def test_vorschau_und_alter_weg_bleiben_unberuehrt(r, welt, capsys):
@@ -343,6 +478,7 @@ def test_vorschau_und_alter_weg_bleiben_unberuehrt(r, welt, capsys):
     for beide in orte(welt, "7"):
         assert beide[1].as_posix() in ausgabe
     assert alt_weg.as_posix() in ausgabe and "auf 50 --weg ks-bau" in ausgabe
+    assert 'ruhen --ticket 50 --hans-wort "<Wortlaut>"' in ausgabe and "ende --ticket 50" in ausgabe
     assert stand(welt) == vorher and r.bewegungen() == [] and r.setzungen() == []
     assert not (welt.ort / "claude").exists()
 
@@ -354,8 +490,11 @@ def test_vorschau_und_alter_weg_bleiben_unberuehrt(r, welt, capsys):
     assert len(r.bewegungen()) == 2
 
 
-def test_orca_und_verlauf_werden_nachgezogen(r, welt, capsys):
+def test_orca_und_verlauf_werden_nachgezogen(r, welt, monkeypatch, capsys):
     import ks_claude_verlauf as kv
+
+    pausen = []
+    monkeypatch.setattr(sm.time, "sleep", pausen.append)
 
     code, papier = paar(r, "7")
     kind_code, _ = paar(r, "8")
@@ -390,4 +529,21 @@ def test_orca_und_verlauf_werden_nachgezogen(r, welt, capsys):
     assert r.eintrag(neu_acht)["linkedIssue"] == 8
     zahl = len(r.setzungen())
     assert lauf(r, "--ticket", "7", "8", "--ja-echt") == 0
-    assert len(r.setzungen()) == zahl
+    assert len(r.setzungen()) == zahl and pausen == []
+
+    # Wen Orca am alten Ort nicht fuehrte, verlangt am neuen niemand.
+    neun = [paar(r, "9"), orte(welt, "9")]
+    r.unsichtbar.update(sm.ot.norm(p) for beide in neun[1] for p in beide)
+    assert lauf(r, "--ticket", "9", "--ja-echt") == 0
+    assert pausen == []
+
+    # Fehlt der neue Eintrag trotz dreimaligem Lesen: Handgriff, naechstes Ticket, am Ende Exit 1.
+    paar(r, "10")
+    paar(r, "11")
+    r.unsichtbar.add(sm.ot.norm(orte(welt, "10")[0][1]))
+    capsys.readouterr()
+    assert lauf(r, "--ticket", "10", "11", "--ja-echt") == 1
+    am_ort(r, "10", 1)
+    am_ort(r, "11", 1)
+    assert pausen == [2, 2]
+    assert "orca worktree list --json" in text(capsys)
