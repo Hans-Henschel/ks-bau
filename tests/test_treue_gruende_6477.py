@@ -25,13 +25,13 @@ def _halt(**kw):
     return bericht
 
 
-def _knoten(monkeypatch, ordner, bericht):
+def _knoten(monkeypatch, ordner, bericht, stderr=""):
     """treue_node mit ersetzter Prozessgrenze; (Ergebnis, Anzahl Aufrufe)."""
     aufrufe = []
 
     def run(cmd, **kw):
         aufrufe.append(cmd)
-        return subprocess.CompletedProcess(cmd, 1, json.dumps(bericht), "")
+        return subprocess.CompletedProcess(cmd, 1, json.dumps(bericht), stderr)
 
     monkeypatch.setattr(gp, "_pruef_kommentar_pflicht", lambda state: False)
     monkeypatch.setattr(gp, "_treue_ablage_ordner", lambda: ordner)
@@ -82,12 +82,16 @@ def test_kontra_reicht_gruende_weiter(monkeypatch, tmp_path):
     assert ausgabe["keine_zweite_familie"] == GRUENDE
 
 
-def _pruefe_wahl(monkeypatch, welt, capsys, override):
-    """Echter cmd_check bis zur Graph-Meldung; (kontra-Ausgabe, Graph-Ergebnis)."""
+def _pruefe_wahl(monkeypatch, welt, capsys, override, kandidaten=None):
+    """Echter cmd_check bis zur Graph-Meldung; (kontra-Ausgabe, Graph-Ergebnis).
+
+    stderr des Motors geht an den Knoten weiter, wie es kontra durchreicht.
+    """
     zeile = _zeile()
     _leser(monkeypatch, _stand(zeile))
     monkeypatch.setattr(pr, "lies_sperren", lambda *a, **kw: {})
-    monkeypatch.setattr(gc, "zugangsliste", lambda fn=None: _paare([A, B, C]))
+    zugaenge = kandidaten or (lambda: _paare([A, B, C]))
+    monkeypatch.setattr(gc, "zugangsliste", lambda fn=None: zugaenge())
     # Ersetzt nur die Versions-Probe installierter Programme.
     monkeypatch.setattr(gc, "treue_faehig",
                         lambda cli, *a: (cli in gc.TREUE_CLIS, "Test-Probe"))
@@ -103,11 +107,12 @@ def _pruefe_wahl(monkeypatch, welt, capsys, override):
         pruef_art="treue", bau_modell=None, pruefer_override=override,
         papier_datei=[str(konzept), str(plan)],
         _karte_fn=lambda: KARTE, _drift_namen=[],
-        _kandidaten_fn=lambda: _paare([A, B, C]),
+        _kandidaten_fn=zugaenge,
         _rotation_pfad=str(welt / "rotation.json"))
     assert gc.cmd_check(args) == gc.EX_RUN_ERROR
-    ausgabe = _motor(monkeypatch, welt, capsys.readouterr().out)
-    return ausgabe, _knoten(monkeypatch, welt, ausgabe)[0]
+    motor = capsys.readouterr()
+    ausgabe = _motor(monkeypatch, welt, motor.out)
+    return ausgabe, _knoten(monkeypatch, welt, ausgabe, motor.err)[0]
 
 
 def test_durchstich_wahl_bis_meldung(monkeypatch, welt, capsys):
@@ -133,6 +138,16 @@ def test_andere_sperr_ursache_steht_in_der_meldung(monkeypatch, welt, capsys):
     grund = ergebnis["vorfeld_block_grund"]
     assert grund.count(ursache) == 1
     assert grund.index(ursache) < grund.index("keine zweite Familie verfügbar")
+
+
+def test_registry_ausfall_bleibt_werkzeugfehler(monkeypatch, welt, capsys):
+    def kaputt():
+        raise OSError("Probe-Registry weg")
+
+    ausgabe, ergebnis = _pruefe_wahl(monkeypatch, welt, capsys, [], kaputt)
+
+    assert "sperr_grund" not in ausgabe
+    assert "Probe-Registry weg" in ergebnis["vorfeld_block_grund"]
 
 
 def test_abhilfe_hinweis_steht_in_der_meldung(monkeypatch, tmp_path):
