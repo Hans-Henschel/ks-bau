@@ -2738,7 +2738,8 @@ def starte(args) -> int:
     if braucht_bauer and bool(args.build_cli) != bool(args.build_model):
         return _fail("Bau-Paar unvollstaendig: --build-cli und --build-model "
                      "beide angeben oder beide weglassen.")
-    if (args.plan_auftrag and args.plan_modell is not None
+    if (braucht_bauer and args.fortsetzen is None
+            and args.plan_auftrag and args.plan_modell is not None
             and args.build_cli is None and args.build_model is None):
         return _fail("Das Schreib-Modell steht erst nach der Wahl fest und wird "
                      "dann von selbst als Plan-Autor eingetragen; "
@@ -2749,18 +2750,21 @@ def starte(args) -> int:
             return _fail("Fortsetzen: Faden nicht lesbar oder nicht vorhanden; "
                          "keine neue Wahl. " + str(stand.get("fehler") or "Kein gespeicherter Zustand."))
         werte = stand["werte"]
-        if braucht_bauer and not (werte.get("build_cli") and werte.get("build_model")):
+        faden_paar = _gp().wirksames_bau_paar(werte)
+        if braucht_bauer and not all(faden_paar):
             return _fail("Fortsetzen: vollstaendiges Bau-Paar im Faden nicht lesbar; "
                          "keine neue Wahl.")
-        if (args.build_cli, args.build_model) != (werte.get("build_cli"), werte.get("build_model")):
+        if (all((args.build_cli, args.build_model)) and all(faden_paar)
+                and (args.build_cli, args.build_model) != faden_paar):
             print("[graph-starter] Fortsetzen: Aufrufer-/Quittungs-Paar wird nicht "
                   "angewendet; massgeblich ist das Paar im Faden.")
-        args.build_cli, args.build_model = werte.get("build_cli"), werte.get("build_model")
+        args.build_cli, args.build_model = faden_paar
         args.wahl_grund = (werte.get("wahl_grund")
                            if args.build_cli and args.build_model else None)
-        print("[graph-starter] Fortsetzen mit Bau-Paar aus dem Faden: %s/%s%s" % (
-            args.build_cli, args.build_model,
-            ": " + args.wahl_grund if args.wahl_grund is not None else ""))
+        if all(faden_paar):
+            print("[graph-starter] Fortsetzen mit Bau-Paar aus dem Faden: %s/%s%s" % (
+                args.build_cli, args.build_model,
+                ": " + args.wahl_grund if args.wahl_grund is not None else ""))
     python = args.python or sys.executable
 
     # SYS-GRAPH-PFLEGE-01 E3: ein gewaehlter Teil verlangt nur, was seine
@@ -2940,6 +2944,24 @@ def starte(args) -> int:
             return _fail(f"--plan-auftrag {args.plan_auftrag!r} existiert nicht — "
                          f"der Starter schreibt keinen Auftragstext, er verlangt "
                          f"ihn als Eingabe.")
+
+    # Dieselben Form-Vertraege wie main() des Graphen, kein zweiter Parser.
+    gp = _gp()
+    for wert, pruefen in ((args.kern_budget_go, gp.kern_budget_go_form_fehler),
+                          (args.regel_go, gp.regel_go_form_fehler)):
+        if wert is not None:
+            fehler = pruefen(wert)
+            if fehler:
+                return _fail(fehler)
+    fehler = gp._beispiel_start_fehler(args, _plan_doc_liste(args))
+    if fehler:
+        return _fail(fehler)
+    # Wie run(): Elternordner vor dem Lauf anlegen; keine Zustandsdatei schreiben.
+    if args.state_out:
+        try:
+            Path(_abs(args.state_out)).parent.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            return _fail(f"--state-out Elternordner nicht anlegbar: {exc}")
 
     # W12-C4: lesender Self-Check vor Wache und allen schreibenden Vorfluegen;
     # keine zusaetzliche Arbeit im Fenster zwischen Quittung und Prozessstart.

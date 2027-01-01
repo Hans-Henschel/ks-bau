@@ -21,7 +21,7 @@ __all__ = ["_zugangsliste_isoliert", "_steuer_ordner_mit_testpapieren",
 
 
 @pytest.mark.parametrize("bereich", [[], ["--von", "bau", "--bis", "bau"], ["--von", "plan", "--bis", "plan"]])
-@pytest.mark.parametrize("lage", ["frei", "leer", "vorflug", "doppelstart", "plan_modell", "lauf_ordner", "quittung", "interpreter", "startfehler", "erbe_cli", "erbe_modell", "fortsetzen_halbpaar", "fortsetzen_ohne_faden", "fortsetzen_faden_halb", "antwort_halt"])
+@pytest.mark.parametrize("lage", ["frei", "leer", "vorflug", "doppelstart", "plan_modell", "lauf_ordner", "quittung", "interpreter", "startfehler", "erbe_cli", "erbe_modell", "fortsetzen_halbpaar", "fortsetzen_ohne_faden", "fortsetzen_faden_halb", "fortsetzen_plan_modell", "antwort_halt", "kern_form", "regel_form", "beispiel_form", "state_ordner"])
 def test_start_ohne_angabe_zieht_bauer_mit_grund(tmp_path, monkeypatch, capsys, bereich, lage):
     argv = _ohne_schalter(_ohne_schalter(_basis_args(tmp_path), "--build-cli"), "--build-model") + bereich
     if bereich and bereich[1] == "plan":
@@ -46,6 +46,15 @@ def test_start_ohne_angabe_zieht_bauer_mit_grund(tmp_path, monkeypatch, capsys, 
                 if flag in argv:
                     argv = _ohne_schalter(argv, flag)
             argv += ["--fortsetzen", "go"]
+            if lage == "fortsetzen_plan_modell":
+                auftrag = tmp_path / "plan_fortsetzen.md"
+                auftrag.write_text("Plan-Auftrag", encoding="utf-8")
+                if "--plan-modell" in argv:
+                    argv = _ohne_schalter(argv, "--plan-modell")
+                if "--plan-auftrag" in argv:
+                    argv = _ohne_schalter(argv, "--plan-auftrag")
+                argv += ["--plan-auftrag", str(auftrag), "--plan-modell",
+                         "opencode-go/deepseek-v4.1-flash"]
             monkeypatch.setattr(gs, "_teil_aus_faden", lambda *a: None)
             monkeypatch.setattr(gs._gp(), "faden_steuere_stand", lambda *a: {
                 "fehler": "Lesefehler" if lage == "fortsetzen_ohne_faden" else None,
@@ -80,6 +89,14 @@ def test_start_ohne_angabe_zieht_bauer_mit_grund(tmp_path, monkeypatch, capsys, 
         monkeypatch.setattr(gp, "faden_steuere_stand", lambda *a: {
             "fehler": None, "vorhanden": True, "werte": snapshot.values,
             "wartender_halt_grund": grund_halt})
+    if lage in {"kern_form", "regel_form"}:
+        argv += ["--kern-budget-go" if lage == "kern_form" else "--regel-go", "ja"]
+    if lage == "beispiel_form":
+        argv += ["--beispiel-test", "tests/test_probe.py"]
+    if lage == "state_ordner":
+        block = tmp_path / "kein_state_ordner"
+        block.write_text("belegt", encoding="utf-8")
+        argv += ["--state-out", str(block / "state.json")]
     if lage == "vorflug":
         argv += ["--build-task-file", str(tmp_path / "fehlt.md")]
     if lage == "doppelstart":
@@ -106,7 +123,7 @@ def test_start_ohne_angabe_zieht_bauer_mit_grund(tmp_path, monkeypatch, capsys, 
         assert "--plan-modell weglassen" in ausgabe.err
         assert "widerspricht" not in ausgabe.err
         assert "ausstehende Bau-Wahl" not in ausgabe.err
-    elif lage == "fortsetzen_halbpaar":
+    elif lage in {"fortsetzen_halbpaar", "fortsetzen_plan_modell"}:
         assert rc == 0 and not zuege
         cmd = rec.call_for("graph")
         assert (_wert(cmd, "--build-cli"), _wert(cmd, "--build-model")) == ("opencode", "opencode-go/deepseek-v4.1-flash")
@@ -118,7 +135,7 @@ def test_start_ohne_angabe_zieht_bauer_mit_grund(tmp_path, monkeypatch, capsys, 
     elif lage == "antwort_halt":
         assert rc == 2 and not rec.calls and not zuege
         assert grund_halt in ausgabe.err
-    elif lage in {"vorflug", "doppelstart", "lauf_ordner", "quittung", "interpreter"}:
+    elif lage in {"vorflug", "doppelstart", "lauf_ordner", "quittung", "interpreter", "kern_form", "regel_form", "beispiel_form", "state_ordner"}:
         assert rc == 2 and not rec.calls and zuege == []
     elif lage == "startfehler":
         assert rc == 2 and len(zuege) == 1
@@ -138,11 +155,25 @@ def test_start_ohne_angabe_zieht_bauer_mit_grund(tmp_path, monkeypatch, capsys, 
             assert "--wahl-grund" not in quittung["start_angaben"]
 
 
-@pytest.mark.parametrize("station,herkunft", [("test", None), ("pruefung", "autor"), ("pruefung", "gespeichert"), ("pruefung", "anderer"), ("pruefung", None), ("landung", None), ("gegencheck", None), ("gegencheck", "halbes_paar")])
+@pytest.mark.parametrize("station,herkunft", [("fortsetzen", None), ("fortsetzen", "aufrufer"), ("test_plan", None), ("test", None), ("pruefung", "autor"), ("pruefung", "gespeichert"), ("pruefung", "anderer"), ("pruefung", None), ("landung", None), ("gegencheck", None), ("gegencheck", "halbes_paar")])
 def test_teil_ohne_bau_zieht_kein_modell(tmp_path, monkeypatch, capsys, station, herkunft):
     argv = _ohne_schalter(_ohne_schalter(_basis_args(tmp_path), "--build-cli"), "--build-model")
-    argv += (["--bis", station] if herkunft == "halbes_paar" else
-             ["--von", station, "--bis", station])
+    if station == "fortsetzen":
+        argv = _ohne_schalter(argv, "--plan-modell")
+        argv += ["--fortsetzen", "go"]
+        monkeypatch.setattr(gs, "_teil_aus_faden", lambda *a: {
+            "laeuft": ["test"], "von": "test", "bis": "test"})
+        monkeypatch.setattr(gs._gp(), "faden_steuere_stand", lambda *a: {
+            "fehler": None, "vorhanden": True, "werte": {}})
+        if herkunft == "aufrufer":
+            argv += ["--build-cli", "pi"]
+    elif station == "test_plan":
+        auftrag = tmp_path / "plan.md"
+        auftrag.write_text("Plan-Auftrag", encoding="utf-8")
+        argv += ["--von", "test", "--bis", "test", "--plan-auftrag", str(auftrag)]
+    else:
+        argv += (["--bis", station] if herkunft == "halbes_paar" else
+                 ["--von", station, "--bis", station])
     if herkunft == "halbes_paar":
         monkeypatch.setattr(gs, "_lade_quittung", lambda *a: {
             "run_id": "quelle", "start_angaben": [
@@ -152,12 +183,17 @@ def test_teil_ohne_bau_zieht_kein_modell(tmp_path, monkeypatch, capsys, station,
             "run_id": "quelle", "start_angaben": [
                 "--build-cli", "pi", "--build-model", "gespeichert",
                 "--wahl-grund", "Grund zum gespeicherten Modell"]})
-    if herkunft is not None and herkunft != "halbes_paar":
+    if herkunft is not None and herkunft not in {"halbes_paar", "aufrufer"}:
         argv += ["--build-model", herkunft]
     monkeypatch.setattr(build, "_waehle_bau_modell",
                         lambda **kw: pytest.fail("Teil ohne Bau darf nicht ziehen"))
     rc, rec = _run(monkeypatch, argv)
-    if station == "pruefung" and herkunft is None:
+    if station == "test_plan":
+        assert rc == 2 and not rec.calls
+        fehler = capsys.readouterr().err
+        assert "erst nach der Wahl" not in fehler
+        assert "Plan-Schreib-Knoten" in fehler
+    elif station == "pruefung" and herkunft is None:
         assert rc == 2 and not rec.calls
         assert "--build-model" in capsys.readouterr().err
     else:
@@ -168,8 +204,12 @@ def test_teil_ohne_bau_zieht_kein_modell(tmp_path, monkeypatch, capsys, station,
             assert _wert(cmd, "--build-cli") == "pi"
         else:
             assert "--build-cli" not in cmd
-        if herkunft is None or herkunft == "halbes_paar":
+        if herkunft is None or herkunft in {"halbes_paar", "aufrufer"}:
             assert "--build-model" not in cmd
         else:
             assert _wert(cmd, "--build-model") == herkunft
-        assert "einmalige Bau-Wahl" not in capsys.readouterr().out
+        ausgabe = capsys.readouterr().out
+        assert "einmalige Bau-Wahl" not in ausgabe
+        if station == "fortsetzen":
+            assert "Fortsetzen mit Bau-Paar" not in ausgabe
+            assert "wird nicht angewendet" not in ausgabe
