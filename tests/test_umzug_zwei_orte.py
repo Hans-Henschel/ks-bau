@@ -276,14 +276,23 @@ def test_eltern_ordner_an_beiden_orten(welt):
     assert ot.github_eltern_ordner(5, [neu], welt.dach) == "id:n"
     with pytest.raises(ot.Abbruch):                                  # steht ohne Orca-Eintrag
         ot.github_eltern_ordner(5, [], welt.dach)
-    with pytest.raises(ot.Abbruch):                                  # Eintrag am alten Ort ohne Ordner
-        ot.github_eltern_ordner(5, [alt, neu], welt.dach)
+    # V7: neues Verhalten laut Plan B'8 (P-B'8-6): der Rest ohne Ordner zaehlt nicht gegen den lebenden Eintrag.
+    assert ot.github_eltern_ordner(5, [alt, neu], welt.dach) == "id:n"
     ordner(alt["path"])
     with pytest.raises(ot.Abbruch) as fehler:
         ot.github_eltern_ordner(5, [alt, neu], welt.dach)
     assert "beiden Orten" in str(fehler.value)
     Path(neu["path"]).rmdir()
     assert ot.github_eltern_ordner(5, [alt], welt.dach) == "id:a"
+
+
+def test_eltern_rest_ohne_lebenden_eintrag_bricht_ab(welt):
+    for pfad in (welt.dach / "5", welt.ort / "ks-bau" / "5"):        # alter und neuer Ort, je ohne Ordner
+        rest = {"id": "x", "path": str(pfad), "repoId": "r", "hostId": "local",
+                "branch": "refs/heads/ticket/5-x"}
+        with pytest.raises(ot.Abbruch) as fehler:
+            ot.github_eltern_ordner(5, [rest], welt.dach)
+        assert str(pfad) in str(fehler.value)
 
 
 def test_start_orts_vergleich_neu_und_bestand(welt):
