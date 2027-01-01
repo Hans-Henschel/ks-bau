@@ -1485,6 +1485,7 @@ def wahl_reihe(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
     frei = geeignet
     # Nach reihum: Regel-Pruefer (auch gebremst/hinten), Ersatz-Familien,
     # gemerkt leer, im Aufruf leer. Innerhalb der Gruppen bleibt die Ordnung.
+    # Ungewisser Stand (kontingent_hinten) bleibt vor Ersatz: kein belegter Mangel.
     # Andere Rollen behalten den bisherigen Schluessel unveraendert.
     if not konten_hart:
         for k in frei:

@@ -2731,6 +2731,21 @@ def pruefen_node(state: GraphState) -> dict:
                 % (konto, pruefer_rotation.GRUND_GUTHABEN, int(idx)))
             freie_slots.add(int(idx))
             continue
+        # #6468: Paar-/Denkstufen-Pins sind keine dauerhafte Ersatz-Wahl.
+        # Nur ein belegter Eskalations-Wechsel bleibt fest, damit das gerade
+        # ausgefallene Modell nicht sofort wieder nachrueckt.
+        wechsel_pin = (
+            any(int(i) == int(idx) and c == cli and m == model for i, c, m in overrides)
+            and any(w["slot"] == int(idx) and w["ersatz"] == {"cli": cli, "model": model}
+                    for w in state.get("wechsel_vermerk") or []))
+        if ((idx, cli, model) not in ausdruecklich
+                and gegencheck.familie(model) in gegencheck.PRUEFER_NUR_ERSATZ
+                and not wechsel_pin):
+            sys.stderr.write(
+                "[PRUEFEN] %s/%s nur als Ersatz; automatischer Pruefer-Platz %d "
+                "wird samt Denkstufe frei gewaehlt.\n" % (cli, model, int(idx)))
+            freie_slots.add(int(idx))
+            continue
         cmd += ["--pruefer-override", "%d=%s:%s" % (int(idx), cli, model)]
     for eintrag in state.get("effort_override") or []:
         idx, wert = eintrag

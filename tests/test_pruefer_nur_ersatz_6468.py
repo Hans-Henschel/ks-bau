@@ -26,7 +26,7 @@ PAARE = (SOL, OPUS, DEEP, GLM)
 
 
 def karte(paare=PAARE):
-    return {p: dict(freigabe=frozenset({"pruefung", "bau"}), basismodell=p[1]) for p in paare}
+    return {p: dict(freigabe=frozenset({"pruefung", "bau", "routing", "recon"}), basismodell=p[1]) for p in paare}
 
 
 def roh(paare=PAARE):
@@ -90,6 +90,7 @@ def test_bauer_reihe_unveraendert(monkeypatch):
         with monkeypatch.context() as m:
             m.setattr(gc, "PRUEFER_NUR_ERSATZ", frozenset())
             nachher = es.wahl_reihe(rolle, kandidaten_fn=lambda *a, **k: roh(), kontingent=False)
+        assert vorher.wahlen and nachher.wahlen
         assert vorher == nachher
 
 
@@ -108,9 +109,11 @@ def lauf(monkeypatch, tmp_path, pool, ausfall=None, **extra):
         return f
 
     monkeypatch.setattr(gc, "run_adapter", adapter)
-    args = SimpleNamespace(native="claude", prompt_file=str(prompt), effort=None,
+    optionen = dict(native="claude", prompt_file=str(prompt), effort=None,
         timeout=0, pruef_art="plan", _karte_fn=lambda: karte(pool), _drift_namen=[],
-        _kandidaten_fn=lambda: roh(pool), _rotation_pfad=str(tmp_path / "rot.json"), **extra)
+        _kandidaten_fn=lambda: roh(pool), _rotation_pfad=str(tmp_path / "rot.json"))
+    optionen.update(extra)
+    args = SimpleNamespace(**optionen)
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         code = gc.cmd_check(args)
@@ -130,6 +133,7 @@ def test_ersatz_springt_mit_grund_ein(monkeypatch, tmp_path, modus):
         extra["pruefer_override"] = ["0=%s:%s" % SOL, "1=%s:%s" % DEEP]
     else:
         pool = (SOL, DEEP)
+        extra["pruefer_override"] = ["1=%s:%s" % DEEP]
         extra["wechsel_vermerk"] = [json.dumps(dict(slot=1,
             ersetzt=dict(cli=OPUS[0], model=OPUS[1]),
             ersatz=dict(cli=DEEP[0], model=DEEP[1]), grund="Zugang ausgefallen"))]
@@ -184,3 +188,103 @@ def test_leere_menge_stellt_alte_reihenfolge_her(monkeypatch):
         m.setattr(gc, "PRUEFER_NUR_ERSATZ", frozenset())
         aus = reihe(zuletzt=zuletzt)
     assert paare(aus) == [DEEP, GLM, SOL, OPUS]
+
+
+def test_smoke_bleibt_unveraendert(monkeypatch, tmp_path):
+    # Fehler: Smoke-Override, Bericht und Ausfall-Kette behaupten Ersatz-Nachrang.
+    code, report, starts, err = lauf(monkeypatch, tmp_path, (SOL, DEEP),
+        pruef_art="smoke", pruefer_override=["0=%s:%s" % SOL, "1=%s:%s" % DEEP])
+    assert code == gc.EX_GO, err
+    assert "ersatz_pruefer" not in report
+    assert all("nur als Ersatz" not in grund for _, _, grund in starts)
+    assert "Pruefer nur als Ersatz" not in err
+    findings = [dict(cli=c, model=m, adapter_exit=0, returncode=0,
+                     raw_output="VERDIKT: GO", error="") for c, m in (SOL, GLM)]
+    findings[1].update(adapter_exit=1, returncode=1, abbruch_grund="kontingent_erschoepft")
+    reserve = [dict(k, familie=gc.familie(k["model"]),
+                    konto=gc.konto(k["model"], cli=k["cli"])) for k in roh((DEEP, OPUS))]
+    gezogen = []
+
+    def runde(pairing, efforts, **kw):
+        gezogen.extend(pairing)
+        return [dict(cli=c, model=m, adapter_exit=0, returncode=0,
+                     raw_output="VERDIKT: GO", error="") for c, m in pairing]
+
+    gc._ersatz_kette("claude", [SOL, GLM], [None, None], findings, reserve,
+                     runde, SimpleNamespace(pruef_art="smoke"))
+    assert gezogen == [DEEP]
+
+
+@pytest.mark.parametrize("quelle,vermerk,bleibt", [
+    ("paar", False, False), ("paar", True, False),
+    ("eskalation", False, False), ("eskalation", True, True),
+    ("falscher_platz", True, False), ("falsches_modell", True, False),
+    ("aufrufer", False, True)])
+def test_folgerunde_gibt_ersatz_platz_frei(monkeypatch, tmp_path, capsys,
+                                           quelle, vermerk, bleibt):
+    # Fehler: automatischer Ersatz-Pin verdraengt wieder nutzbare Regel-Pruefer.
+    import graph_prototype_w_graph2 as gp
+    monkeypatch.setattr(gp, "_auftrag_mit_diff", lambda *a: "")
+    monkeypatch.setattr(pr, "lies_sperren", lambda *a, **k: {})
+    aufrufe = []
+
+    def start(cmd, **kw):
+        aufrufe.append(cmd)
+        if cmd[0] == "git":  # Git-Unterlagen liefern Bytes, der Pruefer Text.
+            return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+        return SimpleNamespace(returncode=0, stdout="{}", stderr="")
+
+    monkeypatch.setattr(gp.subprocess, "run", start)
+    wechsel = dict(slot=0 if quelle == "falscher_platz" else 1,
+                   ersetzt=dict(cli=OPUS[0], model=OPUS[1]),
+                   ersatz=dict(cli=GLM[0], model=GLM[1]) if quelle == "falsches_modell"
+                   else dict(cli=DEEP[0], model=DEEP[1]), grund="Zugang ausgefallen")
+    state = dict(welle_id="TEST-6468", set_id="ticket-6468", workspace_root=str(tmp_path),
+        prompt_file="", native="claude", build_model="kimi-for-coding/k3",
+        pruefer_paar_bauer="kimi-for-coding/k3", pruefer_paar_fest=[(1, *DEEP)],
+        pruefer_override=[] if quelle == "paar" else [(1, *DEEP)],
+        effort_override=[(1, "high")], wechsel_vermerk=[wechsel] if vermerk else [],
+        aufrufer_vorgaben={"pruefer_override": [(1, *DEEP)] if quelle == "aufrufer" else [],
+                          "effort_override": []})
+    gp.pruefen_node(state)
+    cmd = aufrufe[-1]
+    assert ("--pruefer-override" in cmd) == bleibt
+    assert ("--effort-slot" in cmd) == bleibt
+    if not bleibt:
+        assert DEEP[1] in capsys.readouterr().err
+
+
+def test_alter_vermerk_zaehlt_nicht(monkeypatch, tmp_path):
+    # Fehler: rein beschreibende Chronik wird zum Anlass der neuen Erstwahl.
+    wechsel = json.dumps(dict(slot=1, ersetzt=dict(cli=OPUS[0], model=OPUS[1]),
+        ersatz=dict(cli=DEEP[0], model=DEEP[1]), grund="ALTER AUSFALL", herkunft="vorrunde"))
+    code, report, _, err = lauf(monkeypatch, tmp_path, (SOL, DEEP), wechsel_vermerk=[wechsel])
+    assert code == gc.EX_GO, err
+    grund = report["ersatz_pruefer"][0]["grund"]
+    assert "ALTER AUSFALL" not in grund
+    assert "Familie openai" in grund
+
+
+def test_gemerkt_leeres_konto_steht_im_grund(monkeypatch, tmp_path):
+    # Fehler: gemerkt leere Regel-Pruefer liegen in Reserve, nicht Ausschluessen.
+    monkeypatch.setattr(pr, "lies_sperren", lambda *a, **k: {
+        gc.konto(SOL[1], cli=SOL[0]): {"grund": "kontingent_erschoepft"}})
+    code, report, _, err = lauf(monkeypatch, tmp_path, (SOL, DEEP), pruef_stufe="leicht")
+    assert code == gc.EX_GO, err
+    grund = report["ersatz_pruefer"][0]["grund"]
+    assert SOL[1] in grund and "Konto laut Merker leer" in grund
+    assert "keinen anderen freigegebenen" not in grund
+    assert grund in err
+
+
+def test_anlass_steht_vor_familie_ohne_freigabe_rauschen():
+    # Fehler: Freigabe-Rauschen verdeckt Ausfall; gleiche Familien werden mehrfach genannt.
+    findings = roh((SOL, DEEP))
+    aus = [("opencode", "openai/weiteres", "Familie openai bereits besetzt"),
+           (OPUS[0], OPUS[1], "Konto leer"),
+           ("opencode", "moonshotai/k3", "keine Freigabe 'pruefung'")]
+    grund = gc.ersatz_eintraege(findings, [], {}, aus)[0]["grund"]
+    assert grund.index("Konto leer") < grund.index("Familie openai")
+    assert grund.count("Familie openai bereits besetzt") == 1
+    assert "keine Freigabe" not in grund
+
