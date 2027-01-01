@@ -1,0 +1,13 @@
+[
+  {
+    "id": "beispiel-ablage",
+    "welt": "windows",
+    "name": "Beispiel-Ablage",
+    "takt_text": "Wöchentlich; eigenen Termin wählen",
+    "zweck": "Kunst-Eintrag für eine eigene Aufgabe außerhalb der Worker-Routinen",
+    "ticket": "offen",
+    "warum_ausserhalb": "Beispiel einer bereits separat verwalteten Windows-Aufgabe",
+    "lesen": "KS-Beispiel-Ablage",
+    "angekuendigt": true
+  }
+]
