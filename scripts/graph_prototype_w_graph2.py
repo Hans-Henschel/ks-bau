@@ -1967,6 +1967,15 @@ def _bau_stdout_zeile(stdout):
     return obj if isinstance(obj, dict) else None
 
 
+def wirksames_bau_paar(state):
+    """Bau-Paar des Fadens: Modellwechsel hat Vorrang vor den Startangaben.
+
+    Auch lesende Konsumenten ohne Bauer (optionale Startfelder) nutzen dies.
+    """
+    return (state.get("bau_cli_override") or state.get("build_cli"),
+            state.get("bau_modell_override") or state.get("build_model"))
+
+
 def build_node(state: GraphState) -> dict:
     """Ruft scripts/build.py unveraendert per subprocess auf.
 
@@ -2074,8 +2083,7 @@ def build_node(state: GraphState) -> dict:
     if not bericht_head:
         bericht_head = "unbekannt"
 
-    build_cli = state.get("bau_cli_override") or state["build_cli"]
-    build_model = state.get("bau_modell_override") or state["build_model"]
+    build_cli, build_model = wirksames_bau_paar(state)
 
     e2_updates: dict = {}
     task_file = state["build_task_file"]
@@ -2707,7 +2715,7 @@ def pruefen_node(state: GraphState) -> dict:
     # OHNE Bau-Namen faellt nur `--bau-modell` weg; die uebrigen argv-Teile
     # bleiben gleich. `--prompt-file` zeigt seit E3 immer auf eine Temp-Kopie
     # des Auftrags (mit Diff), nicht auf den Originalpfad.
-    bau_modell = state.get("bau_modell_override") or state.get("build_model")
+    _, bau_modell = wirksames_bau_paar(state)
     if bau_modell:
         cmd += ["--bau-modell", str(bau_modell)]
     # A2.2/A3.1: Overrides aus dem State an gegencheck.py durchreichen. Ohne
@@ -4866,10 +4874,11 @@ def eskalation_node(state: GraphState) -> dict:
         # wachsende Liste). build_node verbraucht den Vermerk und setzt
         # bau_cli_override/bau_modell_override auf das gezogene Paar aus dem
         # Wahl-Bericht.
+        bau_cli, bau_modell = wirksames_bau_paar(state)
         updates["bau_wechsel_ausschluss"] = {
             "art": ent.bau_ausschluss_art,
-            "cli": state.get("bau_cli_override") or state["build_cli"],
-            "model": state.get("bau_modell_override") or state["build_model"],
+            "cli": bau_cli,
+            "model": bau_modell,
         }
         # SYS-GRAPH-PFLEGE-01 E11: `modell_wechsel` steigt NICHT mehr hier
         # (vor der Wahl), sondern in build_node nach dem gelesenen Wahl-Bericht
@@ -8151,7 +8160,7 @@ def beispiel_node(state: GraphState) -> dict:
         zeilen = planblock["beispiele"]
         if not abgenommen and (not tests or not state.get("beispiel_cli") or not state.get("beispiel_model")):
             return block("Test-Schreiber: Beispiel-Test-Pfade, CLI oder Modell fehlen.")
-        bau_modell = state.get("bau_modell_override") or state.get("build_model")
+        _, bau_modell = wirksames_bau_paar(state)
         if (not abgenommen
                 and model_registry.startname(state["beispiel_model"]).casefold()
                 == model_registry.startname(str(bau_modell or "")).casefold()):
