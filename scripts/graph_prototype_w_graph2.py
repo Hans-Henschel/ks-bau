@@ -2757,6 +2757,7 @@ def pruefen_node(state: GraphState) -> dict:
         wechsel_pin = (
             any(int(i) == int(idx) and c == cli and m == model for i, c, m in overrides)
             and any(w["slot"] == int(idx) and w["ersatz"] == {"cli": cli, "model": model}
+                    and w.get("herkunft") != "vorrunde"
                     for w in state.get("wechsel_vermerk") or []))
         if ((idx, cli, model) not in ausdruecklich
                 and gegencheck.familie(model) in gegencheck.PRUEFER_NUR_ERSATZ

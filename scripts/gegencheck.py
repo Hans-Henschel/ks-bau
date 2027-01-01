@@ -1147,7 +1147,7 @@ def ersatz_zeile(ersatz):
         "Platz %(platz)s %(modell)s: %(grund)s" % p for p in ersatz)
 
 
-def ersatz_eintraege(findings, historie, overrides, ausgeschlossen, reserve=()):
+def ersatz_eintraege(findings, historie, overrides, ausgeschlossen, reserve=(), *, startpaar=None):
     """Einsatz-Beleg je aktivem Ersatz-Platz, ohne die Wahl zu beeinflussen."""
     eintraege = []
     for platz, f in enumerate(findings):
@@ -1156,7 +1156,7 @@ def ersatz_eintraege(findings, historie, overrides, ausgeschlossen, reserve=()):
         paar = {"cli": f["cli"], "model": f["model"]}
         gesetzt = overrides.get(platz) == (f["cli"], f["model"])
         wechsel = [w for w in historie if w["slot"] == platz and w["ersatz"] == paar
-                   and (w["herkunft"] == "lauf" or gesetzt)]
+                   and (w["herkunft"] == "lauf" or (w["herkunft"] == "eskalation" and gesetzt))]
         if wechsel:
             w = wechsel[-1]
             grund = "%s/%s ausgefallen: %s" % (
@@ -1172,8 +1172,11 @@ def ersatz_eintraege(findings, historie, overrides, ausgeschlossen, reserve=()):
             # Auch ohne Ausschluesse kann die zweite Familie fehlen: die
             # verfuegbaren Regel-Pruefer besetzen bereits den anderen Platz.
             fehlt.extend((a["cli"], a["model"], "Familie %s bereits besetzt" % familie(a["model"]))
-                         for i, a in enumerate(findings) if i != platz
+                         for i, a in enumerate(findings if startpaar is None else startpaar) if i != platz
                          and familie(a["model"]) not in PRUEFER_NUR_ERSATZ)
+            # Freigabe-Texte kommen aus eskalation.kandidaten/grund_dagegen
+            # und pruef_freigabe; "Familie ... bereits besetzt" entsteht oben
+            # bzw. bei der Paarwahl. Bei Textaenderungen diese Einordnung mitziehen.
             freigaben = [e for e in fehlt if "Freigabe" in e[2]]
             fehlt = [e for e in fehlt if "Freigabe" not in e[2]]
             if not fehlt:
@@ -4627,6 +4630,8 @@ def _ersatz_kette(native_key, pairing, efforts, findings, reserve, runde_fn, arg
             (2 if k.get("rang_sperre", 0) == 2 else
              1 if k.get("familie") in PRUEFER_NUR_ERSATZ else 0)
             if PRUEFER_NUR_ERSATZ and getattr(args, "pruef_art", None) != "smoke" else 0,
+            (k.get("familie") in PRUEFER_NUR_ERSATZ
+             if getattr(args, "pruef_art", None) != "smoke" else False),
             max(k.get("rang_sperre", 0), int(k.get("konto") in konto_gebremst))))
         kandidat = None
         uebersprungen = []
@@ -6111,6 +6116,7 @@ def cmd_check(args, register=None):
         # aus `PRUEF_ART_VERHALTEN`, fuer Start-Paar und Ersatz gleich.
         _roh_voll = verhalten["rohtext_ungekuerzt"]
         findings = [_judge(r, rohtext_ungekuerzt=_roh_voll) for r in results]
+        start_findings = list(findings)
         findings, verworfen, wechsel_historie = _ersatz_kette(
             key, pairing, efforts, findings, reserve, _runde, args,
             rohtext_ungekuerzt=_roh_voll,
@@ -6201,6 +6207,14 @@ def cmd_check(args, register=None):
     if getattr(args, "pruef_art", None) in ("plan", "audit"):
         for finding in findings:
             schwelle_anwenden(finding, getattr(args, "pruef_stufe", None))
+    # #6468: derselbe Grund im Befund, Bericht und Ticket-Inventar, bevor
+    # Gegenpruefung/Abschluss das Inventar festhalten. Erstwahl liest das Startpaar.
+    ersatz = (ersatz_eintraege(findings, vorlauf_vermerke + wechsel_historie,
+                               gesetzt, wahl_ausschluesse, start_reserve,
+                               startpaar=start_findings)
+              if getattr(args, "pruef_art", None) != "smoke" else [])
+    for eintrag in ersatz:
+        findings[eintrag["platz"]]["ersatz_grund"] = eintrag["grund"]
     # W-AR-8: der /code-review-Lauf prueft jeden fremden Einwand nach, bevor
     # der Exit-Code entsteht. Nur im Audit; Fehler wie beim Abschluss (Exit 1).
     gegenpruefung_gescheitert = False
@@ -6214,6 +6228,8 @@ def cmd_check(args, register=None):
                 "\n\n## Papier %s\n\n%s" % (p["name"], p["text"])
                 for p in papier_fuer_ernte)
         try:
+            if ersatz:
+                audit_lauf.ersatz_nachtragen(findings)
             audit_lauf.gegenpruefen(
                 findings, auftrag,
                 stufe=getattr(args, "pruef_stufe", None),
@@ -6321,9 +6337,6 @@ def cmd_check(args, register=None):
         # E23 T5: war der Rueckverfolgungs-Zusatz im Auftrag? Immer vorhanden (true/false).
         "rueckverfolgung_zusatz": mit_rueckverfolgung,
     }
-    ersatz = (ersatz_eintraege(findings, report["wechsel_historie"],
-                               gesetzt, wahl_ausschluesse, start_reserve)
-              if getattr(args, "pruef_art", None) != "smoke" else [])
     if ersatz:
         report["ersatz_pruefer"] = ersatz
     if durchsicht_stoerung:
