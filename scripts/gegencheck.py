@@ -5547,7 +5547,11 @@ def cmd_check(args, register=None):
     if not ok:
         keine_zweite_familie = _ausschluss_eintraege(statistik.get("ausgeschlossen", []))
         sperr_bericht = {"findings": [], "keine_zweite_familie": keine_zweite_familie,
-                         "sperr_grund": grund, "exit_verdict": "LAUF-FEHLER"}
+                         "exit_verdict": "LAUF-FEHLER"}
+        # Registry-Ausfall ist ein Werkzeugfehler, keine Sperr-Ursache: ohne das
+        # Feld behaelt die Treue-Station die FEHLER-Zeilen von stderr.
+        if pairing_quelle != "ausfall-registry":
+            sperr_bericht["sperr_grund"] = grund
         grund += "; " + zweite_familie_text(keine_zweite_familie)
         # #3839 E10b: fehlt die zweite Familie NUR wegen des smoke-Ausschlusses
         # gesperrter Konten, sagt der Bericht es maschinenlesbar (Exit bleibt 1).
