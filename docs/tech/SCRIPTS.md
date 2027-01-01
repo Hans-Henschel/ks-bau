@@ -70,7 +70,8 @@ keine Änderung am Takt-Python. Echter Doppelklick und Bedienprobe bleiben E8b-5
 `\KS_cockpit_abo` für das aktuelle interaktive Windows-Konto ein. Pfade kommen
 aus dem Skriptort, nicht aus dem Arbeitsordner. `pythonw.exe` muss im PATH liegen;
 sein benachbartes `python.exe` löst Ausgabeort und Ports über den bestehenden
-Sammler-Vertrag auf. Kein Dienststart während dieser Auflösung, kein Zugriff
+Sammler-Vertrag auf. Stehen mehrere `pythonw.exe` im PATH, gilt der erste
+Treffer, neben dem ein `python.exe` liegt. Kein Dienststart während dieser Auflösung, kein Zugriff
 auf die Preisliste. Vor der echten Einrichtung die Preisliste sichern.
 
 ```powershell
