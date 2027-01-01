@@ -8271,6 +8271,8 @@ def beispiel_node(state: GraphState) -> dict:
             kontingent_text = _kontingent_ausfall_text(report) or kontingent_text
             if report.get("familien_gelockert"):
                 gelockert[gegencheck.familien_zeile(report["familien_gelockert"])] = None
+            if report.get("ersatz_pruefer"):
+                gelockert[gegencheck.ersatz_zeile(report["ersatz_pruefer"])] = None
             if _kontingent_ausfall_text(report) and not report.get("findings"):
                 break  # Keine Pruefer gestartet: ohne Wiederholung benannt enden.
             for key, finding in _je_vorkommen(report.get("findings", [])):
@@ -9326,6 +9328,8 @@ def _plan_gc_lauf(cmd) -> tuple:
         sys.stderr.write(report["familien_hinweis"] + "\n")
     if report.get("familien_gelockert"):
         sys.stderr.write(gegencheck.familien_zeile(report["familien_gelockert"]) + "\n")
+    if report.get("ersatz_pruefer"):
+        sys.stderr.write(gegencheck.ersatz_zeile(report["ersatz_pruefer"]) + "\n")
     werte = _plan_gc_werte(report, result.returncode)
     return result, report, werte
 
