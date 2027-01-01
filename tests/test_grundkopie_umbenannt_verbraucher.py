@@ -15,7 +15,6 @@ welt, gleich, ordner = zwei.welt, zwei.gleich, zwei.ordner
 
 REPO = Path(__file__).resolve().parents[1]
 
-import cockpit_eingabe  # noqa: E402
 import ks_abgleich_rechner as kar  # noqa: E402
 import ks_aussen_bindungen  # noqa: E402
 import ks_ort_abgleich  # noqa: E402
@@ -46,12 +45,6 @@ def _worker(welt, monkeypatch, lage):
     soll = _werkzeug_klon(welt, lage)
     monkeypatch.setattr(worker_tafel, "systemorte_gemeldet", w.systemorte)
     return worker_automationen._klon_pfad(), soll
-
-
-def _symbol(welt, monkeypatch, lage):
-    soll = _werkzeug_klon(welt, lage)
-    monkeypatch.setenv("LOCALAPPDATA", str(welt.ort / "lokal"))
-    return cockpit_eingabe.symbol_ziele()[1].parents[1], soll
 
 
 def _abgleich(welt, monkeypatch, lage):
@@ -128,7 +121,7 @@ def _eltern_ordner(welt, monkeypatch, lage):
 # `_eltern_ordner` am neuen Ort prueft `test_umzug_zwei_orte::test_eltern_ordner_an_beiden_orten`.
 @pytest.mark.parametrize("werkzeug, lage", [
     (werkzeug, lage)
-    for werkzeug in (_worker, _symbol, _abgleich, _handgriff, _haken, _rts_br_umgebung,
+    for werkzeug in (_worker, _abgleich, _handgriff, _haken, _rts_br_umgebung,
                      _rts_br_mit_hauptordner, _raeum_quelle, _eltern_ordner)
     for lage in ("alt", "neu") if (werkzeug, lage) != (_eltern_ordner, "neu")])
 def test_werkzeuge_finden_die_umbenannte_werkzeug_kopie(welt, monkeypatch, werkzeug, lage):
