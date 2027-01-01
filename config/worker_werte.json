@@ -2,7 +2,7 @@
   "version": 1,
   "werte": {
     "BERICHT_TICKET": {
-      "zweck": "Ticketnummer nur zur Anzeige in den Aufgaben-Vorlagen; Skript-Ziele folgen separat.",
+      "zweck": "Ticketnummer der Worker-Berichte in Aufgaben-Vorlagen und Bericht-Anleitungen; Skript-Ziele folgen separat.",
       "vorgabe": null
     },
     "BOT_ORT_BASH": {
