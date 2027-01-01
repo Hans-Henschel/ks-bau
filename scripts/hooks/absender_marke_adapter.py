@@ -36,7 +36,8 @@ def _absolut(wert):
 
 
 def _haupt_neben_klon(repo):
-    """`<X>`, wenn `repo` unter `<X>.fremd/ks-bau/_haupt` liegt und `<X>` ein Repo ist; sonst None."""
+    """`<X>`, wenn `repo` unter `<X>.fremd/ks-bau/_haupt` liegt und `<X>` ein Repo ist; sonst None.
+    Ist `<X>` `Bau_System`, genuegt auch die umbenannte Grundkopie `kalter-stern/_haupt` daneben."""
     teile = tuple(t.casefold() for t in repo.parts[-3:])
     if len(teile) != 3 or teile[1:] != ('ks-bau', '_haupt') or not teile[0].endswith('.fremd'):
         return None
@@ -45,26 +46,69 @@ def _haupt_neben_klon(repo):
     if not name:
         return None
     haupt = ablage.with_name(name)
-    return haupt if haupt.is_dir() and (haupt / '.git').exists() else None
+    klone = [haupt]
+    if name.casefold() == 'bau_system':
+        klone.append(haupt.with_name('kalter-stern') / '_haupt')
+    return haupt if any((k / '.git').exists() for k in klone) else None
+
+
+def _steht(pfad):
+    try:
+        os.lstat(pfad)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True
+
+
+def _grundkopie(alt, neu):
+    """Wie `wurzeln.grundkopie_ort`: `neu` nur, wenn dort ein Klon steht (`.git`) und bei `alt` keiner."""
+    try:
+        return neu if _steht(neu / '.git') and not _steht(alt / '.git') else alt
+    except OSError:
+        return alt
+
+
+def _gleicher_ort(a, b):
+    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+
+
+def _ort_aus_lage(repo):
+    """`<Ort>`, wenn `repo` die Grundkopie `<Ort>/Bau_System`, `<Ort>/ks-bau/_haupt` oder
+    `<Ort>/kalter-stern/_haupt` ist (die letzten beiden nicht unter `*.fremd`); sonst None."""
+    if repo.name.casefold() == 'bau_system':
+        return repo.parent
+    if tuple(t.casefold() for t in repo.parts[-2:]) not in (('ks-bau', '_haupt'), ('kalter-stern', '_haupt')):
+        return None
+    ort = repo.parents[1]
+    return None if ort.name.casefold().endswith('.fremd') else ort
 
 
 def _system_wurzeln():
-    """Hauptordner und Werkzeug-Klon wie in `wurzeln.systemorte()`, ohne dessen git-Aufruf."""
-    ort = _absolut(os.environ.get('KS_SYSTEM_ORT'))
-    if ort:
-        basis = Path(ort) / 'Bau_System'
-    else:
+    """Hauptordner und Werkzeug-Klon wie in `wurzeln.systemorte()`, ohne dessen git-Aufruf.
+    Ohne `KS_SYSTEM_ORT` gilt die Lage der eigenen Grundkopie als Ort."""
+    angabe = _absolut(os.environ.get('KS_SYSTEM_ORT'))
+    ort = Path(angabe) if angabe else None
+    if ort is None:
         gemeinsam = _git_gemeinsam(Path(__file__).resolve().parents[2])
         if gemeinsam is None:
             return ()
         vermerk = gemeinsam / 'ks_hauptordner'
         vermerkt = _absolut(vermerk.read_text(encoding='utf-8')) if vermerk.is_file() else None
         basis = Path(vermerkt) if vermerkt else gemeinsam.parent
-        basis = _haupt_neben_klon(basis) or basis
+        basis = vorgabe = _haupt_neben_klon(basis) or basis
+        ort = _ort_aus_lage(basis)
+    if ort:
+        basis = ort / 'Bau_System'
+        vorgabe = _grundkopie(basis, ort / 'kalter-stern' / '_haupt')
     haupt = (_absolut(os.environ.get('KS_MAIN_ROOT'))
-             or _absolut(os.environ.get('MAIN_ROOT')) or basis)
-    fremd = _absolut(os.environ.get('KS_FREMD_ABLAGE')) or str(basis) + '.fremd'
-    return Path(haupt), Path(fremd) / 'ks-bau' / '_haupt'
+             or _absolut(os.environ.get('MAIN_ROOT')) or vorgabe)
+    abgeleitet = str(basis) + '.fremd'
+    fremd = _absolut(os.environ.get('KS_FREMD_ABLAGE')) or abgeleitet
+    klon = Path(fremd) / 'ks-bau' / '_haupt'
+    # Neuer Ort nur mit bekanntem Ort und nur zur abgeleiteten Ablage (wie `wurzeln.code_grundkopie`).
+    if ort and _gleicher_ort(fremd, abgeleitet):
+        klon = _grundkopie(klon, ort / 'ks-bau' / '_haupt')
+    return Path(haupt), klon
 
 
 def _bau_system(cwd):
