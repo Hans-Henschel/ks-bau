@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 const ADAPTER = fileURLToPath(new URL("../../../scripts/hooks/opencode_gate_adapter.py", import.meta.url));
 // execute's inner tools.* coverage is unproved (R7 live probe); Python denies
 // the outer Code Mode call fail-closed. shell.workdir travels unchanged in args.
-const RELEVANT = new Set(["read", "edit", "write", "shell", "bash", "apply_patch", "execute"]);
+const RELEVANT = new Set(["read", "edit", "write", "shell", "bash", "apply_patch", "patch", "execute"]);
 // V1 values retained: 5 s per adapter, Node's 1 MiB output limit.
 // Infrastructure failure denies the tool visibly; it never silently opens the gate.
 export default {
