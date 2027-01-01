@@ -60,7 +60,7 @@ class Ps:
         return SimpleNamespace(pid=pid, username=lambda: "ich", parents=lambda: list(self.r.eltern))
 
 
-def prozess(pid, zeile=(), cwd=None, benutzer="ich"):
+def prozess(pid, zeile=(), cwd=None, benutzer="ich", name="x.exe"):
     """`zeile`/`cwd` = None: Lesen wird verweigert."""
     def lies(wert):
         def lesen():
@@ -69,7 +69,8 @@ def prozess(pid, zeile=(), cwd=None, benutzer="ich"):
             return wert
         return lesen
     return SimpleNamespace(pid=pid, cmdline=lies(None if zeile is None else list(zeile)),
-                           cwd=lies(None if cwd is None else str(cwd)), username=lambda: benutzer)
+                           cwd=lies(None if cwd is None else str(cwd)), username=lambda: benutzer,
+                           name=lambda: name)
 
 
 class Rechner:
@@ -99,8 +100,13 @@ class Rechner:
             ordner(haupt / "_runtime")
             (haupt / "_runtime" / "merk.txt").write_text("ignoriert", encoding="utf-8")
             (haupt / "frei.txt").write_text("unversioniert", encoding="utf-8")
-        self.repos = [{"id": "id-" + p, "path": str(self.alt[p])} for p in PROJEKTE]
+        self.repos = [{"id": "id-" + p, "path": str(self.alt[p]), "externalWorktreeVisibility": "show"}
+                      for p in PROJEKTE]
         self.versteckt, self.basis = set(), {}
+        self.ausgelassen = ["runtime:a", "runtime:b"]       # Normalfall: gekoppelte Rechner fehlen in der Liste
+        self.checks = {}            # PR-Kopf -> Zustand des Mergify-Check-Runs (None: Antwort unlesbar)
+        self.opencode = []          # Antwort von `opencode api debug.location.list` (Ausnahme: wird geworfen)
+        self.nicht_lesbar = 0
         self.sitzungen, self.prozesse, self.eltern, self.prs = [], [], [], []
         self.halter, self.aufrufe, self.gits, self.ghs = {}, [], [], []
         self.orca_aus = None        # True oder (Gruppe, Befehl)
@@ -119,7 +125,19 @@ class Rechner:
         self.ghs.append(args)
         if self.gh_aus:
             raise sm.ot.Abbruch("gh antwortet nicht")
-        return json.dumps(self.prs)
+        if args[0] == "api":
+            kopf = args[1].split("/commits/")[1].split("/")[0]
+            zustand = self.checks.get(kopf, "")
+            if zustand is None:
+                return "{}"
+            laeufe = [{"name": "Mergify Merge Queue", "status": zustand}] if zustand else []
+            return json.dumps({"check_runs": laeufe})
+        return json.dumps([{"headRefOid": "kopf-%s" % p["number"], **p} for p in self.prs])
+
+    def opencode_orte(self):
+        if isinstance(self.opencode, Exception):
+            raise self.opencode
+        return self.opencode
 
     def prozess_liste(self):
         return sm.Prozessliste(Ps(self))
@@ -129,6 +147,7 @@ class Rechner:
         treffer, fehler = self.halter.get(sm.ot.norm(pfad), ([], []))
         befund.treffer.extend(treffer)
         befund.fehler.extend(fehler)
+        befund.nicht_lesbar_eigen = self.nicht_lesbar
         return befund
 
     def orca(self, *args):
@@ -139,19 +158,26 @@ class Rechner:
             raise sm.ot.OrcaAusfall("antwortet nicht")
         if args == ("worktree", "list"):
             return {"worktrees": [{"id": r["id"] + "::" + r["path"], "path": r["path"], "hostId": "local"}
-                                  for r in self.repos], "truncated": False, "hostScope": {"omittedHostIds": []}}
+                                  for r in self.repos], "truncated": False,
+                    "hostScope": {"omittedHostIds": list(self.ausgelassen)}}
         if args[:2] == ("agent", "list"):
             agenten = [{"orcaSessionId": "s1", "state": "working", "worktreeId": "x::%s" % p}
                        for p in self.sitzungen if gleich(args[-1].removeprefix("path:"), p)]
-            return {"agents": agenten, "truncated": False, "hostScope": {"omittedHostIds": []}}
+            return {"agents": agenten, "truncated": False,
+                    "hostScope": {"omittedHostIds": list(self.ausgelassen)}}
         if args == ("repo", "list"):
-            return {"repos": [dict(r) for r in self.repos]}
+            return {"repos": [{**r, **({"hiddenAt": 1} if r["id"] in self.versteckt else {})} for r in self.repos]}
         if args == ("project", "setups"):
             return {"setups": [{"id": "s-" + r["id"], "hostId": "local", "path": r["path"], "setupState": "ready",
                                 "worktreeBasePath": self.basis.get(r["id"])} for r in self.repos]}
         if args[:2] == ("repo", "add"):
             assert args[2] == "--path", args
-            self.repos.append({"id": "id-%d" % len(self.repos), "path": args[3]})
+            self.repos.append({"id": "id-%d" % len(self.repos), "path": args[3], "externalWorktreeVisibility": "hide"})
+            return {}
+        if args[:2] == ("repo", "set"):
+            assert args[2] == "--repo" and args[4:] == ("--external-worktree-visibility", "show"), args
+            (treffer,) = [r for r in self.repos if r["id"] == args[3][3:]]
+            treffer["externalWorktreeVisibility"] = "show"
             return {}
         if args[:2] in (("repo", "hide"), ("repo", "unhide")):
             assert args[2] == "--repo" and args[3].startswith("id:"), args
@@ -301,7 +327,7 @@ def mitten_in(mp, r, schritt):
         mp.setattr(r, "orca", nach_dem_ersten)
 
 
-def test_abbruch_an_jeder_journal_stelle_geht_weiter_und_zurueck(umgebung, monkeypatch):
+def test_abbruch_an_jeder_journal_stelle_geht_weiter_und_zurueck(umgebung, monkeypatch, capsys):
     welt = umgebung
     r = Rechner(welt, relativ=True, neue_baeume=False)
     baum = welt.ort / "ks-bau" / "8"                          # zwei Baeume, damit "halb repariert" moeglich ist
@@ -354,11 +380,35 @@ def test_abbruch_an_jeder_journal_stelle_geht_weiter_und_zurueck(umgebung, monke
     def verweigert(*a, **k):
         raise PermissionError(13, "verweigert")
 
+    capsys.readouterr()
     with monkeypatch.context() as mp:
         mp.setattr(os, "rename", verweigert)
         assert zieh(r, "ks-bau") == 1
     assert journal(welt)["schritte"]["ordner"] == "geplant"
     heil(r, "ks-bau", "alt")
+    # Der Notfall-Befehl steht vor "weiter" und "zurueck" und nennt jeden Baum.
+    ausgabe = capsys.readouterr().err.replace("\\", "/")
+    notfall = ausgabe[ausgabe.index("Notfall:"):ausgabe.index("--nach neu")]
+    assert 'git -C "%s" worktree repair' % r.neu["ks-bau"].as_posix() in notfall
+    assert all(b.as_posix() in notfall for b in r.baeume["ks-bau"])
+    assert journal(welt)["notfall"].replace("\\", "/") in notfall
+
+    # Wiederaufnahme: Neues und Gewachsenes ist ein Hinweis, Fehlendes und Geschrumpftes ein Fehler.
+    neu = r.neu["ks-bau"]
+    for name, aendern, code in (("dazu.txt", lambda p: p.write_text("neu", encoding="utf-8"), 0),
+                                ("frei.txt", lambda p: p.write_text("unversioniert und mehr", encoding="utf-8"), 0),
+                                ("frei.txt", lambda p: p.write_text("u", encoding="utf-8"), 1),
+                                ("dazu.txt", lambda p: p.unlink(), 1)):
+        abbruch_mitten(monkeypatch, r, "ks-bau", "neu", "ordner")
+        inhalt = (neu / name).read_bytes() if (neu / name).is_file() else None
+        aendern(neu / name)
+        capsys.readouterr()
+        assert zieh(r, "ks-bau") == code, name
+        assert name in text(capsys), name
+        if code:
+            (neu / name).write_bytes(inhalt)
+            assert zieh(r, "ks-bau") == 0, name
+        assert zieh(r, "ks-bau", "alt") == 0, name
 
 
 def test_verletzte_oder_nicht_messbare_bedingung_aendert_nichts(umgebung, monkeypatch, capsys):
@@ -446,8 +496,26 @@ def test_verletzte_oder_nicht_messbare_bedingung_aendert_nichts(umgebung, monkey
             mp.setenv(name, wert)
         return mp.undo
 
-    def halter(befund):
-        return setze(r.halter, befund, sm.ot.norm(haupt))
+    def halter(befund, wo=haupt):
+        return setze(r.halter, befund, sm.ot.norm(wo))
+
+    def eingereiht(zustand):
+        r.prs.append({"number": 4, "headRefName": zweig, "autoMergeRequest": None})
+        r.checks["kopf-4"] = zustand
+
+        def zurueck():
+            r.prs.pop()
+            r.checks.clear()
+        return zurueck
+
+    def opencode(antwort):
+        r.prozesse.append(prozess(16, name="opencode.exe"))
+        r.opencode = antwort
+
+        def zurueck():
+            r.prozesse.pop()
+            r.opencode = []
+        return zurueck
 
     landung = ["python", "C:/x/scripts/ticket_sitzung.py", "landen", "7"]
     faelle = {
@@ -466,6 +534,13 @@ def test_verletzte_oder_nicht_messbare_bedingung_aendert_nichts(umgebung, monkey
         "befehlszeile nicht lesbar": lambda: setze(r.prozesse, prozess(12, None)),
         "uebernahme wartet": lambda: setze(r.prs, {"number": 1, "headRefName": zweig, "autoMergeRequest": {"a": 1}}),
         "gh nicht messbar": lambda: attr("gh_aus", True),
+        "uebernahme eingereiht": lambda: eingereiht("in_progress"),
+        "check-run nicht messbar": lambda: eingereiht(None),
+        "halter im baum": lambda: halter(([(13, "bash.exe")], []), baum_neu),
+        "eltern im baum": lambda: setze(r.eltern, prozess(14, cwd=baum_neu)),
+        "opencode geladen": lambda: opencode([{"directory": str(baum)}]),
+        "opencode unlesbar": lambda: opencode({"directory": str(baum)}),
+        "opencode nicht messbar": lambda: opencode(OSError("keine Antwort")),
         "halter": lambda: halter(([(13, "bash.exe")], [])),
         "halter nicht messbar": lambda: halter(([], ["aus"])),
         "eltern drin": lambda: setze(r.eltern, prozess(14, cwd=haupt / "_runtime")),
@@ -508,6 +583,10 @@ def test_verletzte_oder_nicht_messbare_bedingung_aendert_nichts(umgebung, monkey
     ausgabe = text(capsys)
     assert "PID 11" in ausgabe and ".gitmodules" in ausgabe
     r.prozesse.clear()
+    zurueck = opencode([{"directory": str(haupt / "scripts")}])
+    assert zieh(r, "ks-bau") == 2
+    assert 'debug.location.evict --param "location[directory]=%s"' % (haupt / "scripts").as_posix() in text(capsys)
+    zurueck()
     (haupt / ".gitmodules").unlink()
 
     # Der Herzschlag-Dauerlauf wird als Halter genannt.
@@ -525,10 +604,17 @@ def test_verletzte_oder_nicht_messbare_bedingung_aendert_nichts(umgebung, monkey
     r.prs.append({"number": 3, "headRefName": zweig, "autoMergeRequest": None})
     ordner(welt.dach / "leer")
     datei(welt.ablage / "ks-bau" / "fremd" / "x.txt")
+    r.checks["kopf-3"] = "completed"
+    r.nicht_lesbar = 218
+    opencode([{"directory": str(welt.ort / "woanders")}])
+    del r.ghs[:]
     capsys.readouterr()
-    assert zieh(r, "ks-bau", "neu", "--bekannt", str(welt.ablage / "ks-bau" / "fremd")) == 0, text(capsys)
+    assert zieh(r, "ks-bau", "neu", "--bekannt", str(welt.ablage / "ks-bau" / "fremd")) == 0
+    assert "218" in text(capsys)
     heil(r, "ks-bau", "neu")
-    assert r.ghs and all(a[:2] == ("pr", "list") and "Hans-Henschel/ks-bau" in a for a in r.ghs)
+    # Eine Messung: die Liste und je PR mit hiesigem Zweig ein Check-Run.
+    assert [a[0] for a in r.ghs] == ["pr", "api"] and all("Hans-Henschel/ks-bau" in " ".join(a) for a in r.ghs)
+    assert "/commits/kopf-3/check-runs?check_name=Mergify%20Merge%20Queue" in r.ghs[1][1]
 
 
 def mock_fehler(*a, **k):
@@ -565,6 +651,7 @@ def test_orca_schritt_wird_nachgeholt_und_zurueckgenommen(umgebung, capsys):
     assert zieh(r, "ks-bau") == 1
     ausgabe = text(capsys)
     assert "orca repo add --path" in ausgabe and "orca repo hide --repo" in ausgabe
+    assert "--external-worktree-visibility show" in ausgabe
     assert "umbenennen --projekt ks-bau --nach neu --ja-echt" in ausgabe
     assert "umbenennen --projekt ks-bau --nach alt --ja-echt" in ausgabe
     assert (neu / ".git").is_dir() and journal(welt)["schritte"]["orca"] == "begonnen"
@@ -576,6 +663,7 @@ def test_orca_schritt_wird_nachgeholt_und_zurueckgenommen(umgebung, capsys):
     assert gleich(r.basis[r.kennung(neu)], welt.ort / "ks-bau")
     assert "id-ks-bau" in r.versteckt and r.kennung(neu) not in r.versteckt
     assert journal(welt)["schritte"]["orca"] == "geprueft"
+    assert {x["externalWorktreeVisibility"] for x in r.repos} == {"show"}
 
     schalter(welt, "ks-bau", "alt")
     del r.aufrufe[:]
@@ -590,11 +678,24 @@ def test_orca_schritt_wird_nachgeholt_und_zurueckgenommen(umgebung, capsys):
     assert r.kennung(neu) not in r.versteckt and "id-ks-bau" in r.versteckt
     assert not [a for a in r.aufrufe if a[:2] == ("repo", "add")]
 
-    # kalter-stern: keine Basis.
+    # kalter-stern: keine Basis. Am Ziel steht schon ein ausgeblendetes Repo, von dem kein Journal weiss.
+    r.repos.append({"id": "id-vorher", "path": str(r.neu["kalter-stern"]), "externalWorktreeVisibility": "hide"})
+    r.versteckt.add("id-vorher")
     del r.aufrufe[:]
     assert zieh(r, "kalter-stern") == 0
-    assert not [a for a in r.aufrufe if a[:2] == ("project", "setup-update")]
-    assert "id-kalter-stern" in r.versteckt
+    assert not [a for a in r.aufrufe if a[:2] in (("project", "setup-update"), ("repo", "add"))]
+    assert "id-kalter-stern" in r.versteckt and "id-vorher" not in r.versteckt
+
+    # Zwei Repos am selben Pfad: der Schritt bricht mit beiden Ids ab.
+    r.repos.append({"id": "id-doppelt", "path": str(r.alt["kalter-stern"])})
+    capsys.readouterr()
+    assert zieh(r, "kalter-stern", "alt") == 1
+    ausgabe = text(capsys)
+    assert "id-kalter-stern" in ausgabe and "id-doppelt" in ausgabe
+    assert "id-kalter-stern" in r.versteckt and "id-vorher" not in r.versteckt
+    r.repos.pop()
+    assert zieh(r, "kalter-stern", "alt") == 0
+    assert "id-kalter-stern" not in r.versteckt and "id-vorher" in r.versteckt
 
 
 def test_vorschau_aendert_nichts_und_nennt_handgriffe(umgebung, capsys):
@@ -631,3 +732,54 @@ def test_vorschau_aendert_nichts_und_nennt_handgriffe(umgebung, capsys):
     (zeile,) = [z for z in ausgabe.splitlines() if "KS_RUNNER_SPERRPFAD" in z]
     assert r.alt["kalter-stern"].as_posix() in zeile and r.neu["kalter-stern"].as_posix() in zeile
     assert stand(welt) == vorher and journal(welt, "kalter-stern") is None
+
+
+def abbruch_mitten(monkeypatch, r, projekt, nach, schritt):
+    with monkeypatch.context() as mp:
+        mitten_in(mp, r, schritt)
+        with pytest.raises(Absturz):
+            zieh(r, projekt, nach)
+
+
+@pytest.mark.parametrize("projekt", PROJEKTE)
+def test_wiederaufnahme_mit_gekoppelten_rechnern(umgebung, monkeypatch, projekt):
+    r = Rechner(umgebung, neue_baeume=False)
+    if projekt == "kalter-stern":
+        assert zieh(r, "ks-bau") == 0
+    # Umbenannt, Orca kennt den neuen Pfad noch nicht: weiter ...
+    abbruch_mitten(monkeypatch, r, projekt, "neu", "ordner")
+    assert zieh(r, projekt) == 0
+    heil(r, projekt, "neu")
+    assert zieh(r, projekt, "alt") == 0
+    # ... und zurueck.
+    abbruch_mitten(monkeypatch, r, projekt, "neu", "ordner")
+    assert zieh(r, projekt, "alt") == 0
+    heil(r, projekt, "alt")
+
+
+@pytest.mark.parametrize("nach", ["neu", "alt"])
+def test_abbruch_vor_dem_umbenennen_liest_die_baeume_neu(umgebung, monkeypatch, nach):
+    welt = umgebung
+    r = Rechner(welt)
+    haupt, (baum, weg) = r.alt["ks-bau"], r.baeume["ks-bau"]
+    with monkeypatch.context() as mp:
+        absturz_nach_journal(mp, 1)                          # Journal begonnen, noch nicht umbenannt
+        with pytest.raises(Absturz):
+            zieh(r, "ks-bau")
+    assert journal(welt)["baeume_offen"] and (haupt / ".git").is_dir()
+
+    # Danach wird weitergearbeitet: ein neuer Stand, ein Baum weg, ein Baum dazu.
+    git(baum, "-c", "user.name=Probe", "-c", "user.email=probe@example.invalid",
+        "commit", "--allow-empty", "-m", "spaeter")
+    (weg / "frei.txt").unlink()
+    git(haupt, "worktree", "remove", str(weg))
+    dazu = welt.ort / "ks-bau" / "9"
+    git(haupt, "worktree", "add", "-b", "ticket/9-x", str(dazu))
+    koepfe = {b: git(b, "rev-parse", "HEAD") for b in (baum, dazu)}
+
+    for ziel in (nach, "alt" if nach == "neu" else "neu"):
+        assert zieh(r, "ks-bau", ziel) == 0, ziel
+        ort = (r.alt if ziel == "alt" else r.neu)["ks-bau"]
+        for b, kopf in koepfe.items():
+            gemeinsam, gelesen = git(b, "rev-parse", "--path-format=absolute", "--git-common-dir", "HEAD").splitlines()
+            assert gleich(gemeinsam, ort / ".git") and gelesen == kopf, (ziel, b)

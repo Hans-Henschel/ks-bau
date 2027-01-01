@@ -20,7 +20,9 @@ import argparse
 import json
 import os
 import re
+import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import time
@@ -37,6 +39,9 @@ import ks_claude_verlauf as kv  # noqa: E402
 import orca_ticket as ot  # noqa: E402
 import ticket_sitzung as ts  # noqa: E402
 import wurzeln  # noqa: E402
+from start_hilfe import verborgen_kwargs  # noqa: E402
+# `ticket_sitzung` importiert `welle_merge` schon beim Laden: dieser Import hat keine eigene Nebenwirkung.
+from welle_merge import MERGIFY_CHECK_RUN  # noqa: E402
 
 PROJEKTE = (wurzeln.CODE_ORDNERNAME, wurzeln.PAPIER_ORDNERNAME)
 AUFRUF = "python scripts/ks_struktur_migration.py"
@@ -77,11 +82,13 @@ class Lokal:
     # Die Sitzungs-Lesungen der Naht, aber ueber `self.orca`, also ebenfalls nur am eigenen Rechner.
     sitzungen_im = ot.Naht.sitzungen_im
     sitzung_offen = ot.Naht.sitzung_offen
+    repo_sichtbar = ot.Naht.repo_sichtbar
 
     def __init__(self, naht):
         self.naht = naht
         self.halter_prozesse = getattr(naht, "halter_prozesse", halter_prozesse)
         self.prozess_liste = getattr(naht, "prozess_liste", prozess_liste)
+        self.opencode_orte = getattr(naht, "opencode_orte", opencode_orte)
 
     def orca(self, *args):
         return self.naht.orca(*args, "--environment", "local")
@@ -173,6 +180,22 @@ class Prozessliste:
 def prozess_liste():
     import psutil
     return Prozessliste(psutil)
+
+
+def opencode_orte():
+    """Die Antwort von `opencode api debug.location.list` (die vom laufenden Server geladenen Ordner)."""
+    programm = shutil.which("opencode")
+    if programm is None:
+        raise Vorbedingung("opencode nicht im Suchpfad", "den laufenden OpenCode beenden")
+    # Zeitgrenze 30 s: ein haengender oder toter Server liesse den Befehl sonst ohne Ende warten. Nach
+    # Ablauf gilt die Messung als gescheitert (Grund), geaendert ist dann nichts.
+    try:
+        lauf = subprocess.run([programm, "api", "debug.location.list"], capture_output=True, text=True,
+                              encoding="utf-8", timeout=30, check=True, stdin=subprocess.DEVNULL,
+                              **verborgen_kwargs())
+    except subprocess.SubprocessError as exc:
+        raise Vorbedingung("opencode api: %s" % exc, "den laufenden OpenCode beenden") from exc
+    return json.loads(lauf.stdout)
 
 
 def halter_prozesse(pfad, liste):
@@ -797,10 +820,23 @@ def faden_lesen(gs, db, welle):
         return gs._gp().checkpoint_stand(kopie, welle)
 
 
-def lies_orca(naht):
+def lies_orca(naht, orte=None):
     """Nur die Eintraege dieses Rechners (ein anderer kann denselben Pfad fuehren). Ortsbeleg ist die
-    Code-Grundkopie: einen gerade verschobenen Ordner fuehrt Orca erst mit Verzug."""
-    eintraege = ot.orca_eintraege(naht, "Orca-Liste unvollstaendig", lokaler_pfad=code_klon())
+    Code-Grundkopie: einen gerade verschobenen Ordner fuehrt Orca erst mit Verzug.
+
+    `orte` (`umbenennen`): ausgelassene Rechner sind belegt uebergangen, wenn die Liste einen dieser Pfade
+    genau einmal als `local` fuehrt. Der Ordner muss dort nicht mehr stehen: nach dem Umbenennen kennt Orca
+    bis zum Orca-Schritt nur den alten Pfad (dass die Grundkopie hier liegt, hat `lies_umzug` gesehen)."""
+    luecke = "Orca-Liste unvollstaendig"
+    if orte is None:
+        eintraege = ot.orca_eintraege(naht, luecke, lokaler_pfad=code_klon())
+    else:
+        daten = ot.orca_liste(naht, luecke, beleg=True)     # prueft hier nur `truncated`; Beleg unten
+        eintraege = daten["worktrees"]
+        if daten["hostScope"]["omittedHostIds"] and not any(
+                sum(e.get("hostId") == "local" and gleicher_pfad(e["path"], ort) for e in eintraege) == 1
+                for ort in orte):
+            raise ot.Abbruch("%s: kein lokaler Eintrag fuer %s" % (luecke, " oder ".join(orte)))
     return [e for e in eintraege if e.get("hostId") == "local"]
 
 
@@ -1260,8 +1296,8 @@ class Umzug:
 
     @property
     def baeume_offen(self):
-        """True: ein frueherer Lauf hat umbenannt, die Verweise aber nicht belegt. Dann gelten fuer die
-        Baeume die Journal-Werte, nicht `git worktree list`."""
+        """True: ein frueherer Lauf hat umbenannt, die Verweise aber nicht belegt (`messe_umzug` nimmt das
+        zurueck, wenn die Platte zeigt, dass am Ausgangsort alles heil ist)."""
         return bool(self.journal and self.journal["baeume_offen"])
 
     @property
@@ -1371,9 +1407,31 @@ def bed_git(ordner):
     return []
 
 
-def bed_orca(naht):
-    lies_orca(naht)
+def bed_orca(naht, u):
+    lies_orca(naht, (u.quelle, u.ziel))
     return []
+
+
+def bed_opencode(naht, liste, ordnerliste):
+    """Ein laufender OpenCode-Server haelt geladene Ordner fest. Laeuft keiner, ist nichts zu messen."""
+    laeuft = False
+    for p in liste.process_iter():
+        try:
+            laeuft = p.name().lower().startswith("opencode") or laeuft
+        except liste.NoSuchProcess:
+            continue
+        except liste.AccessDenied:
+            if not liste.anderer_benutzer(p):
+                return ["OpenCode nicht messbar: Name des Prozesses %s nicht lesbar" % p.pid]
+    if not laeuft:
+        return []
+    geladen = naht.opencode_orte()
+    if not (isinstance(geladen, list) and all(
+            isinstance(e, dict) and isinstance(e.get("directory"), str) and e["directory"] for e in geladen)):
+        raise ValueError("Antwort von `opencode api debug.location.list` unlesbar")
+    return ["OpenCode hat %s geladen; Abhilfe: opencode api debug.location.evict --param \"location[directory]=%s\""
+            % (e["directory"], e["directory"])
+            for e in geladen if any(ot.im_orca_ordner(e["directory"], o) for o in ordnerliste)]
 
 
 def bed_landung(liste):
@@ -1398,11 +1456,22 @@ def bed_landung(liste):
 def bed_uebernahme(naht, projekt, zweige):
     repo = GITHUB_REPO[projekt]
     prs = json.loads(naht.gh("pr", "list", "--repo", repo, "--state", "open", "--json",
-                             "number,headRefName,autoMergeRequest", "--limit", str(PR_GRENZE)))
+                             "number,headRefName,headRefOid,autoMergeRequest", "--limit", str(PR_GRENZE)))
     if not isinstance(prs, list) or len(prs) >= PR_GRENZE:
         raise ValueError("Pull-Request-Liste unbrauchbar oder voll (Grenze %d)" % PR_GRENZE)
     return ["Pull-Request #%s (%s) wartet auf Uebernahme" % (p["number"], p["headRefName"])
-            for p in prs if p["autoMergeRequest"] and p["headRefName"] in zweige]
+            for p in prs if p["headRefName"] in zweige
+            and (p["autoMergeRequest"] or eingereiht(naht, repo, p["headRefOid"]))]
+
+
+def eingereiht(naht, repo, kopf):
+    """Eingereiht wird ueber Mergify: der Check-Run am PR-Kopf bleibt offen, solange der PR wartet."""
+    daten = json.loads(naht.gh("api", "repos/%s/commits/%s/check-runs?check_name=%s"
+                               % (repo, kopf, MERGIFY_CHECK_RUN.replace(" ", "%20"))))
+    laeufe = daten.get("check_runs") if isinstance(daten, dict) else None
+    if not isinstance(laeufe, list):
+        raise ValueError("Check-Runs: Antwort ohne check_runs (%s)" % kopf)
+    return any(lauf["status"] != "completed" for lauf in laeufe if lauf["name"] == MERGIFY_CHECK_RUN)
 
 
 def herzschlag_zusatz(liste, pid):
@@ -1470,16 +1539,41 @@ def bed_inventar(projekt):
     return []
 
 
+def baum_heil(naht, baum, haupt):
+    """Zeigen die Git-Verweise des Baums heute auf diese Grundkopie? Das sagt die Platte."""
+    try:
+        oben, gemeinsam = naht.git("rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir",
+                                   cwd=baum).stdout.splitlines()
+    except MESSFEHLER:
+        return False
+    return gleicher_pfad(oben, baum) and gleicher_pfad(gemeinsam, os.path.join(haupt, ".git"))
+
+
+def lies_baeume(naht, u, liste):
+    """{Baum-Pfad: {"kopf", "zweig"}}. Solange die Verweise offen sind, gelten die Journal-Werte nur fuer
+    Baeume, deren Verweis wirklich kaputt ist. Ist am Ausgangsort des Journal-Laufs alles heil, wurde nicht
+    wirksam umbenannt: dann ist der Journal-Stand veraltet."""
+    frisch = {str(Path(f["worktree"])): {"kopf": f.get("HEAD", ""), "zweig": zweig_von(f)}
+              for k, f in liste.items() if k != ot.norm(u.steht)}
+    if not u.baeume_offen:
+        return frisch
+    heil = {ot.norm(p) for p in frisch if baum_heil(naht, p, u.steht)}
+    if len(heil) == len(frisch):
+        if u.steht == (u.alt if u.journal["nach"] == "neu" else u.neu):
+            u.journal = {**u.journal, "baeume_offen": False}
+        return frisch
+    trees = {ot.norm(p): (p, w) for p, w in
+             ((umgesetzt(p, u, u.steht), w) for p, w in u.journal["baeume"].items())}
+    trees.update((ot.norm(p), (p, w)) for p, w in frisch.items() if ot.norm(p) in heil)
+    return dict(trees.values())
+
+
 def messe_umzug(naht, u, bekannt):
     """Alle Bedingungen frisch. (Gruende, Hinweise, {Baum-Pfad: {"kopf", "zweig"}})."""
     gruende, hinweise, liste, trees = [], [], {}, {}
     try:
         liste = baeume(naht, u.steht)
-        if u.baeume_offen:
-            trees = {umgesetzt(p, u, u.steht): w for p, w in u.journal["baeume"].items()}
-        else:
-            trees = {str(Path(f["worktree"])): {"kopf": f.get("HEAD", ""), "zweig": zweig_von(f)}
-                     for k, f in liste.items() if k != ot.norm(u.steht)}
+        trees = lies_baeume(naht, u, liste)
     except MESSFEHLER as exc:
         gruende.append("git worktree list nicht messbar: %s" % exc)
     for felder in liste.values():
@@ -1493,15 +1587,31 @@ def messe_umzug(naht, u, bekannt):
             stelle = SimpleNamespace(ist=ordner)
             gruende += messe("Sitzungen in %s" % ordner, bed_sitzungen, naht, stelle)
             gruende += messe("Bau-Graph in %s" % ordner, bed_graph, None, [stelle])
-    gruende += messe("Orca-Liste", bed_orca, naht)
+    gruende += messe("Orca-Liste", bed_orca, naht, u)
 
     s = Seite("Grundkopie", u.steht, u.quelle, u.ziel, ist=u.steht)
+    unlesbar = [0]
+
+    def halter(pfad, prozessliste):
+        befund = naht.halter_prozesse(pfad, prozessliste)
+        unlesbar.append(befund.nicht_lesbar_eigen)
+        return befund
+
+    zaehlend = SimpleNamespace(halter_prozesse=halter)
     try:
         prozesse = naht.prozess_liste()
         gruende += messe("Landung", bed_landung, prozesse)
-        gruende += messe("Halter in %s" % s.ist, prozess_gruende, naht, s, prozesse, herzschlag_zusatz)
+        gruende += messe("OpenCode", bed_opencode, naht, prozesse, (u.steht, *trees))
+        for ordner in (u.steht, *trees):
+            if os.path.isdir(ordner):
+                gruende += messe("Halter in %s" % ordner, prozess_gruende, zaehlend,
+                                 SimpleNamespace(ist=ordner), prozesse, herzschlag_zusatz)
     except MESSFEHLER as exc:
         gruende.append("Prozesse nicht messbar: %s" % exc)
+    gruende = list(dict.fromkeys(gruende))      # ein Eltern-Prozess kann in Grundkopie und Baum zaehlen
+    if max(unlesbar):
+        hinweise.append("%d eigene Prozesse mit nicht lesbarem Arbeitsordner; steht einer in einem der Ordner, "
+                        "verweigert Windows das Umbenennen, ohne etwas zu aendern" % max(unlesbar))
     zweige = {w["zweig"] for w in trees.values()} | {zweig_von(liste.get(ot.norm(u.steht), {}))}
     gruende += messe("Pull-Requests", bed_uebernahme, naht, u.projekt, zweige - {""})
     gruende += messe("Laufwerk", bed_laufwerk, s)
@@ -1524,8 +1634,22 @@ def inventar(naht, haupt):
     erg = []
     for name in sorted(n for n in roh.split("\0") if n):
         pfad = os.path.join(haupt, name)
-        erg.append((name, None if name.endswith("/") else os.lstat(pfad).st_size))
+        erg.append((name, None if name.endswith("/") else os.lstat(ot.langpfad(pfad)).st_size))
     return erg
+
+
+def pruefe_inventar(naht, u, vergleich, streng):
+    """`streng` (Umbenennen in diesem Lauf): jede Abweichung ist ein Fehler. Bei einer Wiederaufnahme kann
+    dazwischen gearbeitet worden sein: dann nur fehlende oder geschrumpfte Dateien."""
+    vorher, jetzt = dict(vergleich), dict(inventar(naht, u.ziel))
+    verloren = sorted(n for n, g in vorher.items() if n not in jetzt or (g or 0) > (jetzt[n] or 0))
+    dazu = sorted(n for n, g in jetzt.items() if n not in vorher or (g or 0) > (vorher[n] or 0))
+    abweichung = sorted({*verloren, *dazu}) if streng else verloren
+    if abweichung:
+        raise Vorbedingung("Inventar weicht ab: %s" % ", ".join(abweichung),
+                           "die genannten Dateien gegen %s pruefen" % journal_pfad(u.projekt, ".inventar.json"))
+    if dazu:
+        sag("Hinweis: seit dem Umbenennen neu oder gewachsen: %s" % ", ".join(dazu))
 
 
 def pruefe_baeume(naht, u, trees, vergleich):
@@ -1543,10 +1667,7 @@ def pruefe_baeume(naht, u, trees, vergleich):
     for grund in bed_unveraendert(naht, u.ziel):
         raise Vorbedingung(grund, handgriff)
     if vergleich is not None:
-        abweichung = set(vergleich) ^ set(inventar(naht, u.ziel))
-        if abweichung:
-            raise Vorbedingung("Inventar weicht ab: %s" % ", ".join(sorted({n for n, _ in abweichung})),
-                               "die genannten Dateien gegen %s pruefen" % journal_pfad(u.projekt, ".inventar.json"))
+        pruefe_inventar(naht, u, vergleich, streng=u.steht == u.quelle)
 
 
 def verlauf_kopieren(u):
@@ -1558,15 +1679,21 @@ def verlauf_kopieren(u):
             raise Vorbedingung("Claude-Verlauf: %s" % ergebnis["status"], "den Rest im Projekte-Ordner pruefen")
 
 
-def lies_repos(naht):
-    """{normierter Pfad: Repo-Id} der Orca-Repos dieses Rechners."""
+def lies_repos(naht, orte):
+    """{normierter Pfad: Repo-Eintrag} der Orca-Repos dieses Rechners; zwei Repos an einem der `orte` sind
+    ein Abbruch."""
     daten = naht.orca("repo", "list")
     repos = daten.get("repos") if isinstance(daten, dict) else None
     if not (isinstance(repos, list) and all(
             isinstance(r, dict) and isinstance(r.get("path"), str) and isinstance(r.get("id"), str) and r["id"]
             for r in repos)):
         raise Vorbedingung("Orca-Antwort unlesbar (repo list)", "orca repo list --json --environment local")
-    return {ot.norm(r["path"]): r["id"] for r in repos}
+    for ort in orte:
+        gleiche = [r["id"] for r in repos if gleicher_pfad(r["path"], ort)]
+        if len(gleiche) > 1:
+            raise Vorbedingung("mehrere Orca-Repos fuer %s: %s" % (ort, ", ".join(gleiche)),
+                               "in Orca nur eines davon fuehren")
+    return {ot.norm(r["path"]): r for r in repos}
 
 
 def basis_soll():
@@ -1580,14 +1707,23 @@ def basis_soll():
 def orca_umzug(naht, u, j, ids):
     """Ziel anmelden oder einblenden, Basis setzen, Quelle ausblenden. Was ausgeblendet wird, steht VOR
     dem Aufruf im Journal, damit der Rueckweg es nie vergisst."""
-    ids.update(lies_repos(naht))
+    repos = lies_repos(naht, (u.quelle, u.ziel))
+    ids.update((pfad, r["id"]) for pfad, r in repos.items())
     ziel, quelle = ot.norm(u.ziel), ot.norm(u.quelle)
-    if ziel in j["versteckt"]:
-        naht.orca("repo", "unhide", "--repo", "id:" + j["versteckt"][ziel])
-        del j["versteckt"][ziel]
-        schreib_journal(u.projekt, j)
+    versteckt = j["versteckt"].get(ziel)
+    if versteckt is None and repos.get(ziel, {}).get("hiddenAt"):
+        versteckt = repos[ziel]["id"]
+    if versteckt is not None:
+        naht.orca("repo", "unhide", "--repo", "id:" + versteckt)
+        if j["versteckt"].pop(ziel, None) is not None:
+            schreib_journal(u.projekt, j)
     elif not any(ot.norm(e["path"]) == ziel for e in lokale_setups(naht)):
         naht.orca("repo", "add", "--path", u.ziel)
+        repos = lies_repos(naht, (u.quelle, u.ziel))
+        ids.update((pfad, r["id"]) for pfad, r in repos.items())
+    if ziel not in ids:
+        raise Vorbedingung("kein Orca-Repo fuer %s nach der Anmeldung" % u.ziel, ORCA_HANDGRIFF)
+    naht.repo_sichtbar(ids[ziel])
     treffer = [e for e in lokale_setups(naht) if ot.norm(e["path"]) == ziel]
     if len(treffer) != 1:
         raise Vorbedingung("%d lokale Orca-Eintraege fuer %s, erwartet genau einer" % (len(treffer), u.ziel),
@@ -1615,6 +1751,8 @@ def ersatz_befehle(u, schritt, versteckt, ids):
         aufrufe.append(["repo", "unhide", "--repo", "id:" + versteckt[ziel]])
     elif ziel not in ids:
         aufrufe.append(["repo", "add", "--path", u.ziel])
+    aufrufe.append(["repo", "set", "--repo", "id:" + (ids.get(ziel) or versteckt.get(ziel) or "<Repo-Id am Ziel>"),
+                    "--external-worktree-visibility", "show"])
     if u.projekt == wurzeln.CODE_ORDNERNAME:
         try:
             soll = basis_soll()
@@ -1634,7 +1772,12 @@ def neues_journal(u, trees):
     return {"version": wurzeln.UMZUG_VERSION, "projekt": u.projekt, "nach": u.nach, "alt": u.alt, "neu": u.neu,
             "schritte": dict(alt["schritte"]) if weiter else dict.fromkeys(UMZUG_SCHRITTE, "geplant"),
             "baeume": trees, "baeume_offen": u.baeume_offen,
-            "versteckt": dict(alt["versteckt"]) if alt else {}, "zeit": ""}
+            "versteckt": dict(alt["versteckt"]) if alt else {}, "notfall": notfall_zeile(u, trees), "zeit": ""}
+
+
+def notfall_zeile(u, trees):
+    """Der Handbefehl, der die Verweise nach dem Umbenennen ohne dieses Skript richtet."""
+    return " ".join(['git -C "%s" worktree repair' % u.ziel, *(ps_wort(umgesetzt(p, u, u.ziel)) for p in trees)])
 
 
 def ziehe_grundkopie(naht, u, trees, bekannt):
@@ -1659,6 +1802,7 @@ def ziehe_grundkopie(naht, u, trees, bekannt):
     begonnen = False
     try:
         if u.steht == u.quelle:
+            sag("Notfall-Befehl, falls die Verweise nach dem Umbenennen kaputt bleiben: %s" % j["notfall"])
             schreib_json(journal_pfad(u.projekt, ".inventar.json"), {"dateien": inventar(naht, u.quelle)},
                          "umbenennen_" + u.projekt)
         if offen():
@@ -1704,6 +1848,10 @@ def ziehe_grundkopie(naht, u, trees, bekannt):
                 merke(FERTIG[u.nach])
     except MESSFEHLER + (kv.VerlaufFehler,) as exc:
         sag("FEHLER %s beim Schritt %s: %s" % (u.projekt, schritt, exc), sys.stderr)
+        if schritt in ("ordner", "verweise"):
+            sag("Notfall: %s" % j["notfall"], sys.stderr)
+            sag("(ohne diesen Befehl startet das Skript nicht, wenn es aus einem Baum dieses Repos laeuft)",
+                sys.stderr)
         for zeile in ersatz_befehle(u, schritt, j["versteckt"], ids):
             sag("Ersatz:  %s" % zeile, sys.stderr)
         zeige_wege(u.projekt, u.nach, bekannt)
@@ -1725,6 +1873,8 @@ def aussen_handgriffe(u):
         "Herzschlag-Aufgabe %s: python \"%s/herzschlag_umstellen.py\"" % (wechsel, skripte),
         "Codex-Haken %s: python \"%s/codex_haken_einrichten.py\" --datei "
         "\"$env:ProgramData/OpenAI/Codex/hooks.json\" --schreiben" % (wechsel, skripte),
+        "Soll-Dateien fuer den Vergleich %s: python \"%s/ks_ort_abgleich.py\" erzeugen --ort \"%s\""
+        % (wechsel, skripte, os.path.dirname(neuer_ort(u.projekt))),
         "Windows-Aufgaben und uebrige Bindungen %s: python \"%s/ks_ort_abgleich.py\" pruefen --ort \"%s\""
         % (wechsel, skripte, os.path.dirname(neuer_ort(u.projekt))),
     ]
@@ -1755,11 +1905,8 @@ def umbenennen(naht, projekt, nach, bekannt, ja_echt):
                 % (projekt, u.ziel, u.quelle))
         for hinweis in hinweise:
             sag("Hinweis: %s" % hinweis)
-        if not ja_echt or gruende:
+        if not ja_echt or gruende:          # sonst stehen die Handgriffe nach dem Lauf
             aussen_handgriffe(u)
-        else:                               # unmittelbar vor der Wirkung neu
-            u = lies_umzug(projekt, nach)
-            gruende, _, trees = messe_umzug(naht, u, bekannt)
     except MESSFEHLER as exc:
         return abbruch(exc)
     if gruende:
