@@ -2713,3 +2713,22 @@ def test_ab1_merker_rechnet_ueber_stand_und_bilanz(meldung, capsys):
     assert len(meldung.auto_staende()) == 1
     meldung.bericht(capsys, FERTIG + "\nzweite Fassung")
     assert len(meldung.auto_staende()) == 2
+
+
+def test_ab1_obergrenze_zaehlt_utf16_einheiten(meldung, capsys):
+    # Fehler: Zeichen ausserhalb der BMP zaehlen bei GitHub doppelt; 40000 davon passen nicht in 65536.
+    aus, _ = meldung.bericht(capsys, FERTIG + "\n" + "\U0001F680" * 40000)
+    koerper = _ab1_text(meldung, meldung.auto_staende()[0])
+    assert "ks-bilanz" not in koerper and "\U0001F680" not in koerper
+    assert re.search(r"\nBilanz: fehlt hier, 8\d{4} Zeichen, eigene Obergrenze 65536", koerper)
+    assert "ohne Bilanz" in json.loads(aus)["reason"]
+
+
+def test_ab1_surrogat_bricht_hook_nach_zustellung_nicht_ab(meldung, capsys):
+    # Fehler: ein einzelnes Surrogat wirft beim Merker/Versand; der Hook meldet faelschlich "nicht gesendet".
+    import wartet_marke
+    aus, err = meldung.bericht(capsys, FERTIG + "\nkaputt \ud800 Ende")
+    staende = meldung.auto_staende()
+    assert len(staende) == 1
+    assert wartet_marke.bilanz_abtrennen(_ab1_text(meldung, staende[0]))[1].endswith("kaputt \\ud800 Ende")
+    assert "Surrogat" in aus + err and "nicht gesendet" not in aus + err

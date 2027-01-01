@@ -1785,6 +1785,7 @@ AUTO_STAND_KOPF = "## Stand %s (ticket-%s) — fertig gemeldet"
 AUTO_STAND_QUELLE = "Quelle: FERTIG-Meldung (nachzug)"
 # AB-1: Wert 65536 Zeichen; Quelle: Bauplan AB-1 (Laengengrenze eines GitHub-Kommentars); Folge: passt Stand samt
 # Bilanz und Sitzungs-Endmarke nicht hinein, geht der Stand ohne Bilanz mit Hinweiszeile hinaus, nichts wird gekuerzt.
+# Gezaehlt wird mit `ticket_sitzung._github_text_laenge()` (UTF-16-Einheiten, je LF eine Reserve-Einheit).
 KOMMENTAR_OBERGRENZE = 65536
 BILANZ_FEHLT = "Bilanz: fehlt hier, %d Zeichen, eigene Obergrenze %d"
 # Zeilen, die der Bericht der Sitzung selbst traegt und die wörtlich in den Auto-Stand gehen: die Gegenprobe prueft
@@ -1810,14 +1811,28 @@ def _uebernommene_zeilen(text, namen):
     return aus
 
 
+def _ohne_surrogate(text):
+    """(Text, Zahl der ersetzten Zeichen): einzelne Surrogate lassen sich nicht als UTF-8 schreiben und stehen
+    danach sichtbar als `\\udXXX` da. Gueltiger Text bleibt zeichengleich."""
+    return re.subn("[\ud800-\udfff]", lambda m: "\\u%04x" % ord(m.group(0)), text)
+
+
+def _surrogate_melden(anzahl):
+    if anzahl:
+        sys.stderr.write("Surrogat-Zeichen ersetzt: %d (als \\udXXX in Kommentar und Merker)\n" % anzahl)
+        sys.stderr.flush()
+
+
 def _abschluss_stand_text(ordner, cwd, text):
     """Kommentartext des Auto-Stands aus dem FERTIG-Bericht, darunter der ganze Bericht als Bilanz (AB-1); ueber
     `KOMMENTAR_OBERGRENZE` nur der Stand mit Hinweiszeile. ValueError bei fehlender Ticket-Nummer/Pflichtzeile."""
     import absender_vormerkung
     import wartet_marke
+    from ticket_sitzung import _github_text_laenge  # eine Quelle fuer die GitHub-Laenge; Import ca. 0,12 s
     nr = _ticket_nr(ordner, cwd)
     if not nr:
         raise ValueError("keine Ticket-Nummer erkennbar")
+    text = _ohne_surrogate(text)[0]
     belege = _beleg_eintraege(_bericht_feld(text, "Belege"))
     zeilen = [AUTO_STAND_KOPF % (datetime.date.today().isoformat(), nr), AUTO_STAND_QUELLE,
               "Fertig: " + _bericht_feld(text, "Ergebnis"),
@@ -1827,7 +1842,7 @@ def _abschluss_stand_text(ordner, cwd, text):
     zeilen.append("Wartet auf Hans: Nichts")
     stand = "\n".join(zeilen)
     voll = wartet_marke.bilanz_anhaengen(stand, nr, text)
-    laenge = len(voll + absender_vormerkung.sitzungsmarke())
+    laenge = _github_text_laenge(voll + absender_vormerkung.sitzungsmarke())
     if laenge <= KOMMENTAR_OBERGRENZE:
         return voll
     return stand + "\n" + BILANZ_FEHLT % (laenge, KOMMENTAR_OBERGRENZE)
@@ -1835,7 +1850,8 @@ def _abschluss_stand_text(ordner, cwd, text):
 
 def _abschluss_schluessel(koerper, text):
     """Merker gegen Doppel-Kommentare ueber Stand UND Bilanz, auch wenn die Bilanz nicht in den Kommentar passt."""
-    return hashlib.sha256((koerper + "\n" + text.replace("\r\n", "\n")).encode("utf-8")).hexdigest()
+    inhalt = koerper + "\n" + _ohne_surrogate(text)[0].replace("\r\n", "\n")
+    return hashlib.sha256(inhalt.encode("utf-8")).hexdigest()
 
 
 def _abschluss_stand(ordner, cwd, merk, text):
@@ -1851,6 +1867,7 @@ def _abschluss_stand(ordner, cwd, merk, text):
     schluessel = _abschluss_schluessel(koerper, text)
     if (_merk_lesen(merk_auto) or "") == schluessel:
         return None
+    _surrogate_melden(_ohne_surrogate(text)[1])
     status = _ticket_kommentar(ordner, cwd, "", koerper, kopf="")
     import wartet_marke
     zu_lang = wartet_marke.bilanz_abtrennen(koerper)[1] is None
@@ -2198,6 +2215,8 @@ def _ticket_kommentar(ordner, cwd, betreff, koerper, fehler=None, *, kopf=None, 
         import absender_vormerkung
         if repo.casefold() == absender_vormerkung.HERZSCHLAG_REPO.casefold():
             kommentar = absender_vormerkung.mit_sitzungsmarke(kommentar)
+        kommentar, ersetzt = _ohne_surrogate(kommentar)
+        _surrogate_melden(ersetzt)
         try:
             # Standard-Eingabe statt Argument (AB-1: Windows-Befehlszeile zu kurz); Bytes, damit `\n` nicht zu `\r\n` wird.
             p = subprocess.run([*gh, "issue", "comment", nr, "--repo", repo, "--body-file", "-"],
