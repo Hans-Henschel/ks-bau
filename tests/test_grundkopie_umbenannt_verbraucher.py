@@ -125,9 +125,12 @@ def _eltern_ordner(welt, monkeypatch, lage):
     return ot.github_eltern_ordner(5, eintraege, welt.dach), "id:" + lage
 
 
-@pytest.mark.parametrize("lage", ["alt", "neu"])
-@pytest.mark.parametrize("werkzeug", [_worker, _symbol, _abgleich, _handgriff, _haken, _rts_br_umgebung,
-                                      _rts_br_mit_hauptordner, _raeum_quelle, _eltern_ordner])
+# `_eltern_ordner` am neuen Ort prueft `test_umzug_zwei_orte::test_eltern_ordner_an_beiden_orten`.
+@pytest.mark.parametrize("werkzeug, lage", [
+    (werkzeug, lage)
+    for werkzeug in (_worker, _symbol, _abgleich, _handgriff, _haken, _rts_br_umgebung,
+                     _rts_br_mit_hauptordner, _raeum_quelle, _eltern_ordner)
+    for lage in ("alt", "neu") if (werkzeug, lage) != (_eltern_ordner, "neu")])
 def test_werkzeuge_finden_die_umbenannte_werkzeug_kopie(welt, monkeypatch, werkzeug, lage):
     ist, soll = werkzeug(welt, monkeypatch, lage)
     if isinstance(soll, Path):
@@ -158,13 +161,14 @@ def test_absender_marke_erkennt_umbenannte_grundkopien(welt, adapter, monkeypatc
     assert adapter._bau_system(fremd) is False
 
 
-@pytest.mark.parametrize("lage", ["beide_neu", "nur_ks_bau_neu", "beide_alt"])
+@pytest.mark.parametrize("lage", ["beide_neu", "nur_ks_bau_neu", "nur_kalter_stern_neu", "beide_alt"])
 @pytest.mark.parametrize("aufruf", ["ks-bau", "kalter-stern"])
 def test_absender_marke_ohne_ortsvariable(welt, adapter, monkeypatch, aufruf, lage):
     for name in ("KS_SYSTEM_ORT", "KS_MAIN_ROOT", "MAIN_ROOT", "KS_FREMD_ABLAGE"):
         monkeypatch.delenv(name, raising=False)
     orte = {"ks-bau": welt.ablage / "ks-bau" / "_haupt", "kalter-stern": welt.ort / "Bau_System"}
-    umbenannt = {"beide_neu": ("ks-bau", "kalter-stern"), "nur_ks_bau_neu": ("ks-bau",), "beide_alt": ()}
+    umbenannt = {"beide_neu": ("ks-bau", "kalter-stern"), "nur_ks_bau_neu": ("ks-bau",),
+                 "nur_kalter_stern_neu": ("kalter-stern",), "beide_alt": ()}
     for projekt in umbenannt[lage]:
         orte[projekt] = welt.ort / projekt / "_haupt"
     baeume = [arbeitsbaum(klon(pfad), welt.ort / "baum" / projekt) for projekt, pfad in orte.items()]

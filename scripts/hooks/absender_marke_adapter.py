@@ -36,7 +36,8 @@ def _absolut(wert):
 
 
 def _haupt_neben_klon(repo):
-    """`<X>`, wenn `repo` unter `<X>.fremd/ks-bau/_haupt` liegt und `<X>` ein Repo ist; sonst None."""
+    """`<X>`, wenn `repo` unter `<X>.fremd/ks-bau/_haupt` liegt und `<X>` ein Repo ist; sonst None.
+    Ist `<X>` `Bau_System`, genuegt auch die umbenannte Grundkopie `kalter-stern/_haupt` daneben."""
     teile = tuple(t.casefold() for t in repo.parts[-3:])
     if len(teile) != 3 or teile[1:] != ('ks-bau', '_haupt') or not teile[0].endswith('.fremd'):
         return None
@@ -45,7 +46,10 @@ def _haupt_neben_klon(repo):
     if not name:
         return None
     haupt = ablage.with_name(name)
-    return haupt if haupt.is_dir() and (haupt / '.git').exists() else None
+    klone = [haupt]
+    if name.casefold() == 'bau_system':
+        klone.append(haupt.with_name('kalter-stern') / '_haupt')
+    return haupt if any((k / '.git').exists() for k in klone) else None
 
 
 def _steht(pfad):
