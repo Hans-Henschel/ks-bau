@@ -406,6 +406,19 @@ def test_fremdes_repo_ohne_schalter_verteilt_mit_steuerwurzel(anschluss, monkeyp
     assert not (projekt / '_runtime/verteiler').exists()
 
 
+def test_control_root_hat_vorrang_vor_cwd_steuerkopie(anschluss, monkeypatch):
+    t = anschluss['ticket']
+    andere = anschluss['tmp']/'andere-steuerkopie'
+    git(anschluss['tmp'], 'clone', '-q', str(t), str(andere))
+    monkeypatch.chdir(andere)
+    res = build.run_adapter('claude', 'testmodell', anschluss['task'], 0,
+                            workspace_root=str(t), control_root=str(t))
+    assert res['adapter_exit'] == 0, res
+    assert akte(anschluss)['zustand'] == 'abgeholt'
+    assert (t/'ziel.txt').read_text() == 'gebaut\n'
+    assert not (andere/'_runtime/verteiler').exists()
+
+
 def test_ordner_ohne_git_laeuft_oertlich(anschluss, monkeypatch):
     projekt = anschluss['tmp'] / 'ohne-git'
     projekt.mkdir()

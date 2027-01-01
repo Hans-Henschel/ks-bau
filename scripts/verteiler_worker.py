@@ -85,7 +85,7 @@ def json_schreiben(pfad, daten):
 # (Quelle: BAUCH, git-Einstellung laut git-config-Doku; wirkt bei http/https).
 # Folge: nur ein stummer Abruf endet und laeuft in die vorhandene Wiederholung
 # bzw. Fehlermeldung, ein fliessender nie.
-NETZ_BEFEHLE = ('fetch', 'push', 'ls-remote')
+NETZ_BEFEHLE = ('fetch', 'push', 'ls-remote', 'clone')
 STUMM_ENDE = ('-c', 'http.lowSpeedLimit=1', '-c', 'http.lowSpeedTime=60')
 
 
@@ -176,14 +176,19 @@ def inhalte(wo, pfade, *, baum=None, weitere=()):
     return out
 
 
+def beiwerk(pfad):
+    p = Path(pfad)
+    return any(t in ('__pycache__', '.pytest_cache', 'node_modules') for t in p.parts) or p.suffix == '.pyc'
+
+
 def nutzdateien(ordner):
     """Dateinamen rekursiv, ohne Git-Verwaltung (auch .git-Dateien)."""
     for basis, dirs, namen in os.walk(ordner):
         if any(n.lower() == '.git' for n in dirs + namen):
             print('[verteiler] Git-Verwaltung ausgelassen: ' + str(basis), file=sys.stderr, flush=True)
-        dirs[:] = [d for d in dirs if d.lower() != '.git']
+        dirs[:] = [d for d in dirs if d.lower() != '.git' and not beiwerk(d)]
         for name in namen:
-            if name.lower() != '.git':
+            if name.lower() != '.git' and not beiwerk(name):
                 yield Path(basis) / name
 
 
@@ -478,8 +483,7 @@ def _ignorierte_aufnehmen(kopie, env, *, geschuetzt=(), ziele=(), scan=None, geh
                 kandidaten.add(p)
     for name in sorted(kandidaten):
         p = Path(name)
-        if p.parts[0] == META or any(
-                teil in ('__pycache__', '.pytest_cache') for teil in p.parts) or p.suffix == '.pyc':
+        if p.parts[0] == META or beiwerk(p):
             continue
         voll = kopie / p
         pflicht = name in geschuetzt or any(name == z or name.startswith(z.rstrip('/') + '/') for z in ziele)
@@ -562,6 +566,8 @@ def _projekt_kopie(projekt, a, kopie, pause):
             tmp = Path(tempfile.mkdtemp(prefix='klon-', dir=basis))
             try:
                 git(basis, 'clone', '-q', '--no-checkout', '--', projekt['origin'], str(tmp))
+                git(tmp, 'fetch', '-q', '--no-write-fetch-head', 'origin',
+                    '+refs/heads/*:refs/remotes/origin/*', '+refs/tags/*:refs/tags/*')
                 tmp.rename(klon)
             finally:
                 if tmp.exists():
@@ -572,11 +578,16 @@ def _projekt_kopie(projekt, a, kopie, pause):
             raise TransportFehler('Projekt-Klon passt nicht: flacher Klon')
         try:
             git(klon, 'bundle', 'verify', str(bundle))
+            if projekt['origin_main'] is not None:
+                git(klon, 'cat-file', '-e', projekt['origin_main'] + '^{commit}')
         except TransportFehler:
             # Systemgrenze origin: inzwischen veroeffentlichte Voraussetzungen
             # nachholen, niemals das Buendel oder einen eigenen Stand pushen.
-            git(klon, 'fetch', '-q', '--no-write-fetch-head', 'origin')
+            git(klon, 'fetch', '-q', '--no-write-fetch-head', 'origin',
+                '+refs/heads/*:refs/remotes/origin/*', '+refs/tags/*:refs/tags/*')
             git(klon, 'bundle', 'verify', str(bundle))
+            # Ein inzwischen unveroeffentlichtes origin_main kann im Buendel
+            # selbst stecken; erst nach dessen Import in der Auftragskopie setzen.
     ziel = Path(tempfile.mkdtemp(prefix='p-', dir=kopie.parent))
     try:
         git(ziel.parent, 'clone', '-q', '--shared', '--no-checkout', '--origin', 'ks-worker', str(klon), str(ziel))
@@ -596,10 +607,40 @@ def _projekt_kopie(projekt, a, kopie, pause):
         raise
 
 
-def _projekt_baum(kopie, env):
-    # Projekt-Pakete bleiben ignoriert. Keine Suche/Lesung in node_modules.
+def _projekt_baum(kopie, env, *, pflicht=()):
+    """Gitlinks als Nutzdateien; ignoriertes Extra nur aus benannten Zielen."""
+    repos = git_ordner(kopie, ignorierte=False)
     leer = textgit(kopie, 'mktree', eingabe=b'')
-    git(kopie, '--attr-source=' + leer, '-c', 'core.autocrlf=false', 'add', '-A', '--', '.', env=env)
+    git(kopie, '--attr-source=' + leer, '-c', 'core.autocrlf=false', 'add', '-A', '--', '.',
+        *(':(exclude)' + p for p in repos), env=env)
+    namen = {p.relative_to(kopie).as_posix() for r in repos for p in nutzdateien(kopie / r)}
+    # --directory vermeidet das Traversieren ignorierter Paketbaeume. Nur
+    # ausdrueckliche Schreibziele/Input-Dateien brauchen deren einzelne Namen.
+    for ziel in pflicht:
+        for roh in git(kopie, '--literal-pathspecs', 'ls-files', '--others', '--ignored',
+                       '--exclude-standard', '--directory', '-z', '--', ziel).split(b'\0'):
+            if not roh:
+                continue
+            rel = roh.decode('utf-8').rstrip('/')
+            if beiwerk(rel):
+                continue
+            voll = sicherer_pfad(kopie, rel)
+            if voll.is_dir():
+                namen.update(p.relative_to(kopie).as_posix() for p in nutzdateien(voll))
+            elif voll.is_file():
+                namen.add(rel)
+    namen = {p for p in namen if not beiwerk(p)}
+    if namen:
+        for p in namen:
+            if (kopie / p).is_symlink():
+                raise PaketFehler('Symlink nicht transportierbar: ' + p)
+        pfade = sorted(namen)
+        blobs = textgit(kopie, 'hash-object', '-w', '--no-filters', '--stdin-paths',
+                        eingabe=('\n'.join(json.dumps((kopie / p).as_posix(), ensure_ascii=False)
+                                           for p in pfade) + '\n').encode()).splitlines()
+        zeilen = b''.join(('100644 ' + blob + '\t' + p).encode() + b'\0'
+                          for p, blob in zip(pfade, blobs))
+        git(kopie, 'update-index', '-z', '--index-info', eingabe=zeilen, env=env)
     return textgit(kopie, 'write-tree', env=env)
 
 
@@ -713,7 +754,9 @@ def ausfuehren(angaben, *, pause=time.sleep):
                 if beigabe['text']:
                     beigabe_texte.append(ziel / beigabe['datei'])
         # Nur bekannte Text-Eingaben umschreiben; keine binaeren Quelldateien.
-        for voll in [sicherer_pfad(kopie, p) for p in paket['texte']] + beigabe_texte:
+        projekt_texte = ([] if projekt_kopie is None else
+                          [sicherer_pfad(projekt_kopie, p) for p in paket['projekt']['texte']])
+        for voll in [sicherer_pfad(kopie, p) for p in paket['texte']] + beigabe_texte + projekt_texte:
             texte_lesen = True
             text = voll.read_text(encoding='utf-8')
             texte_lesen = False
@@ -738,7 +781,8 @@ def ausfuehren(angaben, *, pause=time.sleep):
         if projekt_kopie is not None:
             projekt_env = {'GIT_INDEX_FILE': str(projekt_kopie / '.git/ks-verteiler-index')}
             shutil.copy2(projekt_kopie / '.git/index', projekt_env['GIT_INDEX_FILE'])
-            projekt_vorher = _projekt_baum(projekt_kopie, projekt_env)
+            projekt_pflicht = set(paket['projekt']['summen']) | set(paket['projekt']['ausgabe_ziele'])
+            projekt_vorher = _projekt_baum(projekt_kopie, projekt_env, pflicht=projekt_pflicht)
         runtime = kopie / '_runtime'
         # Nur mitgereiste Runtime-Eingaben nach der Umschreibung erfassen.
         # Kein Lesen des unveraenderten Repo-Bestands.
@@ -803,7 +847,7 @@ def ausfuehren(angaben, *, pause=time.sleep):
         projekt_dateien = {}
         projekt_ignoriert = []
         if projekt_kopie is not None:
-            projekt_nachher = _projekt_baum(projekt_kopie, projekt_env)
+            projekt_nachher = _projekt_baum(projekt_kopie, projekt_env, pflicht=projekt_pflicht)
             projekt_namen = unterschied(projekt_kopie, projekt_vorher, projekt_nachher)
             for p in projekt_namen:
                 if p == META or p.startswith(META + '/'):
