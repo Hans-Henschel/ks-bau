@@ -11,7 +11,8 @@
   let gezeigt = null, gesucht, rueckfall = '';
   const WECHSELT = 'Der Monat wechselt gerade. Bitte danach nochmals versuchen.';
   const e = new Map(), altBalken = {};
-  let rechenwegVeraltet = false;
+  // Warum der Rechenweg alt ist; leer = aktuell.
+  let rechenwegStand = '';
   // Nach „unklar“, Merkmal oder Monatswechsel: kein Schreiben ohne neu gelesenen Stand.
   let ohneStand = false;
   const SPERRSATZ = 'Speichern ist gesperrt, bis der neue Stand gelesen ist.';
@@ -88,9 +89,13 @@
   // Rechenweg und Uebersicht bleiben beim laufenden Monat; die Zeile sagt es.
   function beschrifte() {
     const s = d.querySelector('.ae-alt > summary');
-    if (s) s.textContent = 'Alle Einträge und Rechenweg' + (gezeigt ? ' – zeigt den laufenden Monat' : '') + (rechenwegVeraltet ? ' – Stand vor Deiner letzten Eingabe' : '');
+    if (s) s.textContent = 'Alle Einträge und Rechenweg' + (gezeigt ? ' – zeigt den laufenden Monat' : '') + (rechenwegStand ? ' – ' + rechenwegStand : '');
   }
-  function rechenwegAlt() { rechenwegVeraltet = true; beschrifte(); }
+  // Eine Eingabe geht vor: Ein spaeterer Monatswechsel der Uhr aendert ihren Satz nicht.
+  function rechenwegAlt(uhrWechsel) {
+    if (!uhrWechsel) rechenwegStand = 'Stand vor Deiner letzten Eingabe'; else rechenwegStand ||= 'Stand vom Vormonat';
+    beschrifte();
+  }
   // Entwurf A: der direkt folgende Januar braucht keine Jahreszahl.
   function ohneJahr(text) {
     const jahr = Number(st.heute.slice(0, 4));
@@ -186,7 +191,10 @@
     const luecke = st.lage === 'vergangen' ? !st.kosten.belastbar : st.lage === 'kommend' && Object.values(st.kosten.anbieter).some(w => w.abo_eur === null);
     const fehlt = off || luecke;
     const mindestens = 'Mindestens, bis alles eingetragen ist.';
-    const standsatz = st.lage === 'kommend' ? 'Nur Abos, noch ohne Aufladungen.' + (fehlt ? ' ' + mindestens : '') : (fehlt ? mindestens : 'Alles eingetragen.') + ausblick;
+    // Vergangen: Ein gezaehlter Abschnitt ohne Beginn ist fuer diesen Monat nur vermutet.
+    const vermutet = st.lage === 'vergangen' ? sichtbar.flatMap(p => p.abos).filter(a => a.preis !== null && !a.ab).map(a => a.titel) : [];
+    const ohneBeginn = vermutet.length ? `Ohne eingetragenen Beginn mitgezählt: ${esc(vermutet.join(', '))}.` : '';
+    const standsatz = st.lage === 'kommend' ? 'Nur Abos, noch ohne Aufladungen.' + (fehlt ? ' ' + mindestens : '') : ([fehlt ? mindestens : '', ohneBeginn].filter(Boolean).join(' ') || 'Alles eingetragen.') + ausblick;
     return `<div class="ae-a-oben${off ? '' : ' ae-voll'}"><div>${kopfzeile()}<div class="ae-summe"><b data-summe>${geld(st.summe)}</b><span data-delta></span></div><p class="ae-stand">${nachher ? `${esc(nachher.satz)}. Summe und übrige Zahlen sind noch der letzte Stand.` : standsatz}</p></div>${off ? `<section class="ae-tafel ae-fehlt" aria-label="Das fehlt noch"><ul>${aufg.join('')}</ul></section>` : ''}</div>
       <div class="ae-a-listenkopf"><h2>Anbieter und Abos</h2>${laufend ? auf(kn, 'Neues Abo', 'ae-knopf') : ''}</div>
       ${xn ? panel(kn, `<label class="ae-f">Anbieter<input class="ae-text${fehl(xn, 'name') ? ' ae-falsch' : ''}" ${f(kn, 'name')} ${fehl(xn, 'name') ? `aria-invalid="true" aria-describedby="${fid(kn)}"` : ''} maxlength="80" autocomplete="off" value="${esc(xn.name)}"></label>${bp ? `<label class="ae-f">Name des Kontos<input class="ae-text${fehl(xn, 'konto') ? ' ae-falsch' : ''}" ${f(kn, 'konto')} ${fehl(xn, 'konto') ? `aria-invalid="true" aria-describedby="${fid(kn)}"` : ''} maxlength="80" autocomplete="off" value="${esc(xn.konto ?? kontoname(bp))}"></label>` : ''}<label class="ae-f">Preis im Monat${geldfeld(kn, xn, 'Preis im Monat', xn.betrag)}</label>${auswahl(kn, xn, 'Seit wann?', wahlAb())}<label class="ae-haken"><input type="checkbox" ${f(kn, 'auflad')} ${xn.auflad ? 'checked' : ''}>Dort lade ich auch Guthaben auf</label>${tun(kn)}${fehlertext(kn, xn)}`) : ''}
@@ -242,7 +250,8 @@
     if (bleibtOffen()) return;
     const fokus = [knopf(K('monat', von), 'monat')];
     fokus.von = kennung(d.activeElement);
-    gesucht = ziel === 'heute' || ziel === st.heute.slice(0, 7) ? null : ziel;
+    // Welcher Monat laeuft, entscheidet der Dienst: st.heute kann vom Vormonat sein.
+    gesucht = ziel === 'heute' ? null : ziel;
     // Ohne Antwort bleibt `gezeigt`, also der alte Monat, samt Hinweis stehen.
     try { await laden(fokus); } finally { gesucht = undefined; }
   }
@@ -254,7 +263,8 @@
   async function ruf(pfad, koerper) {
     // Plan: nach 8 s unbekannter Ausgang, niemals automatisch nochmals schreiben.
     const controller = new AbortController(), timer = setTimeout(() => controller.abort(), FRIST_MS);
-    // Nur ein anderer als der laufende Monat geht mit: sonst keine Vorabfrage beim Lesen.
+    // Mit geht der gezeigte andere oder der gerade angeklickte Monat; im laufenden
+    // entsteht so beim Lesen keine Vorabfrage.
     const monat = gesucht === undefined ? gezeigt : gesucht, kopf = monat ? {'X-KS-Monat': monat} : {};
     try {
       const antwort = await fetch(DIENST + pfad, {cache: 'no-store', credentials: 'omit', signal: controller.signal, headers: kopf, ...(koerper ? {method: 'POST', headers: {...kopf, 'Content-Type': 'application/json', 'X-KS-Merkmal': st.merkmal}, body: JSON.stringify(koerper)} : {})});
@@ -291,11 +301,13 @@
     const verlangt = gesucht === undefined ? gezeigt : gesucht;
     const anderer = !!st && st.gezeigt !== neu.gezeigt;
     // Ein neuer laufender Monat (Uhr) macht den Rechenweg ebenfalls alt.
-    const geaendert = st && (st.liste_stand !== neu.liste_stand || st.heute.slice(0, 7) !== neu.heute.slice(0, 7) || (!anderer && JSON.stringify(st.kosten) !== JSON.stringify(neu.kosten)));
+    const eingegeben = !!st && st.liste_stand !== neu.liste_stand;
+    const uhrWechsel = !!st && !eingegeben && st.heute.slice(0, 7) !== neu.heute.slice(0, 7);
+    const geaendert = eingegeben || uhrWechsel || (!!st && !anderer && JSON.stringify(st.kosten) !== JSON.stringify(neu.kosten));
     if (anderer) altSumme = null; // Zwei Monate sind keine Aenderung der Summe.
     st = neu; gezeigt = neu.lage === 'laufend' ? null : neu.gezeigt;
     aufbauen(); if (!host) return;
-    if (geaendert) rechenwegAlt();
+    if (geaendert) rechenwegAlt(uhrWechsel);
     // Ohne Neues nicht zeichnen. Rückgabe: wurde gezeichnet?
     if (gleich) host.querySelector('[data-uebersicht]').textContent = lageText(); else male(ziel); schutz();
     // Der verlangte Monat ist aus der Reichweite gefallen.

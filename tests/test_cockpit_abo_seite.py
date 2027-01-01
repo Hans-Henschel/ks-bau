@@ -1958,6 +1958,8 @@ def test_w16_luecke_im_anderen_monat_heisst_nicht_fertig(welt):
     def ohne(bedingung):
         liste_aendern(lambda d: d.update(abos=[a for a in d['abos'] if not bedingung(a)]))
     ohne(lambda a: a['betrag'] is None)
+    # Mit Beginn: sonst nennt der Vormonat die Abos als nur vermutet.
+    liste_aendern(lambda d: [a.update(ab='2026-01-01') for a in d['abos']])
     p = oeffne(welt)
     stand = p.locator('.ae-a-oben .ae-stand')
     zum_vormonat(p)
@@ -1981,12 +1983,57 @@ def test_w16_rechenweg_nach_monatswechsel_der_uhr_veraltet(welt):
     # Nachbar: test_w16_rechenweg_nicht_still_veraltet aendert durch eine Eingabe. W13 Beispiel 52.
     p = oeffne(welt)
     fach = p.locator('.ae-alt > summary')
-    expect(fach).not_to_contain_text('Stand vor Deiner letzten Eingabe')
+    expect(fach).not_to_contain_text('Stand v')
     welt.jetzt[0] = datetime.fromisoformat('2027-01-01T12:00:00+01:00')
     p.clock.set_system_time(welt.jetzt[0])
     hintergrund_lesen(p)
     titel(p, 'Du zahlst im Januar')
-    expect(fach).to_contain_text('Stand vor Deiner letzten Eingabe')
+    expect(fach).to_contain_text('Stand vom Vormonat')
+    expect(fach).not_to_contain_text('letzten Eingabe')
+
+
+def test_w16_abo_ohne_beginn_wird_im_vergangenen_monat_genannt(welt):
+    # Nachbar: test_w16_luecke_im_anderen_monat_heisst_nicht_fertig hat ueberall einen Beginn. W13 Beispiel 52.
+    assert rk.ausfuehren(['aufladung', 'Command Code', '2026-11-12', '7'])[0] == 0
+    def mit_beginn(d):
+        d['abos'] = [a for a in d['abos'] if a['betrag'] is not None]
+        for a in d['abos']:
+            if a['anbieter'] != 'Agy' and a['bezeichnung'] != 'Claude A':
+                a['ab'] = '2026-01-01'
+    liste_aendern(mit_beginn)
+    p = oeffne(welt)
+    stand = p.locator('.ae-a-oben .ae-stand')
+    satz = 'Ohne eingetragenen Beginn mitgezählt: Claude A, Agy.'
+    expect(stand).not_to_contain_text('Ohne eingetragenen Beginn')
+    zum_vormonat(p)
+    expect(stand).to_have_text(satz)
+    monat_knopf(p, 'Heute').click()
+    monat_knopf(p, 'Monat vor: Januar 2027').click()
+    titel(p, 'Voraussichtlich im Januar 2027')
+    expect(stand).to_have_text('Nur Abos, noch ohne Aufladungen.')
+    # Ohne Preis steckt ein Abo nicht in der Summe und wird nicht genannt.
+    liste_aendern(lambda d: d['abos'].append(dict(anbieter='Claude', bezeichnung='Viertes Konto',
+                                                 betrag=None, ab=None, bis=None)))
+    p.reload()
+    titel(p, 'Du zahlst im Dezember')
+    zum_vormonat(p)
+    expect(stand).to_have_text('Mindestens, bis alles eingetragen ist. ' + satz)
+
+
+def test_w16_monat_vor_kurz_nach_mitternacht(welt):
+    # Nachbar: test_w16_monat_tastatur_und_uhr liest vor dem Klick den neuen Stand. W13 Beispiel 52.
+    assert rk.ausfuehren(['aufladung', 'Command Code', '2026-11-12', '7'])[0] == 0
+    p = oeffne(welt)
+    zum_vormonat(p)
+    # Neuer Tag ohne Lesetakt: Die Seite kennt noch den Dezember als laufend.
+    welt.jetzt[0] = datetime.fromisoformat('2027-01-01T00:00:10+01:00')
+    p.clock.set_system_time(welt.jetzt[0])
+    monat_knopf(p, 'Monat vor: Dezember').click()
+    titel(p, 'Deine Kosten im Dezember 2026')
+    summe(p, 547)
+    expect(p.locator('.ae-alt > summary')).to_contain_text('Stand vom Vormonat')
+    monat_knopf(p, 'Heute').click()
+    titel(p, 'Du zahlst im Januar')
 
 
 def test_w16_aufladung_ohne_abo_im_monat(welt):

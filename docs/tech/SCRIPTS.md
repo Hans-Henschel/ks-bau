@@ -292,7 +292,12 @@ HTTP-Grenze; kein Test legt Aufgaben an oder startet den Dienst dauerhaft.
   aufladbare Anbieter mit irgendeinem Abo oder irgendeiner Aufladung mit seiner
   Aufladungs-Zeile (`nachtragbar`); wird keine erwartet (`erwartet`), steht dort
   „keine eingetragen“. Ein geleertes Feld der Preis-Frage gilt nicht als
-  angefangen. Wechselt der laufende Monat, gilt der Rechenweg als veraltet.
+  angefangen. Wechselt der laufende Monat, gilt der Rechenweg als veraltet („Stand vom
+  Vormonat“; nach einer Eingabe bleibt „Stand vor Deiner letzten Eingabe“).
+  Stecken in der Summe eines vergangenen Monats Abos ohne eingetragenen Beginn,
+  nennt die Seite sie statt „Alles eingetragen.“ („Ohne eingetragenen Beginn
+  mitgezählt: …“, bei Lücken nach „Mindestens, …“). Ein Pfeil schickt immer den
+  angeklickten Monat mit, auch den laufenden; nur „Heute“ lässt die Kopfzeile weg.
   Monatsnamen in Meldung und Verlauf tragen ein fremdes Jahr. Gemessen am Dienst mit Wegwerf-Liste (40 Läufe,
   Median): Vorabfrage **1,3 ms**, Leseabfrage **3 ms**; im laufenden Monat
   entsteht keine Vorabfrage fürs Lesen. Kein Lauf im Hintergrund.
@@ -302,7 +307,8 @@ HTTP-Grenze; kein Test legt Aufgaben an oder startet den Dienst dauerhaft.
 - Auf `/rk_zahlt-detail` zeichnet `assets/abo_eingabe.js` Entwurf A innerhalb
   der echten Navigation; die bisherige Leseansicht bleibt unter „Alle Einträge
   und Rechenweg“. Nach einer Änderung trägt das Fach sichtbar „Stand vor Deiner
-  letzten Eingabe“, ohne Neuladen und ohne Getipptes zu verwerfen.
+  letzten Eingabe“ (nach einem Monatswechsel der Uhr „Stand vom Vormonat“),
+  ohne Neuladen und ohne Getipptes zu verwerfen.
   Auf jeder anderen Seite endet das Skript vor jedem Zugriff.
   `glance.yml::document.head` bindet Skript, `data-dienst` und eigenen Stil ein;
   Erzeuger ersetzt Port und Asset-Hashes wie bei den übrigen Assets.
