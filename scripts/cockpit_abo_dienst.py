@@ -12,7 +12,10 @@ GET /stand -> {merkmal, heute: ISO-Tag, monat, naechster, summe: Zahl|null,
          ende: ISO-Tag|null (Ende der ganzen Reihe),
          absage_bis: ISO-Tag|null (gesetzt, solange die Reihe erst geplant ist;
          `absagen` mit diesem Tag sagt sie ab, Befehl `ende`)}],
- aufladungen: {zahl,summe,zuletzt,keine,eintraege: [Zahlung],letzter_betrag}}],
+ nachtragbar: bool (vergangener Monat, aufladbar, irgendwann Abo oder
+ Aufladung: die Aufladungs-Zeile steht dort auch ohne beides im Monat),
+ aufladungen: {zahl,summe,zuletzt,keine,erwartet: bool (der Rechenkern
+ erwartet in diesem Monat eine Aufladung),eintraege: [Zahlung],letzter_betrag}}],
  aufgaben: [{art,anbieter,name,text,ab?,bis?}], verlauf: [{zeit,anzeigezeit: ISO-Zeit|null,text,ruecknehmbar,zurueckgenommen}],
  erstpreis traegt ab als Text (leer = Abschnitt ohne Beginn); die Aufgabe
  liefert ab/bis als ISO-Tag|null. Die Vorpruefung schuetzt fremde Preisnachtraege.
@@ -133,7 +136,7 @@ def gegenstand(argv, heute):
         case ['weiter', p, n]:
             return f'„Doch behalten“ für {abo_name(p, n)}'
         case ['keine-aufladung', p, m]:
-            return f'„Keine Aufladung“ für {p} im {MONATE[int(m[5:]) - 1]}'
+            return f'„Keine Aufladung“ für {p} im {monat_name(m, heute)}'
         case ['kurs', *_]:
             return 'Wechselkurs'
     return 'eine ältere Eingabe'
@@ -194,7 +197,7 @@ def satz(argv, heute, journal=()):
         case ['weiter', p, n]:
             return f'{abo_name(p, n)} läuft weiter'
         case ['keine-aufladung', p, m]:
-            return f'{p} im {MONATE[int(m[5:]) - 1]} nicht aufgeladen'
+            return f'{p} im {monat_name(m, heute)} nicht aufgeladen'
         case ['zuruecknehmen', zeit]:
             return ruecknahme_satz(zeit, heute, journal)
         case ['kurs', b, 'usd-je-eur' | 'eur-je-usd', d]:
@@ -416,15 +419,17 @@ def stand(ziel, nachzug, *, jetzt=None, monat=None):
         alle_lad = sorted((z for z in liste['aufladungen'] if z['anbieter'] == p), key=lambda z: z['datum'])
         auf = p in liste['aufladbar']
         keine = rk.keine_aufladung(liste, p, (anfang, ende))
-        if lage != 'kommend' and rk.aufladungen_erwartet(liste, p, (anfang, ende)) and not lad and not keine:
+        erwartet = rk.aufladungen_erwartet(liste, p, (anfang, ende))
+        if lage != 'kommend' and erwartet and not lad and not keine:
             wann = 'diesen Monat' if lage == 'laufend' else 'im ' + monat_name(gezeigt, h)
             aufgaben.append(dict(art='aufladung', anbieter=p, name='', text=f'{p}: Was hast Du {wann} aufgeladen?'))
         if lage == 'laufend' and p in rk.BEKANNTE_ANBIETER and not namen:
             aufgaben.append(dict(art='neu', anbieter=p, name='', text=p + ': Was kostet es?'))
         anbieter.append(dict(name=p, summe=rk._geld(w['bekannt_eur']) + ' €',
             anteil=0 if not kosten['bekannt_eur'] else w['bekannt_eur'] / kosten['bekannt_eur'] * 100,
-            abos=abos, aufladbar=auf, aufladungen=dict(zahl=len(lad), summe=rk._geld(w['aufladungen_eur']) + ' €',
-            zuletzt=tag(max(z['datum'] for z in lad), h) if lad else '', keine=keine, eintraege=lad,
+            abos=abos, aufladbar=auf,
+            nachtragbar=lage == 'vergangen' and auf and bool(namen or alle_lad), aufladungen=dict(zahl=len(lad), summe=rk._geld(w['aufladungen_eur']) + ' €',
+            zuletzt=tag(max(z['datum'] for z in lad), h) if lad else '', keine=keine, erwartet=erwartet, eintraege=lad,
             letzter_betrag=None if not alle_lad else rk._geld(alle_lad[-1]['betrag']).replace('.', ''))))
     laufende = len(rk._aktive_eintraege(liste, 'Claude', (h, h)))
     preise = rk.claude_preise(liste, h)
@@ -808,6 +813,10 @@ class Anfrage(BaseHTTPRequestHandler):
         frage, ruecknahme, bestaetigung, verworfen, abweisung_details = [], [], [], [], []
         hoch, direkt = [], []  # Rueckfrage zum Betrag; eigene, schon fertige Meldung.
         absagen = []  # Name des Abos, wenn der Befehl `ende` ein geplantes Abo absagt.
+        def monat_kommt():
+            # Erst die Form: ein unlesbarer Monat ist kein kommender, ihn weist `rk` ab.
+            return (e['aktion'] == 'keine' and re.fullmatch(rk.MONAT_MUSTER, e['monat']) is not None
+                    and e['monat'] > heute.strftime('%Y-%m'))
         def vorher(d):
             if 'anbieter' in e:
                 bekannte = dict.fromkeys([*rk.BEKANNTE_ANBIETER, *d['aufladbar'],
@@ -818,7 +827,7 @@ class Anfrage(BaseHTTPRequestHandler):
                 if treffer:
                     e['anbieter'] = treffer[0]
                     befehl[:] = bau(e, heute)
-            if e['aktion'] == 'keine' and e['monat'] > heute.strftime('%Y-%m'):
+            if monat_kommt():
                 raise rk.EingabeAbgewiesen('Dieser Monat kommt erst noch. Bitte den Monat neu ansehen.')
             if e['aktion'] == 'erstpreis':
                 treffer = [a for a in d['abos'] if (a['anbieter'], a['bezeichnung'], a['ab']) ==
@@ -881,10 +890,9 @@ class Anfrage(BaseHTTPRequestHandler):
             except Exception:  # Abgewiesen ist sicher nichts geschrieben: trotzdem antworten.
                 self.server.protokoll('meldung_fehler')
                 text = 'Die Eingabe konnte nicht übernommen werden.'
-            monat_kommt = e['aktion'] == 'keine' and e['monat'] > heute.strftime('%Y-%m')
             rueckfrage = 'doppelt' if frage else 'hoch' if hoch else None
             return self.fehler(409 if rueckfrage else 422 if code == rk.ABWEISUNG else 503,
-                rueckfrage or ('monat' if monat_kommt else 'nicht_gespeichert'),
+                rueckfrage or ('monat' if monat_kommt() else 'nicht_gespeichert'),
                 ('' if rueckfrage else 'Nicht gespeichert. ') + text, blockierende_eingabe=block)
         gespeichert, st = None, None
         anzeigefehler = False

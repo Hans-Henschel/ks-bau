@@ -1260,3 +1260,19 @@ def test_w16_absagen_beendet_kein_laufendes_abo(welt):
     assert code == 200 and aus['gespeichert']['text'] == 'Abgesagt: Claude B', aus
     assert _LADER()['journal'][-1]['eingabe'] == ['ende', 'Claude', 'B', '2026-12-31']
     assert [a['bezeichnung'] for a in _LADER()['abos']] == ['A', 'Abo']
+
+
+def test_w16_monatsname_mit_jahr(welt, monkeypatch):
+    # Nachbar: test_w16_keine_aufladung_nicht_im_kommenden_monat prueft keinen Text. W13 Beispiel 56.
+    jetzt = datetime.fromisoformat('2027-01-02T12:00:00+01:00')
+    _uhr_stellen(monkeypatch, jetzt)
+    monkeypatch.setattr(rk, '_jetzt', lambda: jetzt.isoformat())
+    code, _, aus = anfrage(welt, 'POST', '/eingabe', daten=dict(
+        aktion='keine', anbieter='Command Code', monat='2026-11'))
+    assert code == 200
+    assert aus['gespeichert']['text'] == 'Command Code im November 2026 nicht aufgeladen'
+    assert aus['stand']['verlauf'][0]['text'] == 'Command Code im November 2026 nicht aufgeladen'
+    code, _, zurueck = anfrage(welt, 'POST', '/eingabe', daten=dict(
+        aktion='zuruecknehmen', zeit=aus['gespeichert']['zeit']))
+    assert code == 200
+    assert zurueck['meldung'] == 'Zurückgenommen: „Keine Aufladung“ für Command Code im November 2026'

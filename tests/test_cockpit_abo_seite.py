@@ -1880,3 +1880,119 @@ def test_w16_monat_tastatur_und_uhr(welt):
     p.clock.set_system_time(welt.jetzt[0])
     hintergrund_lesen(p)
     titel(p, 'Du zahlst im Februar')
+
+
+def liste_aendern(wie):
+    def mit(d):
+        wie(d)
+        return d
+    assert az.aendere(rk.ABLAGE_NAME, mit, lambda t: pytest.fail(t))
+
+
+def test_w16_eingabe_bleibt_bei_ihrem_monat(welt):
+    # Nachbar: test_w16_letzter_eintrag_weg_zeigt_laufenden hat dabei kein offenes Formular. W13 Beispiel 54.
+    assert rk.ausfuehren(['aufladung', 'Command Code', '2026-10-12', '7'])[0] == 0
+    p = oeffne(welt)
+    zum_vormonat(p)
+    monat_knopf(p, 'Monat zurück: Oktober').click()
+    titel(p, 'Deine Kosten im Oktober')
+    p.get_by_role('button', name='Command Code aufgeladen', exact=True).click()
+    p.get_by_label('Command Code aufgeladen mit', exact=True).fill('29')
+    p.get_by_label('Tag', exact=True).fill('2026-10-13')
+    p.locator('.ae-verlauf summary').click()
+    p.locator('.ae-verlauf').get_by_role('button', name='Rückgängig').click()
+    titel(p, 'Du zahlst im Dezember')
+    rest = p.locator('.ae-form', has_text='Diese Eingabe gehört zu Oktober.')
+    betrag = rest.get_by_label('Command Code Aufladung, getippter Betrag', exact=True)
+    expect(betrag).to_have_value('29')
+    expect(betrag).to_have_attribute('readonly', '')
+    expect(p.get_by_label('Command Code aufgeladen mit', exact=True)).to_have_count(0)
+    expect(rest.get_by_role('button', name='Speichern', exact=True)).to_have_count(0)
+    betrag.press('Enter')
+    rest.get_by_role('button', name='Verwerfen', exact=True).click()
+    expect(rest).to_have_count(0)
+    expect(p.locator('.ae[aria-busy]')).to_have_count(0)
+    assert not welt.preise()['aufladungen']
+
+
+def test_w16_luecke_im_anderen_monat_heisst_nicht_fertig(welt):
+    # Nachbar: test_w16_abos_nur_lesbar_im_anderen_monat hat eine Luecke mit Zeile „Preis fehlt“. W13 Beispiel 52.
+    assert rk.ausfuehren(['aufladung', 'Command Code', '2026-11-12', '7'])[0] == 0
+    def ohne(bedingung):
+        liste_aendern(lambda d: d.update(abos=[a for a in d['abos'] if not bedingung(a)]))
+    ohne(lambda a: a['betrag'] is None)
+    p = oeffne(welt)
+    stand = p.locator('.ae-a-oben .ae-stand')
+    zum_vormonat(p)
+    expect(stand).to_have_text('Alles eingetragen.')
+    monat_knopf(p, 'Heute').click()
+    monat_knopf(p, 'Monat vor: Januar 2027').click()
+    titel(p, 'Voraussichtlich im Januar 2027')
+    expect(stand).to_have_text('Nur Abos, noch ohne Aufladungen.')
+    ohne(lambda a: a['anbieter'] == 'Agy')
+    p.reload()
+    summe(p, 530)
+    zum_vormonat(p)
+    expect(stand).to_have_text('Mindestens, bis alles eingetragen ist.')
+    monat_knopf(p, 'Heute').click()
+    monat_knopf(p, 'Monat vor: Januar 2027').click()
+    titel(p, 'Voraussichtlich im Januar 2027')
+    expect(stand).to_have_text('Nur Abos, noch ohne Aufladungen. Mindestens, bis alles eingetragen ist.')
+
+
+def test_w16_rechenweg_nach_monatswechsel_der_uhr_veraltet(welt):
+    # Nachbar: test_w16_rechenweg_nicht_still_veraltet aendert durch eine Eingabe. W13 Beispiel 52.
+    p = oeffne(welt)
+    fach = p.locator('.ae-alt > summary')
+    expect(fach).not_to_contain_text('Stand vor Deiner letzten Eingabe')
+    welt.jetzt[0] = datetime.fromisoformat('2027-01-01T12:00:00+01:00')
+    p.clock.set_system_time(welt.jetzt[0])
+    hintergrund_lesen(p)
+    titel(p, 'Du zahlst im Januar')
+    expect(fach).to_contain_text('Stand vor Deiner letzten Eingabe')
+
+
+def test_w16_aufladung_ohne_abo_im_monat(welt):
+    # Nachbar: test_w16_aufladung_im_anderen_monat hat im Vormonat ein laufendes Abo. W13 Beispiel 53.
+    def spaeter(d):
+        next(a for a in d['abos'] if a['anbieter'] == 'Command Code')['ab'] = '2026-12-01'
+        d['aufladbar'].append('Nur Vorgemerkt')
+    liste_aendern(spaeter)
+    p = oeffne(welt)
+    zum_vormonat(p)
+    summe(p, 540)
+    anbieter = p.locator('.ae-anb').filter(has_text='Command Code')
+    expect(anbieter.locator('.ae-notiz')).to_have_text('keine eingetragen')
+    expect(anbieter.locator('.ae-offen')).to_have_count(0)
+    expect(p.get_by_role('button', name='Es gab keine', exact=True)).to_have_count(0)
+    expect(p.locator('.ae')).not_to_contain_text('Nur Vorgemerkt')
+    p.get_by_role('button', name='Command Code aufgeladen', exact=True).click()
+    betrag = p.get_by_label('Command Code aufgeladen mit', exact=True)
+    betrag.fill('7')
+    p.get_by_label('Tag', exact=True).fill('2026-11-12')
+    betrag.press('Enter')
+    gespeichert(p)
+    summe(p, 547)
+    assert [a['datum'] for a in welt.preise()['aufladungen']] == ['2026-11-12']
+    monat_knopf(p, 'Heute').click()
+    titel(p, 'Du zahlst im Dezember')
+    summe(p, 547)
+
+
+def test_w16_geleerte_preisfrage_sperrt_nicht(welt):
+    # Nachbar: test_w16_monatswechsel_schuetzt_getipptes tippt nur im Preisfeld der Zeile. W13 Beispiel 54.
+    p = oeffne(welt)
+    fehlt = p.locator('.ae-fehlt')
+    feld = fehlt.get_by_label(re.compile('Viertes Konto: Was kostet es'))
+    verwerfen = fehlt.get_by_role('button', name='Verwerfen', exact=True)
+    feld.fill('7')
+    expect(verwerfen).to_be_visible()
+    feld.fill('')
+    expect(verwerfen).to_have_count(0)
+    zum_vormonat(p)
+    monat_knopf(p, 'Heute').click()
+    titel(p, 'Du zahlst im Dezember')
+    feld.fill('7')
+    verwerfen.click()
+    expect(feld).to_have_value('')
+    zum_vormonat(p)

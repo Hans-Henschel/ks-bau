@@ -283,7 +283,16 @@ HTTP-Grenze; kein Test legt Aufgaben an oder startet den Dienst dauerhaft.
   ohne Beginn verschieben sie nicht. Die Felder `gezeigt`, `lage`, `zurueck`,
   `vor` samt Namen stehen im Modul-Kopf. Die Summe eines Monats kommt aus
   `monatskosten()`; die Abo-Zeilen anderer Monate (`monats_zeile()`) zeigen den
-  Abschnitt, den diese zählt. Gemessen am Dienst mit Wegwerf-Liste (40 Läufe,
+  Abschnitt, den diese zählt. Jede angefangene Eingabe gehört zu dem Monat, in
+  dem sie begonnen wurde; zeigt die Seite einen anderen, bleibt sie nur lesbar
+  mit „Diese Eingabe gehört zu …“ und „Verwerfen“. Ein anderer Monat heißt nur
+  vollständig, wenn `monatskosten()` keine Lücke meldet (vergangen: `belastbar`,
+  kommend: kein Anbieter ohne `abo_eur`). In einem vergangenen Monat steht jeder
+  aufladbare Anbieter mit irgendeinem Abo oder irgendeiner Aufladung mit seiner
+  Aufladungs-Zeile (`nachtragbar`); wird keine erwartet (`erwartet`), steht dort
+  „keine eingetragen“. Ein geleertes Feld der Preis-Frage gilt nicht als
+  angefangen. Wechselt der laufende Monat, gilt der Rechenweg als veraltet.
+  Monatsnamen in Meldung und Verlauf tragen ein fremdes Jahr. Gemessen am Dienst mit Wegwerf-Liste (40 Läufe,
   Median): Vorabfrage **1,3 ms**, Leseabfrage **3 ms**; im laufenden Monat
   entsteht keine Vorabfrage fürs Lesen. Kein Lauf im Hintergrund.
 
