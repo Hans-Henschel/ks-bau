@@ -54,9 +54,12 @@ pytestmark += [mark.schwer(warum_nicht_leichter="End-zu-End-Lauf von build.py al
 
 def test_pi_bau_choices_come_from_adapter(monkeypatch, capsys):
     assert "pi" in build.SCHREIBFAEHIGE_CLIS
-    monkeypatch.setattr(build, "cmd_build", lambda args: 0 if args.cli == "pi" else 1)
+    eingang = []
+    monkeypatch.setattr(build, "cmd_build", lambda args: eingang.append(args) or (0 if args.cli == "pi" else 1))
     assert build.main(["--cli", "pi", "--model", "openai/gpt-6.1-sol",
-                       "--task-file", "fake.md", "--out-dir", "fake"]) == 0
+                       "--task-file", "fake.md", "--out-dir", "fake",
+                       "--wahl-grund", "Grund der Starter-Wahl"]) == 0
+    assert eingang[0].wahl_grund == "Grund der Starter-Wahl"
 
 
 def test_pi_help_lists_every_adapter_cli(capsys):
@@ -282,6 +285,8 @@ def _run_build(fake_result, files_present_out_dir=None, cli="opencode",
     del ADAPTER_CALLS[:]
 
     def fake_run_adapter(cli_, model_, prompt_file, timeout, effort=None, **kw):
+        # 4d: auch feste Wuensche reichen ihren Grund durch.
+        assert kw.get("wahl_grund") is not None
         # Prompt-Datei existiert real (von cmd_build angelegt)?  Nur pruefen, nicht lesen.
         ADAPTER_CALLS.append((cli_, model_))
         result = fake_result() if callable(fake_result) else fake_result
@@ -323,13 +328,25 @@ def _list_files(out_dir):
 
 
 # --------------------------------------------------------------------------- #
-def test_a_valid_receipt_reports_path():
+def test_a_valid_receipt_reports_path(monkeypatch):
     """(a) gueltige Quittung -> Exit 0, stdout-JSON traegt 'gemeldet', nichts
     geschrieben (build.py schreibt selbst nichts mehr)."""
     raw = _envelope([{"path": "sub/a.py"}])
     res = {"adapter_exit": 0, "raw_output": raw, "returncode": 0, "error": ""}
+    gesehen = []
+    original = build._cmd_build_inner
+    def inner(args, *a, **kw):
+        gesehen.append(args.wahl_grund)
+        return original(args, *a, **kw)
+    monkeypatch.setattr(build, "_cmd_build_inner", inner)
     code, report, out_dir = _run_build(res)
     assert code == 0, code
+    from modellkarte import wahl_grund
+    from gegencheck import konto
+    assert gesehen == [wahl_grund(
+        "bauer", "opencode", "openai/gpt-6.1-sol",
+        konto("openai/gpt-6.1-sol", cli="opencode"), None,
+        freigabe="gepruefter Wunsch", platz=1, gesamt=1, ausgeschlossen=())]
     # build.py schreibt nichts — die Datei liegt NICHT da
     assert not os.path.isfile(os.path.join(out_dir, "sub", "a.py")), \
         "build.py darf selbst keine Datei schreiben"

@@ -706,7 +706,7 @@ def _starte_umgebung(tmp_path, monkeypatch, plan_text="# Plan\n"):
     prompt = tmp_path / "pruef.md"
     prompt.write_text("Pruefung", encoding="utf-8")
     argv = ["--plan-doc", _PLAN_DOC, "--plan-modell", "m",
-            "--build-model", "opencode-go/deepseek-v4.1-flash",
+            "--build-cli", "opencode", "--build-model", "opencode-go/deepseek-v4.1-flash",
             "--build-task-file", str(task), "--prompt-file", str(prompt),
             "--build-out-dir", str(bau), "--test-path", str(bau / "tests"),
             "--konzept-doc", "keins", "--hauptplan-doc", str(prompt)]

@@ -1000,7 +1000,7 @@ def _werkstueck_abschnitt(projekt, nr, verweis):
     pfad = _werkstueck_pfad(projekt, nr)
     return ("## Werkstück\nGebaut wird im Werkstück `%s`, Repo `%s`; dieser Ordner bleibt Steuer-Ordner für Plan, "
             "Uebergabe.md und Ticket. Der Graph läuft mit `python scripts/graph_starter.py … --workspace-root \"%s\" "
-            "--build-out-dir \"%s\" --test-path \"%s\" --build-cli claude "
+            "--build-out-dir \"%s\" --test-path \"%s\" "
             "--plan-modell \"<PLAN-AUTOR-MODELL>\"`. "
             "Den Platzhalter durch das Modell ersetzen, das den Plan geschrieben hat; "
             "ohne Plan-Schreibauftrag ist diese Angabe bei Kontra, Treue oder Plan-Gegencheck Pflicht. "

@@ -136,7 +136,7 @@ def _basis_args(tmp_path, **overrides):
     argv = [
         "--plan-doc", _REL_VORHABEN + "/bau-system/2022-sys-schlank-01-e4-rest/BAUPLAN_SYS-GRAPH-PLANPHASE-01.md",
         # SYS-HELFER-FREIGABE-01 B.5 (E2): freigegebenes Bau-Modell (CLI opencode).
-        "--build-model", "opencode-go/deepseek-v4.1-flash",
+        "--build-cli", "opencode", "--build-model", "opencode-go/deepseek-v4.1-flash",
         "--plan-modell", "claude-sonnet-5-5",
         "--build-task-file", str(task),
         "--prompt-file", str(prompt),

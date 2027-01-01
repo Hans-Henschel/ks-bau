@@ -668,7 +668,7 @@ def _starter_argv(tmp_path, test_pfade):
         # im vollen Text — der Vorflug (f) weist Papiere ab, die einen Listen-
         # Pfad nennen.
         "--plan-doc", _PLAN_FENSTER,
-        "--build-model", "opencode-go/deepseek-v4.1-flash",
+        "--build-cli", "opencode", "--build-model", "opencode-go/deepseek-v4.1-flash",
         "--plan-modell", "claude-sonnet-5-5",
         "--build-task-file", str(task),
         "--prompt-file", str(prompt),
