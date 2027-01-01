@@ -1948,7 +1948,7 @@ def _war8_lauf(repo, lauf_id, roh, *, monkeypatch, antwort, stufe="leicht",
 
 def _5971_handlauf(werk, issue, monkeypatch, capsys, *, abschnitt=False,
                   fehlt=False, schreibfehler=False, kollision=None, selbstpfad=False,
-                  geheimnis=False, lesefehler=False, pfade=None):
+                  geheimnis=False, lesefehler=False, pfade=None, relativ=False):
     """Echter Handweg bis zu den gemeinsamen, an Modelle gesendeten Papieren."""
     repo, _ = werk
     _gc_grenzen(monkeypatch, issue, "GO", "erfolgreich")
@@ -1962,6 +1962,9 @@ def _5971_handlauf(werk, issue, monkeypatch, capsys, *, abschnitt=False,
     prompt.write_bytes(b"# Handauftrag\r\n" + (
         ("\r\n" + kopf + "\r\nVorhandener Bericht\r\n").encode() if kopf else b"")
         + ((str(prompt) + "\n" + prompt.as_posix() + "\n").encode() if selbstpfad else b""))
+    if relativ:
+        monkeypatch.chdir(repo)
+        prompt.write_bytes(prompt.read_bytes() + b"docs/bauplan.md\n")
     vorher = prompt.read_bytes()
     (repo / ".git/info/exclude").write_text("_runtime/\n", encoding="utf-8")
     runtime = repo / "_runtime"
@@ -1999,7 +2002,7 @@ def _5971_handlauf(werk, issue, monkeypatch, capsys, *, abschnitt=False,
     monkeypatch.setattr(gc, "run_adapter", adapter)
     args = _war8_args(repo)
     args.audit_lauf = "probe5971"
-    args.prompt_file = prompt.as_posix()
+    args.prompt_file = "plan.md" if relativ else prompt.as_posix()
     zusatz = ziel if kollision == "papier" else repo / "zusatz.md"
     zusatz.parent.mkdir(parents=True, exist_ok=True)
     zusatz.write_bytes(b"Weiteres Papier\n")
@@ -2021,7 +2024,7 @@ def _5971_handlauf(werk, issue, monkeypatch, capsys, *, abschnitt=False,
     assert code == 0, ausgabe.err + ausgabe.out
     report = json.loads(ausgabe.out)
     assert prompt.read_bytes() == vorher
-    assert report["prompt_file"] == str(prompt)
+    assert report["prompt_file"] == ("plan.md" if relativ else str(prompt))
     assert len(gesendet) == 2
     assert gesendet[0] == gesendet[1]
     assert all(papiere[1] == zusatz.read_bytes() for _, papiere in gesendet)
@@ -2094,6 +2097,35 @@ def test_5971_eigener_pfad_im_auftrag_zeigt_auf_ergaenzte_fassung(
     assert (repo / "plan.md").as_posix().encode() not in prompt
     assert str(pfade[0][0]).encode() in prompt
     assert b"BERICHT-5971" in papiere[0]
+    assert str(repo / "plan.md").encode() not in papiere[0]
+    assert (repo / "plan.md").as_posix().encode() not in papiere[0]
+    assert report["prompt_file_ergaenzt"].encode() in papiere[0]
+
+
+def test_5971_relativer_aufruf_verfaelscht_keine_dateinamen(
+        werk, issue, monkeypatch, capsys):
+    pfade = []
+    repo, _, (prompt, papiere), report, _ = _5971_handlauf(
+        werk, issue, monkeypatch, capsys, selbstpfad=True, relativ=True, pfade=pfade)
+    for text in (prompt, papiere[0]):
+        assert b"docs/bauplan.md" in text.splitlines()
+        assert str(repo / "plan.md").encode() not in text
+        assert (repo / "plan.md").as_posix().encode() not in text
+    assert report["prompt_file_ergaenzt"].encode() in papiere[0]
+    assert str(pfade[0][0]).encode() in prompt
+
+
+def test_5971_genannter_bericht_hebt_suchbefund_auf(werk, issue, monkeypatch, capsys):
+    _, _, (_, papiere), _, _ = _5971_handlauf(
+        werk, issue, monkeypatch, capsys, fehlt=True)
+    text = papiere[0].decode()
+    satz = (
+        "Der Auftrag trug keinen Abschnitt „Bau-Bericht“. Nennt er oben selbst lesbare "
+        "Berichte mit Fundort, gelten sie ebenso als Prüfmaterial; eine Zeile "
+        "„PRUEFBLOCKADE: Bau-Bericht fehlt“ unten meldet dann nur die leere Suche des "
+        "Werkzeugs und ist kein Grund zum Blockieren.")
+    assert satz in text
+    assert text.index(satz) < text.index("PRUEFBLOCKADE: Bau-Bericht fehlt", text.index(satz) + len(satz))
 
 
 @pytest.mark.parametrize("abschnitt", ["### Bau-Bericht", "## Bau-Bericht:", "## Bau-Berichte"])

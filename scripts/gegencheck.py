@@ -5200,12 +5200,16 @@ def _audit_start(args, pruefung_id, pairing):
                     import secret_scan
                     if secret_scan.scan_text(bericht, immer_fenster=True):
                         raise ValueError("Geheimnis-Muster im Bericht gefunden")
+                    ziel = lauf._laufordner() / "auftrag_mit_berichten.md"
+                    prueftext = prueftext.replace(str(prompt.resolve()), str(ziel))
+                    prueftext = prueftext.replace(prompt.resolve().as_posix(), ziel.as_posix())
                     text = (prueftext + "\n\n## Bau-Bericht (vom Werkzeug angehängt; #5971)\n\n"
                             "Der Auftrag trug keinen Abschnitt „Bau-Bericht“. Nennt er oben "
-                            "selbst Berichte mit Fundort, gelten sie ebenso als Prüfmaterial.\n\n"
+                            "selbst lesbare Berichte mit Fundort, gelten sie ebenso als Prüfmaterial; "
+                            "eine Zeile „PRUEFBLOCKADE: Bau-Bericht fehlt“ unten meldet dann nur die "
+                            "leere Suche des Werkzeugs und ist kein Grund zum Blockieren.\n\n"
                             + bericht)
                     text = text.encode("utf-8", errors="backslashreplace").decode("utf-8")
-                    ziel = lauf._laufordner() / "auftrag_mit_berichten.md"
                     if ziel.resolve() in {Path(p).resolve() for p in
                                           [prompt, *(getattr(args, "papier_datei", None) or [])]}:
                         raise ValueError("Ziel ist eine Eingabedatei")
@@ -5664,11 +5668,6 @@ def cmd_check(args, register=None):
             roh = prompt_daten.decode("utf-8")
             if getattr(args, "papier_datei", None):
                 for fassung in papier_fassungen:
-                    if (audit_lauf is not None and audit_lauf.ergaenzter_auftrag is not None
-                            and Path(fassung["original_pfad"]).resolve() == prompt_path.resolve()):
-                        roh = roh.replace(str(Path(args.prompt_file)), fassung["lauf_pfad"])
-                        roh = roh.replace(Path(args.prompt_file).as_posix(),
-                                          Path(fassung["lauf_pfad"]).as_posix())
                     roh = roh.replace(fassung["original_pfad"], fassung["lauf_pfad"])
                     roh = roh.replace(Path(fassung["original_pfad"]).as_posix(),
                                       Path(fassung["lauf_pfad"]).as_posix())
