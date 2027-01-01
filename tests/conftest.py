@@ -867,6 +867,34 @@ def _git_nie_interaktiv(monkeypatch):
         monkeypatch.setenv(name, wert)
 
 
+@pytest.fixture(autouse=True)
+def _papier_ort_repo_vorgabe(monkeypatch):
+    # #6346: Repo-Papier wie in der Warteschlange, ohne Git bei run-Fakes.
+    # Nur der echte Repo-Ordner ist vorgegeben; alle anderen suchen weiter echt.
+    monkeypatch.syspath_prepend(str(_SCRIPTS))
+    import wurzeln
+
+    def vergleich(pfad):
+        return os.path.realpath(str(pfad).replace("\\", "/")).replace("\\", "/").casefold()
+
+    repo = vergleich(_REPO_ROOT)
+
+    def ersetzen(modul):
+        echt = modul.ticket_papier_ordner
+
+        def papier(workspace_root, *args, **kwargs):
+            if vergleich(workspace_root) == repo:
+                return None
+            return echt(workspace_root, *args, **kwargs)
+
+        monkeypatch.setattr(modul, "ticket_papier_ordner", papier)
+
+    ersetzen(wurzeln)
+    paket = sys.modules.get("scripts.wurzeln")
+    if paket is not None and paket is not wurzeln:
+        ersetzen(paket)
+
+
 # --- SYS-GRAPH-PFLEGE-01 E3: hermetischer Pruef-Auftrag --------------------
 # `pruefen_node` haengt den Diff jetzt in JEDER Audit-Runde an und liest dafuer
 # Auftrag und git. Alt-Tests nutzen Scheinnamen (`prompt.md`) ohne Datei; sie
