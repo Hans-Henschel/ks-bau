@@ -748,7 +748,7 @@ def _klon_ziel():
 
 
 def _klon_pfad():
-    return Path(worker_tafel.systemorte_gemeldet().fremd_ordner, *wurzeln.KLON_PAAR)
+    return Path(wurzeln.code_grundkopie(str(worker_tafel.systemorte_gemeldet().fremd_ordner)))
 
 
 def _klon_ort():

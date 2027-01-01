@@ -376,9 +376,9 @@ def desktop_ordner():
 
 
 def symbol_ziele():
-    from wurzeln import KLON_PAAR, systemorte
+    from wurzeln import code_grundkopie, systemorte
 
-    skript = Path(systemorte().fremd_ordner).joinpath(*KLON_PAAR, 'scripts', 'cockpit_eingabe.py')
+    skript = Path(code_grundkopie(systemorte().fremd_ordner), 'scripts', 'cockpit_eingabe.py')
     pythonw = Path(os.environ['LOCALAPPDATA']) / 'ks-bau' / 'venv_eingabe' / 'Scripts' / 'pythonw.exe'
     return pythonw, skript
 
