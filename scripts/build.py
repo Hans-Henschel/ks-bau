@@ -629,7 +629,8 @@ def run_adapter(cli, model, prompt_file, timeout, effort=None,
                 verteiler.baum_beenden(halter["proc"])
 
         if irregulaer:  # Erst oertlich, dann genau den eigenen Fern-Auftrag.
-            verteiler.oertlich_dann_fern(aufraeumen, [halter["kennung"]])
+            verteiler.oertlich_dann_fern(
+                aufraeumen, [halter["kennung"]], lambda: verteiler.akten_ordner(argv=argv))
         else:
             aufraeumen()
 

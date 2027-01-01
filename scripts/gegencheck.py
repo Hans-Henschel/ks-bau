@@ -3147,12 +3147,14 @@ def run_adapter(cli, model, prompt_file, timeout, effort=None, popen_fn=None,
         except OSError as exc:
             startfehler = exc
         except BaseException:
-            verteiler.oertlich_dann_fern(oertlich, kennungen)
+            verteiler.oertlich_dann_fern(
+                oertlich, kennungen, lambda: verteiler.akten_ordner(argv=argv))
             raise
         if startfehler is not None:
             # Wird unten zum Ergebnis, reicht also nichts weiter: ausserhalb des
             # `except`, damit ein Strg-C beim Aufraeumen nicht untergeht.
-            verteiler.oertlich_dann_fern(oertlich, kennungen)
+            verteiler.oertlich_dann_fern(
+                oertlich, kennungen, lambda: verteiler.akten_ordner(argv=argv))
             raise startfehler
     except OSError as exc:
         return {"cli": cli, "model": model, "adapter_exit": 1,
@@ -4767,6 +4769,7 @@ class _ProzessRegister:
         self._fremd_pids = {}
         # schluessel -> [pid, Startzeit] des Vertreters (nur bei Verteiler an).
         self._kennungen = {}
+        self._akten = {}
         self._abbruch_laeuft = False
 
     def pid_melder_fuer(self, schluessel):
@@ -4798,9 +4801,11 @@ class _ProzessRegister:
                     if not spaetstarter:
                         self._procs[schluessel] = proc
                         self._kennungen[schluessel] = kennung
+                        self._akten[schluessel] = (list(popen_argv), kw.get('cwd'))
             except BaseException:
                 verteiler.oertlich_dann_fern(
-                    lambda: verteiler.baum_beenden(proc), [kennung])
+                    lambda: verteiler.baum_beenden(proc), [kennung],
+                    lambda: verteiler.akten_ordner(kw.get('cwd'), argv=popen_argv))
                 raise
             if not spaetstarter:
                 return proc
@@ -4831,7 +4836,9 @@ class _ProzessRegister:
                                      "weiter besetzen und den Shutdown haengen "
                                      "lassen.\n" % (schluessel, erg.text()))
 
-            verteiler.oertlich_dann_fern(abschiessen, [kennung])
+            verteiler.oertlich_dann_fern(
+                abschiessen, [kennung],
+                lambda: verteiler.akten_ordner(kw.get('cwd'), argv=popen_argv))
             return proc
         return _popen
 
@@ -4869,6 +4876,7 @@ class _ProzessRegister:
             # Im Abbruch gibt erst `kille_alle()` die Kennung frei.
             if not self._abbruch_laeuft:
                 self._kennungen.pop(schluessel, None)
+                self._akten.pop(schluessel, None)
 
     def abbruch_laeuft(self):
         """True, sobald `kille_alle()` einmal lief (wird nie zurueckgenommen)."""
@@ -4905,6 +4913,7 @@ class _ProzessRegister:
             pids = dict(self._fremd_pids)
             # Auch die eines frueher abgebrochenen Aufrufs.
             kennungen = dict(self._kennungen)
+            akten = dict(self._akten)
             self._procs.clear()
         bestaetigt, kind_tot, offen = [], [], []
 
@@ -4921,7 +4930,10 @@ class _ProzessRegister:
 
         # Erst oertlich, dann fern: genau die Auftraege der getoeteten Vertreter.
         import verteiler
-        verteiler.oertlich_dann_fern(abschiessen, list(kennungen.values()))
+        def akten_ordner():
+            return list(dict.fromkeys(root for argv, cwd in akten.values()
+                                      for root in verteiler.akten_ordner(cwd, argv=argv)))
+        verteiler.oertlich_dann_fern(abschiessen, list(kennungen.values()), akten_ordner)
         # Brach das Aufraeumen ab, ist der Rest nicht belegt beendet.
         gemeldet = {k for k, _ in bestaetigt + kind_tot + offen}
         offen += [(s, "Abschuss abgebrochen, Ende nicht belegt")
@@ -4929,6 +4941,7 @@ class _ProzessRegister:
         with self._sperre:  # Abgemeldet ist abgemeldet: jetzt freigeben.
             for schluessel in kennungen:
                 self._kennungen.pop(schluessel, None)
+                self._akten.pop(schluessel, None)
         return bestaetigt, kind_tot, offen
 
     def __len__(self):
