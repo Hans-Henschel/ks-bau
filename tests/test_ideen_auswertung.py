@@ -384,6 +384,21 @@ def test_ersetzen_wartet_auf_leser(tmp_path, monkeypatch, sperren):
         assert (ziel.read_text(encoding="utf-8"), len(aufrufe)) == ("alt", 4)
 
 
+def test_profil_name_ohne_beleg_faellt_weg(welt):
+    ohne, mit = welt.beitrag(A), welt.beitrag(B)
+    with open(mit / "inhalt.md", "a", encoding="utf-8") as strom:
+        strom.write("#claudecode\n")
+    welt.lokal.mkdir(parents=True)
+    (welt.lokal / "profil.json").write_text(json.dumps(
+        {"wofuer": "Arbeit mit Claude Code und C++ ...", "themen": ["ComfyUI-Ablaeufe"]}), encoding="utf-8")
+    # "Blender" steht weder im Profil noch im Text (nur im Bild); "..." hat keine Buchstaben und Ziffern
+    namen = ["Claude Code", "Comfy UI", "Blender", "..."]
+    welt.antworten.update({k: huelle(antwort(namen=namen)) for k in (A, B)})
+    assert welt.lauf() == 0
+    assert lies(ohne)["namen"] == ["Blender", "..."]
+    assert lies(mit)["namen"] == ["Claude Code", "Blender", "..."]
+
+
 def test_hinweis_bleibt_in_der_grenze(welt):
     ordner = welt.beitrag(A, fotos=25)
     welt.antworten[A] = huelle(antwort(bild="medium_01.jpg", unsicher="Wort " * 200))

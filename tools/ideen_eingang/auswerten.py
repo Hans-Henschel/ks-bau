@@ -85,6 +85,19 @@ def pruefe_antwort(roh: str, themen: list, bilder: list):
     return felder
 
 
+def ohne_profil_namen(namen: list, inhalt: str, wofuer: str, themen: list) -> list:
+    """Namen streichen, die nur aus unserem Profil (Zweck, Themen) stammen.
+
+    Das Modell uebernahm sie aus der Anweisung, und ueber gemeinsame Namen verknuepft die Seite
+    Beitraege. Grenze, bewusst: ein Profil-Name, der nur im Bild steht, faellt mit weg.
+    """
+    def glatt(text: str) -> str:  # "Claude Code" und "#claudecode" sind derselbe Name
+        return re.sub(r"[\W_]+", "", text.casefold())
+
+    text, profil = glatt(inhalt), [glatt(t) for t in (wofuer, *themen)]
+    return [n for n in namen if glatt(n) in text or not any(glatt(n) in p for p in profil)]
+
+
 def lege_auswertung_ab(ordner: Path, felder: dict, *, neu: bool = False) -> bool:
     """auswertung.json beim Beitrag; Konto und Link nur aus inhalt.md. False: es gibt schon eine."""
     ziel = ordner / ERGEBNIS
@@ -223,6 +236,7 @@ def werte_aus(ordner: Path, einst: dict, wofuer: str, themen: list):
     felder = pruefe_antwort(huelle["raw_output"], themen, namen)
     if isinstance(felder, str):
         return felder, None
+    felder["namen"] = ohne_profil_namen(felder["namen"], inhalt, wofuer, themen)
     hinweise = []
     if vorhanden > len(bilder):
         hinweise.append(f"Nur {len(bilder)} von {vorhanden} Bildern angesehen.")
