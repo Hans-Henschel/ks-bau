@@ -675,9 +675,19 @@ def text_ausgabe(erg: dict) -> str:
 
 def _fremd_venv(hauptordner) -> str:
     """Fremd-Umgebung (Bauplan 8.6) in der Fremd-Ablage der echten Lage (bleibt am alten Namen, auch bei
-    umbenannter Grundkopie); mit `--hauptordner` neben diesem."""
-    fremd = (os.path.join(os.path.dirname(os.path.abspath(hauptordner)), "Bau_System.fremd") if hauptordner
-             else wurzeln.systemorte(env={}).fremd_ordner)
+    umbenannter Grundkopie); mit `--hauptordner` neben diesem, bei `<Ort>/kalter-stern/_haupt` unter `<Ort>`."""
+    if not hauptordner:
+        fremd = wurzeln.systemorte(env={}).fremd_ordner
+    else:
+        haupt = os.path.abspath(hauptordner)
+        ort = os.path.dirname(haupt)
+        ueber = os.path.dirname(ort)
+        # Dieselbe Regel wie in `wurzeln.systemorte()` ohne Einstellung.
+        if ((os.path.basename(ort).casefold(), os.path.basename(haupt).casefold())
+                == (wurzeln.PAPIER_ORDNERNAME, wurzeln.KLON_PAAR[1])
+                and not ueber.casefold().endswith(wurzeln.FREMD_ENDUNG)):
+            ort = ueber
+        fremd = os.path.join(ort, wurzeln.HAUPTORDNER_NAME + wurzeln.FREMD_ENDUNG)
     return os.path.join(os.path.abspath(fremd), "RTS-BR", "_jev_venv")
 
 

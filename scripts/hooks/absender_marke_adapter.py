@@ -68,13 +68,23 @@ def _gleicher_ort(a, b):
     return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
 
 
+def _ort_aus_lage(repo):
+    """`<Ort>`, wenn `repo` die Grundkopie `<Ort>/Bau_System`, `<Ort>/ks-bau/_haupt` oder
+    `<Ort>/kalter-stern/_haupt` ist (die letzten beiden nicht unter `*.fremd`); sonst None."""
+    if repo.name.casefold() == 'bau_system':
+        return repo.parent
+    if tuple(t.casefold() for t in repo.parts[-2:]) not in (('ks-bau', '_haupt'), ('kalter-stern', '_haupt')):
+        return None
+    ort = repo.parents[1]
+    return None if ort.name.casefold().endswith('.fremd') else ort
+
+
 def _system_wurzeln():
-    """Hauptordner und Werkzeug-Klon wie in `wurzeln.systemorte()`, ohne dessen git-Aufruf."""
-    ort = _absolut(os.environ.get('KS_SYSTEM_ORT'))
-    if ort:
-        basis = Path(ort) / 'Bau_System'
-        vorgabe = _grundkopie(basis, Path(ort) / 'kalter-stern' / '_haupt')
-    else:
+    """Hauptordner und Werkzeug-Klon wie in `wurzeln.systemorte()`, ohne dessen git-Aufruf.
+    Ohne `KS_SYSTEM_ORT` gilt die Lage der eigenen Grundkopie als Ort."""
+    angabe = _absolut(os.environ.get('KS_SYSTEM_ORT'))
+    ort = Path(angabe) if angabe else None
+    if ort is None:
         gemeinsam = _git_gemeinsam(Path(__file__).resolve().parents[2])
         if gemeinsam is None:
             return ()
@@ -82,14 +92,18 @@ def _system_wurzeln():
         vermerkt = _absolut(vermerk.read_text(encoding='utf-8')) if vermerk.is_file() else None
         basis = Path(vermerkt) if vermerkt else gemeinsam.parent
         basis = vorgabe = _haupt_neben_klon(basis) or basis
+        ort = _ort_aus_lage(basis)
+    if ort:
+        basis = ort / 'Bau_System'
+        vorgabe = _grundkopie(basis, ort / 'kalter-stern' / '_haupt')
     haupt = (_absolut(os.environ.get('KS_MAIN_ROOT'))
              or _absolut(os.environ.get('MAIN_ROOT')) or vorgabe)
     abgeleitet = str(basis) + '.fremd'
     fremd = _absolut(os.environ.get('KS_FREMD_ABLAGE')) or abgeleitet
     klon = Path(fremd) / 'ks-bau' / '_haupt'
-    # Neuer Ort nur mit Orts-Einstellung und nur zur abgeleiteten Ablage (wie `wurzeln.code_grundkopie`).
+    # Neuer Ort nur mit bekanntem Ort und nur zur abgeleiteten Ablage (wie `wurzeln.code_grundkopie`).
     if ort and _gleicher_ort(fremd, abgeleitet):
-        klon = _grundkopie(klon, Path(ort) / 'ks-bau' / '_haupt')
+        klon = _grundkopie(klon, ort / 'ks-bau' / '_haupt')
     return Path(haupt), klon
 
 
