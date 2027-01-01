@@ -1007,7 +1007,7 @@ def _werkstueck_abschnitt(projekt, nr, verweis):
             "Nur wenn kein Plan-Autor-Modell angegeben werden kann: "
             "`--plan-modell keins --plan-modell-grund \"<Grund im Wortlaut>\"`; "
             "der Grund steht dann in der Lauf-Zeile am Ticket. "
-            "Mit `--plan-auftrag` wird stattdessen das Schreib-Modell verwendet.\n(%s)\n\n"
+            "Mit `--plan-auftrag` entfällt `--plan-modell`; stattdessen wird das Schreib-Modell verwendet.\n(%s)\n\n"
             % (pfad, _projekt_repo(projekt), pfad, pfad, pfad / "tests", verweis))
 
 

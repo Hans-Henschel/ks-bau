@@ -6179,7 +6179,8 @@ def faden_steuere_stand(db_pfad, thread_id) -> dict:
     kommt aus den State-Feldern (`steuer_profil_name`, Haltepunkt-Listen).
     Rueckgabe: {"fehler": Text | None, "vorhanden": bool, "next": [Knoten...],
     "werte": dict | None}, bei lesbarer Datei zusaetzlich
-    "halt_art": "dynamisch" | "statisch" | None.
+    "halt_art": "dynamisch" | "statisch" | None sowie
+    "wartender_halt_grund": Text | None (dieselbe Abweisung wie in run()).
     Halt-Art aus derselben Klassifikation wie beim Fortsetzen; kein eigener
     Checkpoint-Parser fuer Konsumenten. Aendert keinen Faden."""
     ziel = Path(db_pfad) if db_pfad else CHECKPOINT_DB_VORGABE
@@ -6203,7 +6204,9 @@ def faden_steuere_stand(db_pfad, thread_id) -> dict:
     _grund, halt_art, _next, _werte = _fortsetzen_stand(
         compiled, {"configurable": {"thread_id": thread_id}}, snapshot=snapshot)
     return {"fehler": None, "vorhanden": bool(werte), "next": next_knoten,
-            "werte": werte, "halt_art": halt_art}
+            "werte": werte, "halt_art": halt_art,
+            "wartender_halt_grund": _wartender_halt_grund(
+                compiled, {"configurable": {"thread_id": thread_id}}, snapshot=snapshot)}
 
 
 def build_graph(checkpoint_db=None):
@@ -9850,7 +9853,7 @@ def _fortsetzen_unmoeglich(compiled, config) -> Optional[str]:
     return fehl_grund
 
 
-def _wartender_halt_grund(compiled, config) -> Optional[str]:
+def _wartender_halt_grund(compiled, config, *, snapshot=None) -> Optional[str]:
     """W-b6 (Bauteil 4): Liefert den Klartext-Abweisungs-Grund, wenn auf dem
     Faden dieser Welle ein WARTENDER Halt liegt (Antwort-Halt oder statischer
     Profil-Haltpunkt), sonst None.
@@ -9862,13 +9865,14 @@ def _wartender_halt_grund(compiled, config) -> Optional[str]:
     lesbar ist ein NEIN (fail-closed)."""
     if getattr(compiled, "checkpointer", None) is None:
         return None
-    try:
-        snapshot = compiled.get_state(config)
-    except Exception as exc:  # fail-closed: nicht lesbar ist ein NEIN
-        return ("Zustand nicht lesbar (Ausnahme: %s) — ohne ihn kann ein "
-                "neuer Lauf nicht pruefen, ob hier ein wartender Halt "
-                "liegt, den er still loeschen wuerde. Abbruch statt stillem "
-                "Weiterlaufen." % exc)
+    if snapshot is None:
+        try:
+            snapshot = compiled.get_state(config)
+        except Exception as exc:  # fail-closed: nicht lesbar ist ein NEIN
+            return ("Zustand nicht lesbar (Ausnahme: %s) — ohne ihn kann ein "
+                    "neuer Lauf nicht pruefen, ob hier ein wartender Halt "
+                    "liegt, den er still loeschen wuerde. Abbruch statt stillem "
+                    "Weiterlaufen." % exc)
     if not getattr(snapshot, "values", None):
         return None  # kein gespeicherter Faden — nichts zu verlieren
     if not tuple(getattr(snapshot, "next", None) or ()):
