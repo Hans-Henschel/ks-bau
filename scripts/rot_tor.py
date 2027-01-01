@@ -14,6 +14,12 @@ from start_hilfe import verborgen_kwargs
 
 
 def _run(argv, repo):
+    # Vertreter brauchen Prozessbaum- und Fern-Abmeldung auch bei Strg-C.
+    if len(argv) > 2 and Path(argv[1]).name == 'verteiler.py' and argv[2] == 'lauf':
+        import verteiler
+        return verteiler.lauf_vertreter(
+            argv, cwd=str(repo), stdin=subprocess.DEVNULL, capture_output=True,
+            text=True, encoding='utf-8', errors='replace', **verborgen_kwargs())
     # Own process boundary: graph tests may replace subprocess.run for pytest.
     with subprocess.Popen(
         argv, cwd=str(repo), stdin=subprocess.DEVNULL,
@@ -52,8 +58,11 @@ def rot_tor_pruefen(repo, base, head, *, verteilt=False):
             if kennung.returncode != 0 or not kennung.stdout.strip():
                 return 3, 'Infrastruktur: nicht pruefbar: Ticket-HEAD unlesbar'
             cmd[cmd.index('--head') + 1] = kennung.stdout.strip()
-            cmd[1] = str(Path(repo).resolve() / 'scripts/rot_vor_gruen.py')
-            cmd = verteiler.lauf_befehl(cmd, repo)
+            steuer = verteiler.verteiler_ticket(repo)
+            if steuer is None:
+                steuer = verteiler.ROOT
+            cmd[1] = str(Path(steuer) / 'scripts/rot_vor_gruen.py')
+            cmd = verteiler.lauf_befehl(cmd, repo, steuer_ordner=steuer)
         result = _run(cmd, repo)
     except (OSError, subprocess.SubprocessError) as exc:
         return 3, f"Infrastruktur: nicht pruefbar: {exc}"
@@ -90,7 +99,7 @@ def rot_tor_graph(repo, head, ergebnis):
     if ergebnis["test_returncode"] != 0:
         return {**ergebnis, "rot_tor_exit": None}
     import verteiler
-    if verteiler.verteiler_ticket(repo) is not None:
+    if verteiler.lauf_befehl([], repo) != []:
         code, message = rot_tor_pruefen(repo, "origin/main", head, verteilt=True)
     else:
         code, message = rot_tor_pruefen(repo, "origin/main", head)
