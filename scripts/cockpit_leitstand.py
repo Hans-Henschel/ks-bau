@@ -159,6 +159,53 @@ def unter_lesen(ids):
     return unter
 
 
+def _nur_fehlende(exc, nummern):
+    """Antwort eines `gh`-Fehllaufs, wenn einzig angefragte Nummern fehlen; sonst der Fehler selbst."""
+    try:
+        antwort = json.loads(exc.output or "")
+    except json.JSONDecodeError:
+        raise exc
+    erlaubt = [["repository", f"t{n}"] for n in nummern]
+    fehler = antwort.get("errors")
+    if not fehler or any(f.get("type") != "NOT_FOUND" or f.get("path") not in erlaubt for f in fehler):
+        raise exc
+    return antwort
+
+
+def eltern_lesen(repo, nummern):
+    """{nr: Eltern-Nummer oder None} gezielt per Nummer; nicht mehr vorhandene Tickets fehlen darin."""
+    owner, name = repo.split("/")
+    eltern = {}
+    # SEITE Nummern (Aliase) je Abruf; Folge: mehr Nummern kosten weitere Abrufe, keine wird ausgelassen.
+    for i in range(0, len(nummern), SEITE):
+        paket = nummern[i:i + SEITE]
+        tickets = " ".join(f"t{n}: issue(number: {n}) {{ parent {{ number }} }}" for n in paket)
+        query = ("query($owner: String!, $repo: String!) { repository(owner: $owner, name: $repo) { "
+                 + tickets + " } }")
+        try:
+            antwort = json.loads(cq.aufruf(["gh", "api", "graphql", "-F", "owner=" + owner, "-F", "repo=" + name,
+                                            "-f", "query=" + query]))
+        except subprocess.CalledProcessError as exc:
+            antwort = _nur_fehlende(exc, paket)
+        for n in paket:
+            ticket = antwort["data"]["repository"][f"t{n}"]
+            if ticket is not None:
+                eltern[n] = ticket["parent"]["number"] if ticket["parent"] else None
+    return eltern
+
+
+def vorfahren_nachlesen(repo, nummern, eltern, initiativen):
+    """Lücken auf den Eltern-Wegen von `nummern` füllen (ergänzt `eltern`), Ebene für Ebene."""
+    gefragt = set()
+    # Höchstens EBENEN Runden (GitHub-Grenze); Folge: was dann fehlt, bleibt „außerhalb“ mit Hinweis.
+    for _ in range(EBENEN):
+        luecken = {zurechnen(nr, eltern, initiativen)[1] for nr in nummern} - gefragt - {None}
+        if not luecken:
+            return
+        eltern.update(eltern_lesen(repo, sorted(luecken)))
+        gefragt |= luecken
+
+
 # ---------------------------------------------------------------- Schwerpunkt-Datei
 
 def _nummern(wert, ort):
@@ -286,17 +333,25 @@ def initiativen_waehlen(offen, datei):
     return wahl - aus - {delegator}
 
 
+def eltern_karte(offen, geschlossen, unter):
+    """{Ticket: Eltern-Nummer oder None} aus den Listen; der offene Stand geht vor."""
+    eltern = dict(geschlossen)
+    eltern.update({k["number"]: nr for nr, kinder in unter.items() for k in kinder})
+    eltern.update({nr: t["eltern"] for nr, t in offen.items()})
+    return eltern
+
+
 def zurechnen(nr, eltern, initiativen):
-    """(nächste Initiative auf dem Eltern-Weg oder None, Weg vollständig lesbar)."""
+    """(nächste Initiative auf dem Eltern-Weg oder None, erste unbekannte Nummer auf dem Weg oder None)."""
     knoten = nr
     for _ in range(EBENEN + 1):
         if knoten in initiativen:
-            return knoten, True
+            return knoten, None
         if knoten not in eltern:
-            return None, False
+            return None, knoten
         knoten = eltern[knoten]
         if knoten is None:
-            return None, True
+            return None, None
     raise ValueError(f"leitstand: Eltern-Weg von #{nr} länger als {EBENEN} Ebenen")
 
 
@@ -362,17 +417,15 @@ def _anzahl(anzahl):
 def bauen(offen, geschlossen, unter, prs, datei, wartende, heute):
     """Reine Auswertung: gelesene Rohdaten -> `daten` der Quelle (ohne Netz)."""
     wahl = initiativen_waehlen(offen, datei)
-    eltern = dict(geschlossen)
-    eltern.update({k["number"]: nr for nr, kinder in unter.items() for k in kinder})
-    eltern.update({nr: t["eltern"] for nr, t in offen.items()})
+    eltern = eltern_karte(offen, geschlossen, unter)
     tage, ohne_nummer = arbeit(prs, heute)
     status, wartet_grund = wartende
     menge = {nr: set() for nr in wahl}
     aussen, unvollstaendig = set(), set()
     for nr in set(tage) | set(status or ()) | wahl:
-        ziel, lesbar = zurechnen(nr, eltern, wahl)
+        ziel, luecke = zurechnen(nr, eltern, wahl)
         (aussen if ziel is None else menge[ziel]).add(nr)
-        if not lesbar:
+        if luecke is not None:
             unvollstaendig.add(nr)
 
     def zahl(nummern, art):
@@ -424,7 +477,7 @@ def bauen(offen, geschlossen, unter, prs, datei, wartende, heute):
 
 
 def lesen(*, ticket_repo, bau_repo, wartende_datei=None, jetzt=None):
-    """Voll-Lauf: fünf unabhängige Abrufe gleichzeitig, dann reine Auswertung."""
+    """Voll-Lauf: fünf unabhängige Abrufe gleichzeitig, fehlende Vorfahren nachlesen, dann Auswertung."""
     if jetzt is None:
         jetzt = datetime.now(timezone.utc)
     heute = jetzt.astimezone(ZONE).date()
@@ -447,6 +500,10 @@ def lesen(*, ticket_repo, bau_repo, wartende_datei=None, jetzt=None):
         offen, unter = offen_job.result()
         prs = [p for job in pr_jobs for p in job.result()]
         geschlossen = zu_job.result()
-    daten = bauen(offen, geschlossen, unter, prs, datei, wartende, heute)
+    # Das Fenster kennt nur zuletzt geänderte geschlossene Tickets: fehlende Eltern zählender Tickets nachlesen.
+    eltern = eltern_karte(offen, geschlossen, unter)
+    zaehlen = set(arbeit(prs, heute)[0]) | set(wartende[0] or ())
+    vorfahren_nachlesen(ticket_repo, zaehlen, eltern, initiativen_waehlen(offen, datei))
+    daten = bauen(offen, eltern, unter, prs, datei, wartende, heute)
     daten["datei"] = {"fehler": datei_fehler, "hinweise": datei_hinweise(datei, offen)}
     return daten

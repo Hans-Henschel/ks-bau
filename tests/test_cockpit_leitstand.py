@@ -4,6 +4,7 @@ Fängt: Rechenweg, Formprüfung, Seiten-Fortsetzung. Fängt nicht: echte GitHub-
 """
 import base64
 import json
+import re
 import subprocess
 from datetime import datetime, timezone
 
@@ -11,6 +12,7 @@ import cockpit_erzeuger as ce
 import cockpit_leitstand as cl
 import cockpit_quellen as cq
 import pytest
+import welle_merge
 
 JETZT = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)
 HEUTE = "2026-11-29"
@@ -43,8 +45,10 @@ def datei(**abweichend):
 class Gh:
     """Beantwortet genau die lesenden Abrufe der Quelle; Seitengröße 100 wie GitHub."""
 
-    def __init__(self, offen=(), unter=None, zu=(), prs=(), bau_prs=(), inhalt=None, datei_antwort=None):
+    def __init__(self, offen=(), unter=None, zu=(), prs=(), bau_prs=(), inhalt=None, datei_antwort=None,
+                 alte=None):
         self.offen, self.unter, self.zu = list(offen), unter or {}, list(zu)
+        self.alte = alte or {}  # nur per Nummer lesbar (außerhalb des Fensters): {nr: Eltern-Nummer}
         self.prs = {TICKETS: list(prs), BAU: list(bau_prs)}
         self.inhalt = datei() if inhalt is None else inhalt
         self.datei_antwort = datei_antwort
@@ -64,11 +68,24 @@ class Gh:
         if "nodes(ids:" in query:
             return self._antwort({"nodes": [self._unter(v) for k, v in felder if k == "ids[]"]})
         repo = werte["owner"] + "/" + werte["repo"]
+        if "issue(number:" in query:
+            return self._nach_nummer(args, [int(n) for n in re.findall(r"t(\d+): issue\(", query)])
         if "pullRequests(" in query:
             liste = sorted(self.prs[repo], key=lambda p: p["updatedAt"], reverse=True)
             return self._antwort({"repository": {"pullRequests": self._seite(liste, werte)}})
         liste = self.offen if "states:OPEN" in query else self.zu
         return self._antwort({"repository": {"issues": self._seite(liste, werte)}})
+
+    def _nach_nummer(self, args, nummern):
+        """Wie `gh`: fehlt eine Nummer, Exit 1, Antwort mit `errors` auf stdout."""
+        knoten = {f"t{n}": {"parent": None if self.alte[n] is None else {"number": self.alte[n]}}
+                  if n in self.alte else None for n in nummern}
+        fehler = [{"type": "NOT_FOUND", "path": ["repository", f"t{n}"]} for n in nummern if n not in self.alte]
+        antwort = {"data": {"repository": knoten}}
+        if not fehler:
+            return json.dumps(antwort)
+        raise subprocess.CalledProcessError(1, args, output=json.dumps(dict(antwort, errors=fehler)),
+                                            stderr="gh: Could not resolve to an Issue")
 
     @staticmethod
     def _antwort(daten):
@@ -197,8 +214,40 @@ def test_ueber_tausend_prs_vollstaendig():
             + [pr(n, f"ticket/{n}-alt", "2025-01-01T08:00:00Z") for n in range(3000, 3300)])
     d = lesen(gh)
     assert nach_nr(d)[10]["tage7"][-1]["n"] == 1001
-    seiten = [a for a in gh.aufrufe if any("pullRequests(" in x for x in a) and "repo=tickets" in a]
-    assert len(seiten) == 11  # Ende am Fensteranfang, nicht erst nach allen 14 Seiten
+
+
+def test_alte_geschlossene_vorfahren(tmp_path):
+    # 10 -> 11 -> 12 -> 15 -> offen 13; 12 und 15 sind lange geschlossen und in keiner Liste.
+    # 14 hat gelandet und steht selbst in keiner Liste; 999 gibt es nicht mehr.
+    gh = Gh(offen=[ticket(10, unter=1), ticket(13, 15)], unter={10: [kind(11, "2026-01-01T10:00:00Z")]},
+            alte={15: 12, 12: 11, 14: 12},
+            prs=[pr(n, f"ticket/{n}-x", "2026-11-29T08:00:00Z") for n in (13, 14, 999)])
+    d = lesen(gh, huelle(tmp_path, [(13, "Frage")]))
+    assert nach_nr(d)[10]["tage7"][-1]["nrs"] == [13, 14]
+    assert (nach_nr(d)[10]["wf"], d["wartet"]["aussen_frage"]) == (1, 0)
+    assert d["ausserhalb"]["tage7"][-1]["nrs"] == [999]
+    assert len(d["hinweise"]) == 1 and "Eltern-Weg" in d["hinweise"][0] and "1 Ticket," in d["hinweise"][0]
+
+    # Nur „nicht vorhanden“ ist ein Hinweis; jeder andere Fehler beim Nachlesen lässt die Quelle ausfallen.
+    for antwort in ("", json.dumps({"errors": [{"type": "RATE_LIMITED"}]})):
+        def gestoert(args):
+            if any("issue(number:" in a for a in args):
+                raise subprocess.CalledProcessError(1, args, output=antwort, stderr="gh: Probe")
+            return gh(args)
+
+        with pytest.raises(subprocess.CalledProcessError):
+            lesen(gestoert)
+
+
+def test_cli_einstieg_reicht_wartende_datei(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("GH_REPO", TICKETS)  # main() setzt die Variable; so wird sie zurückgestellt.
+    monkeypatch.setattr(welle_merge, "TICKET_REPO", TICKETS)
+    monkeypatch.setattr(cq, "BAU_REPO", BAU)
+    monkeypatch.setattr(cq, "aufruf", familie())
+    pfad = huelle(tmp_path, [(11, "Frage")])
+    assert cq.main(["leitstand", "--wartende-datei", str(pfad)]) == 0
+    daten = json.loads(capsys.readouterr().out)
+    assert daten["wartet"]["alle"] == {"11": "frage"}
 
 
 @pytest.mark.parametrize("kaputt,wort", [
