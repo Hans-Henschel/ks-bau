@@ -190,7 +190,10 @@ HTTP-Grenze; kein Test legt Aufgaben an oder startet den Dienst dauerhaft.
   Meldung. Ein erst geplantes Abo trägt `absage_bis` (Tag vor dem Beginn der
   Reihe, sonst `null`): „Doch nicht“ sendet damit die Aktion `ende`, auch nach
   späteren Preisänderungen; Meldung „Abgesagt: <Abo>“, im Verlauf „<Abo>
-  abgesagt“. `ende` trägt je Zeile das Ende der ganzen Reihe (sonst `null`).
+  abgesagt“. Bleiben dem Anbieter danach weder Abo noch Aufladung und hat erst
+  die Anlage ihn in `aufladbar` eingetragen, fällt er im selben Journal-Eintrag
+  auch dort weg (vorher schon aufladbar: bleibt); Rücknahme und Neu-Abspielen
+  stellen beides wieder her. `ende` trägt je Zeile das Ende der ganzen Reihe (sonst `null`).
   Bei `preis` steht ein Preis desselben Abos mit demselben Beginn als
   „(vorher 29 €)“ hinter der Bestätigung; „Dabei weggefallen“ nennt nur Preise,
   die der neue nicht genau ersetzt (anderer Zeitraum oder anderes Abo).
@@ -277,9 +280,11 @@ HTTP-Grenze; kein Test legt Aufgaben an oder startet den Dienst dauerhaft.
   Erzeuger ersetzt Port und Asset-Hashes wie bei den übrigen Assets.
 - Betrag anklicken, tippen, Enter; Esc verwirft und gibt den Fokus zurück.
   Vier Anliegen: Aufladen, Preis, Beenden/Doch behalten (geplant: Doch nicht),
-  neues Abo. Bei einem beendeten Abo ist der Erste des Endmonats vorgewählt, nie
-  vor dem Beginn des gezeigten Abschnitts; Monate nach dem Ende der Reihe werden
-  nicht angeboten. Ist der Dienst beim Öffnen aus, sagt der Hinweis, dass er
+  neues Abo. Vorgewählter Tag beim Preis, für jedes Abo gleich: der Erste des
+  laufenden Monats (beendet: des Endmonats), nie vor dem Beginn des gezeigten
+  Abschnitts, auch nach einer Lücke; der Knopf nennt diesen Tag („Ab Dezember“,
+  sonst „Ab Beginn (…)“). Bei einem beendeten Abo werden Monate nach dem Ende
+  der Reihe nicht angeboten. Ist der Dienst beim Öffnen aus, sagt der Hinweis, dass er
   binnen etwa einer Minute von selbst startet und die Seite dann nachlädt, sonst
   den Rechner neu anmelden. Aufgaben
   kommen vollständig aus `/stand`, Erstpreis mit seinem Abschnittsbeginn.

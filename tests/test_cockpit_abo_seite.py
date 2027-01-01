@@ -1616,6 +1616,32 @@ def test_w16_preis_eines_beendeten_abos(welt):
         assert sorted(abos(welt, 'Claude', name), key=lambda a: a[1] or '') == erwartet
 
 
+def test_w16_vorwahl_immer_in_einem_abschnitt(welt):
+    # Nachbar: test_w16_preis_eines_beendeten_abos; hier laufend (mit und ohne
+    # Wiederbeginn nach einer Luecke) und geplant. W13 Beispiel 40.
+    def reihen(d):
+        def abo(n, ab, bis):
+            return dict(anbieter='Claude', bezeichnung=n, betrag=137, ab=ab, bis=bis)
+        d['abos'] = [a for a in d['abos'] if a['anbieter'] != 'Claude'] + [
+            abo('Claude A', None, '2026-11-30'), abo('Claude A', '2026-12-10', None),
+            abo('Claude B', None, None), abo('Claude C', '2027-01-01', None)]
+        return d
+    assert az.aendere(rk.ABLAGE_NAME, reihen, lambda t: pytest.fail(t))
+    p = welt.page
+    p.goto(welt.url + '/rk_zahlt-detail')
+    for name, wahl, erwartet in [
+            ('Claude A', 'Ab Beginn (10. Dezember)', [(137, None, '2026-11-30'), (83, '2026-12-10', None)]),
+            ('Claude B', 'Ab Dezember', [(137, None, '2026-11-30'), (83, '2026-12-01', None)]),
+            ('Claude C', 'Ab Beginn (1. Januar)', [(83, '2027-01-01', None)])]:
+        f = p.get_by_label(name + ', Preis im Monat', exact=True)
+        f.fill('83')
+        expect(p.get_by_label(wahl, exact=True)).to_be_checked()
+        f.press('Enter')
+        expect(p.locator('#ae-meldung')).to_contain_text('Gespeichert: ' + name)
+        expect(p.locator('.ae[aria-busy]')).to_have_count(0)
+        assert sorted(abos(welt, 'Claude', name), key=lambda a: a[1] or '') == erwartet
+
+
 def test_w16_dienst_aus_sagt_was_zu_tun_ist(welt):
     # Nachbar: test_w16_hinweis_dienst_aus_steht_oben prueft nur die Lage; hier der
     # Wortlaut und dass die Seite danach wirklich nachlaedt. W13 Beispiel 49.

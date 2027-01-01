@@ -47,23 +47,19 @@
   // Ein erst geplanter Abschnitt wird ab seinem Beginn geaendert, nicht ab dem Monatsersten.
   const geplantAb = a => a?.ab > st.heute ? a.ab : null;
   const beendet = a => !!a?.bis && a.bis < st.heute;
-  // Der Tag, den die Wahl „monat“ meint. Beendet: der Erste des Endmonats, nie vor
-  // dem Beginn des Abschnitts (damit auch nie in einer Lücke davor).
+  // Der Tag, den die Wahl „monat“ meint, eine Regel für alle Abos: der Erste des
+  // laufenden Monats (beendet: des Endmonats), nie vor dem Beginn des gezeigten
+  // Abschnitts. So liegt er immer darin, nie davor oder in einer Lücke.
   const monatTag = a => {
-    if (!beendet(a)) return geplantAb(a) || st.heute.slice(0, 8) + '01';
-    const erster = a.bis.slice(0, 8) + '01';
-    return a.ab > erster ? a.ab : erster;
+    const erster = (beendet(a) ? a.bis : st.heute).slice(0, 8) + '01';
+    return a?.ab > erster ? a.ab : erster;
   };
   const monatName = t => new Date(t + 'T12:00:00').toLocaleDateString('de-DE', {month: 'long', ...(t.slice(0, 4) === st.heute.slice(0, 4) ? {} : {year: 'numeric'})});
   // Monate nach dem Ende der ganzen Reihe werden nicht angeboten.
   const wahlAb = a => {
-    const anders = ['anders', 'Anderer Tag'];
-    if (beendet(a)) {
-      const t = monatTag(a);
-      return [['monat', t.endsWith('-01') ? 'Ab ' + monatName(t) : `Ab Beginn (${tagText(t)})`], anders];
-    }
-    const {y, m} = H(), spaeter = !a?.ende || a.ende >= tage(y, m + 1, 1);
-    return [['monat', geplantAb(a) ? `Ab Beginn (${tagText(a.ab)})` : 'Ab ' + esc(st.monat)], ...(spaeter ? [['naechster', 'Ab ' + esc(st.naechster)]] : []), anders];
+    const t = monatTag(a), monat = geplantAb(a) || !t.endsWith('-01') ? `Ab Beginn (${tagText(t)})` : 'Ab ' + monatName(t);
+    const {y, m} = H(), spaeter = !beendet(a) && (!a?.ende || a.ende >= tage(y, m + 1, 1));
+    return [['monat', monat], ...(spaeter ? [['naechster', 'Ab ' + esc(st.naechster)]] : []), ['anders', 'Anderer Tag']];
   };
   const wahlEnde = () => [['ja', `Ja, Ende ${esc(st.monat)} ist Schluss`], ['nein', 'Nein, schon vorher beendet'], ['anders', 'Anderer Tag']];
   const rueckfrage = (k, x) => `<span class="ae-frage" role="alert">${esc(x.doppel || x.hoch)}</span><span class="ae-tun"><button type="button" class="ae-knopf ae-haupt" ${aid('doppelja', k)} data-act="doppelja" data-k="${esc(k)}">${x.doppel ? 'Ja, zweite Aufladung' : 'Ja, stimmt'}</button><button type="button" class="ae-knopf" ${aid('zu', k)} data-act="zu" data-k="${esc(k)}" ${x.doppel ? '' : 'data-nur-frage'}>Nein</button></span>`;
@@ -312,7 +308,7 @@
     }
     if (x.wahl === 'anders' && !x.tag) return falsch('tag', 'Welcher Tag war es?');
     if (art === 'laden' && x.wahl === 'anders' && x.tag > heute()) return falsch('tag', 'Dieser Tag kommt erst noch.');
-    const tag = {heute: heute(), gestern: iso(new Date(new Date(heute() + 'T12:00:00').getTime() - 86400000)), monat: art === 'preis' ? monatTag(abschnitt(p, n)) : tage(y, m, 1), naechster: tage(y, m + 1, 1), ja: tage(y, m + 1, 0), nein: tage(y, m, 0), anders: x.tag}[x.wahl];
+    const tag = {heute: heute(), gestern: iso(new Date(new Date(heute() + 'T12:00:00').getTime() - 86400000)), monat: monatTag(art === 'preis' ? abschnitt(p, n) : undefined), naechster: tage(y, m + 1, 1), ja: tage(y, m + 1, 0), nein: tage(y, m, 0), anders: x.tag}[x.wahl];
     const koerper = {laden: () => ({aktion: 'aufladung', anbieter: p, betrag: b, datum: tag, bestaetigt: x.doppelJa ? 'ja' : 'nein'}), ende: () => ({aktion: 'ende', anbieter: p, name: n, bis: tag}), erstpreis: () => ({aktion: 'erstpreis', anbieter: p, name: n, betrag: b, ab: ab ?? ''}),
       preis: () => wertAlt(k) === '' ? {aktion: 'erstpreis', anbieter: p, name: n, betrag: b, ab: st.anbieter.find(a => a.name === p).abos.find(a => a.name === n).ab ?? ''} : {aktion: 'preis', anbieter: p, name: n, betrag: b, ab: tag},
       neu: () => ({aktion: 'neu', anbieter: bp ? bp.name : x.name.trim(), name: bp ? (x.konto ?? kontoname(bp)).trim() : 'Abo', betrag: b, ab: tag, aufladbar: x.auflad ? 'ja' : 'nein'})}[art]();
