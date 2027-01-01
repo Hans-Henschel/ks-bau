@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import string
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -1096,7 +1097,7 @@ def test_r2_bearer_werte_ersetzt(text, geheim):
     assert geheim not in aus and "<geheim>" in aus
 
 
-@pytest.mark.parametrize("text", ["Invalid bearer token", "Invalid bearer token.", "Invalid bearer token · stderr: x",
+@pytest.mark.parametrize("text", ["Invalid bearer token", "Invalid bearer token.", "Invalid bearer token -- ...",
                                   "Invalid bearer token expired"])
 def test_r2_bearer_satz_bleibt_lesbar(text):
     assert rl._entschaerfen(text) == text
@@ -1336,3 +1337,60 @@ def test_r2_abschluss_bei_schalter_aus_ohne_gh_aufruf(welt):
     stand = {**AUSFALL_LEER, "offen": [["bot-ausfall-20261219-123000", 4980]]}
     rl._ausfall_erledigen(welt.w, stand, JETZT)
     assert welt.gh.aufrufe == [] and len(stand["offen"]) == 1
+
+
+def _stand_json(**ueber):
+    return json.dumps({**AUSFALL_LEER, "zaehler": 3, "beginn": iso(JETZT), "ticket": 4980, **ueber}).encode()
+
+
+def _roh(feld, wert):
+    """Gültiger Stand, in dem `feld` den rohen JSON-Text `wert` trägt."""
+    return _stand_json(**{feld: "@@"}).replace(b'"@@"', wert.encode())
+
+
+KAPUTT = {
+    "leer": b"", "liste": b"[]", "zahl": b"7", "null": b"null", "tief": b"[" * 100000 + b"]" * 100000,
+    "tief-im-feld": _roh("offen", "[" * 100000 + "]" * 100000), "kein-utf8": b"\xff\xfe\x00{",
+    **{f"{feld}={wert}": _roh(feld, wert) for feld in ("zaehler", "ticket")
+       for wert in ("1e999", "-1e999", "NaN", "Infinity", "-1", "1.5", "true", "null", '"3"', "[]", "{}")},
+    **{f"{feld}={wert}": _roh(feld, wert) for feld in ("beginn", "meldung") for wert in ("7", "null", "[]", "{}")},
+    "beginn=unsinn": _roh("beginn", '"gestern"'), "beginn=leer": _roh("beginn", '""'),
+    "beginn=ueberlauf": _roh("beginn", '"0001-01-01T00:00:00+14:00"'), "meldung=unsinn": _roh("meldung", '"x"'),
+    **{f"offen={wert}": _roh("offen", wert) for wert in (
+        "7", "null", '"ab"', "{}", "[1]", "[[]]", '[["bot-ausfall-20261219-123000"]]', "[[7, 4980]]",
+        '[["x", 4980]]', '[["\\ud800", 4980]]', '[["bot-ausfall-20261219-123000", 1e999]]',
+        '[["bot-ausfall-20261219-123000", NaN]]', '[["bot-ausfall-20261219-123000", -1]]')},
+}
+
+
+@pytest.mark.parametrize("inhalt", KAPUTT.values(), ids=KAPUTT.keys())
+def test_r2_kaputter_ausfall_stand_haelt_keinen_antrag_auf(welt, monkeypatch, inhalt):
+    schalter(welt.w)
+    (welt.w / "stempel").mkdir()
+    (welt.w / "stempel" / "ausfall.json").write_bytes(inhalt)
+    _karten(welt, "a")
+    assert _lauf(welt, monkeypatch, frei()) == 0
+    assert len(welt.gh.entscheide(4980)) == 1
+    assert "Ausfall-Stand unlesbar" in tor_log(welt.w) and _ausfall(welt) == AUSFALL_LEER
+
+
+# Alle druckbaren ASCII-Zeichen außerhalb des Schlüssel-Alphabets, dazu Gedankenstrich und Mittelpunkt.
+TRENNER = [c for c in string.printable if not c.isalnum() and c not in "._~+/-"] + ["\u2013", "\u2014", "\u00b7"]
+
+
+@pytest.mark.parametrize("trenner", TRENNER, ids=[f"U+{ord(c):04X}" for c in TRENNER])
+@pytest.mark.parametrize("form", ["Bearer{t}qzx9", "Bearer token{t}qzx9", "Bearer{t}token{t}qzx9", "Bearer {t} qzx9"])
+def test_r2_bearer_jeder_trenner_schwaerzt(form, trenner):
+    aus = rl._entschaerfen(form.format(t=trenner) + " Ende")
+    assert "qzx9" not in aus and "<geheim>" in aus
+
+
+@pytest.mark.parametrize("text", [
+    "Authorization: Bearer qzx9", '"Bearer qzx9"', '{"Authorization": "Bearer qzx9"}', "Bearer\r\nqzx9",
+    "Bearer - qzx9", "Bearer ... qzx9", "Bearer token (qzx9)", "Bearer <mail> qzx9", "Bearer abc9= und Bearer qzx9"])
+def test_r2_bearer_uebliche_formen(text):
+    assert "qzx9" not in rl._entschaerfen(text)
+
+
+def test_r2_bearer_marke_wird_nicht_doppelt_geklammert():
+    assert rl._entschaerfen("Bearer sk-ant-oat01-AbC_123") == "Bearer <geheim>"

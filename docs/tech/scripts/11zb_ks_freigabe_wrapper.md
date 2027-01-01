@@ -276,8 +276,20 @@ das Skript vor jeder Änderung ab. Das Programm der Bot-Aufgabe wird nur angezei
 
 Vor der ersten Kopie werden geprüft: alle Quellen, Schalter `aus`, alle Ordner
 (vorhanden, Besitzer, Rechte, Vererbung aus) und alle neun Zieldateien. Geprüft
-wird nur, nichts wird gesetzt oder repariert. Danach werden die neun Dateien
-überschrieben. Konto, Kennwort, Aufgaben, `vertretung.json`, Freigaben, Abnahmen
+wird nur, nichts wird gesetzt oder repariert.
+
+Vor der ersten Kopie nimmt der Lauf die Sperren schon gestarteter Läufe und hält
+sie bis nach der letzten Kopie: `arbeit\wrapper.lock` exklusiv (`FileShare None`)
+und `stempel\arbeiter.lock` als Byte-Sperre auf Byte 0, passend zu `sperre_nehmen()`.
+`FileShare None` ließe den Arbeiter beim Öffnen abstürzen; so endet er sofort.
+Beide Dateien werden nur lesend geöffnet (Besitzer, Rechte, Inhalt bleiben). Eine
+fehlende Sperr-Datei wird nicht angelegt: ohne Datei hält niemand die Sperre, und
+eine neue hätte den falschen Besitzer. Ist eine belegt, bricht der Lauf ohne
+Änderung ab und nennt den Lauf: kurz warten, Befehl wiederholen. Nach dem Nehmen
+wird der Schalter erneut geprüft. Startet der Wrapper währenddessen, endet er mit
+`STARTFEHLER` ohne Ausführung; der nächste Start läuft wieder.
+
+Danach werden die neun Dateien überschrieben. Konto, Kennwort, Aufgaben, `vertretung.json`, Freigaben, Abnahmen
 und Rechte fasst der Lauf nicht an. Bricht das Kopieren ab (Datei gerade gelesen),
 heilt ein erneuter Start den Teil-Stand. `-Trockenlauf` zeigt weiter den Plan des
 ersten Laufs und fragt keine Aufgaben ab. Rückweg: Revert der Programm-Dateien

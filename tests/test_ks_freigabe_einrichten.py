@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 import pytest
 from scripts.start_hilfe import verborgen_kwargs
-from _ks_freigabe_hilfe import (REPO, ps, quell_doppel, skript_funktionen,
+from _ks_freigabe_hilfe import (REPO, besitzer_sid, ps, quell_doppel, skript_funktionen,
                                skript_lauf, hash_von)
 
 pytestmark = pytest.mark.schwer(
@@ -401,7 +401,7 @@ def test_alle_ordner_angelegt_bevor_eine_acl_gesetzt_wird():
     wurzel_acl, unter_acl = acls
     assert wurzel_acl < anlagen[0], 'Wurzel-ACL vor dem Anlegen der Unterordner'
     assert anlagen[0] < unter_acl, 'alle Unterordner angelegt, bevor die erste Unterordner-ACL gesetzt wird'
-    liste = re.search(r'\$(\w+)\s*=\s*@\(([^)]*)\)', block)
+    liste = re.search(r"\$(\w+)\s*=\s*@\(('eingang'[^)]*)\)", text)
     assert liste and r'stempel\entscheide' in liste.group(2)
     rueckwaerts = r'\$' + liste.group(1) + r'\[\(\$' + liste.group(1) + r'\.Count - 1\)\.\.0\]'
     assert re.search(rueckwaerts, block[anlagen[0]:unter_acl]), 'Unterordner-ACLs umgekehrt (Kinder vor Eltern)'
@@ -654,8 +654,97 @@ try { Assert-BereichAcl 'C:\x' @('S-1-5-18'); 'ok' } catch { $_.Exception.Messag
 # R7: der zweite Lauf prueft dieselben Ordner, die der erste anlegt.
 def test_zweiter_lauf_prueft_dieselben_ordner_wie_der_erste_anlegt():
     text = (REPO / 'scripts/freigabe/einrichten_freigabe.ps1').read_text(encoding='utf-8-sig')
-    listen = re.findall(r"@\(('eingang'[^)]*)\)", text)
-    assert len(listen) == 2 and listen[0] == listen[1], listen
+    assert len(re.findall(r"@\('eingang'[^)]*\)", text)) == 1, 'eine gemeinsame Quelle'
+    assert 'foreach ($bereich in @(\'\') + $FreigabeOrdner)' in text
+    assert 'foreach ($bereich in $FreigabeOrdner) { $null = [IO.Directory]::CreateDirectory' in text
+
+
+def halter(args):
+    """Echter zweiter Prozess: meldet 'da', haelt die Sperre bis stdin schliesst."""
+    p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, **verborgen_kwargs())
+    assert p.stdout.readline().strip() == b'da'
+    return p
+
+
+def lauf_sperren(ziel):
+    sperren = [ziel / 'arbeit/wrapper.lock', ziel / 'stempel/arbeiter.lock']
+    for p in sperren:
+        p.write_bytes(b'')
+    return sperren
+
+
+# Beispiel 21: „dann ändert es nichts und sagt warum.“ Hier: ein schon gestarteter Lauf arbeitet noch.
+@pytest.mark.parametrize('lauf', ['bot', 'administrator'])
+def test_zweiter_lauf_bricht_ab_solange_ein_lauf_arbeitet(tmp_path, quelle, lauf):
+    ziel = eingerichtet(tmp_path, quelle)
+    wrapper, arbeiter = lauf_sperren(ziel)
+    if lauf == 'bot':
+        # Die echte Arbeiter-Sperre (msvcrt, Byte 0).
+        code = ('import sys; sys.path.insert(0, sys.argv[1]); from pathlib import Path; import review_lage as r; '
+                'h = r.sperre_nehmen(Path(sys.argv[2])); assert h; print("da", flush=True); sys.stdin.read()')
+        p = halter([sys.executable, '-c', code, str(REPO / 'scripts'), str(ziel)])
+        wort = b'Bot-Lauf'
+    else:
+        exe = Path(os.environ['SYSTEMROOT']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+        p = halter([str(exe), '-NoProfile', '-NonInteractive', '-Command',
+                    '$h = [IO.File]::Open(' + ps(wrapper) + ", 'Open', 'ReadWrite', 'None'); "
+                    "[Console]::Out.WriteLine('da'); $null = [Console]::In.ReadToEnd()"])
+        wort = b'Administrator-Lauf'
+    try:
+        gesperrt = arbeiter if lauf == 'bot' else wrapper
+        vorher = {k: v for k, v in bestand_ohne(ziel, gesperrt).items()}
+        r = zweiter_lauf(tmp_path, quelle)
+        assert r.returncode != 0, r.stdout
+        fehler = b''.join(r.stderr.split(b'\r\n'))
+        assert wort in fehler and b'wiederholen' in fehler, r.stderr
+        assert bestand_ohne(ziel, gesperrt) == vorher
+    finally:
+        p.communicate()
+    assert zweiter_lauf(tmp_path, quelle).returncode == 0
+
+
+def bestand_ohne(ziel, gesperrt):
+    """Die gehaltene Sperr-Datei ist nicht lesbar."""
+    return {str(p.relative_to(ziel)): p.read_bytes() for p in sorted(ziel.rglob('*'))
+            if p.is_file() and p != gesperrt}
+
+
+# Waehrend des Kopierens: der echte Arbeiter endet sofort, der Wrapper kaeme nicht an seine Sperre.
+def test_zweiter_lauf_haelt_beide_sperren_bis_nach_der_letzten_kopie(tmp_path, quelle):
+    ziel = eingerichtet(tmp_path, quelle)
+    wrapper, arbeiter = lauf_sperren(ziel)
+    rechte = [(besitzer_sid(p), p.stat().st_mtime_ns) for p in (wrapper, arbeiter)]
+    probe = tmp_path / 'probe.py'
+    # arbeiter() laeuft nur, wenn die Sperre wirklich belegt ist: nie ein echter Lauf.
+    probe.write_text(
+        'import sys\nsys.path.insert(0, ' + repr(str(REPO / 'scripts')) + ')\n'
+        'from pathlib import Path\nimport review_lage as r\nw = Path(' + repr(str(ziel)) + ')\n'
+        'h = r.sperre_nehmen(w)\nassert h is None, "Arbeiter-Sperre frei"\n'
+        'code = r.arbeiter(w)\n'
+        'try:\n    open(w / "arbeit/wrapper.lock", "r+b")\n    frei = "frei"\n'
+        'except OSError:\n    frei = "belegt"\n'
+        'Path(' + repr(str(tmp_path / 'probe.txt')) + ').write_text(f"{code} {frei}")\n', encoding='utf-8')
+    zusatz = ('function Assert-BereichAcl($Pfad, $Schreiber) { if ($Pfad -like "*SOUL.md" -and '
+              '[IO.File]::ReadAllText($Pfad).Contains("# neu")) { & ' + ps(sys.executable) + ' ' + ps(probe) +
+              ' | Out-Null } }\n')
+    r = zweiter_lauf(tmp_path, quelle, zusatz)
+    assert r.returncode == 0, (r.stdout + r.stderr).decode(errors='replace')
+    assert (tmp_path / 'probe.txt').read_text() == '0 belegt'
+    assert 'Arbeiter endet sofort' in (ziel / 'stempel/tor.log').read_text(encoding='utf-8')
+    assert [(besitzer_sid(p), p.stat().st_mtime_ns) for p in (wrapper, arbeiter)] == rechte
+    assert wrapper.read_bytes() == b'' and arbeiter.read_bytes() == b''
+
+
+# Die Schalter-Pruefung laeuft nach dem Nehmen der Sperren noch einmal.
+def test_zweiter_lauf_prueft_den_schalter_nach_den_sperren_erneut(tmp_path, quelle):
+    ziel = eingerichtet(tmp_path, quelle)
+    zusatz = ('function Assert-BereichAcl($Pfad, $Schreiber) { if ($Pfad -like "*SOUL.md") { & ' +
+              ps(REPO / 'scripts/freigabe/schalter_schreiben.ps1') + ' -Wurzel ' + ps(ziel) + ' -Stand an } }\n')
+    vorher = bestand(ziel)
+    r = zweiter_lauf(tmp_path, quelle, zusatz)
+    assert r.returncode != 0 and b'Schalter' in r.stderr, (r.stdout, r.stderr)
+    nachher = bestand(ziel)
+    assert {k for k in vorher if vorher[k] != nachher[k]} == {'vertretung.json'}
 
 
 # R7, Plan „Test:“: „beide Texte ohne CLAUDE_CODE_OAUTH_TOKEN“.

@@ -14,6 +14,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
+# One source for both runs: the first creates these folders, the second checks them.
+$FreigabeOrdner = @('eingang','freigaben','abnahmen','verbraucht','ausgang','protokoll','stempel','stempel\entscheide','bot','arbeit')
 function Test-IstAdministrator {
     $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
     return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -144,17 +146,35 @@ function Get-LaufArt($Plan, $Wrapper, $Bot, [string]$BotSid, [string]$Rechner = 
     }
     return 'zweiter'
 }
-# Second run: every check comes before the first copy; no rights, account, task or switch writes.
-function Invoke-ZweiterLauf([string]$Wurzel, [string]$Quelle, $Kopien, [byte[]]$RollenBytes,
-                            [string]$BotSid, [string]$HansSid) {
+function Assert-SchalterAus([string]$Wurzel) {
     # Same rule as probe_konto.ps1: no worker starts and the wrapper runs nothing while off.
     try {
         $schalter = [IO.File]::ReadAllText((Join-Path $Wurzel 'vertretung.json')) | ConvertFrom-Json
         $aus = $schalter.version -eq 1 -and @($schalter.verlauf).Count -gt 0 -and @($schalter.verlauf)[-1].stand -eq 'aus'
     } catch { $aus = $false }
     if (-not $aus) { throw 'Schalter muss aus sein (vertretung.json); nichts geaendert' }
-    $ordner = @('eingang','freigaben','abnahmen','verbraucht','ausgang','protokoll','stempel','stempel\entscheide','bot','arbeit')
-    foreach ($bereich in @('') + $ordner) {
+}
+# Lock of an already started run. Read access only: nothing is created or changed (admins may
+# only read in stempel). A missing file means nobody holds it; creating it would set a wrong owner.
+function Open-LaufSperre([string]$Pfad, [bool]$ByteSperre, [string]$Lauf) {
+    if (-not [IO.File]::Exists($Pfad)) { return $null }
+    $stream = $null
+    try {
+        if (-not $ByteSperre) { return [IO.File]::Open($Pfad, 'Open', 'Read', 'None') }
+        # Worker: msvcrt lock on byte 0. FileShare None would make its open() raise instead of ending.
+        $stream = [IO.File]::Open($Pfad, 'Open', 'Read', 'ReadWrite')
+        $stream.Lock(0, 1)
+        return $stream
+    } catch [IO.IOException] {
+        if ($null -ne $stream) { $stream.Dispose() }
+        throw ($Lauf + ' arbeitet noch; kurz warten und den Befehl wiederholen; nichts geaendert')
+    }
+}
+# Second run: every check comes before the first copy; no rights, account, task or switch writes.
+function Invoke-ZweiterLauf([string]$Wurzel, [string]$Quelle, $Kopien, [byte[]]$RollenBytes,
+                            [string]$BotSid, [string]$HansSid) {
+    Assert-SchalterAus $Wurzel
+    foreach ($bereich in @('') + $FreigabeOrdner) {
         $pfad = if ($bereich) { Join-Path $Wurzel $bereich } else { $Wurzel }
         if (-not [IO.Directory]::Exists($pfad)) { throw ('Ordner fehlt: ' + $pfad + '; nichts geaendert') }
         $h = [KsNative]::Open($pfad, $null, $true, $false)
@@ -168,12 +188,18 @@ function Invoke-ZweiterLauf([string]$Wurzel, [string]$Quelle, $Kopien, [byte[]]$
         ([KsNative]::Open($target, $null, $false, $false)).Dispose()
         Assert-BereichAcl $target @('S-1-5-18','S-1-5-32-544')
     }
-    # Overwriting keeps owner and rights of the target.
-    foreach ($source in $Kopien.Keys) {
-        [IO.File]::Copy((Join-Path $Quelle $source), (Join-Path $Wurzel $Kopien[$source]), $true)
-    }
-    [IO.File]::WriteAllBytes((Join-Path $Wurzel 'bot\ks-review.SOUL.md'), $RollenBytes)
-    foreach ($datei in $dateien) { Assert-BereichAcl (Join-Path $Wurzel $datei) @('S-1-5-18','S-1-5-32-544') }
+    $sperren = @()
+    try {
+        $sperren += Open-LaufSperre (Join-Path $Wurzel 'arbeit\wrapper.lock') $false 'Ein Administrator-Lauf (KS-Freigabe-Lauf)'
+        $sperren += Open-LaufSperre (Join-Path $Wurzel 'stempel\arbeiter.lock') $true 'Ein Bot-Lauf (KS-Review-Bot)'
+        Assert-SchalterAus $Wurzel # again, now that no started run can be active
+        # Overwriting keeps owner and rights of the target.
+        foreach ($source in $Kopien.Keys) {
+            [IO.File]::Copy((Join-Path $Quelle $source), (Join-Path $Wurzel $Kopien[$source]), $true)
+        }
+        [IO.File]::WriteAllBytes((Join-Path $Wurzel 'bot\ks-review.SOUL.md'), $RollenBytes)
+        foreach ($datei in $dateien) { Assert-BereichAcl (Join-Path $Wurzel $datei) @('S-1-5-18','S-1-5-32-544') }
+    } finally { foreach ($sperre in $sperren) { if ($null -ne $sperre) { $sperre.Dispose() } } }
 }
 function Get-AufgabenPlan([string]$Wurzel, [string]$Konto, [string]$Python) {
     return @{
@@ -330,9 +356,8 @@ try {
         $h = [KsNative]::Open($Wurzel, $null, $true, $false)
         try { Set-BereichAcl $Wurzel (Get-AclSchreiber '' $botSid $hansSid) } finally { $h.Dispose() }
     }
-    $unterordner = @('eingang','freigaben','abnahmen','verbraucht','ausgang','protokoll','stempel','stempel\entscheide','bot','arbeit')
-    foreach ($bereich in $unterordner) { $null = [IO.Directory]::CreateDirectory((Join-Path $Wurzel $bereich)) }
-    foreach ($bereich in $unterordner[($unterordner.Count - 1)..0]) {
+    foreach ($bereich in $FreigabeOrdner) { $null = [IO.Directory]::CreateDirectory((Join-Path $Wurzel $bereich)) }
+    foreach ($bereich in $FreigabeOrdner[($FreigabeOrdner.Count - 1)..0]) {
         $path = Join-Path $Wurzel $bereich
         if ($echt) {
             $h = [KsNative]::Open($path, $null, $true, $false)

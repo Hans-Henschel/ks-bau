@@ -321,18 +321,21 @@ _konto_gewaehlt = False
 
 
 def _bearer_schwaerzen(treffer):
-    """Im Zweifel schwärzen: das erste Wort hinter `Bearer [token]`, das kein Satzwort ist."""
+    """Im Zweifel schwärzen: hinter jedem `Bearer` das erste Wort aus dem Schlüssel-Alphabet, das kein Satzwort ist.
+    Alles außerhalb dieses Alphabets trennt nur, ebenso Satzzeichen ohne Buchstabe oder Ziffer."""
     offen = True  # hinter „Bearer“ steht noch ein mögliches Geheimnis
 
     def wort(m):
         nonlocal offen
-        klein = m.group().rstrip(".=").lower()
+        text = m.group()
+        klein = text.rstrip(".=").lower()
+        marke = m.string[max(m.start() - 1, 0):m.end() + 1] in ("<geheim>", "<mail>")  # schon ersetzt
         if klein == "bearer":
             offen = True
-        elif offen and klein not in BEARER_SATZWOERTER:
+        elif offen and not marke and any(c.isalnum() for c in text) and klein not in BEARER_SATZWOERTER:
             offen = False
             return "<geheim>"
-        return m.group()
+        return text
     return treffer.group(1) + re.sub(r"[A-Za-z0-9._~+/-]+=*", wort, treffer.group(2))
 
 
@@ -340,8 +343,7 @@ def _entschaerfen(text):
     """Fehlertexte von außen: Adressen und Zugangsschlüssel ersetzen, danach kürzen."""
     text = re.sub(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", "<mail>", str(text))
     text = re.sub(r"sk-ant-[A-Za-z0-9_-]+", "<geheim>", text)
-    # Zwischen den Wörtern dürfen Leerraum, `:`, `=`, Anführungszeichen und `\` stehen; andere Zeichen beenden die Kette.
-    text = re.sub(r"""(?i)\b(Bearer(?![A-Za-z]))((?:[\s:="'`\\]+[A-Za-z0-9._~+/-]+=*)+)""", _bearer_schwaerzen, text)
+    text = re.sub(r"(?is)\b(Bearer(?![A-Za-z]))(.*)", _bearer_schwaerzen, text)
     return text.strip()[:FEHLERTEXT_GRENZE]
 
 
@@ -798,16 +800,38 @@ def _ausfall_leer():
     return {"zaehler": 0, "beginn": "", "ticket": 0, "meldung": "", "offen": []}
 
 
+def _ganzzahl(wert, ab):
+    if type(wert) is not int or wert < ab:
+        raise ValueError(f"keine Ganzzahl ab {ab}")
+    return wert
+
+
+def _ausfall_pruefen(d):
+    """Stand aus der Datei, jedes Feld streng geprüft; alles andere wirft und gilt als unlesbar."""
+    beginn, meldung = d["beginn"], d["meldung"]
+    stand = {"zaehler": _ganzzahl(d["zaehler"], 0), "beginn": "", "ticket": _ganzzahl(d["ticket"], 0),
+             "meldung": meldung, "offen": []}
+    if beginn != "" or stand["zaehler"] or stand["ticket"]:
+        stand["beginn"] = _iso(_parse_iso(beginn))
+    if meldung != "" and not KOMMENTAR_URL_RE.fullmatch(meldung):
+        raise ValueError("meldung ist kein Kommentar-Link")
+    if not isinstance(d["offen"], list):
+        raise ValueError("offen ist keine Liste")
+    for kennung, ticket in d["offen"]:
+        if not re.fullmatch(r"bot-ausfall-\d{8}-\d{6}", kennung):
+            raise ValueError("offen: keine Ausfall-Kennung")
+        stand["offen"].append([kennung, _ganzzahl(ticket, 1)])
+    return stand
+
+
 def _ausfall_lesen(w, jetzt):
     try:
         d = json.loads((w / "stempel" / "ausfall.json").read_text(encoding="utf-8"))
-        stand = {"zaehler": int(d["zaehler"]), "beginn": str(d["beginn"]), "ticket": int(d["ticket"]),
-                 "meldung": str(d["meldung"]), "offen": [[str(k), int(nr)] for k, nr in d["offen"]]}
-        if stand["beginn"] or stand["zaehler"] or stand["ticket"]:
-            _parse_iso(stand["beginn"])
+        stand = _ausfall_pruefen(d)
     except FileNotFoundError:
         return _ausfall_leer()
-    except (OSError, ValueError, KeyError, TypeError) as e:
+    # Kein Inhalt darf den Arbeiter stoppen: OverflowError (Zeit am Rand), RecursionError (tief verschachtelt).
+    except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError) as e:
         tor_log(w, "Ausfall-Stand unlesbar", f"Zählung beginnt neu: {e}", jetzt)
         return _ausfall_leer()
     return stand
