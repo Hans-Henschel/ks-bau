@@ -159,6 +159,11 @@
             "type": "command",
             "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/hooks/nachzug_melder.sh\" --abruf",
             "async": true
+          },
+          {
+            "type": "command",
+            "command": "f=\"$KS_SYSTEM_ORT/Bau_System.fremd/ks-bau/_haupt/scripts/hooks/disziplin_melder.sh\"; [ -f \"$f\" ] || f=\"$CLAUDE_PROJECT_DIR/scripts/hooks/disziplin_melder.sh\"; [ ! -f \"$f\" ] || bash \"$f\"",
+            "timeout": 5
           }
         ]
       }

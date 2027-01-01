@@ -181,7 +181,8 @@ def ks_gruppen(einstieg_pfad):
             {"matcher": "startup|resume|clear|fork", "hooks": [haken("nachzug-start", timeout=10)]},
         ],
         "UserPromptSubmit": [
-            {"hooks": [haken("nachzug"), haken("nachzug-abruf", asynchron=True)]},
+            {"hooks": [haken("nachzug"), haken("nachzug-abruf", asynchron=True),
+                       haken("disziplin", timeout=5)]},
         ],
         "Stop": [
             {"hooks": [haken("nachzug-stop")]},
