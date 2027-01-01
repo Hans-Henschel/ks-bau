@@ -865,6 +865,20 @@ def test_kontra_station_zuwachs_nennt_genau_das_neue(tmp_path, reihe):
     zahl, err, _out = reihe(r, [alt])
     assert zahl == 1 and "offen: E4." in err, err
 
+    # Plan, der nur im Merge-Commit dazukommt; origin/main ist Vorfahr von HEAD (landen rebased nicht).
+    (tmp_path / "merge").mkdir()
+    r = _repo(tmp_path / "merge", {})
+    _b4._git(r, "checkout", "-b", "neben")
+    _commit(r, "docs/neben.md", "neben\n")
+    _b4._git(r, "checkout", "ticket/42-x")
+    _commit(r, "docs/zweig.md", "zweig\n")
+    _b4._git(r, "merge", "--no-ff", "--no-commit", "neben")
+    _b4._schreibe(r / PLAN, _plan(E1))
+    _b4._git(r, "add", "--", PLAN)
+    _b4._git(r, "commit", "-m", "Merge")
+    zahl, err, _out = reihe(r, [])
+    assert zahl == 1 and PLAN in err and "offen: E1." in err, err
+
 
 def test_kontra_station_ausfall_zaehlt_nicht_nogo_zaehlt(tmp_path, reihe):
     r = _repo(tmp_path, {})
