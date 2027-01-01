@@ -59,6 +59,7 @@ class Welt(Ende4763):
         self.neu = self.klon.parent / self.nr
         self.st = "an"
         self.liste_fehler = self.ks_bau_liste_fehler = self.falsche_herkunft = False
+        self.liste_warnung = self.ks_bau_liste_warnung = False
         self.git_calls, self.orca_ordner = [], []
         self.commit = git(self.haupt, "rev-parse", "HEAD").strip()
         monkeypatch.setattr(ot, "_STEUER_WURZEL", self.klon)
@@ -94,6 +95,11 @@ class Welt(Ende4763):
                            capture_output=True, text=True, encoding="utf-8", timeout=30)
         if r.returncode not in erlaubt:
             raise ot.Abbruch(r.stderr)
+        if args[:2] == ("worktree", "list") and (self.liste_warnung and p == self.haupt
+                                                 or self.ks_bau_liste_warnung and p == self.klon):
+            r.stderr = "warning: could not open directory 'x': Permission denied"
+            if p == self.klon:      # unvollstaendig: nur noch der Hauptordner des Klons
+                r.stdout = r.stdout.split("\0\0")[0] + "\0\0"
         return r
 
     def gh(self, *args, **kw):
@@ -172,12 +178,20 @@ def test_arbeitende_sitzung_sperrt(welt, capsys):
     unveraendert(w)
 
 
-def test_ordner_in_beiden_repos_sperrt(welt, capsys):
+@pytest.mark.parametrize("kopf", ["ticket-zweig", "losgeloest", "fremder-zweig"])
+def test_ordner_in_beiden_repos_sperrt(welt, capsys, kopf):
     w = welt
     w.anlegen()
+    if kopf != "ticket-zweig":
+        w.neu = w.klon.parent.parent / "anderes-dach" / w.nr
     w.anlegen(alt=False)
+    if kopf == "losgeloest":
+        git(w.neu, "checkout", "--detach")
+    elif kopf == "fremder-zweig":
+        git(w.neu, "checkout", "-b", "fremd")
     assert ende(w) == 1
-    assert "Ziel nicht eindeutig" in capsys.readouterr().err
+    text = capsys.readouterr().err
+    assert "Ziel nicht eindeutig" in text and str(w.neu) in text
     unveraendert(w)
     assert w.neu.is_dir() and git(w.klon, "branch", "--list", w.zweig).strip()
     assert not any(a[0] == "fetch" for a, _ in w.git_calls)
@@ -239,12 +253,15 @@ def test_ks_bau_ticket_unveraendert(welt, capsys, monkeypatch, lage):
     ("liste", False, False), ("liste", True, False),
     ("ks-bau-liste", False, False), ("ks-bau-liste", False, True),
     ("pfad-git", False, False), ("pfad-ordner", False, False),
+    ("liste-warnung", False, False), ("liste-warnung", True, False),
+    ("ks-bau-liste-warnung", False, False), ("ks-bau-liste-warnung", False, True),
 ])
 def test_herkunft_und_liste_sperren(welt, capsys, monkeypatch, fehler, lesend, fern):
     w = welt
     w.anlegen()
     w.falsche_herkunft = fehler == "herkunft"
     w.liste_fehler = fehler == "liste"
+    w.liste_warnung = fehler == "liste-warnung"
     if fehler.startswith("pfad-"):
         original_pfad = ot.wurzeln.pfad_steht
         gesperrt = w.haupt / ".git" if fehler == "pfad-git" else w.target
@@ -255,17 +272,19 @@ def test_herkunft_und_liste_sperren(welt, capsys, monkeypatch, fehler, lesend, f
             return original_pfad(pfad)
 
         monkeypatch.setattr(ot.wurzeln, "pfad_steht", pfad_lesen)
-    if fehler == "ks-bau-liste":
+    if fehler.startswith("ks-bau-liste"):
         # Vor RED: Alt-Beleg umgeht die unlesbare zweite Quelle und raeumt trotz Doppelziel.
         w.neu = w.klon.parent.parent / "anderes-dach" / w.nr
         w.anlegen(alt=False)
-        w.ks_bau_liste_fehler = True
+        w.ks_bau_liste_fehler = fehler == "ks-bau-liste"
+        w.ks_bau_liste_warnung = fehler == "ks-bau-liste-warnung"
         assert not ot._ks_bau_marke_gesetzt(w, w.nr)
         assert not w.papier_soll(w.nr).exists()
     vorher = (git(w.haupt, "show-ref"), git(w.klon, "show-ref"))
     original = w.orca
     meldung = ("Herkunft nicht" if fehler == "herkunft" else
-               "ks-bau-Klon" if fehler == "ks-bau-liste" else
+               "ks-bau-Klon" if fehler.startswith("ks-bau-liste") else
+               "could not open directory" if fehler == "liste-warnung" else
                "Pfad nicht lesbar" if fehler.startswith("pfad-") else "alte Ordnerliste unlesbar")
     if fern:
         with pytest.raises(ot.Abbruch, match=meldung):
@@ -274,12 +293,12 @@ def test_herkunft_und_liste_sperren(welt, capsys, monkeypatch, fehler, lesend, f
         assert ende(w, *(["--pruefen"] if lesend else [])) == 1
         ausgabe = capsys.readouterr().err
         assert meldung in ausgabe
-        if fehler == "ks-bau-liste":
+        if fehler.startswith("ks-bau-liste"):
             assert "nicht lesbar" in ausgabe and "nichts geaendert" in ausgabe
     assert w.orca == original
     unveraendert(w)
     assert (git(w.haupt, "show-ref"), git(w.klon, "show-ref")) == vorher
-    if fehler == "ks-bau-liste":
+    if fehler.startswith("ks-bau-liste"):
         assert w.neu.is_dir() and git(w.klon, "branch", "--list", w.zweig).strip()
     assert not any(a[0] == "fetch" for a, _ in w.git_calls)
 
@@ -287,7 +306,7 @@ def test_herkunft_und_liste_sperren(welt, capsys, monkeypatch, fehler, lesend, f
 @pytest.mark.parametrize("lage,fern", [
     ("lokal", False), ("origin", False), ("gelandet", False),
     ("lokal", True), ("unbekannter-commit", False), ("lesefehler", False),
-    ("main-fehlt", False),
+    ("main-fehlt", False), ("ls-remote-warnung", False),
 ])
 def test_ungelandeter_ks_bau_zweig_sperrt(welt, capsys, monkeypatch, lage, fern):
     """Vor RED: alter Ordner wird trotz ungelandetem ks-bau-Zweig geschlossen/geraeumt.
@@ -309,16 +328,18 @@ def test_ungelandeter_ks_bau_zweig_sperrt(welt, capsys, monkeypatch, lage, fern)
         git(quelle, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
             "commit", "--allow-empty", "-m", "Noch nicht gelandet")
         git(quelle, "checkout", "main")
-    if lage in ("origin", "unbekannter-commit"):
+    if lage in ("origin", "unbekannter-commit", "ls-remote-warnung"):
         git(quelle, "push", str(origin), name)
         git(quelle, "branch", "-D", name)
     if lage == "main-fehlt":
         git(w.klon, "update-ref", "-d", "refs/remotes/origin/main")
-    if lage == "lesefehler":
+    if lage in ("lesefehler", "ls-remote-warnung"):
         original_git = w.git
 
         def unlesbar(*args, **kw):
             if args[:2] == ("ls-remote", "--heads") and Path(kw.get("cwd", ot.steuer_wurzel())) == w.klon:
+                if lage == "ls-remote-warnung":     # Exit 0, Liste unvollstaendig
+                    return subprocess.CompletedProcess(args, 0, "", "warning: Liste unvollstaendig")
                 raise ot.Abbruch("origin nicht lesbar")
             return original_git(*args, **kw)
 
@@ -347,7 +368,7 @@ def test_ungelandeter_ks_bau_zweig_sperrt(welt, capsys, monkeypatch, lage, fern)
             assert ende(w) == 1
             text = capsys.readouterr().err
         assert str(w.klon) in text and "nichts geaendert" in text
-        assert name in text or lage == "lesefehler"
+        assert name in text or lage in ("lesefehler", "ls-remote-warnung")
         assert "git fetch" in text
         unveraendert(w)
     assert w.orca == original_orca
