@@ -751,6 +751,7 @@ class GraphState(TypedDict):
     set_id: str
     build_cli: str
     build_model: str
+    wahl_grund: Optional[str]  # Grund allein des Start-Paars; nach Start unveraendert.
     build_task_file: str
     build_out_dir: str
     # S1-2 (SYS-BAUSYSTEM-01): WELCHER Baum gebaut und geprueft wird.
@@ -812,6 +813,7 @@ class GraphState(TypedDict):
     # Die Live-Registry liefert (cli, model) — ein Modell mit falscher --cli waere ein
     # stiller Bruch, deshalb wird die CLI mitgefuehrt statt weggelassen.
     bau_cli_override: Optional[str]
+    bau_grund_override: Optional[str]  # Mit dem Override-Paar gesetzt und geleert.
     # --- W-KONT-GRAPH-S2-BAU-1, rein ADDITIV. Alt-Zustaende ohne die Felder
     #     gelten als None (fester Bau, keine Wahl-Lage). ---
     # Lage des letzten Wahl-Berichts ("gezogen"|"kein_modell_frei"), von
@@ -1936,6 +1938,8 @@ def _lies_wahl_bericht(pfad: str, returncode: int, wahl_info=None) -> tuple:
                 "Paar (%s/%s) — kein geratenes Modell, Abbruch statt Raten."
                 % (pfad, WAHL_GEZOGEN, WAHL_BERICHT_FELD_CLI,
                    WAHL_BERICHT_FELD_MODEL))
+        if wahl_info is not None and "wahl_grund" in daten:
+            wahl_info["wahl_grund"] = daten["wahl_grund"]
         return WAHL_GEZOGEN, (daten[WAHL_BERICHT_FELD_CLI],
                               daten[WAHL_BERICHT_FELD_MODEL])
     if wort == eskalation.BAU_WAHL_KEIN_MODELL_FREI:
@@ -1962,6 +1966,18 @@ def _bau_stdout_zeile(stdout):
     except ValueError:
         return None
     return obj if isinstance(obj, dict) else None
+
+
+def wirksames_bau_paar(state):
+    """Wirksames Programm, Modell und dessen Grund als gemeinsame Herkunft.
+
+    Start-Grund und Wechsel-Grund gehoeren jeweils nur zum eigenen Paar.
+    Auch lesende Konsumenten ohne Bauer (optionale Startfelder) nutzen dies.
+    """
+    return (state.get("bau_cli_override") or state.get("build_cli"),
+            state.get("bau_modell_override") or state.get("build_model"),
+            state.get("bau_grund_override") if state.get("bau_modell_override")
+            else state.get("wahl_grund"))
 
 
 def build_node(state: GraphState) -> dict:
@@ -2071,8 +2087,7 @@ def build_node(state: GraphState) -> dict:
     if not bericht_head:
         bericht_head = "unbekannt"
 
-    build_cli = state.get("bau_cli_override") or state["build_cli"]
-    build_model = state.get("bau_modell_override") or state["build_model"]
+    build_cli, build_model, build_grund = wirksames_bau_paar(state)
 
     e2_updates: dict = {}
     task_file = state["build_task_file"]
@@ -2150,6 +2165,8 @@ def build_node(state: GraphState) -> dict:
         ]
     else:
         cmd += ["--cli", build_cli, "--model", build_model]
+        if build_grund is not None:
+            cmd += ["--wahl-grund", build_grund]
     cmd += [
         "--task-file",
         task_file,
@@ -2253,6 +2270,9 @@ def build_node(state: GraphState) -> dict:
             # (pruefen_node --bau-modell, naechster Ausschluss).
             updates["bau_cli_override"] = gezogen[0]
             updates["bau_modell_override"] = gezogen[1]
+            # Ein Grund gehoert nur zu seinem Paar. Alte Berichte ohne Grund
+            # loeschen ihn; build.py begruendet dann den festen Wunsch selbst.
+            updates["bau_grund_override"] = wahl_info.get("wahl_grund")
         updates["bau_wahl_lage"] = lage
         updates["bau_kontingent_bis"] = wahl_info.get("kontingent_bis")
         updates["bau_kontingent_frueher_moeglich"] = wahl_info.get("kontingent_frueher_moeglich", False)
@@ -2699,7 +2719,7 @@ def pruefen_node(state: GraphState) -> dict:
     # OHNE Bau-Namen faellt nur `--bau-modell` weg; die uebrigen argv-Teile
     # bleiben gleich. `--prompt-file` zeigt seit E3 immer auf eine Temp-Kopie
     # des Auftrags (mit Diff), nicht auf den Originalpfad.
-    bau_modell = state.get("bau_modell_override") or state.get("build_model")
+    _, bau_modell, _ = wirksames_bau_paar(state)
     if bau_modell:
         cmd += ["--bau-modell", str(bau_modell)]
     # A2.2/A3.1: Overrides aus dem State an gegencheck.py durchreichen. Ohne
@@ -4733,6 +4753,7 @@ def eskalation_node(state: GraphState) -> dict:
             "effort_override": [],
             "bau_modell_override": None,
             "bau_cli_override": None,
+            "bau_grund_override": None,
             # W-KONT-GRAPH-S2-BAU-1: der anstehende Bau-Wechsel gehoert zur
             # Override-Familie und wird mit ihr geleert.
             "bau_wechsel_ausschluss": None,
@@ -4858,10 +4879,11 @@ def eskalation_node(state: GraphState) -> dict:
         # wachsende Liste). build_node verbraucht den Vermerk und setzt
         # bau_cli_override/bau_modell_override auf das gezogene Paar aus dem
         # Wahl-Bericht.
+        bau_cli, bau_modell, _ = wirksames_bau_paar(state)
         updates["bau_wechsel_ausschluss"] = {
             "art": ent.bau_ausschluss_art,
-            "cli": state.get("bau_cli_override") or state["build_cli"],
-            "model": state.get("bau_modell_override") or state["build_model"],
+            "cli": bau_cli,
+            "model": bau_modell,
         }
         # SYS-GRAPH-PFLEGE-01 E11: `modell_wechsel` steigt NICHT mehr hier
         # (vor der Wahl), sondern in build_node nach dem gelesenen Wahl-Bericht
@@ -6171,7 +6193,8 @@ def faden_steuere_stand(db_pfad, thread_id) -> dict:
     kommt aus den State-Feldern (`steuer_profil_name`, Haltepunkt-Listen).
     Rueckgabe: {"fehler": Text | None, "vorhanden": bool, "next": [Knoten...],
     "werte": dict | None}, bei lesbarer Datei zusaetzlich
-    "halt_art": "dynamisch" | "statisch" | None.
+    "halt_art": "dynamisch" | "statisch" | None sowie
+    "wartender_halt_grund": Text | None (dieselbe Abweisung wie in run()).
     Halt-Art aus derselben Klassifikation wie beim Fortsetzen; kein eigener
     Checkpoint-Parser fuer Konsumenten. Aendert keinen Faden."""
     ziel = Path(db_pfad) if db_pfad else CHECKPOINT_DB_VORGABE
@@ -6195,7 +6218,9 @@ def faden_steuere_stand(db_pfad, thread_id) -> dict:
     _grund, halt_art, _next, _werte = _fortsetzen_stand(
         compiled, {"configurable": {"thread_id": thread_id}}, snapshot=snapshot)
     return {"fehler": None, "vorhanden": bool(werte), "next": next_knoten,
-            "werte": werte, "halt_art": halt_art}
+            "werte": werte, "halt_art": halt_art,
+            "wartender_halt_grund": _wartender_halt_grund(
+                compiled, {"configurable": {"thread_id": thread_id}}, snapshot=snapshot)}
 
 
 def build_graph(checkpoint_db=None):
@@ -8140,7 +8165,7 @@ def beispiel_node(state: GraphState) -> dict:
         zeilen = planblock["beispiele"]
         if not abgenommen and (not tests or not state.get("beispiel_cli") or not state.get("beispiel_model")):
             return block("Test-Schreiber: Beispiel-Test-Pfade, CLI oder Modell fehlen.")
-        bau_modell = state.get("bau_modell_override") or state.get("build_model")
+        _, bau_modell, _ = wirksames_bau_paar(state)
         if (not abgenommen
                 and model_registry.startname(state["beispiel_model"]).casefold()
                 == model_registry.startname(str(bau_modell or "")).casefold()):
@@ -9058,6 +9083,8 @@ def plandoc_node(state: GraphState) -> dict:
            "--welle-id", state["welle_id"], "--set-id", state["set_id"],
            # W1c-E1 (#1502): Plan-Schreiben, nicht Bau — eigenes Rollen-Etikett.
            "--lauf-rolle", "planer"]
+    if state.get("wahl_grund") is not None:
+        cmd += ["--wahl-grund", state["wahl_grund"]]
     if ausdruecklich:
         cmd += ["--workspace-root", arbeitsbaum,
                 "--control-root", str(REPO_ROOT)]
@@ -9840,7 +9867,7 @@ def _fortsetzen_unmoeglich(compiled, config) -> Optional[str]:
     return fehl_grund
 
 
-def _wartender_halt_grund(compiled, config) -> Optional[str]:
+def _wartender_halt_grund(compiled, config, *, snapshot=None) -> Optional[str]:
     """W-b6 (Bauteil 4): Liefert den Klartext-Abweisungs-Grund, wenn auf dem
     Faden dieser Welle ein WARTENDER Halt liegt (Antwort-Halt oder statischer
     Profil-Haltpunkt), sonst None.
@@ -9852,13 +9879,14 @@ def _wartender_halt_grund(compiled, config) -> Optional[str]:
     lesbar ist ein NEIN (fail-closed)."""
     if getattr(compiled, "checkpointer", None) is None:
         return None
-    try:
-        snapshot = compiled.get_state(config)
-    except Exception as exc:  # fail-closed: nicht lesbar ist ein NEIN
-        return ("Zustand nicht lesbar (Ausnahme: %s) — ohne ihn kann ein "
-                "neuer Lauf nicht pruefen, ob hier ein wartender Halt "
-                "liegt, den er still loeschen wuerde. Abbruch statt stillem "
-                "Weiterlaufen." % exc)
+    if snapshot is None:
+        try:
+            snapshot = compiled.get_state(config)
+        except Exception as exc:  # fail-closed: nicht lesbar ist ein NEIN
+            return ("Zustand nicht lesbar (Ausnahme: %s) — ohne ihn kann ein "
+                    "neuer Lauf nicht pruefen, ob hier ein wartender Halt "
+                    "liegt, den er still loeschen wuerde. Abbruch statt stillem "
+                    "Weiterlaufen." % exc)
     if not getattr(snapshot, "values", None):
         return None  # kein gespeicherter Faden — nichts zu verlieren
     if not tuple(getattr(snapshot, "next", None) or ()):
@@ -10576,6 +10604,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--build-cli", default=None,
                         choices=tuple(_build.SCHREIBFAEHIGE_CLIS))
     parser.add_argument("--build-model", default=None)
+    parser.add_argument("--wahl-grund", default=None)
     parser.add_argument("--beispiel-auftrag", default=None, metavar="PFAD")
     parser.add_argument("--beispiel-test", action="append", default=None, metavar="PFAD")
     parser.add_argument("--beispiel-cli", default=None)
@@ -10960,6 +10989,7 @@ def main(argv: Optional[list] = None) -> int:
         "set_id": args.set_id,
         "build_cli": args.build_cli,
         "build_model": args.build_model,
+        "wahl_grund": args.wahl_grund,
         "build_task_file": args.build_task_file,
         "build_out_dir": args.build_out_dir,
         # S1-2 (Audit-Befund 1, angenommen): NICHT die Vorgabe einsetzen.
@@ -10994,6 +11024,7 @@ def main(argv: Optional[list] = None) -> int:
         "effort_override": [],
         "bau_modell_override": None,
         "bau_cli_override": None,
+        "bau_grund_override": None,
         "bau_wahl_lage": None,          # W-KONT-GRAPH-S2-BAU-1
         "bau_kontingent_bis": None,
         "bau_kontingent_frueher_moeglich": False,

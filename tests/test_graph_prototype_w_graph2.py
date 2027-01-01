@@ -78,7 +78,8 @@ def test_wfix2_gruener_nachbau_audit_go_erreicht_abschluss_und_exit0(monkeypatch
     assert gp._abschluss_bereit(state) is True
     # Landen ist eine externe Wirkung und wird nicht real gestartet.
     state["abschluss_ergebnis"] = "gelandet"
-    monkeypatch.setattr(gp, "run", lambda *a, **k: state)
+    eingang = []
+    monkeypatch.setattr(gp, "run", lambda start, **k: eingang.append(start) or state)
     plan = tmp_path / "plan.md"
     plan.write_text("# Plan\n", encoding="utf-8")
     assert gp.main([
@@ -87,8 +88,9 @@ def test_wfix2_gruener_nachbau_audit_go_erreicht_abschluss_und_exit0(monkeypatch
         "--build-task-file", "t.md", "--build-out-dir", "out",
         "--test-path", "tests/x.py", "--native", "claude",
         "--prompt-file", "p.md", "--konzept-doc", "keins",
-        "--hauptplan-doc", str(plan),
+        "--hauptplan-doc", str(plan), "--wahl-grund", "Grund der Starter-Wahl",
     ]) == 0
+    assert eingang[0]["wahl_grund"] == "Grund der Starter-Wahl"
     # Kein vergangenes Gruen darf einen spaeteren blockierten Bau freigeben.
     state["eskalation_log"].append({"quelle": "test", "situation": "BAU_MELDUNG",
                                     "ziel": "ende", "abbruch": True})
@@ -247,9 +249,17 @@ def test_pflege01_bauerwechsel_und_override_vorrang(monkeypatch, bauer, expected
 def test_pflege01_rueckstufung_leert_paar(monkeypatch):
     monkeypatch.setattr(gp, "_check_test_gate", lambda state: (True, ""))
     state = dict(_base_state(), eskalation_aktiv=True, pruefen_report={"exit_code": 0},
-                 pruefer_paar_fest=[(0, "opencode", "mA")], pruefer_paar_bauer="some-model")
+                 pruefer_paar_fest=[(0, "opencode", "mA")], pruefer_paar_bauer="some-model",
+                 wahl_grund="Startgrund", bau_cli_override="claude",
+                 bau_modell_override="wechsel", bau_grund_override="Wechselgrund")
     out = gp.eskalation_node(state)
     assert out["pruefer_paar_fest"] == [] and out["pruefer_paar_bauer"] is None
+    state.update(out)
+    assert all(state[f] is None for f in (
+        "bau_cli_override", "bau_modell_override", "bau_grund_override"))
+    assert state["wahl_grund"] == "Startgrund"
+    assert gp.wirksames_bau_paar(state) == (
+        state["build_cli"], state["build_model"], "Startgrund")
 
 
 @pytest.mark.parametrize("stdout", ["", '{"findings":[]}'])
@@ -704,8 +714,9 @@ def test_successful_run_state_and_state_out_timing(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_nodes_call_expected_scripts_with_expected_argv(monkeypatch):
-    state = _base_state()
+@pytest.mark.parametrize("grund", [None, "Grund der Starter-Wahl"])
+def test_nodes_call_expected_scripts_with_expected_argv(monkeypatch, grund):
+    state = dict(_base_state(), wahl_grund=grund)
     monkeypatch.setattr(gp, "_current_head_sha", lambda cwd: "deadbeef")
 
     calls = []
@@ -720,6 +731,12 @@ def test_nodes_call_expected_scripts_with_expected_argv(monkeypatch):
     assert len(calls) == 3
     build_cmd, test_cmd, pruefen_cmd = calls
 
+    if grund is not None:
+        i = build_cmd.index("--wahl-grund")
+        assert build_cmd[i + 1] == grund
+        build_cmd = build_cmd[:i] + build_cmd[i + 2:]
+    else:
+        assert "--wahl-grund" not in build_cmd
     assert build_cmd == [
         sys.executable,
         str(gp.BUILD_SCRIPT),
@@ -1170,7 +1187,7 @@ def _no_go_stdout():
     })
 
 
-def _fake_runner(pruefen_rc, pruefen_stdout):
+def _fake_runner(pruefen_rc, pruefen_stdout, wahl_grund=None):
     """subprocess.run-Ersatz: build/pytest gruen, gegencheck nach Vorgabe.
 
     W-KONT-GRAPH-S2-BAU-1 (Test-Migration): traegt der Bau-Aufruf
@@ -1190,7 +1207,8 @@ def _fake_runner(pruefen_rc, pruefen_stdout):
             with open(pfad, "w", encoding="utf-8") as datei:
                 json.dump({"wahl": gp.WAHL_GEZOGEN,
                            gp.WAHL_BERICHT_FELD_CLI: "opencode",
-                           gp.WAHL_BERICHT_FELD_MODEL: "rotation-modell"},
+                           gp.WAHL_BERICHT_FELD_MODEL: "rotation-modell",
+                           **({"wahl_grund": wahl_grund} if wahl_grund is not None else {})},
                           datei)
         return FakeCompletedProcess(returncode=0, stdout="")
 
@@ -1203,12 +1221,15 @@ def _fake_runner(pruefen_rc, pruefen_stdout):
 # ---------------------------------------------------------------------------
 
 
-def test_no_go_zyklus_stufe_1_2_dann_abbruch(monkeypatch, capsys):
+@pytest.mark.parametrize("grund", [None, "Grund des neuen Modells"])
+def test_no_go_zyklus_stufe_1_2_dann_abbruch(monkeypatch, capsys, grund):
     monkeypatch.setattr(gp, "_current_head_sha", lambda cwd: "deadbeef")
 
-    calls, fake_run = _fake_runner(2, _no_go_stdout())
+    calls, fake_run = _fake_runner(2, _no_go_stdout(), wahl_grund=grund)
+    start = _esk_state()
+    start["wahl_grund"] = "Grund des alten Modells"
     with patch.object(subprocess, "run", side_effect=fake_run):
-        final = gp.run(_esk_state())
+        final = gp.run(start)
         # E2 #2221: jedes belegte Audit-NO-GO haelt vor dem naechsten Bau;
         # `bindet` (Router-Urteil) setzt den Zyklus wie bisher fort.
         halte = 0
@@ -1255,6 +1276,17 @@ def test_no_go_zyklus_stufe_1_2_dann_abbruch(monkeypatch, capsys):
     # der Board-Vorschlag entfaellt. Dieselbe Aussage (abbruch_node lief genau
     # einmal) jetzt ueber die laute stderr-Zeile.
     assert capsys.readouterr().err.count("[ESKALATION-ABBRUCH]") == 1
+    assert final["wahl_grund"] == "Grund des alten Modells"
+    assert final["bau_grund_override"] == grund
+    # Nach Fortsetzen muss auch der naechste feste Bau den neuen Grund tragen.
+    with patch.object(subprocess, "run", side_effect=fake_run):
+        gp.build_node(final)
+    fest = [c for c in calls if str(gp.BUILD_SCRIPT) in c][-1]
+    assert fest[fest.index("--model") + 1] == "rotation-modell"
+    if grund is None:
+        assert "--wahl-grund" not in fest
+    else:
+        assert fest[fest.index("--wahl-grund") + 1] == grund
 
 
 # ---------------------------------------------------------------------------
@@ -3596,11 +3628,19 @@ def test_wb3_c_nogo_leser_halt_dann_go_ohne_zweiten_plan_gc(
     stand = gp.faden_steuere_stand(state["checkpoint_db"], state["welle_id"])
     assert stand["halt_art"] == "dynamisch"
     assert stand["next"] == ["antwort_halt_node"]
+    assert "--halt-verwerfen" in stand["wartender_halt_grund"]
+    # Starter nutzt exakt die Graph-Abweisung; der Leseweg aendert den Faden nicht.
+    assert gp.faden_steuere_stand(state["checkpoint_db"], state["welle_id"]) == stand
     fp_vorher = stand["werte"].get("freigegebener_plan_fp")
     assert spur.count("plan-gc") == 1 and len(besuche) == 1
 
-    zweiter = gp.run(state, fortsetzen=go_wort, steuer_profil="test")
+    # Wie vor 4d: abweichendes Aufrufer-Paar wird beim Fortsetzen nicht angewendet.
+    fortsetz_eingabe = dict(state, build_cli="anderes-programm", build_model="anderes-modell",
+                          wahl_grund="fremder Grund")
+    zweiter = gp.run(fortsetz_eingabe, fortsetzen=go_wort, steuer_profil="test")
     assert not zweiter.get("__interrupt__")
+    for feld in ("build_cli", "build_model", "wahl_grund"):
+        assert zweiter.get(feld) == stand["werte"].get(feld)
     assert zweiter["build_returncode"] == 0, "claim_node -> build erreicht"
     assert spur.count("plan-gc") == 1, "kein zweiter Plan-Gegencheck"
     assert len(besuche) == 2, "gegencheck_node zweimal betreten"

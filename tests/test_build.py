@@ -54,9 +54,12 @@ pytestmark += [mark.schwer(warum_nicht_leichter="End-zu-End-Lauf von build.py al
 
 def test_pi_bau_choices_come_from_adapter(monkeypatch, capsys):
     assert "pi" in build.SCHREIBFAEHIGE_CLIS
-    monkeypatch.setattr(build, "cmd_build", lambda args: 0 if args.cli == "pi" else 1)
+    eingang = []
+    monkeypatch.setattr(build, "cmd_build", lambda args: eingang.append(args) or (0 if args.cli == "pi" else 1))
     assert build.main(["--cli", "pi", "--model", "openai/gpt-6.1-sol",
-                       "--task-file", "fake.md", "--out-dir", "fake"]) == 0
+                       "--task-file", "fake.md", "--out-dir", "fake",
+                       "--wahl-grund", "Grund der Starter-Wahl"]) == 0
+    assert eingang[0].wahl_grund == "Grund der Starter-Wahl"
 
 
 def test_pi_help_lists_every_adapter_cli(capsys):
@@ -282,6 +285,8 @@ def _run_build(fake_result, files_present_out_dir=None, cli="opencode",
     del ADAPTER_CALLS[:]
 
     def fake_run_adapter(cli_, model_, prompt_file, timeout, effort=None, **kw):
+        # 4d: auch feste Wuensche reichen ihren Grund durch.
+        assert kw.get("wahl_grund") is not None
         # Prompt-Datei existiert real (von cmd_build angelegt)?  Nur pruefen, nicht lesen.
         ADAPTER_CALLS.append((cli_, model_))
         result = fake_result() if callable(fake_result) else fake_result
@@ -323,13 +328,25 @@ def _list_files(out_dir):
 
 
 # --------------------------------------------------------------------------- #
-def test_a_valid_receipt_reports_path():
+def test_a_valid_receipt_reports_path(monkeypatch):
     """(a) gueltige Quittung -> Exit 0, stdout-JSON traegt 'gemeldet', nichts
     geschrieben (build.py schreibt selbst nichts mehr)."""
     raw = _envelope([{"path": "sub/a.py"}])
     res = {"adapter_exit": 0, "raw_output": raw, "returncode": 0, "error": ""}
+    gesehen = []
+    original = build._cmd_build_inner
+    def inner(args, *a, **kw):
+        gesehen.append(args.wahl_grund)
+        return original(args, *a, **kw)
+    monkeypatch.setattr(build, "_cmd_build_inner", inner)
     code, report, out_dir = _run_build(res)
     assert code == 0, code
+    from modellkarte import wahl_grund
+    from gegencheck import konto
+    assert gesehen == [wahl_grund(
+        "bauer", "opencode", "openai/gpt-6.1-sol",
+        konto("openai/gpt-6.1-sol", cli="opencode"), None,
+        freigabe="gepruefter Wunsch", platz=1, gesamt=1, ausgeschlossen=())]
     # build.py schreibt nichts — die Datei liegt NICHT da
     assert not os.path.isfile(os.path.join(out_dir, "sub", "a.py")), \
         "build.py darf selbst keine Datei schreiben"
@@ -1823,7 +1840,7 @@ def test_ba1_a_art_modell_nimmt_alle_zugaenge_desselben_basismodells_raus():
     assert "Basismodell ausgeschlossen: 2" in mitschnitt["stderr"]
 
 
-def test_ba1_b_art_konto_nimmt_nur_den_einen_abrufnamen_raus():
+def test_ba1_b_art_konto_nimmt_nur_den_einen_abrufnamen_raus(monkeypatch, tmp_path):
     pool, karte = _pool_karte(("opencode", "opencode/x-1", "X"),
                               ("claude", "claude/x-2", "X"))
     mitschnitt = {}
@@ -1839,6 +1856,21 @@ def test_ba1_b_art_konto_nimmt_nur_den_einen_abrufnamen_raus():
         pool, _frischer_store("ba1b2_"), karte=karte,
         felder={"bau_ausschluss": "modell=opencode:opencode/x-1"})
     assert code2 == build.EX_RUN_ERROR and chosen2 is None, (code2, chosen2)
+    # Starter-intern: CLI-ungebundener Name nach demselben Massstab wie
+    # _beispiel_start_fehler(), nicht das ganze Basismodell ausschliessen.
+    monkeypatch.setattr(build, "_parse_bau_ausschluss",
+                        lambda text: ("konto", None, "OPENCODE/X-1"))
+    pool, karte = _pool_karte(("claude", "opencode/x-1", "X"),
+                              ("opencode", "opencode/x-1", "X"),
+                              ("claude", "claude/x-2", "X"))
+    code3, chosen3 = _run_modellwahl_build(
+        pool, str(tmp_path / "rotation.json"), karte=karte,
+        felder={"bau_ausschluss": "interner Ausschluss"})
+    assert code3 == 0 and chosen3 == ("claude", "claude/x-2")
+    code4, chosen4 = _run_modellwahl_build(
+        pool[:2], str(tmp_path / "rotation_leer.json"), karte=karte,
+        felder={"bau_ausschluss": "interner Ausschluss"})
+    assert code4 == build.EX_RUN_ERROR and chosen4 is None
 
 
 def test_ba1_c_gegenfall_erstbauer_ausgefallen_leerer_vermerk_modell_wechselt():
@@ -1895,9 +1927,12 @@ def test_ba1_f_bericht_gezogen_enthaelt_adapter_paar_auch_wenn_lauf_scheitert():
         felder={"wahl_bericht": bericht})
     assert code == build.EX_RUN_ERROR, code
     assert chosen == ("opencode", "opencode/x"), chosen
-    assert _lies_json(bericht) == {build.WAHL_BERICHT_FELD_WAHL: build.WAHL_GEZOGEN,
-                                   build.WAHL_BERICHT_FELD_CLI: chosen[0],
-                                   build.WAHL_BERICHT_FELD_MODEL: chosen[1]}
+    daten = _lies_json(bericht)
+    grund = daten.pop("wahl_grund")
+    assert grund.startswith("Wahl bauer: %s/%s" % chosen)
+    assert daten == {build.WAHL_BERICHT_FELD_WAHL: build.WAHL_GEZOGEN,
+                     build.WAHL_BERICHT_FELD_CLI: chosen[0],
+                     build.WAHL_BERICHT_FELD_MODEL: chosen[1]}
     assert [p for p in os.listdir(os.path.dirname(bericht)) if p.endswith(".tmp")] == []
 
 

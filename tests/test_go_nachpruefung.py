@@ -1086,9 +1086,30 @@ def test_art_local_ausfall_wie_heute(fall, monkeypatch, tmp_path, capsys, art):
     assert "OHNE WERT Fall" not in capsys.readouterr().out
 
 
-def test_ausfall_grund_formatfehler_nach_rueckgabe(fall, monkeypatch, tmp_path, capsys):
+@pytest.mark.parametrize("rest_leer", [False, True])
+def test_ausfall_grund_formatfehler_nach_rueckgabe(
+        fall, monkeypatch, tmp_path, capsys, rest_leer):
     modelle = [("pi", "kontoa/m1"), ("opencode", "kontob/m3")]
     _, aufrufe, werte, _, _ = _ersatz_welt(monkeypatch, tmp_path, modelle, [])
+    wahlen = []
+    if rest_leer:
+        # R7: A scheitert ohne Kontingent-Signal auf freiem Konto. Nur sein
+        # Name ist Fall-Gedaechtnis; B ist laut Stand leer. Ein neuer Aufruf
+        # kann A schon vor Bs Rueckkehr wieder versuchen.
+        import kontingent_stand as ks
+        monkeypatch.setattr(ks, "lies", lambda **kw: {"lesbar": True})
+        monkeypatch.setattr(ks, "bewerte", lambda stand, cli, model, konto: dict(
+            status="frei" if model == modelle[0][1] else "leer",
+            bis="2099-01-01T00:00:00+00:00", konto=konto, quelle="Test",
+            stand="2099-01-01T00:00:00+00:00", hinten=False))
+        waehle = gn.eskalation.waehle
+
+        def erfasst(*a, **kw):
+            wahl = waehle(*a, **kw)
+            wahlen.append(wahl)
+            return wahl
+
+        monkeypatch.setattr(gn.eskalation, "waehle", erfasst)
     adapter = gn.gc.run_adapter
 
     def ohne_schluss(*a, **kw):
@@ -1098,8 +1119,18 @@ def test_ausfall_grund_formatfehler_nach_rueckgabe(fall, monkeypatch, tmp_path, 
 
     monkeypatch.setattr(gn.gc, "run_adapter", ohne_schluss)
     assert gn.nachpruefen([fall]) == 1
+    text = capsys.readouterr().out
+    if rest_leer:
+        assert aufrufe == [modelle[0], modelle[0]] and not werte
+        assert wahlen[0].model == modelle[0][1]
+        assert wahlen[-1].model is None
+        assert wahlen[-1].kontingent_bis is not None
+        assert wahlen[-1].kontingent_frueher_moeglich is True
+        assert "bei einem neuen Aufruf frueher" in text
+        assert "kein zweites zulaessiges Modell" in text
+        return
     assert aufrufe == modelle and not werte
-    zeilen = [z for z in capsys.readouterr().out.splitlines() if z.startswith("OHNE WERT Fall")]
+    zeilen = [z for z in text.splitlines() if z.startswith("OHNE WERT Fall")]
     assert zeilen == [("OHNE WERT Fall original-id: V1 cli=pi model=kontoa/m1 art=- "
                        "meldung=Formatfehler: fehlende oder ungueltige Schlusszeile; "
                        "V2 cli=opencode model=kontob/m3 art=- "
