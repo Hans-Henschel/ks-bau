@@ -778,6 +778,7 @@ class _Auf(_FakeAufRuhe):
         self.lokal = set()
         self.belegt = True
         self.auf_git = []
+        self.angelegte_zweige = {}          # (Repo, Name) -> Kopf aus `git branch <name> <sha>`
 
     def weg_kommentare(self, nr):
         return super().weg_kommentare(nr) if self.ruhe_vermerk else []
@@ -791,6 +792,12 @@ class _Auf(_FakeAufRuhe):
     def git(self, *args, cwd=ot.ROOT, **kw):
         p = Path(cwd)
         self.auf_git.append((args, p))
+        if args[0] == "branch" and len(args) == 3 and not args[1].startswith("-"):
+            self.angelegte_zweige[(p, args[1])] = args[2]
+            return SimpleNamespace(stdout="", returncode=0)
+        if args[:3] == ("rev-parse", "--verify", "--quiet"):
+            sha = self.angelegte_zweige.get((p, args[3].removeprefix("refs/heads/")), "")
+            return SimpleNamespace(stdout=sha, returncode=0 if sha else 1)
         if args[:2] == ("branch", "--list"):
             return SimpleNamespace(stdout=self.zweig if p in self.lokal else "", returncode=0)
         if args[:3] == ("ls-remote", "--heads", "origin"):
@@ -913,7 +920,12 @@ class _AufEchtGit(FakeB2Auf):
             ordner.parent.mkdir(parents=True, exist_ok=True)
             branch = args[args.index("--branch") + 1]
             basis = args[args.index("--base-branch") + 1]
-            _g(self.klon, "worktree", "add", "-b", branch, str(ordner), basis)
+            # Wie gemessen: ein lokaler Zweig auf dem Basis-Commit wird ausgecheckt, sonst neu angelegt.
+            steht = _g(self.klon, "for-each-ref", "--format=%(objectname)", f"refs/heads/{branch}").strip()
+            if steht == _g(self.klon, "rev-parse", basis).strip():
+                _g(self.klon, "worktree", "add", str(ordner), branch)
+            else:
+                _g(self.klon, "worktree", "add", "-b", branch, str(ordner), basis)
             self.ziele.append((ordner, branch))
             selektor = None if "--no-parent" in args else args[args.index("--parent-worktree") + 1]
             self.kind_eltern = selektor[3:] if selektor is not None and selektor.startswith("id:") else None
