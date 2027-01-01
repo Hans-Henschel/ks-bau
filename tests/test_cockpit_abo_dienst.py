@@ -924,3 +924,27 @@ def test_w16_altes_journal_ruecknahme_sagt_nicht_gespeichert(welt, monkeypatch):
         raise ValueError('vor dem Schreiben')
     monkeypatch.setattr(rk, '_anwenden', kaputt)
     pruefen(dict(aktion='zuruecknehmen', zeit=zeit))
+
+
+def test_w16_alte_blockierende_eingabe_bekommt_antwort(welt, monkeypatch):
+    # Nachbar: test_w16_abhaengige_eingabe_wird_genannt nennt eine deutbare,
+    # altes_journal_ruecknahme eine Abweisung ohne blockierende Eingabe.
+    vorher = rk._stand(_LADER())
+    erste, zweite = '2026-12-01T12:00:00+00:00', '2026-12-02T12:00:00+00:00'
+    journal = [dict(zeit=erste, eingabe=['ende', 'Claude', 'A', 'kein Datum'], vorher=deepcopy(vorher)),
+               dict(zeit=zweite, eingabe=['zuruecknehmen', erste], vorher=deepcopy(vorher))]
+    assert az.aendere(rk.ABLAGE_NAME, lambda d: {**d, 'journal': journal})
+    liste = welt.liste.read_bytes()
+    def pruefen():
+        status, _, antwort = anfrage(welt, 'POST', '/eingabe',
+                                     daten=dict(aktion='zuruecknehmen', zeit=zweite))
+        assert status == 422 and antwort['art'] == 'nicht_gespeichert', (status, antwort)
+        assert antwort['meldung'].startswith('Nicht gespeichert. ')
+        assert welt.liste.read_bytes() == liste
+        return antwort['meldung']
+    assert 'eine ältere Eingabe (Eingabe vom 1. Dezember 2026)' in pruefen()
+    # Auch ein Fehler beim Formulieren selbst darf die Antwort nicht verschlucken.
+    def kaputt(*a, **kw):
+        raise TypeError('beim Formulieren')
+    monkeypatch.setattr(ad, 'alltag', kaputt)
+    pruefen()

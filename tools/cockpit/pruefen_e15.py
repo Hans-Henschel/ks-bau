@@ -1415,14 +1415,18 @@ def z5_abo_ausnahme(root):
             and "const DIENST = document.currentScript.dataset.dienst;" in js
             and len(re.findall(r'\bDIENST\s*=(?!=)', js)) == 1
             and not re.search(r'XMLHttpRequest|sendBeacon|WebSocket|EventSource|<form\b', js, re.I)
+            # Adressen, die der Browser selbst abruft: Bild, Fenster, Attribut, CSS.
+            and not re.search(r'\bImage\b', js)
+            and not re.search(r'\b(?:src|href)\s*\+?=(?!=)|\burl\s*\(', js, re.I)
+            and not re.search(r'\bwindow\s*\.\s*open\b|(?<![\w.$])open\s*\(', js)
             and not re.search(r'\beval\s*\(|\bFunction\s*\(|\bimport\s*\(', js)
             and all(re.fullmatch(r'''\s*(['"])(?:p|section|details)\1\s*''', arg)
                     for arg in re.findall(r'createElement\s*\(([^)]*)\)', js))
-            and all(re.fullmatch(r'''\s*(['"])(?!data-act\1|type\1)[a-z-]+\1\s*''', arg)
+            and all(re.fullmatch(r'''\s*(['"])(?!data-act\1|type\1|src\1|href\1)[a-z-]+\1\s*''', arg)
                     for arg in re.findall(r'setAttribute\s*\(([^,]*),', js))
             and not re.search(r'\blocation(?:\s*\.\s*(?:href|host|hostname|protocol))?\s*=|\blocation\s*\.\s*(?:assign|replace)\s*\(', js)
             and not re.search(r'\.dataset\s*\.\s*act\s*=(?!=)', js)
-            and not re.search(r'''\[\s*['"](?:createElement|setAttribute|fetch)['"]\s*\]''', js)
+            and not re.search(r'''\[\s*['"](?:createElement|setAttribute|fetch|src|href|open)['"]\s*\]''', js)
             and knoepfe == Z5_ABO_KNOEPFE
             and namen == Z5_ABO_AKTIONEN
             and yml.count(kopf) == 1 and yml.count('data-dienst=') == 1)

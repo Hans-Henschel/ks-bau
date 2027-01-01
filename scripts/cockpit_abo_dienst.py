@@ -124,6 +124,17 @@ def gegenstand(argv, heute):
     return 'eine ältere Eingabe'
 
 
+def journal_satz(bilden, neutral, *args):
+    """Einzige Stelle, die aus einem Journal-Eintrag einen Satz fuer die Seite macht.
+
+    Alte, laut Listenvertrag gueltige Eintraege sind nicht immer deutbar: dann neutral.
+    """
+    try:
+        return bilden(*args)
+    except (ValueError, IndexError, OverflowError, rk.EingabeAbgewiesen):
+        return neutral
+
+
 def ruecknahme_satz(zeit, heute, journal):
     """Eine Ruecknahme einer Ruecknahme stellt wieder her; das Ziel wird genannt."""
     eingaben = {z['zeit']: z['eingabe'] for z in journal}
@@ -132,10 +143,7 @@ def ruecknahme_satz(zeit, heute, journal):
         gesehen.add(argv[1])
         argv = eingaben.get(argv[1], [])
         wort = 'Wiederhergestellt' if wort == 'Zurückgenommen' else 'Zurückgenommen'
-    try:
-        return wort + ': ' + gegenstand(argv, heute)
-    except (ValueError, IndexError, OverflowError, rk.EingabeAbgewiesen):
-        return wort + ': eine ältere Eingabe'  # Alter, nicht deutbarer Eintrag.
+    return wort + ': ' + journal_satz(gegenstand, 'eine ältere Eingabe', argv, heute)
 
 
 def satz(argv, heute, journal=()):
@@ -247,10 +255,7 @@ def verlauf_lesen(journal, heute):
         wirksam = set()  # Doppelte Kennungen / alte Ruecknahmen sind nicht gezielt adressierbar.
     verlauf = []
     for i, z in reversed(letzte):
-        try:
-            text = satz(z['eingabe'], heute, journal)
-        except (ValueError, rk.EingabeAbgewiesen, IndexError, OverflowError):
-            text = 'Eingabe im Cockpit'
+        text = journal_satz(satz, 'Eingabe im Cockpit', z['eingabe'], heute, journal)
         try:
             zeit = datetime.fromisoformat(z['zeit'])
             anzeigezeit = zeit.isoformat() if zeit.utcoffset() is not None else None
@@ -696,12 +701,16 @@ class Anfrage(BaseHTTPRequestHandler):
             return self.fehler(503, 'unklar', 'Unklar, ob gespeichert, bitte unter Letzte Eingaben nachsehen')
         if code:
             block = abweisung_details[0] if abweisung_details else None
-            text = ' '.join(fehler) if direkt else alltag(' '.join(fehler), e, self.server.protokoll)
-            if block is not None:
-                tag_der_eingabe = datetime.fromisoformat(block['zeit']).astimezone(rk.ANZEIGE_ZONE).date()
-                beschreibung = satz(block['eingabe'], heute) + f' (Eingabe vom {tag_der_eingabe.day}. {MONATE[tag_der_eingabe.month - 1]} {tag_der_eingabe.year})'
-                text = ('Bitte zuerst die Rücknahme der früheren Eingabe aufheben; diese Eingabe braucht sie noch: '
-                        if block['art'] == 'voraussetzung' else 'Bitte zuerst diese spätere Eingabe zurücknehmen: ') + beschreibung
+            try:
+                text = ' '.join(fehler) if direkt else alltag(' '.join(fehler), e, self.server.protokoll)
+                if block is not None:
+                    tag_der_eingabe = datetime.fromisoformat(block['zeit']).astimezone(rk.ANZEIGE_ZONE).date()
+                    beschreibung = journal_satz(satz, 'eine ältere Eingabe', block['eingabe'], heute) + f' (Eingabe vom {tag_der_eingabe.day}. {MONATE[tag_der_eingabe.month - 1]} {tag_der_eingabe.year})'
+                    text = ('Bitte zuerst die Rücknahme der früheren Eingabe aufheben; diese Eingabe braucht sie noch: '
+                            if block['art'] == 'voraussetzung' else 'Bitte zuerst diese spätere Eingabe zurücknehmen: ') + beschreibung
+            except Exception:  # Abgewiesen ist sicher nichts geschrieben: trotzdem antworten.
+                self.server.protokoll('meldung_fehler')
+                text = 'Die Eingabe konnte nicht übernommen werden.'
             monat_alt = e['aktion'] == 'keine' and e['monat'] != heute.strftime('%Y-%m')
             rueckfrage = 'doppelt' if frage else 'hoch' if hoch else None
             return self.fehler(409 if rueckfrage else 422 if code == rk.ABWEISUNG else 503,
