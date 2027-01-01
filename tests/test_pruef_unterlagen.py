@@ -880,7 +880,7 @@ def test_audit_ohne_bericht_block_meldet_hinweis_und_laeuft(werk, tmp_path, monk
     def schreibfehler(*a, **kw):
         raise OSError("gezielte Schreibprobe")
 
-    monkeypatch.setattr("utils.atomic_write_text", schreibfehler)
+    monkeypatch.setattr("builtins.open", schreibfehler)
     assert gc._audit_start(args, "lauf", [("opencode", "openai/gpt-6.1-sol")]) is lauf
     assert lauf.ergaenzter_auftrag is None
     assert len(aufrufe) == 1

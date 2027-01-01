@@ -1989,14 +1989,14 @@ def _5971_handlauf(werk, issue, monkeypatch, capsys, *, abschnitt=False,
             + (("gh" + "p_" + "A" * 36) if geheimnis else ""),
             encoding="utf-8")
     if schreibfehler:
-        from utils import atomic_write_text as echt_schreiben
+        from builtins import open as echt_schreiben
 
         def schreiben(pfad, *a, **kw):
             if Path(pfad).match("auftrag_mit_berichten_*.md"):
                 raise OSError("5971 Schreibprobe")
             return echt_schreiben(pfad, *a, **kw)
 
-        monkeypatch.setattr("utils.atomic_write_text", schreiben)
+        monkeypatch.setattr("builtins.open", schreiben)
     gesendet = []
 
     def adapter(cli, model, prompt_file, *a, **kw):
@@ -2114,7 +2114,7 @@ def test_5971_vorhandenes_ziel_wird_nie_ersetzt(werk, issue, monkeypatch, capsys
     assert papiere[0] == auftrag
     assert b"BERICHT-5971" not in prompt
     assert "prompt_file_ergaenzt" not in report
-    assert "Ziel existiert schon" in err
+    assert "File exists" in err
     assert "[AUDIT] Hinweis:" in err
 
 
@@ -2226,7 +2226,8 @@ def test_5971_genannter_bericht_hebt_suchbefund_auf(werk, issue, monkeypatch, ca
 @pytest.mark.parametrize("abschnitt", [
     "```\r\n## Bau-Bericht\r\n```", "~~~\r\n## Bau-Bericht\r\n~~~",
     "### Bau-Bericht prüfen",
-    "````\r\n## Bau-Bericht\r\n```\r\n", "~~~~\r\n## Bau-Bericht",
+    "````\r\n## Bau-Bericht\r\n```\r\n````",
+    "~~~~\r\n## Bau-Bericht\r\n~~~\r\n~~~~",
 ])
 def test_5971_scheinbare_ueberschrift_zaehlt_nicht(
         werk, issue, monkeypatch, capsys, abschnitt):
@@ -2240,6 +2241,10 @@ def test_5971_scheinbare_ueberschrift_zaehlt_nicht(
 @pytest.mark.parametrize("abschnitt", [
     "### Bau-Bericht", "## Bau-Bericht:", "## Bau-Berichte",
     "## Bau-Bericht Runde 2", "## Bau-Bericht (build-Anzeige)",
+    "## Bau-Bericht des Bauers", "## Bau-Bericht: ",
+    "```einzeilig```\n## Bau-Bericht",
+    # Ein offener Zaun ist kein geschlossener Code-Block: Abschnitt bleibt sichtbar.
+    "~~~~\r\n## Bau-Bericht", "````\r\n## Bau-Bericht\r\n```\r\n",
 ])
 def test_5971_andere_schreibweise_gilt_als_abschnitt(
         werk, issue, monkeypatch, capsys, abschnitt):
@@ -2248,6 +2253,16 @@ def test_5971_andere_schreibweise_gilt_als_abschnitt(
     assert papiere[0] == vorher
     assert "prompt_file_ergaenzt" not in report
     assert "[AUDIT] Hinweis:" not in err
+
+
+def test_5971_zitierte_werkzeug_ueberschrift_zaehlt_nicht(
+        werk, issue, monkeypatch, capsys):
+    _, _, (prompt, papiere), report, _ = _5971_handlauf(
+        werk, issue, monkeypatch, capsys,
+        abschnitt="```text\n## Bau-Bericht (build-Anzeige, ggf. Auszug; #3236)\n```")
+    assert "prompt_file_ergaenzt" in report
+    assert b"BERICHT-5971" in papiere[0]
+    assert b"BERICHT-5971" in prompt
 
 
 def test_5971_geheimnis_im_bericht_wird_nicht_angehaengt(werk, issue, monkeypatch, capsys):

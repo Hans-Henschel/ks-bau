@@ -5174,8 +5174,7 @@ def _audit_start(args, pruefung_id, pairing):
             plan_wurzel = Path(wurzeln.papier_basis(workspace_root=str(_HERE.parent)))
         except wurzeln.WurzelFehler as exc:
             raise pruef_zeilen.PruefZeilenFehler(f"Audit: {exc}") from exc
-    from pruef_unterlagen import BAU_BERICHT_UEBERSCHRIFT, _stderr, bau_bericht_pruefen
-    from utils import atomic_write_text
+    from pruef_unterlagen import _stderr, bau_bericht_pruefen
     import shlex
 
     lauf = audit_code_review.AuditLauf(
@@ -5194,10 +5193,9 @@ def _audit_start(args, pruefung_id, pairing):
             _stderr("[AUDIT] Hinweis: Bau-Bericht-Abschnitt nicht lesbar: %s; "
                     "Unterlagen erstellen mit: %s\n" % (exc, befehl))
         else:
-            suchtext = re.sub(r"^ {0,3}((`|~)\2{2,})[^\n]*\n.*?(?:^ {0,3}\1\2*[ \t]*\r?$|\Z)",
-                              "", prueftext, flags=re.MULTILINE | re.DOTALL)
-            if not (re.search(r"^" + re.escape(BAU_BERICHT_UEBERSCHRIFT) + r"\r?$", prueftext, re.MULTILINE)
-                    or re.search(r"^#{2,3} Bau-Berichte?(?:[ \t]*:?|[ \t]+\([^\r\n]*\)|[ \t]+Runde [0-9]+[^\r\n]*)\r?$", suchtext, re.MULTILINE)):
+            # Spalte 0 schließt Diff-Zeilen aus; nur geschlossene Blöcke verdecken Abschnitte.
+            suchtext = re.sub(r"^((`|~)\2{2,})[^`\n]*\n.*?^\1\2*[ \t]*\r?$", "", prueftext, flags=re.MULTILINE | re.DOTALL)
+            if not re.search(r"^(?:## Bau-Bericht[ \t(]|#{2,3} Bau-Berichte?[ \t]*:?[ \t]*\r?$)", suchtext, re.MULTILINE):
                 try:
                     bericht, blockade = bau_bericht_pruefen(str(repo), "")
                     import secret_scan
@@ -5218,10 +5216,9 @@ def _audit_start(args, pruefung_id, pairing):
                             + bericht)
                     text = text.encode("utf-8", errors="backslashreplace").decode("utf-8")
                     ziel.parent.mkdir(parents=True, exist_ok=True)
-                    if ziel.exists():
-                        raise FileExistsError("Ziel existiert schon")
-                    with contextlib.redirect_stdout(sys.stderr):
-                        atomic_write_text(ziel, text, caller_hint="audit-bau-berichte")
+                    # Der Name ist neu; niemand liest vor dem Setzen von ergaenzter_auftrag.
+                    with open(ziel, "xb") as datei:
+                        datei.write(text.encode("utf-8"))
                     hinweis = ("[AUDIT] Hinweis: Abschnitt '## Bau-Bericht' fehlte; "
                                "Berichte angehängt (%d Zeilen): %s" %
                                (len(bericht.splitlines()), ziel))
