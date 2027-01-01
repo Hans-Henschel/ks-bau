@@ -692,6 +692,12 @@ def _starte_umgebung(tmp_path, monkeypatch, plan_text="# Plan\n"):
                         lambda: ("3056", "ticket-3056"))
     monkeypatch.setattr(gs, "_LAUF_DIR", str(tmp_path / "graph_laeufe"))
     monkeypatch.setattr(gs, "_lebender_lauf", lambda *a, **k: None)
+    # Wie _faden_mit_teil in test_graph_starter: der ersetzte Graph-Prozess
+    # hat beim Fortsetzen einen lesbaren Faden mit vollstaendigem Bau-Paar.
+    monkeypatch.setattr(gs._gp(), "faden_steuere_stand", lambda d, t: {
+        "fehler": None, "vorhanden": True, "next": ["build_node"],
+        "werte": {"teil": None, "build_cli": "opencode",
+                  "build_model": "opencode-go/deepseek-v4.1-flash"}, "halt_art": None})
     calls = []
 
     def starten(argv, python, log_pfad):
