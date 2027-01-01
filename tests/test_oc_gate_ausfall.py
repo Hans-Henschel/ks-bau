@@ -312,6 +312,30 @@ def test_kernfehler_im_echten_hauptordner_kern(adapter, monkeypatch, capsys, tmp
         assert seen == list(paths)
 
 
+def test_jeder_sperrgrund_des_kerns_sperrt(adapter, monkeypatch, capsys, tmp_path):
+    # Fehler: neue/unbekannte Sperr-Gruende werden als Ausfall erlaubt.
+    # V4: Kern-Urteil an der Adapter-Grenze setzen, nicht den Adapter-Schutz ersetzen.
+    kern = adapter._mainfolder
+    cases = [("edit", {"path": "fixture"}), ("write", {"path": "fixture"})]
+    cases += [(tool, {"patchText": "*** Add File: fixture\n+fixture"})
+              for tool in ("patch", "apply_patch")]
+    cases += [("shell", {"command": "echo fixture", "workdir": str(tmp_path)})]
+    ersatz = "Hauptordner-Kern sperrt ohne Grund-Angabe -> blockiert."
+    for grund in (kern.HAUPTORDNER_GRUND, kern.NUR_LESEN_GRUND,
+                  "Neue unbekannte Sperre", "Sperre: Hauptordner-Pruefung fuer fixture",
+                  None, ""):
+        erwartet = grund or ersatz
+        with monkeypatch.context() as mp:
+            mp.setattr(kern, "pruefe_edit",
+                       lambda path, base=None, grund=grund: kern.PruefUrteil(True, grund))
+            for tool, args in cases:
+                code, obj, err = aufruf(adapter, mp, capsys, tmp_path, tool, args)
+                assert code == 2, (grund, tool, obj)
+                assert obj["decision"] == "block"
+                assert erwartet in obj["reason"] and erwartet in err
+                assert "Waechter reparieren" not in obj["reason"]
+
+
 def test_maskierter_backslash_verdeckt_kein_loeschwort(adapter, monkeypatch, capsys, tmp_path):
     # Verify RED: the old regex consumes the second slash plus r, hiding rm.
     for word in ("rm", "rmdir", "rd", "ri"):

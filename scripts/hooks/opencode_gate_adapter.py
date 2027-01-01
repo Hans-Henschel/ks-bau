@@ -200,10 +200,13 @@ def _mainfolder_edit_grund(path, cwd):
     urteil = _mainfolder.pruefe_edit(path, cwd)
     if not urteil.blockiert:
         return None
-    if urteil.grund == _mainfolder.HAUPTORDNER_GRUND:
-        return urteil.grund
-    # Never carry the core's path/exception text into an adapter notice.
-    raise RuntimeError("Hauptordner-Kern ausgefallen")
+    if not urteil.grund:
+        return "Hauptordner-Kern sperrt ohne Grund-Angabe -> blockiert."
+    if urteil.grund.startswith("Hauptordner-Pruefung fuer "):
+        # Never carry the core's path/exception text into an adapter notice.
+        raise RuntimeError("Hauptordner-Kern ausgefallen")
+    # Unbekannte Gruende sperren: neue Kern-Sperren duerfen nie als Ausfall durchlaufen.
+    return urteil.grund
 
 
 def _check_mainfolder_edit(args, cwd):
