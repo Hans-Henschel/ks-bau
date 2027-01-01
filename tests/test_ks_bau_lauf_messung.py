@@ -1746,12 +1746,12 @@ RESTZEILEN_2_4_DX = {
 #: Die Dateien der Teilbaeume 2.4-K (Kern, Agent-Specs, Plugins) und 2.4-R1..R4 (`regeln/`); Quelle wie oben.
 TEILBAUM_2_4_KR = _teilbaum_dateien("2.4-K", "2.4-R1", "2.4-R2", "2.4-R3", "2.4-R4")
 
-# Begruendung (V7), Restzeilen je Datei: (S) Schutzpfad auf festen Ort, der Hook `.claude/settings.json`
-# schuetzt genau ihn: `AGENTS.md` (Hauptordner, 1; das Schluessel-Datei-Literal config.txt (Schutzpfad K4)
-# entfiel mit Ticket #4936 — Datei laut Hans (2026-12-18) laengst geloescht, der Schutz bleibt in
-# `scripts/hooks/deny_policy.json` (schluessel-orte), dessen Sync `test_generate_deny_policy.sh` prueft),
-# Wegweiser `bei-werkzeug-shell-und-git-nutzung`
-# (Writers-Room-Ordner, 1), `feedback_hauptordner_nie_handedit.md` (Kern-Regel und Herkunfts-/Abloese-Zeilen, 12).
+# Begruendung (V7), Restzeilen je Datei: (S) Schutzpfad auf festen Ort: Kern (`AGENTS.md`) und die geltende Regel
+# nennen seit #4611 keinen festen Ort mehr (der Kern entfaellt hier; das Schluessel-Datei-Literal config.txt
+# (Schutzpfad K4) entfiel mit Ticket #4936 — Datei laut Hans (2026-12-18) laengst geloescht, der Schutz bleibt in
+# `scripts/hooks/deny_policy.json` (schluessel-orte), dessen Sync `test_generate_deny_policy.sh` prueft); die Zeile
+# der festen Sperre in `.claude/settings.json` bleibt. Wegweiser `bei-werkzeug-shell-und-git-nutzung`
+# (Writers-Room-Ordner, 1), `feedback_hauptordner_nie_handedit.md` (Herkunfts-/Abloese-Zeilen, 11).
 # Die gekuerzte Beschreibung (O3, #4093) traegt keinen Pfad-Literal mehr, auch nicht im Wegweiser.
 # `reference_ks_enforcement_surface` (Sperrliste, 1), `regel_session_start_ende_
 # rehydrate` (Read-Sperre der Schluessel-Datei, 1), `project_writers_room_ordner_kein_ks` (Hans' fremder Ordner als
@@ -1762,13 +1762,12 @@ TEILBAUM_2_4_KR = _teilbaum_dateien("2.4-K", "2.4-R1", "2.4-R2", "2.4-R3", "2.4-
 # sie stehen mit Grund im Wurzel-Vertrag 7.2.
 RESTZEILEN_2_4_KR = {
     "C3": {
-        "AGENTS.md": 1,
         "agents/_subagent_briefing_reminder.md": 1,
         "regeln/_wegweiser/bei-werkzeug-shell-und-git-nutzung.md": 1,
         "regeln/bei-orientierung-im-projekt-setup-strategie-hintergrund/project_kalter_stern_setup.md": 4,
         "regeln/bei-regel-kern-und-memory-pflege/reference_ks_enforcement_surface_2026-09-11_claude-ext.md": 1,
         "regeln/bei-skill-edits/feedback_hook_text_lauf_pruefen_2026-11-15_ticket-1980.md": 1,
-        "regeln/bei-werkzeug-shell-und-git-nutzung/feedback_hauptordner_nie_handedit.md": 12,
+        "regeln/bei-werkzeug-shell-und-git-nutzung/feedback_hauptordner_nie_handedit.md": 11,
         "regeln/bei-werkzeug-shell-und-git-nutzung/project_writers_room_ordner_kein_ks_2026-09-09_claude-ext.md": 9,
         "regeln/vor-jedem-bau-schritt-ueberhaupt/regel_session_start_ende_rehydrate_2026-11-15_ticket-1978.md": 1,
     },
@@ -1795,8 +1794,7 @@ def test_zaehler_teilbaum_2_4_kr_nur_ausgewiesene_restzeilen():
     # (Datei laut Hans (2026-12-18) laengst geloescht; der Schutz liegt in deny_policy.json/settings.json und
     # wird von test_generate_deny_policy.sh gesichert, nicht mehr durch Kern-Prosa).
     kern = (wurzel / "AGENTS.md").read_text(encoding="utf-8")
-    laufwerk = "G" + ":"
-    assert f"`{laufwerk}/00_AI_Projekte/01_Bau_System/Bau_System` nie mit der Hand" in kern
+    assert "Den Hauptordner (Grundkopie jedes Projekts) nie mit der Hand editieren" in kern
 
 
 #: Die 19 Dateien des Teilbaums 2.5 (Werkstatt-Betriebsdaten `docs/worker/*`); Quelle wie oben.
