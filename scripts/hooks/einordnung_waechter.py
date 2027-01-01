@@ -102,21 +102,20 @@ KARTEN_ORTE = ("docs/vorhaben/", "_archive/")
 LINK_ZIEL = re.compile(r"(?P<code>(`+)(?:(?!\2).)+?\2)"
                        r"|(?P<auf>\]\(\s*)(?P<ziel><[^<>\n]*>|(?:[^()\s]|\([^()\s]*\))+)"
                        r"|(?P<def>^[ \t]{0,3}\[(?!\^)[^\]\n]+\]:[ \t]*)(?P<dziel><[^<>\n]*>|\S+)", re.M)
-# Kommentar-Lesung | Wert 3 s, hoechstens ein Aufruf je Pruefung | Quelle: Hook-Timeout 10 s (.claude/settings.json, die
-# Haelle einordnung_waechter.sh hat keinen eigenen Timer) | Folge: keine Antwort = nicht belegt -> Sperre. Laeuft der
-# Hook ueber 10 s, bricht ihn Claude Code ab und die Aktion laeuft durch (Grenze der Haelle, im Plan ausgewiesen).
+# Kommentar-Lesung | Wert 3 s, hoechstens ein Aufruf je Pruefung | Quelle: Hook-Timeout 10 s (.claude/settings.json; die
+# Huelle einordnung_waechter.sh begrenzt den Python-Teil darunter) | Folge: keine Antwort = nicht belegt -> Sperre.
+# Antwortet der Python-Teil nicht innerhalb der inneren Grenze, gilt der Ausfallweg der Huelle.
 GO_ZEIT = 3
-# Gesamtbudget der Pruefungen mit Netz | Wert 8 s | Quelle: Hook-Timeout 10 s (.claude/settings.json) minus 2 s Reserve fuer
-# Start und Git-Aufrufe (Reserve ungemessen, BAUCH) | Folge: die Kommentar-Lesung bekommt nur die Restzeit nach der
-# Tafel-Lesung (kern_regel_pfad, bis 2 x TAFEL_ZEIT = 8 s); bleibt weniger als 1 s, wird nicht gelesen = nicht belegt = Sperre.
-GESAMT_ZEIT = 8
+# Gesamtbudget der Pruefungen mit Netz | Wert 6,5 s | Quelle: innere Grenze 8 s der Huelle einordnung_waechter.sh minus
+# 1,5 s Reserve fuer Python-Start, Git-Aufrufe und Ausgabe | Folge: die Lesungen (Tafel fuer kern_regel_pfad, je
+# hoechstens TAFEL_ZEIT, dann Kommentar) teilen sich diese Zeit; unter 1 s Rest wird nicht gelesen = nicht belegt = Sperre.
+GESAMT_ZEIT = 6.5
 _START = [None]   # main() setzt den Startzeitpunkt (monotonic); Tests setzen ihn selbst.
 _ZIEL_NEU = {}    # alter und neuer Text der Ziel-Karten-Aenderung; nie in die Lage (die Lage geht ins Protokoll).
 
 
 def _git(cwd, *args):
-    # E8: kein eigener Git-Timer. Einzige Betriebsgrenze: Hook-timeout 10 s
-    # (Settings, wie helferstart_erinnerung); Abschuss kann eine Zeile verlieren.
+    # Die Huelle begrenzt den Python-Teil.
     return subprocess.run(["git", "-C", str(cwd), *args], stdin=subprocess.DEVNULL,
                           capture_output=True, text=True, encoding="utf-8")
 
@@ -850,8 +849,16 @@ def _h4_nicht_an(ticket):
     if ticket is None:
         return False
     import halte_tafel as ht  # nur bei sicherem Kern-Pfad-Treffer geladen (Hook-Last).
-    tafel, tafel_grund = ht.tafel_lesen(zeit=TAFEL_ZEIT)
-    daten, ticket_grund = ht.ticket_lesen(ticket, zeit=TAFEL_ZEIT)
+    # Beide Lesungen zusammen nur bis zum Ende von GESAMT_ZEIT seit Start; unter 1 s Rest = nicht lesbar = an.
+    start = _START[0] if _START[0] is not None else time.monotonic()
+    zeit = min(TAFEL_ZEIT, start + GESAMT_ZEIT - time.monotonic())
+    if zeit < 1:
+        return False
+    tafel, tafel_grund = ht.tafel_lesen(zeit=zeit)
+    zeit = min(TAFEL_ZEIT, start + GESAMT_ZEIT - time.monotonic())
+    if zeit < 1:
+        return False
+    daten, ticket_grund = ht.ticket_lesen(ticket, zeit=zeit)
     erg, _ = ht.wirksam(daten, tafel, ticket_grund, tafel_grund)
     return erg["h4"][0] in ("semi", "aus")
 
@@ -861,7 +868,7 @@ def _sperre(lage, erg):
     Setzt `lage["sperre"]` auf `gesperrt` bzw. `nur_protokoll`."""
     offen = []
     go_grund = "neue Zeile fehlt"  # nicht erfuellte Go-Bedingung; nur fuer den Sperr-Text.
-    # kern_regel_pfad zuerst: seine Tafel-Lesung (bis 8 s) zehrt am Gesamtbudget, die Kommentar-Lesung folgt danach.
+    # kern_regel_pfad zuerst: seine Tafel-Lesung zehrt am Gesamtbudget, die Kommentar-Lesung folgt danach.
     sicher = sorted((r for r in erg["treffer"] if r in SPERR_HALT and r not in erg["unklar_regeln"]),
                     key=lambda r: r != "kern_regel_pfad")
     for regel in sicher:

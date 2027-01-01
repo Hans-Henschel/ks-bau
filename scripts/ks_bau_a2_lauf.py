@@ -832,6 +832,8 @@ def nachweis_bewerten(protokoll, klon, settings=None):
         return 2, "Nachweis nicht messbar: %s" % exc
     belegt = {}
     for elemente in aufrufe:
+        if elemente and elemente[0].rsplit("/", 1)[-1] == "timeout":
+            continue        # Start des Zeitprogramms: traegt den Kern-Pfad, ist aber nicht der Start des Waechters
         for i, arg in enumerate(elemente):
             if arg.startswith(klon + "/") and arg.rsplit("/", 1)[-1] in erwartet:
                 # Kern plus genau seine Argumente: ein fremder Start desselben Kerns (z. B. `--help`) zaehlt nicht

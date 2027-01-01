@@ -161,7 +161,12 @@ C5	docs/tech/scripts/9b_anbieter_handweg_stillgelegt.md	1
 C5	docs/tech/scripts/9c_verteiler.md	1
 C5	docs/tech/scripts/cockpit_umstellen.md	2
 C5	docs/worker/herzschlag_anmeldung.task.xml	1
+C5	docs/worker/neuerungen-prompt.md	1
+C5	docs/worker/neuerungen.md	1
+C5	docs/worker/pakete.md	2
 C5	docs/worker/prueftermin.md	2
+C5	docs/worker/spiele-ernte.md	5
+C5	docs/worker/vorschlaege.md	1
 C5	package.json	1
 C5	regeln/bei-auditor-lauf-pruefung/feedback_audit_pflicht_nicht_umgehen.md	1
 C5	regeln/bei-bild-und-video-generierung-modellkarten-clips/project_zwei_magnific_konten_2026-10-30.md	1

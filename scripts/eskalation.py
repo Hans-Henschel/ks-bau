@@ -3365,8 +3365,8 @@ def _entscheide_kern(state, pruef_report=None, quelle="pruefung", policy=None,
 
 _TERMINAL_GRUND = {
     Situation.PRUEF_INFRA_ROT_TOR: (
-        "Rot-Tor nicht pruefbar (Exit 3) — Infrastruktur-Ausfall oder übersprungene Tests "
-        "(mögliche Ursache: Umgebungs-Variable fehlt); Git/Node/Pruefer-Bericht pruefen "
+        "Rot-Tor nicht pruefbar (Exit 3) — Infrastruktur-Ausfall, Verteiler-Stoerung oder übersprungene Tests "
+        "(mögliche Ursache: Umgebungs-Variable fehlt); Verteiler-Grund im Log sowie Git/Node/Pruefer-Bericht pruefen "
         "oder Variablen setzen, graph_starter.py --von test neu oder ticket_sitzung.py landen; "
         "kein roter Test und kein Neubau; ein Mensch entscheidet"),
     Situation.BAU_KEIN_MODELL: (

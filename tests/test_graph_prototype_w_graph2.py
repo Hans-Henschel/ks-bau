@@ -534,7 +534,10 @@ def test_graph_structure_vierzehn_knoten_endet_mit_abschluss():
     assert {src for src, _ in bedingte} == {
         "eskalation_node", "plan_node",
         "uebernahme_node", "commit_node", "kontra_node", "treue_node",
-        "antwort_halt_node", "gegencheck_node", "plandoc_node", "beispiel_node"}
+        "antwort_halt_node", "gegencheck_node", "plandoc_node", "beispiel_node",
+        "pruefen_node"}
+    assert ("pruefen_node", "abbruch_node") in bedingte
+    assert ("pruefen_node", "eskalation_node") in bedingte
     # E4-Nachzug: das Re-Test-Ziel heisst jetzt `uebernahme_node` statt
     # `test_node` — der Re-Test-Weg (TEST_STALE) fuehrt seit Gegencheck-Runde 4
     # ebenfalls durchs Uebernahme-Tor. `test_node` als direktes Eskalations-Ziel

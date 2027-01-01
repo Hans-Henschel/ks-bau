@@ -2,7 +2,7 @@
   "version": 1,
   "werte": {
     "BERICHT_TICKET": {
-      "zweck": "Ticketnummer nur zur Anzeige in den Aufgaben-Vorlagen; Skript-Ziele folgen separat.",
+      "zweck": "Ticketnummer der Worker-Berichte in Aufgaben-Vorlagen und Bericht-Anleitungen; Skript-Ziele folgen separat.",
       "vorgabe": null
     },
     "BOT_ORT_BASH": {
@@ -19,6 +19,30 @@
     },
     "BOT_GESPERRTE_KONFIG_RECHTE": {
       "zweck": "Einzelpfad einer zusaetzlich gegen Lesen gesperrten lokalen Konfiguration, in Rechte-Schreibweise.",
+      "vorgabe": null
+    },
+    "WERKZEUG_REPO": {
+      "zweck": "Werkzeug-Repo in der Form Konto/Name fuer den Neuerungen-Bericht des Bots.",
+      "vorgabe": null
+    },
+    "SPIEL_TITEL_2": {
+      "zweck": "Anzeigename des zweiten Spiels, wenn er vom Repo-Namen abweicht.",
+      "vorgabe": null
+    },
+    "ERNTE_STAND_SPIEL_1": {
+      "zweck": "Start-Commit des ersten Spiels in der Erststand-Tabelle der Spiele-Ernte.",
+      "vorgabe": null
+    },
+    "ERNTE_STAND_SPIEL_2": {
+      "zweck": "Start-Commit des zweiten Spiels in der Erststand-Tabelle der Spiele-Ernte.",
+      "vorgabe": null
+    },
+    "ERNTE_STAND_PAPIER": {
+      "zweck": "Gemeinsamer Start-Commit der Planpapiere in der Erststand-Tabelle der Spiele-Ernte.",
+      "vorgabe": null
+    },
+    "ERNTE_PROJEKTE": {
+      "zweck": "Einzeilige Projekt-Liste samt Backticks als Ersatz beim fehlenden Auflisten durch den Ernte-Bot.",
       "vorgabe": null
     },
     "ERNTE_TICKET": {
@@ -46,11 +70,11 @@
       "vorgabe": null
     },
     "SPIEL_REPO_1": {
-      "zweck": "Erster Spiel-Ordner bzw. Repo-Name fuer lesende Bot-Rechte.",
+      "zweck": "Erster Spiel-Ordner bzw. Repo-Name fuer lesende Bot-Rechte und Bot-Prompts.",
       "vorgabe": null
     },
     "SPIEL_REPO_2": {
-      "zweck": "Zweiter Spiel-Ordner bzw. Repo-Name fuer lesende Bot-Rechte.",
+      "zweck": "Zweiter Spiel-Ordner bzw. Repo-Name fuer lesende Bot-Rechte und Bot-Prompts.",
       "vorgabe": null
     },
     "TICKET_KONTO": {
@@ -58,7 +82,7 @@
       "vorgabe": null
     },
     "TICKET_REPO": {
-      "zweck": "Repo der Tickets in der Form Konto/Name fuer Bot-Rollen und Rechte.",
+      "zweck": "Repo der Tickets in der Form Konto/Name fuer Bot-Rollen, Rechte und Bot-Prompts.",
       "vorgabe": null
     },
     "WERKSTATT_NAME": {
@@ -70,7 +94,7 @@
       "vorgabe": "Eigentuemer"
     },
     "NEWSFEED_TICKET": {
-      "zweck": "Ticketnummer nur zur Anzeige in der Newsfeed-Aufgaben-Vorlage; Skript-Ziel folgt separat.",
+      "zweck": "Ticketnummer zur Anzeige in Newsfeed-Auftrag und Aufgaben-Vorlage; Skript-Ziel folgt separat.",
       "vorgabe": null
     },
     "ORCA_BIN": {

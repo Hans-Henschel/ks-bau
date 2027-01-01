@@ -152,18 +152,30 @@ class Aussen:
         self.auftrag_root = _REPO
 
     def lesen(self, rel, aus_arbeitsbaum):
-        """Dateitext: normal `git show origin/main:<rel>`, mit `aus_arbeitsbaum` aus dem Arbeitsbaum."""
+        """Dateitext: normal `git show origin/main:<rel>`, mit `aus_arbeitsbaum` aus dem Arbeitsbaum.
+
+        Nur der Auftrag (AUFTRAG_REL) bekommt die Werte eingesetzt; Paketlisten bleiben roh.
+        Fehlender Wert: Abbruch mit Name und Ort zum Eintragen, nie halbfertiger Text.
+        """
         root = self.auftrag_root if rel == AUFTRAG_REL else self.root
         if aus_arbeitsbaum:
             pfad = root / rel
             if not pfad.is_file():
                 raise Abbruch("Datei %s fehlt im Arbeitsbaum" % rel)
-            return pfad.read_text(encoding="utf-8")
-        p = _lauf(["git", "show", "origin/main:" + rel], root)
-        if p.returncode != 0:
-            raise Abbruch("Datei %s fehlt in origin/main (git show Exit %d): %s"
-                          % (rel, p.returncode, _ende(p.stderr)))
-        return p.stdout
+            text = pfad.read_text(encoding="utf-8")
+        else:
+            p = _lauf(["git", "show", "origin/main:" + rel], root)
+            if p.returncode != 0:
+                raise Abbruch("Datei %s fehlt in origin/main (git show Exit %d): %s"
+                              % (rel, p.returncode, _ende(p.stderr)))
+            text = p.stdout
+        if rel != AUFTRAG_REL:
+            return text
+        import worker_werte
+        try:
+            return worker_werte.einsetzen(text, rel)
+        except worker_werte.WorkerFehler as exc:
+            raise Abbruch("Auftrag %s: %s" % (rel, exc)) from exc
 
     # -- pip-audit ---------------------------------------------------------
     def pruef_python(self):

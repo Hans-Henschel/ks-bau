@@ -101,6 +101,78 @@ Die Aufträge benutzen außerdem `FIXDIENST_TICKET`, `MANAGER_TICKET`,
 Herkunfts-Nummern und Produktnamen bleiben Text. Feste Ticket-/Repo-Werte der
 Skripte werden erst ab U6 gelesen; diese Muster schalten den Betrieb nicht um.
 
+## Aufträge der Berichte
+
+Sieben Bericht-Anleitungen liegen ebenfalls als Muster vor: `deadcode.md`,
+`systemzustand.md`, `pakete.md`, `pr-tag.md`, `regeln.md`, `regeln-paare.md`
+und `vorschlaege.md`. Sie benutzen nur `EIGENTUEMER_NAME` (neutraler Name)
+und `BERICHT_TICKET` (ohne Vorgabe, nur noch in `regeln.md` für den
+lesenden Alt-Eingang der Neuerungen-Berichte). Die sechs Anleitungen mit
+Starter-Kopf beschreiben den heutigen Stand: Bericht in lokaler Ablage und
+Chat, kein Ticket-Kommentar und keine Marke ohne `meldeziel`. Der Alt-Eingang
+in `regeln.md` bleibt bis U6 beschrieben, liefert aber keine neuen Berichte.
+Leser: `auftrag_lesen()` in `scripts/worker_start.py` (deadcode, systemzustand,
+pakete, pr-tag, regeln, vorschlaege), `Aussen.lesen()` in
+`scripts/worker_pakete.py` (nur `pakete.md`, beide Lesewege; Paketlisten werden
+nie eingesetzt) und der gemeinsame Auftrag-Leser in `scripts/worker_regeln.py`
+(`regeln-urteil.md`, `regeln-paare.md`). Fehlender Wert: lauter Abbruch mit
+Name und Ort zum Eintragen, bei `worker_regeln` vor dem ersten Modell-Aufruf.
+Herkunfts-Nummern, der Runner-Pfad `C:\ks-runner-py\Scripts\python.exe`
+(ausgelieferte Vorgabe `RUNNER_PYTHON`) und die festen Format-Texte
+`Wartet auf Hans`/`wartet-auf-hans` sowie die zitierten Ticket-Sätze bleiben Text.
+
+## Feed-Aufträge und Bot-Prompts
+
+`newsfeed.md` und `neuerungen.md` liegen als Muster mit Starter-Kopf vor;
+`morgen-briefing.md`, `neuerungen-prompt.md` und `spiele-ernte.md` sind
+Bot-Prompts ohne diesen Kopf. Sie benutzen die vorhandenen Namen für Eigentümer,
+Tickets, Repos und `BOT_ORT_BASH` (jeder frühere feste Bash-Ort). Die feste
+Ortsstruktur darunter (`Bau_System`, `Bau_System.fremd`, `ks-bau-installiert`)
+bleibt wie bei den Bot-Rollen bestehen.
+Zusätzlich ohne Vorgabe: `WERKZEUG_REPO` (Konto/Name des Werkzeug-Repos),
+`SPIEL_TITEL_2` (abweichender Anzeigename), `ERNTE_STAND_SPIEL_1`,
+`ERNTE_STAND_SPIEL_2` und `ERNTE_STAND_PAPIER` (Start-Commits der Erststand-Tabelle)
+sowie `ERNTE_PROJEKTE` (einzeilige Projekt-Liste samt Backticks für den Fall,
+dass der Bot die Projekte nicht auflisten kann). Nur im jeweiligen Muster
+benutzte Namen müssen beim Einsetzen gefüllt sein. Produktnamen, Herkunfts-Nummern
+und feste Ausgabe-Zeilen bleiben Text.
+
+Die eigenen Feed- und Repo-Listen bleiben Werkstatt-Dateien. Dieses Repo liefert
+nur `newsfeed.quellen.beispiel.json` (drei öffentliche Feeds) und
+`newsfeed.repos.beispiel.json` (Kunstkonto, Kunst-Repo und Kunst-Ticket).
+Beide erfüllen `pruefe_konfig()` in `scripts/worker_newsfeed.py` ohne Netz;
+die drei Zahlen `14`, `60`, `40` sind dessen feste Vertragswerte, keine Vorgaben
+für eigene Konten. Zum Einrichten beide Beispiele kopieren, das `.beispiel`
+aus dem Namen entfernen und Feeds sowie Konto/Repo/Ticket anpassen
+(siehe `11n_worker_newsfeed.md`). Die Beispiele werden nicht automatisch geladen.
+Bis U6 lesen Betrieb und Bots weiter die Werkstatt; diese Etappe stellt weder
+Leser noch Rollen oder Rechte um.
+
+## Vier eigene Listen und Zeitplan
+
+Für einen eigenen Betrieb die vier Dateien `zeitplan.beispiel.json`,
+`routinen_ausserhalb.beispiel.json`, `newsfeed.quellen.beispiel.json` und
+`newsfeed.repos.beispiel.json` aus `docs/worker/` in den eigenen Worker-Ordner
+kopieren, jeweils `.beispiel` aus dem Namen entfernen und anpassen:
+Chat-Tickets, Termine, Modelle, Feeds, Konten und Repos sowie Einträge der
+Außen-Liste durch eigene Angaben ersetzen. Der Platzhalter `<Hauptordner>` bleibt
+stehen; die Skripte setzen ihn selbst ein (`aufgaben_dateien()` in
+`scripts/ks_ort_abgleich.py`, `soll_wecker()` in `scripts/worker_automationen.py`).
+Im Zeitplan sind alle Routinen, Wachen und externen Aufgaben ausdrücklich aus;
+erst nach dem Anpassen die gewünschten Routinen, Wachen und externen Aufgaben
+einschalten und ihre Wecker nach der jeweiligen Anleitung einrichten. Beim
+Einschalten einer Routine oder externen Aufgabe `seit` auf den Tag des ersten erwarteten Termins setzen
+(sonst meldet die Tafel einen Ausfall; Wachen haben kein `seit`); Ablauf wie
+unter „Wieder ein, je Routine“ (Abschnitt 11h-3, „Pausieren und wieder einschalten“)
+in `11h_worker_start.md`. Die Kunst-Aufgabe der Außen-Liste ist nur angekündigtes Inventar;
+sie legt keine Windows-Aufgabe an. Die Beispiele werden nicht automatisch gelesen;
+die vier Betriebsdateien bleiben in der Werkstatt unverändert. Wer eine Routine
+hinzufügt oder entfernt, zieht das Zeitplan-Beispiel im selben Antrag nach;
+der Namenstest prüft die Anleitungs-Köpfe und die gekapselten Routinen, nicht
+veraltete Takte, Wachen oder externe Einträge ohne Anleitung.
+Der Block `quellen` ist freiwillig; wer eine Routine nach `11h_worker_start.md`
+pausiert, legt ihn dabei selbst an.
+
 ## Aufgaben-Vorlagen für einen anderen Rechner
 
 Alle `*.task.xml` unter `docs/worker/` (ohne `fixdienst`) werden als Muster
@@ -124,7 +196,8 @@ Für die anderen Aufgaben denselben Befehl mit ihrem Dateinamen aufrufen.
 Dies setzt die eigenen Werte ein, legt aber keine Windows-Aufgabe an.
 `{KS_SYSTEM_ORT}` und `KS_CURRENT_USER_PLACEHOLDER` bleiben absichtlich erhalten.
 Der Orts-Abgleich setzt später den System-Ort ein; er braucht zusätzlich
-`zeitplan.json` aus der Werkstatt, die erst in U5 als Muster mitgeliefert wird.
+`zeitplan.json` aus der Werkstatt; für einen eigenen Betrieb liegt
+`zeitplan.beispiel.json` zum Kopieren und Anpassen bei.
 Bis U6 bleibt der Vorlagen-Ort im Betrieb die Werkstatt.
 
 Die Start-Vorgaben übernehmen die StartBoundary der jeweiligen Werkstatt-Vorlage
@@ -154,8 +227,11 @@ mitgeliefert; der Review-Bot hat keine solche Rechte-Datei. Zusätzlich ohne Vor
 und ohne Anführungszeichen eintragen; die übrigen Pfadteile stehen im Muster.
 `einsetzen()` prüft jeden benutzten Namen mit Endung `_RECHTE`: genau ein
 kleiner Laufwerksbuchstabe in `//x/Ordner`, nur Schrägstriche, nicht am Ende,
-keine leeren Pfadteile. `BOT_ORT_BASH` verlangt entsprechend `X:/Ordner`
-mit großem Laufwerksbuchstaben. Leerzeichen in Ordnernamen sind erlaubt.
+keine leeren Pfadteile, kein Teilstück `.` oder `..`, kein Leerzeichen am
+Teilstück-Rand und kein End-Punkt (Windows schneidet End-Punkte ab, die Sperre
+liefe ins Leere); ein Leerzeichen mitten in einem Teilstück bleibt erlaubt.
+`BOT_ORT_BASH` verlangt entsprechend `X:/Ordner` mit großem Laufwerksbuchstaben
+und **ohne jedes Leerzeichen**, weil der Pfad unzitiert in Bash-Regeln steht.
 Falsche Form: lauter `WorkerFehler` mit Name und erwarteter Form, vor Ausgabe.
 Die Formprüfung gilt nur für die Namen im jeweiligen Text; ein unbenutzter
 falsch geformter Pfad blockiert keinen anderen Auftrag. Sie prüft nicht,

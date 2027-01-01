@@ -7,6 +7,8 @@ Kopien werden gestoert. #5640 Runde 2: 20 s lassen Haenger schnell rot werden
 import json
 import os
 from pathlib import Path
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -40,7 +42,8 @@ def _helfer_isolation(tmp_path, monkeypatch):
 
 def _lauf(tmp_path, name, command="ls", *, tool="Bash", fehler=None, kandidat=None,
           ohne_pfad=False, no_pathconv=False, raw_command=None,
-          description=None, cwd=None, file_path="notiz.md", helfer_args="--werkzeug claude"):
+          description=None, cwd=None, file_path="notiz.md", helfer_args="--werkzeug claude",
+          grenze=None, zeitprog=None, git_haengt=False):
     hooks = tmp_path / "scripts/hooks"
     hooks.mkdir(parents=True, exist_ok=True)
     for suffix in (".sh", ".py"):
@@ -55,6 +58,17 @@ def _lauf(tmp_path, name, command="ls", *, tool="Bash", fehler=None, kandidat=No
         (hooks / helper.name).unlink()  # eigene, nie versionierte Testkopie
     if fehler == "melder_syntax":
         (hooks / helper.name).write_text('if then\n', encoding="utf-8")
+    # Nur die Kopie bekommt eine kurze Grenze bzw. einen anderen Programm-Pfad.
+    for variable, wert in (("GRENZE", grenze), ("ZEITPROG", zeitprog)):
+        if wert is not None:
+            huelle = hooks / (name + ".sh")
+            huelle.write_bytes(re.sub(rb"(?m)^%s=[^\r\n]*" % variable.encode(),
+                                      f"{variable}={shlex.quote(str(wert))}".encode(), huelle.read_bytes()))
+    if fehler == "haenger":
+        script.write_text("import time\ntime.sleep(15)\n", encoding="utf-8")
+    if fehler == "hinweis":
+        script.write_text("""print('{"hookSpecificOutput":{"additionalContext":"Hinweis"}}')\n""",
+                          encoding="utf-8")
     if fehler == "exit2":
         script.write_text("print('UNVOLLSTAENDIG GEHEIM')\nraise SystemExit(2)\n", encoding="utf-8")
     if fehler == "absturz":
@@ -127,6 +141,27 @@ def _lauf(tmp_path, name, command="ls", *, tool="Bash", fehler=None, kandidat=No
                  'python3() { printf PYTHON_UNERLAUBT >&2; return 0; }; '
                  'python() { python3; }; py() { python3; }; ')
     env["REAL_PY"] = sys.executable
+    if name in WAECHTER and fehler != "python":
+        # Die drei Huellen starten Python als Programm: Schein-Programme im PATH
+        # statt Shell-Funktionen; nur die cat-Attrappe bleibt eine Funktion.
+        koerper = dict.fromkeys(("python3", "python", "py"), 'exec "$REAL_PY" "$@"')
+        if kandidat is not None:
+            koerper["python3"] = f"exit {kandidat}"
+        if fehler == "python_exit2":
+            koerper = dict.fromkeys(koerper, "exit 2")
+        if fehler in ("puffer", "cat_ungelesen", "cat_verworfen", "cat_teil"):
+            koerper = dict.fromkeys(koerper, "printf PYTHON_UNERLAUBT >&2; exit 0")
+        if git_haengt:
+            # Ohne Protokoll-Variable sucht die Huelle den Ort selbst; exec: kein Enkel haelt die Ausgabe.
+            koerper["git"] = "exec sleep 15"
+            del env["KS_EINORDNUNG_WAECHTER_PROTOKOLL"]
+        schein = tmp_path / "bin"
+        schein.mkdir(exist_ok=True)
+        for programm, zeile in koerper.items():
+            (schein / programm).write_text(f"#!/bin/sh\n{zeile}\n", encoding="utf-8", newline="\n")
+            (schein / programm).chmod(0o755)
+        env["PATH"] = str(schein) + os.pathsep + env["PATH"]
+        setup = setup.partition("python3() {")[0] if setup.startswith("cat() {") else ""
     if no_pathconv:
         env["MSYS_NO_PATHCONV"] = "1"
     aufruf = name + ".sh" if ohne_pfad else (hooks / (name + ".sh")).as_posix()
@@ -508,3 +543,109 @@ def test_gesunder_waechter_unveraendert_still(tmp_path, name, tool, command, blo
             assert specific["permissionDecisionReason"] == p.stderr
     else:
         assert (p.returncode, p.stdout, p.stderr) == (0, "", "")
+
+
+def _werkzeug_grenze(name):
+    settings = json.loads((ROOT / ".claude/settings.json").read_text(encoding="utf-8"))
+    grenzen = [haken["timeout"] for gruppe in settings["hooks"]["PreToolUse"]
+               for haken in gruppe["hooks"] if f"/{name}.sh" in haken["command"]]
+    assert grenzen, name
+    return min(grenzen)
+
+
+def _haenger(tmp_path, name, command, *, tool="Bash", git_haengt=False):
+    start = time.perf_counter()
+    p = _lauf(tmp_path, name, command, tool=tool, fehler="haenger", grenze=1, git_haengt=git_haengt)
+    dauer = time.perf_counter() - start
+    # Die Huelle endet erst, wenn auch die Ausgabe des Python-Teils geschlossen ist.
+    # Hoechstens 10 s fuer alle Huellen: der Schein-Haenger endet erst nach 15 s.
+    assert dauer < min(_werkzeug_grenze(name), 10), f"{name}: {dauer:.3f} s"
+    return p
+
+
+def test_haenger_sperrt_loeschen_und_stash_rechtzeitig(tmp_path):
+    for name, command in ((WAECHTER[0], "rm -rf build/alt docs/alt.md"),
+                          (WAECHTER[1], "rm -rf build/alt docs/alt.md"),
+                          (WAECHTER[2], "git stash push -u")):
+        _ausfall(_haenger(tmp_path, name, command), name, True)
+
+
+def test_haenger_laesst_harmloses_laut_durch(tmp_path):
+    for name, tool in (*((name, "Bash") for name in WAECHTER),
+                       *((name, "Edit") for name in WAECHTER[:2])):
+        _ausfall(_haenger(tmp_path, name, "ls", tool=tool), name, False)
+
+
+def test_zeitgrenze_kleiner_als_werkzeug_grenze():
+    # Nur die Zahlenwerte; dass die Grenze wirkt, zeigen die Haenger-Tests am Verhalten.
+    grenzen = {}
+    for name in WAECHTER:
+        text = (HOOKS / (name + ".sh")).read_text(encoding="utf-8")
+        treffer = re.search(r"(?m)^GRENZE=([0-9.]+)", text)
+        assert treffer, f"{name}: keine innere Grenze"
+        grenzen[name] = float(treffer.group(1))
+        assert 0 < grenzen[name] < _werkzeug_grenze(name), name
+    # Das eigene Zeitbudget des Einordnungs-Waechters passt unter seine Grenze.
+    quelle = (HOOKS / "einordnung_waechter.py").read_text(encoding="utf-8")
+    budget = float(re.search(r"(?m)^GESAMT_ZEIT = ([0-9.]+)", quelle).group(1))
+    assert grenzen["einordnung_waechter"] > budget
+    # Vorhanden sein muss das Programm nur unter Windows (Git-Installation bringt es mit). Anderswo darf
+    # der feste Pfad fehlen; dann meldet die Huelle das (test_ohne_timeout_programm_meldet_die_huelle).
+    if sys.platform == "win32":
+        assert subprocess.run([SH, "-c", "[ -x /usr/bin/timeout ]"], check=False,
+                              stdin=subprocess.DEVNULL, timeout=20,
+                              **verborgen_kwargs()).returncode == 0
+
+
+def test_ohne_timeout_programm_meldet_die_huelle(tmp_path):
+    fehlt = (tmp_path / "fehlt/timeout").as_posix()
+    for name in WAECHTER:
+        p = _lauf(tmp_path, name, "ls", zeitprog=fehlt)
+        assert (p.returncode, p.stderr) == (0, ""), name
+        assert len(p.stdout.splitlines()) == 1 and p.stdout.isascii(), p.stdout
+        obj = json.loads(p.stdout)
+        h = obj["hookSpecificOutput"]
+        assert h["hookEventName"] == "PreToolUse" and "permissionDecision" not in h
+        assert obj["systemMessage"] == h["additionalContext"]
+        assert name in obj["systemMessage"] and fehlt in obj["systemMessage"]
+
+
+def test_ohne_timeout_programm_bleiben_urteile(tmp_path):
+    fehlt = (tmp_path / "fehlt/timeout").as_posix()
+    (tmp_path / "alt.txt").write_text("alt", encoding="utf-8")
+    for git in (["init", "-q"], ["add", "alt.txt"]):
+        subprocess.run(["git", *git], cwd=tmp_path, check=True, stdin=subprocess.DEVNULL,
+                       timeout=20, **verborgen_kwargs())
+    haupt = (tmp_path / "Bau_System/notiz.md").as_posix()
+    faelle = [(WAECHTER[0], "Bash", "rm alt.txt", None, 0),
+              (WAECHTER[1], "Edit", "neu", None, 2),
+              (WAECHTER[2], "Bash", "git stash", None, 2),
+              *((name, "Bash", "ls", "hinweis", 0) for name in WAECHTER)]
+    for name, tool, command, fehler, code in faelle:
+        mit, ohne = (_lauf(tmp_path, name, command, tool=tool, fehler=fehler,
+                           file_path=haupt, zeitprog=prog) for prog in (None, fehlt))
+        assert (ohne.returncode, ohne.stdout, ohne.stderr) == (mit.returncode, mit.stdout, mit.stderr)
+        assert ohne.returncode == code and len(ohne.stdout.splitlines()) == 1, (name, ohne.stdout)
+        specific = json.loads(ohne.stdout)["hookSpecificOutput"]
+        if fehler == "hinweis":
+            assert specific["additionalContext"] == "Hinweis"
+        else:
+            assert specific["permissionDecision"] == "deny", name
+    for name in WAECHTER:
+        command = "git stash" if name == "stash_block" else "rm alt.txt"
+        _ausfall(_lauf(tmp_path, name, command, fehler="absturz", zeitprog=fehlt), name, True)
+        _ausfall(_lauf(tmp_path, name, "ls", fehler="absturz", zeitprog=fehlt), name, False)
+
+
+def test_haenger_steht_im_protokoll(tmp_path):
+    _haenger(tmp_path, "einordnung_waechter", "ls")
+    zeilen = (tmp_path / "log.jsonl").read_text(encoding="utf-8").splitlines()
+    assert [json.loads(z)["grund"] for z in zeilen] == ["python-exit-137"]
+
+
+def test_haengendes_git_haelt_das_urteil_nicht_auf(tmp_path):
+    name = "einordnung_waechter"
+    _ausfall(_haenger(tmp_path, name, "rm -rf build/alt docs/alt.md", git_haengt=True), name, True)
+    # Die Mitschrift nimmt ohne Antwort von git den Ersatzort aus CLAUDE_PROJECT_DIR.
+    zeilen = (tmp_path / "einordnung_waechter_protokoll.jsonl").read_text(encoding="utf-8").splitlines()
+    assert [json.loads(z)["grund"] for z in zeilen] == ["python-exit-137"]

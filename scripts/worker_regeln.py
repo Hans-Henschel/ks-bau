@@ -302,10 +302,30 @@ def paar_prompt_bauen(auftrag, gruppe):
             % (auftrag.strip(), json_im_zaun(gruppe)))
 
 
+def auftrag_text_lesen(root, rel):
+    """Auftrag aus dem Aufruf-Ordner, Werte beim Lesen eingesetzt.
+
+    Fehlender Wert: lauter Abbruch (Name und Ort zum Eintragen), nie ein Modell-Aufruf
+    mit offener Lücke und nie halbfertiger Text. Ohne @@{...} bleibt der Text wie heute.
+    """
+    import worker_werte
+    pfad = Path(root) / rel
+    if not pfad.is_file():
+        raise Abbruch("Auftrag %s fehlt" % rel)
+    try:
+        text = pfad.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        raise Abbruch("Auftrag %s nicht lesbar: %s" % (rel, exc)) from exc
+    try:
+        return worker_werte.einsetzen(text, rel)
+    except WorkerFehler as exc:
+        raise Abbruch("Auftrag %s: %s" % (rel, exc)) from exc
+
+
 def paar_buendel_bilden(paare, einheiten, grenze, *, auftrag=None):
     """Greedy-Nachbarschaft; Gewicht ist der gesamte, spaeter versandte UTF-8-Prompt."""
     if auftrag is None:
-        auftrag = (_REPO / PAAR_AUFTRAG_REL).read_text(encoding="utf-8")
+        auftrag = auftrag_text_lesen(_REPO, PAAR_AUFTRAG_REL)
     grenze = BUENDEL_GRENZE_BYTE if grenze is None else grenze
     if grenze <= 0:
         raise ValueError("Paar-Buendel-Grenze muss positiv sein")
@@ -1423,10 +1443,7 @@ def paar_faelle_stand(offene_faelle, paare, einheiten, urteile, melden):
 
 def buendel_abarbeiten(aussen, root, buendel, nur_pruefen, zaehl, warnungen, uebersprungen, beurteilt_kennungen=None,
                        modellwahl=None):
-    auftrag_pfad = Path(root) / AUFTRAG_REL
-    if not auftrag_pfad.is_file():
-        raise Abbruch("Buendel-Auftrag fehlt: %s" % AUFTRAG_REL)
-    auftrag = auftrag_pfad.read_text(encoding="utf-8")
+    auftrag = auftrag_text_lesen(root, AUFTRAG_REL)
     try:
         cli, model = aussen.modell_waehlen()
     except WorkerFehler as exc:
@@ -1531,10 +1548,7 @@ def lauf(aussen, root, heute, ref, nur_pruefen, ohne_modell, grenze):
     buendel = buendel_bilden(pakete, grenze)
     einheiten = einheiten_lesen(root, pfade)
     paare = paare_bilden(einheiten, Bestand(pfade))
-    auftrag_pfad = root / PAAR_AUFTRAG_REL
-    if not auftrag_pfad.is_file():
-        raise Abbruch("Paar-Auftrag fehlt: %s" % PAAR_AUFTRAG_REL)
-    paar_auftrag = auftrag_pfad.read_text(encoding="utf-8")
+    paar_auftrag = auftrag_text_lesen(root, PAAR_AUFTRAG_REL)
     paar_buendel = paar_buendel_bilden(paare, einheiten, grenze, auftrag=paar_auftrag)
     for gruppe in paar_buendel:
         gewicht = _bytes(paar_prompt_bauen(paar_auftrag, gruppe))

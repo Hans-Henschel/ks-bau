@@ -1620,3 +1620,24 @@ def test_ketten_aufrufer_binden_ticket_repo_ohne_neue_importkante():
             assert gh.repo == ts.TICKET_REPO
         else:
             assert schlecht == [] and importe == [], (datei, schlecht, importe)
+
+
+def test_startnachweis_zaehlt_das_zeitprogramm_nicht(tmp_path):
+    """Die Huelle startet den Kern ueber das Zeitprogramm: dessen `execve` traegt den Kern-Pfad, ist aber nicht der
+    Start des Waechters. Gezaehlt wird nur der Start des Kerns selbst."""
+    klon = "/home/runner/work/ks/klon"
+    aufrufe = a2.hook_aufrufe(SETTINGS)
+    starts = _alle_starts(aufrufe, a2.huellen_mit_verworfenem_stderr(ROOT / "scripts" / "hooks"))
+    kern = "scripts/hooks/stash_block.py"
+    zeitprogramm = ('4710 execve("/usr/bin/timeout", ["/usr/bin/timeout", "-s", "KILL", "50", "python3", '
+                    f'"{klon}/{kern}"], 0x7ffd1 /* 30 vars */) = 0')
+    voll = [_execve(klon, _KERN_JE_HUELLE[h], args=args) for h, args in starts]
+    ohne = list(voll)
+    _ohne_start(ohne, klon, kern)
+    pfad = tmp_path / "lauf.strace"
+    pfad.write_text("\n".join([*voll, zeitprogramm]) + "\n", encoding="utf-8")
+    code, text = a2.nachweis_bewerten(pfad, klon, settings=SETTINGS)
+    assert code == 0, text
+    pfad.write_text("\n".join([*ohne, zeitprogramm]) + "\n", encoding="utf-8")
+    code, text = a2.nachweis_bewerten(pfad, klon, settings=SETTINGS)
+    assert code == 2 and "stash_block.py" in text, text

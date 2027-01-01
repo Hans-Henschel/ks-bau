@@ -63,9 +63,11 @@ def test_ausgelieferte_bots_sind_mit_vorgaben_lesbar(tmp_path, monkeypatch):
 
     monkeypatch.setenv('KS_ABLAGE_ORDNER', str(tmp_path / 'ablage_zustand'))
     namen = json.loads((ex.REPO / 'config/worker_werte.json').read_bytes())['werte']
+    # V7-Begruendung: BOT_ORT_BASH steht unzitiert in Bash-Regeln; der Kunstwert hat
+    # seit der Pfad-Formpruefung (Plan U5b) kein Leerzeichen mehr, keine Pruefung gelockert.
     ex.werte(tmp_path / 'ablage_zustand/worker_werte_rechner.json',
              **{n: ('//z/Kunst Ort' if n.endswith('_RECHTE') else
-                    'Z:/Kunst Ort' if n == 'BOT_ORT_BASH' else 'Kunst-' + n)
+                    'Z:/Kunst_Ort' if n == 'BOT_ORT_BASH' else 'Kunst-' + n)
                 for n, e in namen.items() if e['vorgabe'] is None})
     erwartet = {n + '.SOUL.md' for n in ('ks-chef', 'ks-review', 'ks-spaeher', 'ks-waechter')}
     erwartet |= {n + '.settings.json' for n in ('ks-chef', 'ks-spaeher', 'ks-waechter')}
@@ -90,15 +92,92 @@ def test_ausgelieferte_auftraege_sind_mit_vorgaben_lesbar(tmp_path, monkeypatch)
     ex.werte(tmp_path / 'ablage_zustand/worker_werte_rechner.json',
              FIXDIENST_TICKET='4711', MANAGER_TICKET='4712',
              SPIELWISSEN_TICKET='4713', TEMP_RAEUM_ORT=r'Z:\Probe',
-             WERKSTATT_NAME='beispiel-werkstatt')
+             BERICHT_TICKET='4714', WERKSTATT_NAME='beispiel-werkstatt',
+             NEWSFEED_TICKET='4715', TICKET_REPO='beispiel-konto/tickets',
+             TICKET_KONTO='beispiel-konto', WERKZEUG_REPO='beispiel-konto/werkzeug',
+             BOT_ORT_BASH='Z:/Kunst_Ort', SPIEL_REPO_1='Spiel-Eins',
+             SPIEL_REPO_2='Spiel-Zwei', SPIEL_TITEL_2='Spiel Zwei',
+             ERNTE_TICKET='4716', ERNTE_STAND_SPIEL_1='a123456',
+             ERNTE_STAND_SPIEL_2='b123456', ERNTE_STAND_PAPIER='c123456',
+             ERNTE_PROJEKTE='`Spiel-Eins`, `Spiel-Zwei`, `beispiel-projekt`')
     for routine in ('wackler', 'runner', 'schlange', 'prueftermin', 'fixdienst',
-                    'orte-bericht', 'orte-raeumen', 'spielwissen'):
+                    'orte-bericht', 'orte-raeumen', 'spielwissen',
+                    'deadcode', 'systemzustand', 'pakete', 'pr-tag', 'regeln', 'vorschlaege',
+                    'newsfeed', 'neuerungen'):
         text = ww.lesen(routine + '.md', wurzel=ex.REPO)
         assert '@@{' not in text
         kopf = ws.auftrag_parsen(text, routine)
         assert kopf['routine'] == routine and kopf['prosa']
         if 'meldeziel' in kopf:
             assert kopf['meldeziel'] in ('4711', '4713')
+    # Paar-Auftrag und drei Bot-Prompts ohne Starter-Kopf: nur offene Luecken pruefen.
+    for name in ('regeln-paare.md', 'morgen-briefing.md', 'neuerungen-prompt.md',
+                 'spiele-ernte.md'):
+        text = ww.lesen(name, wurzel=ex.REPO)
+        assert text.strip() and '@@{' not in text, name
+
+
+# Naechster: test_ausgelieferte_muster_bestehen_ihre_leser prueft Beobachtung,
+# nicht die zwei ausgelieferten Konfig-Beispiel-Listen.
+# Plan Teil 4, Entscheide zu U5 | „in `ks-bau` liegt ein kurzes neutrales Beispiel unter eigenem Namen“.
+def test_beispiel_listen_bestehen_die_newsfeed_pruefung():
+    from scripts import worker_newsfeed as nf
+
+    ordner = ex.REPO / 'docs/worker'
+    repos = json.loads((ordner / 'newsfeed.repos.beispiel.json').read_bytes())
+    quellen = json.loads((ordner / 'newsfeed.quellen.beispiel.json').read_bytes())
+    # Derselbe lokale Formvertrag wie im Betrieb, ohne Abruf oder Modell.
+    nf.pruefe_konfig(repos, quellen)
+    assert 3 <= len(quellen['quellen']) <= 5
+    assert all(q['art'] == 'feed' for q in quellen['quellen'])
+    assert quellen['hinweis'].strip()
+    assert repos['konten'] == ['beispiel-konto']
+    assert repos['haupt_repo'] == 'beispiel-konto/beispiel-repo'
+    assert repos['ideen_sammel_ticket'] == 4711
+
+
+# Naechster: test_beispiel_listen_bestehen_die_newsfeed_pruefung prueft
+# Feed-Listen, nicht Zeitplan/Karte oder versehentlich eingeschaltete Eintraege.
+# Plan U5d, Tests (zwei) | „Beide Beispiele bestehen ihre echten Prüfungen“.
+def test_beispiel_zeitplan_und_liste_bestehen_ihre_pruefung():
+    import worker_tafel as wt
+    from scripts import worker_automationen as wa
+    from scripts import routinen_karte as rk
+
+    ordner = ex.REPO / 'docs/worker'
+    pfad = ordner / 'zeitplan.beispiel.json'
+    plan = wt.zeitplan_lesen(pfad)
+    assert wa.plan_lesen(pfad) == plan
+    assert 'quellen' not in plan
+    assert set(plan['chats']) == {'system', 'newsfeed'}
+    assert all(chat['ticket'] is None for chat in plan['chats'].values())
+    for abschnitt in ('routinen', 'wachen', 'externe'):
+        assert plan[abschnitt], abschnitt
+        assert all(e.get('aktiv') is False for e in plan[abschnitt]), abschnitt
+    assert all('<Hauptordner>' in r['befehl'] for r in plan['routinen'])
+    liste = json.loads((ordner / 'routinen_ausserhalb.beispiel.json').read_bytes())
+    assert rk.karte_pruefen(liste) == liste
+    assert 1 <= len(liste) <= 2
+    assert all(e['ticket'] == 'offen' for e in liste)
+    assert all(e['welt'] == 'windows' and e['lesen'].startswith('KS')
+               and e['angekuendigt'] is True for e in liste)
+
+
+# Naechster: test_ausgelieferte_auftraege_sind_mit_vorgaben_lesbar prueft
+# die Auftragskoepfe, nicht den Gleichstand mit dem Zeitplan-Beispiel.
+# Plan U5d, Wer pflegt | „Wer in `ks-bau` eine Routine dazunimmt, im selben Antrag; Test 2 erzwingt es.“
+def test_beispiel_zeitplan_nennt_jede_routine():
+    import worker_start as ws
+
+    ordner = ex.REPO / 'docs/worker'
+    erwartet = set(ws.GEKAPSELTE_ROUTINEN)
+    for datei in ordner.glob('*.md'):
+        erwartet.update(re.findall(r'^routine:\s*([a-z0-9_-]+)\s*$',
+                                   datei.read_text(encoding='utf-8'), re.MULTILINE))
+    plan = json.loads((ordner / 'zeitplan.beispiel.json').read_bytes())
+    namen = [r['routine'] for r in plan['routinen']]
+    assert len(namen) == len(set(namen)), 'Routine doppelt'
+    assert set(namen) == erwartet
 
 
 # Naechster: test_wert_wird_in_xml_und_json_maskiert prueft Maskierung,
@@ -117,6 +196,37 @@ def test_sperr_pfade_brauchen_die_rechte_form(welt, name, ungueltig):
     gut = 'X:/Probe/Teil' if name == 'BOT_ORT_BASH' else '//x/Probe/Teil'
     ex.werte(welt.rechner, **{name: gut})
     assert m.einsetzen('@@{' + name + '}', 'probe.json') == gut
+
+
+# Naechster: test_sperr_pfade_brauchen_die_rechte_form prueft die Grobform,
+# nicht Punkt-Teilstuecke und Rand-Leerzeichen.
+# Plan U5b | „die Formprüfung der Sperr-Pfade für die Rechte-Dateien“.
+# Werte in der passenden Grobform (U5b-Nachbesserung): die alte Grobform-Pruefung
+# von test_sperr_pfade_brauchen_die_rechte_form darf sie nicht schon abfangen,
+# sonst bleibt die neue Punkt-/Rand-Leerzeichen-/End-Punkt-Pruefung ungetestet.
+_U5B_SCHLECHT = ('Probe/../Oben', './Probe', 'Probe/./Oben', ' Probe', 'Probe ', 'Probe.')
+@pytest.mark.parametrize('name,schlecht',
+                         [('BOT_ORT_BASH', 'X:/' + s) for s in _U5B_SCHLECHT]
+                         + [('WEITER_RECHTE', '//x/' + s) for s in _U5B_SCHLECHT])
+def test_pfad_werte_ohne_punkt_ordner_und_rand_leerzeichen(welt, name, schlecht):
+    m = modul(welt, **{name: None, 'TEXT': 'neutral'})
+    ex.werte(welt.rechner, **{name: schlecht})
+    with pytest.raises(m.WorkerFehler) as fehler:
+        m.einsetzen('@@{' + name + '}', 'probe.json')
+    assert name in str(fehler.value)
+    assert ('X:/Ordner' if name == 'BOT_ORT_BASH' else '//x/Ordner') in str(fehler.value)
+
+
+# Naechster: test_pfad_werte_ohne_punkt_ordner_und_rand_leerzeichen prueft Punkt-Teilstuecke
+# und Rand-Leerzeichen, nicht Leerzeichen mitten im Teilstueck.
+# Plan U5b | „die Formprüfung der Sperr-Pfade für die Rechte-Dateien“.
+def test_pfad_leerzeichen_mitte_bash_nein_rechte_ja(welt):
+    m = modul(welt, BOT_ORT_BASH=None, WEITER_RECHTE=None, TEXT='neutral')
+    ex.werte(welt.rechner, BOT_ORT_BASH='X:/Pro be', WEITER_RECHTE='//x/Kunst Ort')
+    with pytest.raises(m.WorkerFehler) as fehler:
+        m.einsetzen('@@{BOT_ORT_BASH}', 'probe.json')
+    assert 'BOT_ORT_BASH' in str(fehler.value) and 'X:/Ordner' in str(fehler.value)
+    assert m.einsetzen('@@{WEITER_RECHTE}', 'probe.json') == '//x/Kunst Ort'
 
 
 AUFGABEN = tuple(name + '.task.xml' for name in (
