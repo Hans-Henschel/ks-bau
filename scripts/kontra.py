@@ -1282,7 +1282,7 @@ def treue(args: argparse.Namespace) -> int:
             "blind_arbeitsordner": report.get("blind_arbeitsordner"),
             "gegencheck_exit": ergebnis.returncode,
         }
-        for feld in ("nicht_pruefbar", "kontingent_bis", "keine_zweite_familie"):
+        for feld in ("nicht_pruefbar", "kontingent_bis", "keine_zweite_familie", "sperr_grund"):
             if feld in report:
                 ausgabe[feld] = report[feld]
         if pruefer and all(p["adapter_exit"] in (2, 5) and p["returncode"] is None

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 import test_kontingent_wahl as wahlwelt
-from test_kontingent_wahl import A, B, C, KARTE, _leser, _paare, _stand, _state, _zeile, gc, gp, pr
+from test_kontingent_wahl import A, A2, B, C, KARTE, _leser, _paare, _stand, _state, _zeile, gc, gp, pr
 import pruef_runden
 
 welt = wahlwelt.welt  # Fixture: feste Karte und Familien, kein echter Bestand
@@ -82,7 +82,8 @@ def test_kontra_reicht_gruende_weiter(monkeypatch, tmp_path):
     assert ausgabe["keine_zweite_familie"] == GRUENDE
 
 
-def test_durchstich_wahl_bis_meldung(monkeypatch, welt, capsys):
+def _pruefe_wahl(monkeypatch, welt, capsys, override):
+    """Echter cmd_check bis zur Graph-Meldung; (kontra-Ausgabe, Graph-Ergebnis)."""
     zeile = _zeile()
     _leser(monkeypatch, _stand(zeile))
     monkeypatch.setattr(pr, "lies_sperren", lambda *a, **kw: {})
@@ -99,16 +100,20 @@ def test_durchstich_wahl_bis_meldung(monkeypatch, welt, capsys):
         datei.write_text("Pruefen " + datei.name, encoding="utf-8")
     args = SimpleNamespace(
         native="claude", prompt_file=str(prompt), effort=None, timeout=0,
-        pruef_art="treue", bau_modell=None, pruefer_override=[],
+        pruef_art="treue", bau_modell=None, pruefer_override=override,
         papier_datei=[str(konzept), str(plan)],
         _karte_fn=lambda: KARTE, _drift_namen=[],
         _kandidaten_fn=lambda: _paare([A, B, C]),
         _rotation_pfad=str(welt / "rotation.json"))
     assert gc.cmd_check(args) == gc.EX_RUN_ERROR
     ausgabe = _motor(monkeypatch, welt, capsys.readouterr().out)
-    ergebnis, _ = _knoten(monkeypatch, welt, ausgabe)
+    return ausgabe, _knoten(monkeypatch, welt, ausgabe)[0]
 
-    gruende = {e["modell"]: e["grund"] for e in ausgabe["keine_zweite_familie"]}
+
+def test_durchstich_wahl_bis_meldung(monkeypatch, welt, capsys):
+    ausgabe, ergebnis = _pruefe_wahl(monkeypatch, welt, capsys, [])
+
+    gruende ={e["modell"]: e["grund"] for e in ausgabe["keine_zweite_familie"]}
     programm = gruende["/".join(C)]
     konto = gruende["/".join(A)]
     assert programm == "Programm agy nicht zugelassen: kein Treue-Leseprofil"
@@ -116,3 +121,26 @@ def test_durchstich_wahl_bis_meldung(monkeypatch, welt, capsys):
     grund = ergebnis["vorfeld_block_grund"]
     assert "%s · %s" % ("/".join(C), programm) in grund
     assert "%s · %s" % ("/".join(A), konto) in grund
+
+
+def test_andere_sperr_ursache_steht_in_der_meldung(monkeypatch, welt, capsys):
+    # Gesetztes Paar aus zwei Pruefern derselben Familie: das Schloss lehnt es ab.
+    paar = ["%d=%s:%s" % (platz, cli, model) for platz, (cli, model) in enumerate((A, A2))]
+    ausgabe, ergebnis = _pruefe_wahl(monkeypatch, welt, capsys, paar)
+
+    ursache = ausgabe["sperr_grund"]
+    assert "Beide Pruefer gehoeren zur Familie 'openai'" in ursache
+    grund = ergebnis["vorfeld_block_grund"]
+    assert grund.count(ursache) == 1
+    assert grund.index(ursache) < grund.index("keine zweite Familie verfügbar")
+
+
+def test_abhilfe_hinweis_steht_in_der_meldung(monkeypatch, tmp_path):
+    hinweis = "Abhilfe: Befehl-Probe"
+    for extra in ({}, {"nicht_pruefbar": "kontingent", "kontingent_bis": "morgen"}):
+        motor = dict(extra, findings=[], keine_zweite_familie=GRUENDE,
+                     familien_hinweis=hinweis, exit_verdict="LAUF-FEHLER")
+        ausgabe = _motor(monkeypatch, tmp_path, json.dumps(motor))
+        grund = _knoten(monkeypatch, tmp_path, ausgabe)[0]["vorfeld_block_grund"]
+        assert grund.count(hinweis) == 1
+        assert grund.index(GRUENDE[-1]["grund"]) < grund.index(hinweis)
