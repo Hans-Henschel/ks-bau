@@ -603,3 +603,10 @@ def test_blosse_zustimmung_ist_abnehmbar(gh, capsys, fall):
     assert ev['abgleich'] == 'ungeprüft'
     assert ev['abnahme'] == ('E2' if fall == 'passend' else None)
     assert any(x['id'] == 'E1' for x in stand['ungeprueft']) == (fall != 'passend')
+def test_ab1_ereignis_kandidat_ohne_bilanz():
+    wartet_marke = pytest.importorskip("wartet_marke")
+    kopf = ("## Stand 2027-01-01 (ticket-7) — fertig gemeldet\nQuelle: FERTIG-Meldung (nachzug)\n"
+            "Wartet auf Hans: Nichts")
+    zitat = "Gebaut. · Hans (wörtlich): ja · Fingerabdruck: sha:abc"
+    assert e._stand_ereigniskandidat(wartet_marke.bilanz_anhaengen(kopf, 7, zitat)) is False
+    assert e._stand_ereigniskandidat("## Kopf · Hans (wörtlich): ja · Fingerabdruck: sha:abc") is True

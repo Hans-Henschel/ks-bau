@@ -7,10 +7,10 @@
 | Befehl | Wirkung |
 |---|---|
 | `text <seite> [--bereich "<Name>"] --text "<Sätze>"` | setzt Kopf oder Bereichs-Beschreibung; legt Seite und Übersichts-Zeile an |
-| `eintragen <nr> --seite <seite> --bereich "<Name>" --satz "<Satz>" --ziel "ja\|teils · <Grund>\|nicht geprüft"` | Zustand `neu`, Zeit jetzt, Bilanz wörtlich; ohne Bilanz Exit 1, nichts geschrieben |
+| `eintragen <nr> --seite <seite> --bereich "<Name>" --satz "<Satz>" --ziel "ja\|teils · <Grund>\|nicht geprüft"` | Zustand `neu`, Zeit jetzt, Bilanz wörtlich; ohne Bilanz Exit 1, nichts geschrieben. Eine `abgenommen`-Zeile mit derselben Bilanz bleibt samt Hans' Wort unverändert (Exit 0); nur eine neuere Bilanz setzt auf `neu` und meldet, dass die alte Abnahme nicht mehr gilt |
 | `eintragen <nr> --seite <seite> --zustand offen\|geparkt` | Zeile ohne Bilanz; `--bereich`, `--satz` sind nur für eine neue Zeile Pflicht, `--ziel` ist ohne Angabe `—` |
-| `abnehmen <nr> [<nr> …] --hans-wort "<Zitat>"` | sucht die Nummern auf allen Seiten; nur `neu` wird `abgenommen`; leeres Zitat Exit 2 |
-| `pruefen <seite>` | liest nur: fehlende Einträge, falsche Zustände, abweichende Bilanzen, Größe. Zustände und Bilanzen prüft es auch auf den Initiativ-Seiten darunter; die Meldung nennt die Seite |
+| `abnehmen <nr> [<nr> …] --hans-wort "<Zitat>"` | sucht die Nummern auf allen Seiten; nur `neu` wird `abgenommen`; leeres Zitat Exit 2. Ändert sich die Bilanz zwischen Lesen und Schreiben, wird diese Seite nicht geschrieben (Exit 1); bei mehreren Seiten bleiben schon gemeldete Abnahmen bestehen |
+| `pruefen <seite>` | liest nur: fehlende Einträge, falsche Zustände, abweichende Bilanzen, Größe. Zustände und Bilanzen prüft es auch auf den Initiativ-Seiten darunter; die Meldung nennt die Seite. Vor „steht auf keiner Seite“ liest es die übrigen Seiten |
 
 **Exit.** `0` ok · `1` Fehler, bei `pruefen` Lücke · `2` falscher Aufruf, bei `pruefen` Lesefehler.
 
@@ -40,9 +40,10 @@
 - Zeitzone: erst beim Schreiben geholt. Fehlt die Zeitzonen-Datenbank, gelingt der Import trotzdem (AB-3); der schreibende Befehl endet vor dem ersten Schreiben mit Exit 1 und der Abhilfe `python -m pip install tzdata`.
 - `GH_SEKUNDEN` 60 je Aufruf (wie `wartet_marke.GH_ZEITLIMIT`): danach laute Meldung.
 - `VERSUCHE` 3 Schreibversuche bei Konflikt (⚠ BAUCH): danach Exit 1.
-- `GROESSE_LUECKE` 900 KiB: `pruefen` meldet eine Lücke. Liefert GitHub zu einer Datei keinen Inhalt (über 1 MB), bricht jeder Befehl ab. Das Schreiben begrenzt die Größe nicht; Auslagerung ist geparkt (AB-P1).
+- `LESE_GRENZE` 1 000 000 Byte (Inhalts-Schnittstelle liefert bis 1 MB): eine größere Fassung wird nicht geschrieben (Exit 1). Liefert GitHub zu einer Datei keinen Inhalt, bricht jeder Befehl ab. Auslagerung ist geparkt (AB-P1).
+- `GROESSE_LUECKE` 900 KiB: `pruefen` meldet eine Lücke als Vorwarnung.
 - `pruefen` erkennt „ohne Einzelwort geschlossen“ am Schließ-Kommentar (letzter Kommentar bis `closedAt`), der mit `Halte-Tafel abschluss=` beginnt.
-- Rechnerlast: je Befehl wenige Aufrufe; `pruefen` liest die Seite, die Initiativ-Seiten darunter, den Unter-Ticket-Baum (ein Aufruf je Ticket mit Kindern) und je geschlossenem, nicht eingetragenem oder eingetragenem Ticket mit Bilanz ein Ticket.
+- Rechnerlast: je Befehl wenige Aufrufe; `pruefen` liest die Seite, die Initiativ-Seiten darunter, den Unter-Ticket-Baum (ein Aufruf je Ticket mit Kindern), die übrigen Seiten nur, wenn sonst eine Lücke gemeldet würde, und je geschlossenem, nicht eingetragenem oder eingetragenem Ticket mit Bilanz ein Ticket.
 
 **Rückweg.** Skript zurücknehmen; der Zweig kann stehen bleiben. Ihn zu löschen braucht Hans' Wort.
 

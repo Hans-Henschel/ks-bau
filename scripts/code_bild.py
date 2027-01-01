@@ -1656,10 +1656,12 @@ def marken_quellen(root, args, luecken):
 
 def marken_ziehen(root, args):
     """Regex-Satz aus der Messung: Wort für Wort, nur Rausch-Ursache leere Vorlage (L4)."""
+    from wartet_marke import bilanz_abtrennen
     nr, luecken = args.nr, []
     marken, ausgeschlossen = [], []
     for q in marken_quellen(root, args, luecken):
-        zeilen = [l.rstrip("\r") for l in q["text"].split("\n")]
+        # #6418: die Bilanz ist Erzaehltes und setzt keine Marke.
+        zeilen = [l.rstrip("\r") for l in bilanz_abtrennen(q["text"])[0].split("\n")]
         vorlage = vorlagen_zeilen(zeilen) if q["art"] == "pr-rumpf" else set()
         for i, l in enumerate(zeilen):
             if not l.strip():

@@ -31,7 +31,10 @@ UEBERSICHT = "README.md"
 GH_SEKUNDEN = 60
 # 3 Schreibversuche | Quelle: Bauplan AB-2 (BAUCH) | Folge: danach Exit 1, nichts ueberschrieben.
 VERSUCHE = 3
-# 900 KiB | Quelle: Bauplan AB-2, Lese-Grenze der Inhalts-Schnittstelle 1 MB | Folge: `pruefen` meldet eine Luecke.
+# 1 000 000 Byte | Quelle: Inhalts-Schnittstelle von GitHub liefert nur bis 1 MB Inhalt (vorsichtig dezimal gelesen)
+# | Folge: groesser wird nicht geschrieben (Auslagerung AB-P1 ist geparkt).
+LESE_GRENZE = 1_000_000
+# 900 KiB | Quelle: Bauplan AB-2, Vorwarnung vor `LESE_GRENZE` | Folge: `pruefen` meldet eine Luecke.
 GROESSE_LUECKE = 900 * 1024
 # Anfang des Schliess-Kommentars ohne Hans' Einzelwort (orca_ticket `ende`).
 TAFEL_BELEG = "Halte-Tafel abschluss="
@@ -356,8 +359,8 @@ def datei_lesen(datei):
     try:
         d = json.loads(aus)
         if d["encoding"] != "base64" or (not d["content"] and d["size"]):
-            raise Fehler("%s: GitHub liefert keinen Inhalt mit (über 1 MB). Nichts geschrieben. Nächster Schritt: "
-                         "Router melden (Auslagerung AB-P1)." % datei)
+            raise Fehler("%s: GitHub liefert keinen Inhalt mit (über %d Byte). Nichts geschrieben. Nächster Schritt: "
+                         "Router melden (Auslagerung AB-P1)." % (datei, LESE_GRENZE))
         return base64.b64decode(d["content"]).decode("utf-8"), d["sha"]
     except (ValueError, KeyError, TypeError) as exc:
         raise Fehler("%s: Antwort unlesbar (%s). Nächster Schritt: Befehl wiederholen." % (datei, exc)) from exc
@@ -384,6 +387,11 @@ def aendern(datei, aenderung, nachricht):
         neu = aenderung(alt)
         if neu == alt:
             return neu
+        groesse = len(neu.encode("utf-8"))
+        if groesse > LESE_GRENZE:
+            raise Fehler("%s nicht geschrieben: die neue Fassung hätte %d Byte und wäre über der Lese-Grenze von %d "
+                         "Byte nicht mehr lesbar. Nächster Schritt: Router melden (Auslagerung AB-P1, geparkt)."
+                         % (datei, groesse, LESE_GRENZE))
         try:
             datei_schreiben(datei, neu, kennung, nachricht)
             return neu
@@ -542,11 +550,19 @@ def befehl_eintragen(a):
                             else "der jüngste Abschluss-Stand trägt keine Bilanz"))
         bilanz = Bilanz(name_bereinigen(ticket["title"]), stand[0], stand[1])
     zeit = jetzt()
+    abnahme = []   # "bleibt" oder "entfaellt", je Schreibversuch neu
 
     def aenderung(seite):
         if seite is None:
             raise Fehler("Seite %d.md fehlt. Nächster Schritt: `text %d --text \"…\"`." % (a.seite, a.seite))
         alt = seite.zeile(a.nr)
+        abnahme.clear()
+        if bilanz is not None and alt is not None and alt.zustand == ABGENOMMEN:
+            bisher = seite.bilanzen[a.nr]
+            if (bisher.url, bisher.text) == (bilanz.url, bilanz.text):
+                abnahme.append("bleibt")
+                return seite
+            abnahme.append("entfaellt")
         alt_bereich = next((b.name for b in seite.bereiche if alt in b.zeilen), None)
         wohin = bereich or alt_bereich
         was = satz if satz is not None else (alt.satz if alt else None)
@@ -559,7 +575,13 @@ def befehl_eintragen(a):
         return seite
 
     _seite_und_uebersicht(a.seite, aenderung, "Abnahme-Seite %d: #%d %s" % (a.seite, a.nr, zustand))
+    if abnahme == ["bleibt"]:
+        print("#%d ist auf Seite %d.md schon „abgenommen“ mit derselben Bilanz: Zeile und Hans’ Wort bleiben "
+              "unverändert." % (a.nr, a.seite))
+        return 0
     print("#%d als „%s“ auf Seite %d.md." % (a.nr, zustand, a.seite))
+    if abnahme == ["entfaellt"]:
+        print("Neuere Bilanz: die alte Abnahme gilt nicht mehr.")
     return 0
 
 
@@ -577,7 +599,7 @@ def befehl_abnehmen(a):
             z.zustand == ABGENOMMEN and seite.bilanzen[nr].wort.endswith(schluss)))
 
     seiten = {n: seite_lesen(n) for n in seiten_nummern()}
-    je_seite = {}
+    je_seite, gelesen = {}, {}
     for nr in dict.fromkeys(a.nrn):
         treffer = [n for n, s in seiten.items() if abnehmbar(s, nr)]
         if not treffer:
@@ -586,6 +608,7 @@ def befehl_abnehmen(a):
                          "`eintragen %d …`." % (nr, lage or "auf keiner Seite", nr))
         for n in treffer:
             je_seite.setdefault(n, []).append(nr)
+            gelesen[n, nr] = (seiten[n].bilanzen[nr].url, seiten[n].bilanzen[nr].text)
 
     for n, nrn in je_seite.items():
         def aenderung(seite, n=n, nrn=nrn):
@@ -593,6 +616,9 @@ def befehl_abnehmen(a):
                 if seite is None or not abnehmbar(seite, nr):
                     raise Fehler("#%d ist auf %d.md inzwischen nicht mehr „neu“. Nächster Schritt: Seite ansehen."
                                  % (nr, n))
+                if (seite.bilanzen[nr].url, seite.bilanzen[nr].text) != gelesen[n, nr]:
+                    raise Fehler("#%d auf %d.md: neue Bilanz, Hans hat sie noch nicht gesehen. Diese Seite wurde "
+                                 "nicht geschrieben. Nächster Schritt: Hans die neue Bilanz zeigen." % (nr, n))
                 z = seite.zeile(nr)
                 if z.zustand == NEU:
                     z.zustand, z.zeit = ABGENOMMEN, zeit
@@ -623,9 +649,13 @@ def luecken(nr):
             tickets[n] = ticket_lesen(n)
         return tickets[n]
 
-    for n, zustand in sorted(baum.items()):
-        if zustand == "CLOSED" and n not in gedeckt and ohne_einzelwort(ticket(n)):
-            funde.append("Fehlender Eintrag: #%d ist ohne Einzelwort geschlossen und steht auf keiner Seite." % n)
+    fehlend = [n for n, zustand in sorted(baum.items())
+               if zustand == "CLOSED" and n not in gedeckt and ohne_einzelwort(ticket(n))]
+    if fehlend:   # erst jetzt die uebrigen Seiten: im Normalfall kein Mehraufwand
+        for k in sorted(set(vorhanden) - set(seiten)):
+            gedeckt.update(z.nr for b in seite_lesen(k).bereiche for z in b.zeilen)
+    funde += ["Fehlender Eintrag: #%d ist ohne Einzelwort geschlossen und steht auf keiner Seite." % n
+              for n in fehlend if n not in gedeckt]
     for k, seite in seiten.items():
         for z in sorted((z for b in seite.bereiche for z in b.zeilen), key=lambda z: z.nr):
             zustand = baum.get(z.nr) or ticket(z.nr)["state"]

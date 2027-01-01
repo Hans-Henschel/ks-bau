@@ -326,3 +326,58 @@ def test_ab2_ohne_zeitzonen_datenbank_import_geht_befehl_meldet(gh, monkeypatch,
     monkeypatch.setattr(frisch, "gh_prozess", gh)
     assert frisch.main(["text", "10", "--text", "neu"]) == 1
     assert "pip install tzdata" in capsys.readouterr().err and gh.schreibaufrufe == []
+
+
+def test_ab2_erneut_eintragen_loescht_keine_abnahme(gh, capsys):
+    assert eintragen(5) == 0 and abnehmen(5) == 0
+    vorher = gh.dateien["10.md"]
+    capsys.readouterr()
+    assert eintragen(5, bereich="Licht", satz="Anders gesagt") == 0
+    assert gh.dateien["10.md"] == vorher and gh.seite().zeile(5).zustand == "abgenommen"
+    assert "bleiben unverändert" in capsys.readouterr().out
+    gh.stand(gh.tickets[5], "FERTIG: zweite Fassung", kennung=2)
+    assert eintragen(5) == 0 and gh.seite().zeile(5).zustand == "neu"
+    assert "alte Abnahme gilt nicht mehr" in capsys.readouterr().out
+
+
+def test_ab2_abnahme_gilt_nur_der_gelesenen_bilanz(gh, capsys):
+    assert eintragen(5) == 0
+
+    def neue_bilanz():
+        gh.stand(gh.tickets[5], "FERTIG: ungesehene Fassung", kennung=2)
+        assert eintragen(5) == 0
+
+    gh.dazwischen = neue_bilanz
+    assert abnehmen(5) == 1
+    assert "neue Bilanz, Hans hat sie noch nicht gesehen" in capsys.readouterr().err
+    seite = gh.seite()
+    assert seite.zeile(5).zustand == "neu" and seite.bilanzen[5].wort == ""
+    assert seite.bilanzen[5].text == "FERTIG: ungesehene Fassung"
+
+
+def test_ab2_zu_grosse_seite_wird_nicht_geschrieben(gh, capsys):
+    assert eintragen(5) == 0
+    vorher = gh.dateien["10.md"]
+    gh.stand(gh.tickets[6], "x" * 1_100_000, kennung=2)
+    gh.schreibaufrufe.clear()
+    capsys.readouterr()
+    assert eintragen(6) == 1
+    assert "AB-P1" in capsys.readouterr().err
+    assert gh.schreibaufrufe == [] and gh.dateien["10.md"] == vorher
+
+
+def test_ab2_pruefen_nennt_eintrag_auf_anderer_seite(gh, capsys):
+    gh.ticket(20, "Erfundener Planer")
+    assert ab.main(["text", "20", "--text", "Kopf"]) == 0
+    t = gh.ticket(7, state="CLOSED", eltern=10, bilanz="FERTIG: Tisch")
+    t["comments"].append({"body": "Halte-Tafel abschluss=aus (erfunden)",
+                          "createdAt": "2027-01-01T12:00:00Z", "url": "u"})
+    assert eintragen(7, seite=20) == 0
+    gh.schreibaufrufe.clear()
+    capsys.readouterr()
+    assert ab.main(["pruefen", "10"]) == 0
+    assert "Fehlender Eintrag" not in capsys.readouterr().out
+    tafel_zu(gh, 8, eltern=10)
+    assert ab.main(["pruefen", "10"]) == 1
+    aus = capsys.readouterr().out
+    assert "Fehlender Eintrag: #8" in aus and "#7" not in aus and gh.schreibaufrufe == []
