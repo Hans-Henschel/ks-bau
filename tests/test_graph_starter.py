@@ -4082,7 +4082,7 @@ def test_3473_main_erkennt_ausdrueckliche_vorgabe_und_abkuerzung(monkeypatch, sc
     assert "--native" not in gesehen[0].ausdruecklich
 
 
-@pytest.mark.parametrize("startart", ["frisch", "teil", "pruefung", "fortsetzen"])
+@pytest.mark.parametrize("startart", ["frisch", "teil", "pruefung", "fortsetzen", "fortsetzen_wechsel"])
 @pytest.mark.parametrize("quittung_art", ["voll", "halb_cli", "halb_modell", "leer"])
 @pytest.mark.parametrize("angabe", ["keine", "paar", "halb_cli", "halb_modell"])
 def test_3473_konsument_start_fortsetzen_neustart_mit_echten_quittungen(
@@ -4100,6 +4100,10 @@ def test_3473_konsument_start_fortsetzen_neustart_mit_echten_quittungen(
     monkeypatch.setattr(gs, "_lade_quittung", lambda *a: {
         "run_id": "quelle", "start_angaben": gespeichert})
     faden = {"build_cli": paar[0], "build_model": paar[1], "wahl_grund": "Fadengrund"}
+    if startart == "fortsetzen_wechsel":
+        # Das alte Paar darf weder geprueft noch in die neue Quittung gelangen.
+        faden.update(build_cli="codex", build_model="altes-modell",
+                     bau_cli_override=paar[0], bau_modell_override=paar[1])
     monkeypatch.setattr(gs._gp(), "faden_steuere_stand", lambda *a: {
         "fehler": None, "vorhanden": True, "werte": faden,
         "wartender_halt_grund": None})
@@ -4108,14 +4112,14 @@ def test_3473_konsument_start_fortsetzen_neustart_mit_echten_quittungen(
         argv += ["--von", "bau", "--bis", "bau"]
     elif startart == "pruefung":
         argv += ["--von", "pruefung", "--bis", "pruefung"]
-    elif startart == "fortsetzen":
+    elif startart.startswith("fortsetzen"):
         argv += ["--fortsetzen", "go"]
     if angabe in {"paar", "halb_cli"}:
         argv += ["--build-cli", "claude" if (
-            startart == "fortsetzen" and angabe == "paar") else paar[0]]
+            startart.startswith("fortsetzen") and angabe == "paar") else paar[0]]
     if angabe in {"paar", "halb_modell"}:
         argv += ["--build-model", "claude-sonnet-5-5" if (
-            startart == "fortsetzen" and angabe == "paar") else paar[1]]
+            startart.startswith("fortsetzen") and angabe == "paar") else paar[1]]
     zuege = []
     def waehle(*, wahl_info):
         zuege.append(True)
@@ -4148,7 +4152,7 @@ def test_3473_konsument_start_fortsetzen_neustart_mit_echten_quittungen(
     else:
         assert _wert(cmd, "--build-cli") == paar[0]
     assert _wert(cmd, "--build-model") == paar[1]
-    grund = ("Fadengrund" if startart == "fortsetzen" else "Neugrund" if zieht else
+    grund = ("Fadengrund" if startart.startswith("fortsetzen") else "Neugrund" if zieht else
              "Altgrund" if startart != "frisch" and angabe == "keine"
              and quittung_art == "voll" else None)
     if grund is None:
@@ -4160,6 +4164,15 @@ def test_3473_konsument_start_fortsetzen_neustart_mit_echten_quittungen(
     ausgabe = capsys.readouterr().out
     if startart == "pruefung":
         assert "einmalige Bau-Wahl" not in ausgabe
+    if startart == "fortsetzen_wechsel":
+        assert f"Fortsetzen mit Bau-Paar aus dem Faden: {paar[0]}/{paar[1]}: Fadengrund" in ausgabe
+        assert _wert(geschrieben[-1]["start_angaben"], "--build-model") == paar[1]
+        # Derselbe echte Quittungsinhalt wird beim Neustart geerbt.
+        monkeypatch.setattr(gs, "_lade_quittung", lade_echt)
+        rc, neu = _run(monkeypatch, ["--von", "bau", "--bis", "bau"])
+        assert rc == 0 and not zuege
+        assert _wert(neu.call_for("graph"), "--build-model") == paar[1]
+        assert _wert(neu.call_for("graph"), "--wahl-grund") == "Fadengrund"
     if (startart, quittung_art, angabe) == ("frisch", "voll", "paar"):
         monkeypatch.setattr(gs, "_lade_quittung", lade_echt)
         monkeypatch.setattr(gs, "_LAUF_DIR", str(tmp_path / "rundlauf"))
