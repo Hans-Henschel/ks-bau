@@ -69,7 +69,7 @@ def befehl_anzeige(befehl, *, gueltigkeit_ohne_ab='laufender Preis'):
     if befehl[0] == 'kurs':
         einheit = {'usd-je-eur': 'USD je EUR', 'eur-je-usd': 'EUR je USD'}[befehl[2]]
         return f'Wechselkurs {befehl[1].replace(".", ",")} {einheit}, vom {deutsches_datum(befehl[3])}'
-    raise rk.EingabeAbgewiesen('Unbekannte Eingabe im Journal')
+    return 'Eingabe im Cockpit'
 
 
 def letzte_eingabe(liste):

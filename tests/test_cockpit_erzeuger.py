@@ -13,13 +13,337 @@ import cockpit_erzeuger as ce
 import pytest
 import start_hilfe
 from fenster_pruefung import pruefe_quelle
+from test_cockpit_realkosten_quelle import daten as daten
+from test_cockpit_abo_dienst import welt as w16_welt
+
+__all__ = ['daten', 'w16_welt']
 
 pytestmark = pytest.mark.schwer(
     warum_nicht_leichter="Prozess-Isolation, OS-Dateisperre und Freigabe bei Prozessende brauchen echte Kindprozesse",
     zustaendig="SYS-COCKPIT-01 / Ticket 2818")
 
 ZEIT = "2026-11-29T12:00:00+01:00"
+
+
+def test_w16_preishinweis_nur_bei_neuem_preis(w16_welt, monkeypatch):
+    # Nachbar: test_w16_alter_lauf_schreibt_neuen_preisteil; hier KEINE Aenderung.
+    import cockpit_realkosten_quelle as rq
+    h = json.loads(w16_welt.pfad.read_text(encoding='utf-8'))
+    rq.preisteil_einsetzen(h['daten'], rq.preisteil(), nachrechnen=False)
+    ce.json_schreiben(w16_welt.pfad, h)
+    monkeypatch.setattr(ce, 'quellprozess', lambda b, **kw: subprocess.CompletedProcess(b, 1))
+    aus = ce.sammeln_quelle('realkosten', ['Test-Quelle'], w16_welt.ziel)
+    assert aus['zustand'] == 'ausgefallen'
+    assert rq.PREIS_WARNUNG not in aus['daten']['kacheln']['rk_bringt']['pillen']
+    # Ein bereits ausstehender Preis darf durch einen Ausfall nicht verschwinden.
+    rq.preisteil_einsetzen(h['daten'], rq.preisteil(), nachrechnen=True)
+    ce.json_schreiben(w16_welt.pfad, h)
+    aus = ce.sammeln_quelle('realkosten', ['Test-Quelle'], w16_welt.ziel)
+    assert rq.PREIS_WARNUNG in aus['daten']['kacheln']['rk_bringt']['pillen']
+
+
+def test_w16_fehler_im_preisteil_nur_diese_quelle(w16_welt, monkeypatch):
+    # Nachbar: test_w16_alter_lauf_schreibt_neuen_preisteil; Fehler beim Einsetzen.
+    import ablage_zustand as az
+    import cockpit_realkosten as rk
+    import cockpit_realkosten_quelle as rq
+    vorher = json.loads(w16_welt.pfad.read_text(encoding='utf-8'))
+    assert rk.ausfuehren(['aufladung', 'Command Code', '2026-12-21', '25'])[0] == 0
+    def alte_kennung(d):
+        d['journal'][-1]['zeit'] = 'alt-1'
+        return d
+    assert az.aendere(rk.ABLAGE_NAME, alte_kennung, lambda t: pytest.fail(t))
+    def prozess(b, **kw):
+        if b == ['Preisteil']:
+            kw['stdout'].write(json.dumps(vorher['daten']).encode())
+        else:
+            kw['stdout'].write(json.dumps({'offen': 0, 'liste': []}).encode())
+        return subprocess.CompletedProcess(b, 0)
+    monkeypatch.setattr(ce, 'quellprozess', prozess)
+    # Echter Sammler-Gesamteinstieg muss auch nach dem Preisteilfehler Index schreiben.
+    ce.sammeln(w16_welt.ziel, {'realkosten': ['Preisteil']})
+    h = json.loads(w16_welt.pfad.read_text(encoding='utf-8'))
+    assert h['zustand'] == 'ausgefallen'
+    assert h['daten'] == vorher['daten']
+    assert (w16_welt.ziel / 'assets/daten/index.json').is_file()
+    assert rq.preisteil()['stand'] == 'alt-1'
 QUELLE = Path(__file__).resolve().parents[1] / "scripts" / "cockpit_quellen.py"
+
+
+@pytest.mark.parametrize('stoerung', ['import', 'erster_preisteil', 'sperre'])
+def test_w16_preisschritt_kippt_nur_realkosten(w16_welt, monkeypatch, stoerung):
+    # Nachbar: test_w16_fehler_im_preisteil_nur_diese_quelle trifft nur den zweiten Preisteil.
+    import cockpit_realkosten_quelle as rq
+    vorher = json.loads(w16_welt.pfad.read_text(encoding='utf-8'))
+    def prozess(b, **kw):
+        d = vorher['daten'] if b == ['Preisteil'] else {'anzahl': 0, 'aelteste_tage': None, 'eintraege': []}
+        kw['stdout'].write(json.dumps(d).encode())
+        return subprocess.CompletedProcess(b, 0)
+    monkeypatch.setattr(ce, 'quellprozess', prozess)
+    if stoerung == 'import':
+        monkeypatch.setitem(sys.modules, 'cockpit_realkosten_quelle', None)
+    elif stoerung == 'erster_preisteil':
+        def kaputt(**kw):
+            raise OSError('erfunden: Liste gesperrt')
+        monkeypatch.setattr(rq, 'preisteil', kaputt)
+    else:
+        (w16_welt.ziel / 'realkosten.lock').mkdir()  # Sperrdatei laesst sich nicht oeffnen.
+    index = ce.sammeln(w16_welt.ziel, {'realkosten': ['Preisteil'], 'wartende': ['Test-Quelle']})
+    assert (w16_welt.ziel / 'assets/daten/index.json').is_file()
+    h = json.loads(w16_welt.pfad.read_text(encoding='utf-8'))
+    andere = json.loads((w16_welt.ziel / 'assets/daten/wartende.json').read_text(encoding='utf-8'))
+    assert andere['zustand'] == 'ok'
+    if stoerung == 'sperre':
+        assert h == vorher, 'ohne Sperre wird nichts geschrieben'
+        assert list(index['schreibfehler']) == ['realkosten']
+    else:
+        assert h['zustand'] == 'ausgefallen' and h['daten'] == vorher['daten']
+
+
+@pytest.mark.parametrize('wert', ['', 'falsch', '0', '65536'])
+def test_w16_abo_port_ungueltig_legt_sammler_nicht_lahm(tmp_path, monkeypatch, wert):
+    # Nachbar: test_w16_platzhalter_fuer_eingabe; neu: Fehler bleibt seitenlokal.
+    import socket
+    vorlagen = tmp_path / 'vorlagen'
+    (vorlagen / 'assets').mkdir(parents=True)
+    (vorlagen / 'glance.yml').write_text('abo: @@ABO_PORT@@\n', encoding='utf-8')
+    monkeypatch.setenv('KS_ABO_PORT', wert)
+    with socket.socket() as s:
+        s.bind(('127.0.0.1', 0))
+        port = s.getsockname()[1]
+        fehler = ce.vorlagen_kopieren(tmp_path / 'aus', vorlagen, port)
+    assert bool(fehler) is bool(wert)
+    if wert:
+        assert 'seiten/glance/glance.yml' in fehler
+    else:
+        assert '@@' not in (tmp_path / 'aus/glance/glance.yml').read_text()
+    # Der Sammler laeuft mit dem Seitenfehler weiter, keine Quelle faellt aus.
+    aufrufe = []
+    def quelle(q, b, z, **kw):
+        aufrufe.append(q)
+        return {'quelle': q, 'zustand': 'ok', 'erzeugt_um': ZEIT, 'versuch_um': ZEIT,
+                'dauer_s': 0, 'fehler': None, 'daten': {}}
+    monkeypatch.setattr(ce, 'sammeln_quelle', quelle)
+    ce.sammeln(tmp_path / 'aus', {'wartende': ['test']}, schreibfehler=fehler)
+    assert aufrufe == ['wartende']
+
+
+@pytest.mark.parametrize('modus', ['ok', 'exit', 'liste_unlesbar', 'hand'])
+def test_w16_alter_lauf_schreibt_neuen_preisteil(w16_welt, monkeypatch, modus):
+    # Nachbar: test_w16_sammler_und_dienst_gleichzeitig prueft den Endpreis,
+    # nicht den Hinweis auf einen noch mit altem Preis berechneten Ertrag.
+    from concurrent.futures import ThreadPoolExecutor
+    import cockpit_abo_dienst as ad
+    import cockpit_realkosten as rk
+    import cockpit_realkosten_quelle as rq
+    from test_cockpit_claude_verbrauch import JETZT
+    gelesen, frei = threading.Event(), threading.Event()
+    folgelauf = False
+    def prozess(befehl, **kw):
+        d = rq.lesen(jetzt=JETZT)
+        gelesen.set()
+        assert frei.wait(10), 'Quelle nicht freigegeben'
+        kw['stdout'].write(json.dumps(d).encode('utf-8'))
+        return subprocess.CompletedProcess(befehl, 1 if modus == 'exit' and not folgelauf else 0)
+    monkeypatch.setattr(ce, 'quellprozess', prozess)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        job = pool.submit(ce.sammeln_quelle, 'realkosten', ['Test-Quelle'], w16_welt.ziel)
+        try:
+            assert gelesen.wait(10)
+            if modus == 'hand':
+                # Auch ein legitimer externer Listen-Schreiber ohne Journal
+                # darf nicht allein wegen stand=None als unveraendert gelten.
+                import ablage_zustand as az
+                def hand(d):
+                    d['abos'][0]['betrag'] = 35
+                    return d
+                assert az.aendere(rk.ABLAGE_NAME, hand, lambda t: pytest.fail(t))
+            else:
+                assert rk.ausfuehren(['aufladung', 'Command Code', JETZT.date().isoformat(), '25'])[0] == 0
+            gueltige_liste = w16_welt.liste.read_bytes()
+            if modus == 'liste_unlesbar':
+                w16_welt.liste.write_bytes(b'{kaputt')
+        finally:
+            frei.set()
+        h = job.result(10)
+    d = json.loads(w16_welt.pfad.read_text(encoding='utf-8'))['daten']
+    assert h['zustand'] == ('ausgefallen' if modus == 'exit' else 'ok') and h['daten'] == d
+    if modus == 'liste_unlesbar':
+        assert d['preisliste'] == rq.preisteil(jetzt=JETZT)
+        assert d['preisliste']['kosten'] is None
+        assert d['kacheln']['rk_zahlt']['text'] == 'noch nicht belastbar'
+        assert d['kacheln']['rk_zahlt']['grund'] == 'Quelle nicht lesbar: Preisliste'
+        assert d['verhaeltnisse'] == {} and d['annahme'] is None
+        bringt = dict(d['kacheln']['rk_bringt'])
+        bringt['pillen'] = [p for p in bringt['pillen'] if p != ad.PREIS_WARNUNG]
+        bringt['detail'] = {**bringt['detail'], 'hinweise': [p for p in bringt['detail']['hinweise'] if p != ad.PREIS_WARNUNG]}
+        assert bringt == rq.kacheln(d, jetzt=JETZT)['rk_bringt']
+        w16_welt.liste.write_bytes(gueltige_liste)
+    else:
+        assert d['preisliste']['kosten']['bekannt_eur'] == 45
+        assert d['kacheln']['rk_zahlt']['text'] == '45 €'
+    assert ad.PREIS_WARNUNG in d['kacheln']['rk_bringt']['pillen']
+    assert ad.PREIS_WARNUNG in d['kacheln']['rk_bringt']['detail']['hinweise']
+    # Ein weiterer unveraenderter Lauf rechnet wirklich neu und entfernt ihn.
+    folgelauf = True
+    ce.sammeln_quelle('realkosten', ['Test-Quelle'], w16_welt.ziel)
+    d = json.loads(w16_welt.pfad.read_text(encoding='utf-8'))['daten']
+    assert ad.PREIS_WARNUNG not in d['kacheln']['rk_bringt']['pillen']
+    assert ad.PREIS_WARNUNG not in d['kacheln']['rk_bringt']['detail']['hinweise']
+
+
+def test_w16_sperre_nur_beim_schreiben(w16_welt, monkeypatch):
+    # Nachbar: test_e3_sperre_belegt_ohne_warten prueft nur die OS-Sperre.
+    # Neu: freier Zugriff im Quellprozess, gesperrter Zugriff beim Austausch.
+    import cockpit_realkosten_quelle as rq
+    from test_cockpit_claude_verbrauch import JETZT
+    phasen = []
+    def prozess(befehl, **kw):
+        with ce.lauf_sperre(w16_welt.ziel, 'realkosten.lock', warten=False):
+            phasen.append('Quelle frei')
+        kw['stdout'].write(json.dumps(rq.lesen(jetzt=JETZT)).encode('utf-8'))
+        return subprocess.CompletedProcess(befehl, 0)
+    echt = ce.json_schreiben
+    def schreiben(pfad, h):
+        with pytest.raises(BlockingIOError), ce.lauf_sperre(w16_welt.ziel, 'realkosten.lock', warten=False):
+            pass
+        phasen.append('Austausch gesperrt')
+        return echt(pfad, h)
+    monkeypatch.setattr(ce, 'quellprozess', prozess)
+    monkeypatch.setattr(ce, 'json_schreiben', schreiben)
+    h = ce.sammeln_quelle('realkosten', ['Test-Quelle'], w16_welt.ziel)
+    assert h['zustand'] == 'ok'
+    assert phasen == ['Quelle frei', 'Austausch gesperrt']
+
+
+def test_w16_sammler_und_dienst_gleichzeitig(w16_welt, monkeypatch):
+    # Altes Soll: Lesen bis Quellenende gesperrt, danach Preis-Nachzug.
+    # Neues Soll (Router E8c-2): Quelle frei, sofort neue Datei und am Ende
+    # Zusammenfuehren unter kurzer Sperre. Kein Schlafen.
+    from concurrent.futures import ThreadPoolExecutor
+    import cockpit_realkosten as rk
+    import cockpit_realkosten_quelle as rq
+    from test_cockpit_abo_dienst import anfrage, zahlung
+    from test_cockpit_claude_verbrauch import JETZT
+    gelesen, frei, gespeichert = threading.Event(), threading.Event(), threading.Event()
+    echt = rk.ausfuehren
+    def schreiben(*a, **k):
+        ergebnis = echt(*a, **k)
+        gespeichert.set()
+        return ergebnis
+    monkeypatch.setattr(rk, 'ausfuehren', schreiben)
+    def prozess(befehl, **kw):
+        d = rq.lesen(jetzt=JETZT)
+        gelesen.set()
+        assert frei.wait(10), 'Sammler nicht freigegeben'
+        kw['stdout'].write(json.dumps(d).encode('utf-8'))
+        return subprocess.CompletedProcess(befehl, 0)
+    monkeypatch.setattr(ce, 'quellprozess', prozess)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        sammler = pool.submit(ce.sammeln_quelle, 'realkosten', ['Test-Quelle'], w16_welt.ziel)
+        eingabe = None
+        try:
+            assert gelesen.wait(10)
+            eingabe = pool.submit(anfrage, w16_welt, 'POST', '/eingabe', daten=zahlung())
+            assert gespeichert.wait(10)
+            antwort = eingabe.result(10)
+            assert antwort[2]['art'] == 'gespeichert'
+            assert antwort[2]['stand']['summe'] == 45
+            d = json.loads(w16_welt.pfad.read_text(encoding='utf-8'))['daten']
+            assert d['preisliste']['kosten']['bekannt_eur'] == 45
+            assert d['kacheln']['rk_zahlt']['text'] == '45 €'
+            assert not sammler.done()
+        finally:
+            frei.set()
+        assert sammler.result(10)['zustand'] == 'ok'
+        assert eingabe.result(10)[2]['art'] == 'gespeichert'
+    # Auch der zuletzt schreibende alte Quellenlauf behaelt den neuen Preis.
+    w16_welt.dienst.nachzug.schliessen()
+    d = json.loads(w16_welt.pfad.read_text(encoding='utf-8'))['daten']
+    assert d['preisliste']['kosten']['bekannt_eur'] == 45
+    assert d['kacheln']['rk_zahlt']['text'] == '45 €'
+
+
+def test_w16_platzhalter_fuer_eingabe(tmp_path, monkeypatch):
+    # Nachbar: test_vorlagen_*; neu: optionale neue Assets, laute fehlende
+    # referenzierte Datei und KS_ABO_PORT. Kein Glance/Browser erforderlich.
+    import socket
+    vorlagen = tmp_path / 'vorlagen'
+    assets = vorlagen / 'assets'
+    assets.mkdir(parents=True)
+    ziel = tmp_path / 'ausgabe'
+    config = vorlagen / 'glance.yml'
+    config.write_text('port: @@PORT@@\nabo: @@ABO_PORT@@\n', encoding='utf-8')
+    with socket.socket() as s:
+        s.bind(('127.0.0.1', 0))
+        port = s.getsockname()[1]
+        monkeypatch.setenv('KS_ABO_PORT', str(port))
+        assert ce.vorlagen_kopieren(ziel, vorlagen, port) == {}
+        assert 'abo: ' + str(port) in (ziel / 'glance/glance.yml').read_text()
+        for name, marker in [('abo_eingabe.js', '@@ABO_JS_V@@'), ('abo_eingabe.css', '@@ABO_CSS_V@@'), ('idiomorph.min.js', '@@IDIO_JS_V@@')]:
+            config.write_text('version: ' + marker, encoding='utf-8')
+            assert ce.vorlagen_kopieren(ziel, vorlagen, port), 'Referenzierte fehlende Datei bleibt laut'
+            (assets / name).write_bytes(b'/* erfunden */')
+            assert ce.vorlagen_kopieren(ziel, vorlagen, port) == {}
+            text = (ziel / 'glance/glance.yml').read_text()
+            assert '@@' not in text
+            assert hashlib.sha256(b'/* erfunden */').hexdigest()[:12] in text
+
+
+def test_w16_messung_ersetzt_alle_platzhalter(tmp_path, monkeypatch):
+    # Nachbar: test_w16_platzhalter_fuer_eingabe prueft nur den Erzeuger, nicht
+    # das Messwerkzeug. Glance und Browser sind die ersetzten Systemgrenzen.
+    import contextlib
+    import runpy
+    api = SimpleNamespace(sync_playwright=contextlib.nullcontext)
+    monkeypatch.setitem(sys.modules, 'playwright.sync_api', api)
+    monkeypatch.setattr(sys, 'path', list(sys.path))
+    monkeypatch.setenv('LOCALAPPDATA', str(tmp_path))
+    monkeypatch.delenv('KS_ABO_PORT', raising=False)
+    ausgabe = tmp_path / 'messung.md'
+    monkeypatch.setattr(sys, 'argv', ['messung_detailseiten.py', str(ausgabe)])
+    wurzel = Path(__file__).resolve().parents[1]
+    main = runpy.run_path(str(wurzel / 'tools/cockpit/messung_detailseiten.py'))['main']
+    live = tmp_path / 'live'
+    live.mkdir()
+    (live / 'halte.json').write_text('{}', encoding='utf-8')
+    geladen = []
+
+    class Glance:
+        def __init__(self, befehl, **kw):
+            geladen.append(Path(befehl[befehl.index('--config') + 1]).read_text(encoding='utf-8'))
+
+        def terminate(self):
+            pass
+
+        def wait(self):
+            return 0
+
+    for name, ersatz in {
+            'LIVE': live, 'STAENDE': [('live', None, None)], 'SEITEN': ('hg_tab-detail',), 'LAEUFE': 1,
+            'daten_schreiben': lambda *a: (1, 1), 'bereit': lambda *a: None, 'frei': lambda: 1,
+            'messen': lambda *a: dict(api=1, stehen=1, suche=1, umsortieren=1, cpu=None, eintraege=1, gruppen=1),
+            'subprocess': SimpleNamespace(Popen=Glance, STDOUT=subprocess.STDOUT)}.items():
+        monkeypatch.setitem(main.__globals__, name, ersatz)
+    main()
+    assert len(geladen) == 1 and '/assets/abo_eingabe.js?v=' in geladen[0]
+    assert '@@' not in geladen[0]
+
+
+@pytest.mark.parametrize('wert', [None, 0, 5, 'fehlt', True, -1, 1.5, '5', {}, []])
+def test_w16_konten_orca_wahlfrei(daten, wert):
+    # Nachbar: test_e4d_schema_ausgeschrieben; neu: additive Feldpruefung.
+    d = daten[0]()
+    d.pop('konten_orca')
+    ce.schema_pruefen('realkosten', d)
+    if wert == 'fehlt':
+        return
+    d['konten_orca'] = wert
+    if wert is None or type(wert) is int and wert >= 0:
+        ce.schema_pruefen('realkosten', d)
+    else:
+        with pytest.raises(ValueError):
+            ce.schema_pruefen('realkosten', d)
 
 
 def test_schema_herzschlag_ohne_wartende():
@@ -1122,3 +1446,117 @@ def test_graph_lauf_kennung_im_schema_optional():
     for falsch in (5, None, ["abc"]):
         with pytest.raises(ValueError):
             ce.schema_pruefen("graph", dict(daten, laeufe=[dict(lauf, lauf_id=falsch)]))
+
+
+@pytest.mark.parametrize('aelterer', ['zeitgrenze', 'erfolg'])
+def test_w16_aelterer_lauf_ueberschreibt_neueren_nicht(w16_welt, monkeypatch, aelterer):
+    # Nachbar: test_w16_alter_lauf_schreibt_neuen_preisteil; dort endet kein
+    # spaeter begonnener Quellenlauf vor dem alten.
+    from concurrent.futures import ThreadPoolExecutor
+    import cockpit_realkosten as rk
+    import cockpit_realkosten_quelle as rq
+    from test_cockpit_claude_verbrauch import JETZT
+    gelesen, frei = threading.Event(), threading.Event()
+    def prozess(befehl, **kw):
+        d = rq.lesen(jetzt=JETZT)
+        d['indiz']['hinweis'] = befehl[0]
+        if befehl == ['alter Lauf']:
+            gelesen.set()
+            assert frei.wait(10), 'Quelle nicht freigegeben'
+            if aelterer == 'zeitgrenze':
+                raise subprocess.TimeoutExpired(befehl, ce.ZEITGRENZE_S)
+        kw['stdout'].write(json.dumps(d).encode('utf-8'))
+        return subprocess.CompletedProcess(befehl, 0)
+    monkeypatch.setattr(ce, 'quellprozess', prozess)
+    frueh, spaet = '2026-12-21T12:00:00+01:00', '2026-12-21T12:00:30+01:00'
+    # Die Uhr des alten Laufs geht weiter: beim Schreiben ist `spaet` vorbei.
+    alte_uhr = iter([frueh])
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        job = pool.submit(ce.sammeln_quelle, 'realkosten', ['alter Lauf'], w16_welt.ziel,
+                          uhr=lambda: next(alte_uhr, '2026-12-21T12:01:00+01:00'))
+        try:
+            assert gelesen.wait(10)
+            ce.sammeln_quelle('realkosten', ['neuer Lauf'], w16_welt.ziel, uhr=lambda: spaet)
+            assert rk.ausfuehren(['aufladung', 'Command Code', JETZT.date().isoformat(), '25'])[0] == 0
+        finally:
+            frei.set()
+        aus = job.result(10)
+    h = json.loads(w16_welt.pfad.read_text(encoding='utf-8'))
+    assert aus == h
+    assert (h['versuch_um'], h['zustand'], h['fehler']) == (spaet, 'ok', None)
+    assert h['daten']['indiz']['hinweis'] == 'neuer Lauf'
+    assert h['daten']['preisliste']['kosten']['bekannt_eur'] == 45
+    assert rq.PREIS_WARNUNG in h['daten']['kacheln']['rk_bringt']['pillen']
+
+
+def test_w16_guter_lauf_schlaegt_spaeteren_ausfall(w16_welt, monkeypatch):
+    # Nachbar: test_w16_aelterer_lauf_ueberschreibt_neueren_nicht; dort ist der
+    # spaeter begonnene Lauf gegluckt, hier scheitert er.
+    import cockpit_realkosten_quelle as rq
+    from test_cockpit_claude_verbrauch import JETZT
+    frueh, spaet = '2026-12-21T12:00:00+01:00', '2026-12-21T12:00:30+01:00'
+    daten = rq.lesen(jetzt=JETZT)
+    def prozess(befehl, **kw):
+        if befehl == ['Ausfall']:
+            raise subprocess.TimeoutExpired(befehl, ce.ZEITGRENZE_S)
+        daten['indiz']['hinweis'] = befehl[0]
+        kw['stdout'].write(json.dumps(daten).encode('utf-8'))
+        return subprocess.CompletedProcess(befehl, 0)
+    monkeypatch.setattr(ce, 'quellprozess', prozess)
+    def lauf(befehl, zeit):
+        beginn = iter([zeit])  # Danach geht die Uhr weiter, wie eine echte.
+        return ce.sammeln_quelle('realkosten', [befehl], w16_welt.ziel,
+                                 uhr=lambda: next(beginn, '2026-12-21T12:01:00+01:00'))
+    assert lauf('Ausfall', spaet)['zustand'] == 'ausgefallen'
+    h = lauf('guter Lauf', frueh)
+    assert h == json.loads(w16_welt.pfad.read_text(encoding='utf-8'))
+    assert (h['versuch_um'], h['zustand'], h['fehler']) == (frueh, 'ok', None)
+    assert h['daten']['indiz']['hinweis'] == 'guter Lauf'
+    # Scheitert beim ueberholten Lauf der Preisschritt, ist der Ausfall nicht
+    # aelter als der Versuch, den die Huelle nennt.
+    assert lauf('neuer Lauf', spaet)['zustand'] == 'ok'
+    def kaputt(*a, **kw):
+        raise ValueError('Preisteil kaputt')
+    monkeypatch.setattr(rq, 'preisteil_einsetzen', kaputt)
+    h = lauf('alter Lauf', frueh)
+    assert (h['versuch_um'], h['zustand'], h['fehler']['seit']) == (spaet, 'ausgefallen', spaet)
+
+
+def test_w16_zukunfts_zeit_friert_kosten_nicht_ein(w16_welt, monkeypatch):
+    # Nachbar: test_w16_aelterer_lauf_ueberschreibt_neueren_nicht; dort liegt der
+    # spaetere Versuch vor „jetzt“, hier danach (Uhr wurde zurueckgestellt).
+    import cockpit_realkosten_quelle as rq
+    from test_cockpit_claude_verbrauch import JETZT
+    alt = json.loads(w16_welt.pfad.read_text(encoding='utf-8'))
+    ce.json_schreiben(w16_welt.pfad, {**alt, 'versuch_um': '2026-12-21T18:00:00+01:00'})
+    neu = rq.lesen(jetzt=JETZT)
+    neu['indiz']['hinweis'] = 'neuer Lauf'
+    def prozess(befehl, **kw):
+        kw['stdout'].write(json.dumps(neu).encode('utf-8'))
+        return subprocess.CompletedProcess(befehl, 0)
+    monkeypatch.setattr(ce, 'quellprozess', prozess)
+    jetzt = '2026-12-21T12:00:00+01:00'
+    h = ce.sammeln_quelle('realkosten', ['Test-Quelle'], w16_welt.ziel, uhr=lambda: jetzt)
+    assert h == json.loads(w16_welt.pfad.read_text(encoding='utf-8'))
+    assert (h['versuch_um'], h['zustand'], h['daten']['indiz']['hinweis']) == (jetzt, 'ok', 'neuer Lauf')
+
+
+def test_w16_preisfehler_startet_quelle_nicht(w16_welt, monkeypatch):
+    # Nachbar: test_w16_preisschritt_kippt_nur_realkosten prueft nur den Ausfall,
+    # nicht, ob die Quelle trotzdem laeuft.
+    import cockpit_realkosten_quelle as rq
+    vorher = json.loads(w16_welt.pfad.read_text(encoding='utf-8'))
+    laeufe = []
+    def prozess(befehl, **kw):
+        laeufe.append(befehl)
+        kw['stdout'].write(json.dumps(vorher['daten']).encode('utf-8'))
+        return subprocess.CompletedProcess(befehl, 0)
+    def kaputt(**kw):
+        raise OSError('erfunden: Liste gesperrt')
+    monkeypatch.setattr(ce, 'quellprozess', prozess)
+    monkeypatch.setattr(rq, 'preisteil', kaputt)
+    h = ce.sammeln_quelle('realkosten', ['Test-Quelle'], w16_welt.ziel)
+    assert laeufe == []
+    assert h == json.loads(w16_welt.pfad.read_text(encoding='utf-8'))
+    assert (h['zustand'], h['erzeugt_um'], h['daten']) == ('ausgefallen', vorher['erzeugt_um'], vorher['daten'])
+    assert h['fehler']['text'] == 'Preisteil: erfunden: Liste gesperrt'

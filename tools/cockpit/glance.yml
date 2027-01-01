@@ -10,6 +10,9 @@ document:
   head: |
     <script src="/assets/cockpit.js?v=@@JS_V@@" defer></script>
     <link rel="stylesheet" href="/assets/cockpit.css?v=@@CSS_V@@">
+    <script src="/assets/idiomorph.min.js?v=@@IDIO_JS_V@@" defer></script>
+    <script src="/assets/abo_eingabe.js?v=@@ABO_JS_V@@" data-dienst="http://127.0.0.1:@@ABO_PORT@@" defer></script>
+    <link rel="stylesheet" href="/assets/abo_eingabe.css?v=@@ABO_CSS_V@@">
 theme:
   # Z5: keine Glance-Themenauswahl mit Cookie-/Schreibweg neben localStorage.
   disable-picker: true
@@ -519,7 +522,7 @@ define:
         {{- else if eq $art "einordnung" -}}
           {{ if eq $roh "notwendigkeit:muss" }}{{ $wort = "muss" }}{{ else if eq $roh "notwendigkeit:soll" }}{{ $wort = "soll" }}{{ else if eq $roh "notwendigkeit:kann" }}{{ $wort = "kann" }}{{ else if eq $roh "dringlichkeit:d1" }}{{ $wort = "eilt (D1)" }}{{ else if eq $roh "dringlichkeit:d2" }}{{ $wort = "wertvoll (D2)" }}{{ else if eq $roh "dringlichkeit:d3" }}{{ $wort = "kann warten (D3)" }}{{ end }}
         {{- else if eq $art "marke" -}}
-          {{ if eq $roh "wartet-auf-hans" }}{{ $wort = "wartet auf Dich" }}{{ else if eq $roh "laeuft" }}{{ $wort = "läuft" }}{{ else if eq $roh "halte-offen" }}{{ $wort = "Halt offen" }}{{ else if eq $roh "geparkt" }}{{ $wort = "geparkt" }}{{ else if eq $roh "idee" }}{{ $wort = "Idee" }}{{ else if eq $roh "dauer" }}{{ $wort = "Dauerticket" }}{{ else if eq $roh "antrag-an-bot" }}{{ $wort = "Antrag an den Review-Bot" }}{{ else if eq $roh "queued" }}{{ $wort = "in der Warteschlange" }}{{ else if eq $roh "dequeued" }}{{ $wort = "aus der Warteschlange" }}{{ else if eq $roh "ks-burst" }}{{ $wort = "Vorrang in der Warteschlange" }}
+          {{ if eq $roh "rolle:planer" }}{{ $wort = "Rolle: Planer" }}{{ else if eq $roh "wartet-auf-hans" }}{{ $wort = "wartet auf Dich" }}{{ else if eq $roh "laeuft" }}{{ $wort = "läuft" }}{{ else if eq $roh "halte-offen" }}{{ $wort = "Halt offen" }}{{ else if eq $roh "geparkt" }}{{ $wort = "geparkt" }}{{ else if eq $roh "idee" }}{{ $wort = "Idee" }}{{ else if eq $roh "dauer" }}{{ $wort = "Dauerticket" }}{{ else if eq $roh "antrag-an-bot" }}{{ $wort = "Antrag an den Review-Bot" }}{{ else if eq $roh "queued" }}{{ $wort = "in der Warteschlange" }}{{ else if eq $roh "dequeued" }}{{ $wort = "aus der Warteschlange" }}{{ else if eq $roh "ks-burst" }}{{ $wort = "Vorrang in der Warteschlange" }}
           {{ else if or (eq $roh "notwendigkeit:muss") (eq $roh "notwendigkeit:soll") (eq $roh "notwendigkeit:kann") }}{{ $wort = concat "Notwendigkeit: " (trimPrefix "notwendigkeit:" $roh) }}
           {{ else if eq $roh "dringlichkeit:d1" }}{{ $wort = "Dringlichkeit: eilt (D1)" }}{{ else if eq $roh "dringlichkeit:d2" }}{{ $wort = "Dringlichkeit: wertvoll (D2)" }}{{ else if eq $roh "dringlichkeit:d3" }}{{ $wort = "Dringlichkeit: kann warten (D3)" }}
           {{ else if eq $roh "grund:sperre" }}{{ $wort = "Halt: Sperre" }}{{ else if eq $roh "grund:konflikt" }}{{ $wort = "Halt: Konflikt" }}{{ else if eq $roh "grund:landung" }}{{ $wort = "Halt: Landung" }}{{ else if eq $roh "grund:ziel" }}{{ $wort = "Halt: Ziel" }}{{ else if eq $roh "grund:aktivierung" }}{{ $wort = "Halt: Aktivierung" }}{{ else if or (eq $roh "weg:schlank") (eq $roh "weg:alt") }}{{ $wort = concat "Landeweg: " (trimPrefix "weg:" $roh) }}{{ else if ne (trimPrefix "projekt:" $roh) $roh }}{{ $wort = concat "Projekt: " (trimPrefix "projekt:" $roh) }}{{ else if ne (trimPrefix "rebase:" $roh) $roh }}{{ $wort = concat "Nachziehen: " (trimPrefix "rebase:" $roh) }}{{ end }}
@@ -542,6 +545,7 @@ define:
           {{- if eq $roh "success" }}{{ $wort = "bestanden" }}{{ $farbe = "ok" }}
           {{- else if eq $roh "failure" }}{{ $wort = "fehlgeschlagen" }}{{ $farbe = "bad" }}
           {{- else if eq $roh "skipped" }}{{ $wort = "übersprungen" }}{{ $farbe = "mute" }}
+          {{- else if eq $roh "queued" }}{{ $wort = "wartet" }}{{ $farbe = "mute" }}
           {{- else if eq $roh "in_progress" }}{{ $wort = "läuft" }}{{ $farbe = "info" }}
           {{- else if eq $roh "cancelled" }}{{ $wort = "abgebrochen" }}{{ $farbe = "mute" }}{{ end -}}
         {{- else if eq $art "mut" -}}

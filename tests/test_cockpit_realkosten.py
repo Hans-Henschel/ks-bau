@@ -2,14 +2,13 @@
 
 Gefangene Fehler vor Verify RED: fehlendes Ende, verlorenes Undo/Journal,
 ueberschriebene Historie, fehlende Eingabepruefung und Erfolg trotz Schreibfehler.
-V5-Abweichung: Auftrag begrenzt den Lauf ausdruecklich auf diese Datei;
-keine Nachbardatei und keine Lastprobe in diesem Helfer-Lauf.
 Zahlen der Fixtures stammen aus Auftrag/Beispielen 11-13; Exitcodes aus E2a.
 """
 from copy import deepcopy
 from datetime import date, datetime, timedelta
 import io
 import json
+import random
 from pathlib import Path
 import sys
 
@@ -30,6 +29,569 @@ KURS = 1.0704  # Beispiel 3, USD je EUR, EZB 2026-12-18.
 ERSTER = 0  # Listenposition: erster Abo-/Journaleintrag, keine Mengenbegrenzung.
 LETZTER = -1  # Listenposition: juengster Eintrag laut Entscheid 2.
 VORLETZTER = -2  # Historienpruefung: vor dem juengsten Eintrag.
+
+
+@pytest.mark.parametrize('beginn', [None, '2026-11-01', '2027-01-01'])
+def test_w16_preis_fuellt_nur_leeren_abschnitt(ablage, monkeypatch, beginn):
+    # Nachbar: test_w16_preis_ab_beginn_faelle; neu: Nullpreis vor eigenem Folgepreis.
+    monkeypatch.setattr(rk, '_jetzt', lambda: '2027-03-01T12:00:00+00:00')
+    liste = rk._leer()
+    ende = '2027-01-31' if beginn == '2027-01-01' else '2026-12-14'
+    folge = '2027-02-01' if beginn == '2027-01-01' else '2026-12-15'
+    liste['abos'] = [dict(anbieter='Claude', bezeichnung='A', betrag=None, ab=beginn, bis=ende),
+                     dict(anbieter='Claude', bezeichnung='A', betrag=200, ab=folge, bis=None)]
+    assert az.aendere(rk.ABLAGE_NAME, lambda d: liste)
+    code, _, fehler = rk.ausfuehren(['preis', 'Claude', 'A', '180', 'ab', beginn or '0001-01-01'])
+    assert code == OK, fehler
+    assert rk.lade_preisliste()['abos'] == [dict(liste['abos'][0], betrag=180), liste['abos'][1]]
+
+
+def _w16_frisch(start, journal):
+    """Unabhaengiges Orakel: Rekursion ueber Ruecknahme-Kanten, normale Befehle."""
+    def wirkt(index):
+        return not any(z['eingabe'] == ['zuruecknehmen', journal[index]['zeit']]
+                       and wirkt(j) for j, z in enumerate(journal) if j > index)
+
+    neu = {**deepcopy(start), 'journal': []}
+    for i, z in enumerate(journal):
+        if wirkt(i) and z['eingabe'][0] != 'zuruecknehmen':
+            rk._anwenden(neu, z['eingabe'])
+    return rk._stand(neu)
+
+
+def _w16_sortiert(daten):
+    stand = rk._stand(daten)
+    for feld in ('abos', 'aufladungen'):
+        stand[feld].sort(key=lambda x: json.dumps(x, sort_keys=True))
+    return stand
+
+
+def test_w16_ruecknahme_gleich_neu_abgespielt():
+    # W13/46; Nachbar: test_w16_zuruecknehmen_alle_eingabearten (nur eine Ruecknahme).
+    # 80 kurze Folgen zu je 12 Versuchen, Startwert 6114: reproduzierbar, im Speicher.
+    zufall = random.Random(6114)
+    befehle = [
+        ['abo', 'X', 'A', '10', 'neu', 'aufladbar'],
+        ['abo', 'X', 'B', '15', 'neu', 'aufladbar'],
+        ['preis', 'X', 'A', '20', 'ab', '2026-12-01'],
+        ['ende', 'X', 'A', '2026-12-31'], ['weiter', 'X', 'A'],
+        ['aufladung', 'X', '2026-12-10', '25'],
+        ['keine-aufladung', 'X', '2026-12'],
+        ['kurs', '1.2', 'usd-je-eur', '2026-12-01'], ['zurueck']]
+    ausgefuehrt = set()
+    for folge in range(80):
+        daten = rk._leer()
+        for befehl in befehle[:2]:
+            rk._anwenden(daten, befehl)
+        # Beide Reihenfolgen muessen ohne verwaistes aufladbar enden.
+        zeiten = [z['zeit'] for z in daten['journal']]
+        for zeit in zeiten[::1 if folge % 2 else -1]:
+            rk._anwenden(daten, ['zuruecknehmen', zeit])
+            assert _w16_sortiert(daten) == _w16_sortiert(
+                _w16_frisch(rk._stand(rk._leer()), daten['journal']))
+        for _ in range(12):
+            argv = zufall.choice(befehle)
+            if daten['journal'] and zufall.random() < 0.5:
+                argv = ['zuruecknehmen', zufall.choice(daten['journal'])['zeit']]
+            kandidat = deepcopy(daten)
+            try:
+                rk._anwenden(kandidat, argv)
+            except rk.EingabeAbgewiesen:
+                continue
+            daten = kandidat
+            ausgefuehrt.add(argv[0])
+            erwartet = _w16_frisch(rk._stand(rk._leer()), daten['journal'])
+            assert _w16_sortiert(daten) == _w16_sortiert(erwartet), (folge, argv)
+    assert ausgefuehrt == {argv[0] for argv in befehle} | {'zuruecknehmen'}
+
+
+def test_w16_ruecknahme_der_ruecknahme():
+    _w16_tu('abo', 'Command Code', 'A', '10', 'aufladbar')
+    d, _ = _w16_tu('aufladung', 'Command Code', '2026-12-10', '25')
+    zeit = d['journal'][-1]['zeit']
+    d, _ = _w16_tu('zuruecknehmen', zeit)
+    _w16_tu('zuruecknehmen', d['journal'][-1]['zeit'])
+    assert len(rk.lade_preisliste()['aufladungen']) == 1
+    d, _ = _w16_tu('zuruecknehmen', zeit)
+    assert d['aufladungen'] == []
+
+
+def test_w16_ruecknahme_mit_spaeterer_abhaengigkeit(ablage):
+    d, _ = _w16_tu('abo', 'X', 'A', '10', 'neu', 'aufladbar')
+    zeit = d['journal'][-1]['zeit']
+    _w16_tu('aufladung', 'X', '2026-12-10', '25')
+    vorher = ablage.read_bytes()
+    code, aus, fehler = rk.ausfuehren(['zuruecknehmen', zeit])
+    assert (code, aus) == (2, [])
+    assert fehler == ['Eine spätere Eingabe baut darauf auf: aufladung X 2026-12-10 25. Bitte zuerst diese zurücknehmen.']
+    assert ablage.read_bytes() == vorher
+    _w16_tu('aufladung', 'X', '2026-12-20', '30')
+
+
+def test_w16_ein_zeitpunkt_je_eingabe(monkeypatch, ablage):
+    # Nachbar: ruecknahme_an_spaeterem_tag; neu: Rechnerdatum != Berlin,
+    # genau ein Uhrenaufruf und Wiederabspielen des Tages um Mitternacht.
+    zeiten = []
+    def uhr():
+        zeiten.append(1)
+        return '2026-12-31T23:30:00+00:00'
+    monkeypatch.setattr(rk, '_jetzt', uhr)
+    monkeypatch.setattr(rk, '_heute', lambda: date(2026, 12, 31))
+    _w16_tu('abo', 'Claude', 'A', '10', 'ab', '2026-12-01')
+    _w16_tu('abo', 'Claude', 'A', '20', 'ab', '2027-01-01')
+    d, _ = _w16_tu('kurs', '1.1', 'usd-je-eur', '2026-12-01')
+    zeit = d['journal'][-1]['zeit']
+    _w16_tu('abo', 'Claude', 'A', '25')
+    d, _ = _w16_tu('zuruecknehmen', zeit)
+    assert [a['betrag'] for a in d['abos']] == [10, 25]
+    assert len(zeiten) == 5
+
+
+def test_w16_rat_beim_aufheben_ist_ausfuehrbar(ablage):
+    # Nachbar: abhaengige_nicht_ohne_aufladbar; neu: vorgeschlagener Weg
+    # wird wirklich ausgefuehrt und stellt die Eingabe anschliessend wieder her.
+    d, _ = _w16_tu('abo', 'Command Code', 'A', '10', 'aufladbar')
+    abo = d['journal'][-1]['zeit']
+    d, _ = _w16_tu('aufladung', 'Command Code', '2026-12-10', '25')
+    d, _ = _w16_tu('zuruecknehmen', d['journal'][-1]['zeit'])
+    zahlung_ruecknahme = d['journal'][-1]['zeit']
+    d, _ = _w16_tu('zuruecknehmen', abo)
+    abo_ruecknahme = d['journal'][-1]['zeit']
+    code, _, fehler = rk.ausfuehren(['zuruecknehmen', zahlung_ruecknahme])
+    assert code == 2
+    assert 'Voraussetzung fehlt' in fehler[0]
+    assert 'Anbieter nicht aufladbar' in fehler[0]
+    assert 'zuerst deren Rücknahme aufheben' in fehler[0]
+    _w16_tu('zuruecknehmen', abo_ruecknahme)
+    d, _ = _w16_tu('zuruecknehmen', zahlung_ruecknahme)
+    assert len(d['aufladungen']) == 1
+
+
+def test_w16_ruecknahme_an_spaeterem_tag(monkeypatch, ablage):
+    monkeypatch.setattr(rk, '_jetzt', lambda: '2026-12-22T23:30:00+00:00')
+    monkeypatch.setattr(rk, '_heute', lambda: date(2026, 12, 23))
+    _w16_tu('abo', 'Claude', 'A', '10')
+    _w16_tu('abo', 'Claude', 'A', '40', 'ab', '2026-12-23')
+    _w16_tu('abo', 'Claude', 'A', '60', 'ab', '2027-02-01')
+    d, _ = _w16_tu('kurs', '1.2', 'usd-je-eur', '2026-12-22')
+    zeit = d['journal'][-1]['zeit']
+    _w16_tu('abo', 'Claude', 'A', '15')
+    vor = rk.lade_preisliste()['abos']
+    monkeypatch.setattr(rk, '_heute', lambda: date(2027, 3, 1))
+    d, _ = _w16_tu('zuruecknehmen', zeit)
+    assert d['abos'] == vor
+    assert [a['betrag'] for a in d['abos']] == [10, 15, 60]
+    assert d['kurs'] is None
+    # Ein fremder, nicht im Journal belegter Preis darf nicht still verschwinden.
+    assert az.aendere(rk.ABLAGE_NAME, lambda d: {**d, 'abos': [
+        {**a, 'betrag': 99} for a in d['abos']]}, lambda t: pytest.fail(t))
+    vor = ablage.read_bytes()
+    code, aus, fehler = rk.ausfuehren(['zuruecknehmen', d['journal'][-1]['zeit']])
+    assert (code, aus) == (2, [])
+    assert 'heutigen Zustand' in ' '.join(fehler)
+    assert ablage.read_bytes() == vor
+
+
+def test_w16_preis_ueber_eine_luecke(monkeypatch):
+    monkeypatch.setattr(rk, '_jetzt', lambda: '2027-03-01T10:00:00+00:00')
+    _w16_tu('abo', 'Claude', 'C', '20', 'ab', '2026-12-15')
+    _w16_tu('ende', 'Claude', 'C', '2026-12-31')
+    _w16_tu('abo', 'Claude', 'C', '40', 'ab', '2027-02-01')
+    _w16_tu('abo', 'Claude', 'C', '60', 'ab', '2027-06-01')
+    verworfen = []
+    code, aus, fehler = rk.ausfuehren(
+        ['preis', 'Claude', 'C', '21', 'ab', '2026-12-15'], verworfene_abos=verworfen)
+    assert (code, fehler) == (0, [])
+    assert [(a['ab'], a['bis'], a['betrag']) for a in rk.lade_preisliste()['abos']] == [
+        ('2026-12-15', '2026-12-31', 21), ('2027-02-01', '2027-05-31', 21),
+        ('2027-06-01', None, 60)]
+    assert [a['betrag'] for a in verworfen] == [20, 40]
+    assert len([z for z in aus if z.startswith('Verworfen:')]) == 2
+
+
+def test_w16_teilmonat_mit_zahlung_ausserhalb():
+    _w16_tu('abo', 'Command Code', 'A', '10', 'aufladbar')
+    _w16_tu('aufladung', 'Command Code', '2026-11-05', '25')
+    d, _ = _w16_tu('keine-aufladung', 'Command Code', '2026-12')
+    fenster = (date(2026, 11, 23), date(2026, 12, 22))
+    wert = rk.verhaeltnis(d, 'Command Code', 1, fenster)
+    assert wert['status'] == 'schaetzwert' and wert['wert'] is not None
+    assert wert['preis_eur'] == pytest.approx(10 * 30 / rk.MONAT_TAGE)
+
+
+def test_w16_doppelte_marke_abgewiesen(ablage):
+    _w16_tu('abo', 'Command Code', 'A', '10', 'aufladbar')
+    _w16_tu('keine-aufladung', 'Command Code', '2026-12')
+    vor = ablage.read_bytes()
+    code, aus, fehler = rk.ausfuehren(['keine-aufladung', 'Command Code', '2026-12'])
+    assert (code, aus) == (2, [])
+    assert 'ist schon so eingetragen' in ' '.join(fehler)
+    assert ablage.read_bytes() == vor
+
+
+def _w16_tu(*argv):
+    code, aus, fehler = rk.ausfuehren(list(argv))
+    assert code == 0, fehler
+    return rk.lade_preisliste(), aus
+
+
+# Rueckverfolgung der folgenden Ruecknahme-Tests: W13 Beispiel 46:
+# „Gegeben Du hast 25 € gespeichert und danach hat das Set einen anderen Preis eingetragen, wenn Du „Rückgängig“ drückst, dann fallen nur Deine 25 € weg, und der Preis des Sets bleibt.“
+@pytest.mark.parametrize('spaeter', [False, True])
+@pytest.mark.parametrize('alter_kurs', [False, True])
+def test_w16_zuruecknehmen_kurs_wirkt(spaeter, alter_kurs):
+    # Nachbar: test_fund_ab1f_6_kurs_mit_einheit; neu: gezielte Ruecknahme wirkt.
+    if alter_kurs:
+        _w16_tu('kurs', '1.2', 'usd-je-eur', '2026-12-01')
+    vor = rk._stand(rk.lade_preisliste())
+    d, _ = _w16_tu('kurs', '1.1', 'usd-je-eur', '2026-12-22')
+    zeit = d['journal'][-1]['zeit']
+    if spaeter:
+        _w16_tu('abo', 'Claude', 'B', '15')
+    d, aus = _w16_tu('zuruecknehmen', zeit)
+    assert d['kurs'] == vor['kurs']
+    assert d['abos'] == ([dict(anbieter='Claude', bezeichnung='B', betrag=15, ab=None, bis=None)] if spaeter else [])
+    assert any('Zurueckgenommen: kurs' in z for z in aus)
+    rk._daten_pruefen(rk._stand(d))
+
+
+@pytest.mark.parametrize('folge', ['abo', 'zahlung', 'marke'])
+def test_w16_zuruecknehmen_behaelt_aufladbar_bei_abhaengigen(folge):
+    # Nachbar: test_w16_zuruecknehmen_laesst_fremdes_stehen; neu: geteiltes Merkmal.
+    d, _ = _w16_tu('abo', 'Command Code', 'A', '10', 'aufladbar')
+    zeit = d['journal'][-1]['zeit']
+    argv = {'abo': ['abo', 'Command Code', 'B', '15', 'aufladbar'],
+            'zahlung': ['aufladung', 'Command Code', '2026-12-20', '25'],
+            'marke': ['keine-aufladung', 'Command Code', '2026-12']}[folge]
+    vor, _ = _w16_tu(*argv)
+    # Neues Soll: normale Regeln beim Abspielen, kein behaltenes Einzel-Merkmal.
+    if folge == 'abo':
+        d, aus = _w16_tu('zuruecknehmen', zeit)
+        assert d['aufladbar'] == ['Command Code']
+        assert [a['bezeichnung'] for a in d['abos']] == ['B']
+        assert not any('Behalten:' in z for z in aus)
+        assert 'Aufladungen Command Code unbekannt' in rk.monatskosten(d, 2026, 12)['gruende']
+    else:
+        code, aus, fehler = rk.ausfuehren(['zuruecknehmen', zeit])
+        assert (code, aus) == (2, [])
+        assert fehler == ['Eine spätere Eingabe baut darauf auf: ' + ' '.join(argv)
+                          + '. Bitte zuerst diese zurücknehmen.']
+        assert rk.lade_preisliste() == vor
+    rk._daten_pruefen(rk._stand(rk.lade_preisliste()))
+    _w16_tu('aufladung', 'Command Code', '2026-12-21', '30')
+
+
+# W13 Beispiel 43: „Gegeben Du hast im Dezember nichts aufgeladen, wenn Du „Es gab keine“ drückst, dann verschwindet die Aufgabe, der Dezember gilt als vollständig, und im Januar fragt die Seite neu.“
+@pytest.mark.parametrize('weg', ['zahlung', 'ruecknahme'])
+def test_w16_zuruecknehmen_marke_nie_neben_zahlung(weg):
+    # Nachbar: test_w16_keine_aufladung_je_monat; neu: gezielte Wiederherstellung.
+    _w16_tu('abo', 'Command Code', 'A', '10', 'aufladbar')
+    d, _ = _w16_tu('keine-aufladung', 'Command Code', '2026-12')
+    if weg == 'zahlung':
+        d, _ = _w16_tu('aufladung', 'Command Code', '2026-12-10', '25')
+    else:
+        d, _ = _w16_tu('zuruecknehmen', d['journal'][-1]['zeit'])
+    zeit = d['journal'][-1]['zeit']
+    _w16_tu('aufladung', 'Command Code', '2026-12-20', '30')
+    d, aus = _w16_tu('zuruecknehmen', zeit)
+    assert d['aufladungen'] == [dict(anbieter='Command Code', datum='2026-12-20', betrag=30)]
+    assert 'keine_aufladung' not in d
+    assert not any('Nicht wiederhergestellt:' in z for z in aus)
+    assert rk._stand(d) == _w16_frisch(rk._stand(rk._leer()), d['journal'])
+    rk._daten_pruefen(rk._stand(d))
+    assert rk.ausfuehren(['keine-aufladung', 'Command Code', '2026-12'])[0] == 2
+
+
+# W13 Beispiel 41: „Gegeben Du hast 200 € ab Dezember gespeichert und meintest 190, wenn Du 190 ab Dezember speicherst, dann gilt 190 €, und die 200 € sind weg.“
+@pytest.mark.parametrize('beginn', ['2026-01-01', '2026-03-01'])
+def test_w16_preis_nennt_verworfene_preise(beginn):
+    # Nachbar: test_w16_preis_ab_beginn_faelle; neu: Ausgabe und strukturierte Verluste.
+    _w16_tu('abo', 'Claude', 'A', '10')
+    _w16_tu('abo', 'Claude', 'A', '20', 'ab', '2026-03-01')
+    d, _ = _w16_tu('abo', 'Claude', 'A', '30', 'ab', '2026-09-01')
+    erwartet = deepcopy(d['abos'][1:])
+    _w16_tu('abo', 'Claude', 'A', '40', 'ab', '2027-02-01')
+    erwartet[-1]['bis'] = '2027-01-31'
+    verworfen = []
+    code, aus, fehler = rk.ausfuehren(['preis', 'Claude', 'A', '15', 'ab', beginn], verworfene_abos=verworfen)
+    assert (code, fehler) == (0, [])
+    assert verworfen == erwartet
+    assert [z for z in aus if z.startswith('Verworfen:')] == [rk._abo_zeile('Verworfen', a) for a in erwartet]
+    assert rk.lade_preisliste()['abos'][-1]['betrag'] == 40
+
+
+@pytest.mark.parametrize('spaeter', [False, True])
+@pytest.mark.parametrize('art', ['abo', 'preis', 'ende', 'weiter', 'aufladung', 'keine-aufladung', 'kurs', 'zuruecknehmen'])
+def test_w16_zuruecknehmen_alle_eingabearten(art, spaeter):
+    # Nachbar: test_w16_zuruecknehmen_laesst_fremdes_stehen; neu: alle acht Arten,
+    # insbesondere alleiniges Entfernen von aufladbar und Kurs. Absicherungsfaelle.
+    _w16_tu('abo', 'Command Code', 'A', '10', 'aufladbar')
+    _w16_tu('abo', 'Claude', 'A', '10')
+    if art == 'weiter':
+        _w16_tu('ende', 'Claude', 'A', '2026-12-31')
+    if art == 'zuruecknehmen':
+        d, _ = _w16_tu('aufladung', 'Command Code', '2026-12-10', '25')
+        argv = ['zuruecknehmen', d['journal'][-1]['zeit']]
+    else:
+        argv = {'abo': ['abo', 'Agy', 'B', '15', 'aufladbar'],
+                'preis': ['preis', 'Claude', 'A', '15', 'ab', '2026-12-01'],
+                'ende': ['ende', 'Claude', 'A', '2026-12-31'],
+                'weiter': ['weiter', 'Claude', 'A'],
+                'aufladung': ['aufladung', 'Command Code', '2026-12-10', '25'],
+                'keine-aufladung': ['keine-aufladung', 'Command Code', '2026-12'],
+                'kurs': ['kurs', '1.1', 'usd-je-eur', '2026-12-22']}[art]
+    erwartet = rk._stand(rk.lade_preisliste())
+    d, _ = _w16_tu(*argv)
+    zeit = d['journal'][-1]['zeit']
+    if spaeter:
+        d, _ = _w16_tu('abo', 'Claude', 'Fremd', '35')
+        erwartet['abos'].append(deepcopy(d['abos'][-1]))
+    d, _ = _w16_tu('zuruecknehmen', zeit)
+    assert rk._stand(d) == erwartet
+    rk._daten_pruefen(rk._stand(d))
+    assert all(z['anbieter'] in d['aufladbar'] for z in d['aufladungen'])
+    assert all(not any(z['anbieter'] == m['anbieter'] and z['datum'][:7] == m['monat']
+                       for z in d['aufladungen']) for m in d.get('keine_aufladung', []))
+
+
+# W13 Beispiel 43 (Wortlaut oben): auch die umgekehrte Wiederherstellung.
+def test_w16_zuruecknehmen_zahlung_nicht_neben_spaeterer_marke(ablage):
+    # Nachbar: test_w16_zuruecknehmen_marke_nie_neben_zahlung; neu: Zahlung
+    # wird durch Ruecknahme einer Ruecknahme neben spaeterer Marke restauriert.
+    _w16_tu('abo', 'Command Code', 'A', '10', 'aufladbar')
+    d, _ = _w16_tu('aufladung', 'Command Code', '2026-12-10', '25')
+    d, _ = _w16_tu('zuruecknehmen', d['journal'][-1]['zeit'])
+    zeit = d['journal'][-1]['zeit']
+    _w16_tu('keine-aufladung', 'Command Code', '2026-12')
+    vor = ablage.read_bytes()
+    code, aus, fehler = rk.ausfuehren(['zuruecknehmen', zeit])
+    assert code == 2 and not aus
+    assert fehler == ['Eine spätere Eingabe baut darauf auf: keine-aufladung Command Code 2026-12. Bitte zuerst diese zurücknehmen.']
+    assert ablage.read_bytes() == vor
+
+
+# W13 Beispiel 46 (Wortlaut oben): spaetere Entfernung des gemeinsamen
+# Merkmals darf beim Wiederherstellen einer Zahlung/Marke nicht uebergangen werden.
+@pytest.mark.parametrize('art', ['aufladung', 'keine-aufladung'])
+def test_w16_zuruecknehmen_abhaengige_nicht_ohne_aufladbar(art, ablage):
+    # Nachbar: test_w16_zuruecknehmen_behaelt_aufladbar_bei_abhaengigen;
+    # neu: Abhaengigkeit wird erst nach Entfernung des Merkmals restauriert.
+    d, _ = _w16_tu('abo', 'Command Code', 'A', '10', 'aufladbar')
+    abozeit = d['journal'][-1]['zeit']
+    argv = ([art, 'Command Code', '2026-12-10', '25'] if art == 'aufladung'
+            else [art, 'Command Code', '2026-12'])
+    d, _ = _w16_tu(*argv)
+    d, _ = _w16_tu('zuruecknehmen', d['journal'][-1]['zeit'])
+    zeit = d['journal'][-1]['zeit']
+    d, _ = _w16_tu('zuruecknehmen', abozeit)
+    assert d['aufladbar'] == []
+    vor = ablage.read_bytes()
+    code, aus, fehler = rk.ausfuehren(['zuruecknehmen', zeit])
+    assert code == 2 and not aus
+    assert 'Voraussetzung fehlt' in fehler[0]
+    assert 'zuerst deren Rücknahme aufheben' in fehler[0]
+    assert 'Anbieter nicht aufladbar' in fehler[0]
+    assert ablage.read_bytes() == vor
+    rk._daten_pruefen(rk._stand(rk.lade_preisliste()))
+
+
+# Speicher-Entscheid 6: Vorpruefung des aktuellen Zustands statt Teile-Modell.
+def test_w16_zuruecknehmen_unbekannter_befehl_laut(ablage):
+    # Unbekannte Journal-Befehle muessen laut scheitern.
+    d, _ = _w16_tu('kurs', '1.1', 'usd-je-eur', '2026-12-22')
+    zeit = d['journal'][-1]['zeit']
+    assert az.aendere(rk.ABLAGE_NAME, lambda d: {**d, 'journal': [
+        {**d['journal'][0], 'eingabe': ['unbekannt']}]}, lambda t: pytest.fail(t))
+    vor = ablage.read_bytes()
+    code, aus, fehler = rk.ausfuehren(['zuruecknehmen', zeit])
+    assert code == 2 and not aus
+    assert 'heutigen Zustand' in ' '.join(fehler)
+    assert ablage.read_bytes() == vor
+
+
+def test_w16_alte_liste_ohne_neues_feld(ablage):
+    # Nachbar: test_beispiel12_daten_aufladung_und_zurueck; neu: optionales Feld ohne Migration.
+    _w16_tu('abo', 'Claude', 'A', '10')
+    # Journal-Vertrag: zeit ist nichtleerer Text, keine neue Zeitformat-Pflicht beim Lesen.
+    assert az.aendere(rk.ABLAGE_NAME, lambda d: {**d, 'journal': [
+        {**d['journal'][0], 'zeit': 'alte-Kennung'}]}, lambda t: pytest.fail(t))
+    alt = rk.lade_preisliste()
+    _w16_tu('abo', 'Claude', 'B', '15')
+    vor = rk.lade_preisliste()
+    neu, _ = _w16_tu('preis', 'Claude', 'A', '20', 'ab', '2026-12-01')
+    assert 'keine_aufladung' not in neu
+    assert neu['abos'][-1] == vor['abos'][-1]
+    assert neu['journal'][:2] == vor['journal']
+    assert neu['journal'][0]['vorher'] == alt['journal'][0]['vorher']
+    assert 'keine_aufladung' not in json.loads(ablage.read_text())['eintraege']
+    _w16_tu('abo', 'Command Code', 'A', '10', 'aufladbar')
+    _w16_tu('keine-aufladung', 'Command Code', '2026-12')
+    assert rk.lade_preisliste()['journal'][:2] == vor['journal']
+    d, _ = _w16_tu('zeigen')
+    assert d['keine_aufladung'] == [{'anbieter': 'Command Code', 'monat': '2026-12'}]
+
+
+def test_w16_preis_ab_beginn_faelle(ablage):
+    # Nachbar: test_beispiel13_daten_preiswechsel_und_abweisung; neu: gleicher/frueherer Beginn.
+    _w16_tu('abo', 'Claude', 'A', '10')
+    _w16_tu('abo', 'Claude', 'B', '15')
+    _w16_tu('preis', 'Claude', 'A', '20', 'ab', '2026-12-01')
+    d, _ = _w16_tu('preis', 'Claude', 'A', '19', 'ab', '2026-12-01')
+    assert [(a['ab'], a['betrag']) for a in d['abos'] if a['bezeichnung'] == 'A'] == [(None, 10), ('2026-12-01', 19)]
+    _w16_tu('preis', 'Claude', 'A', '30', 'ab', '2027-02-01')
+    d, _ = _w16_tu('preis', 'Claude', 'A', '18', 'ab', '2026-11-01')
+    assert [(a['ab'], a['bis'], a['betrag']) for a in d['abos'] if a['bezeichnung'] == 'A'] == [
+        (None, '2026-10-31', 10), ('2026-11-01', '2027-01-31', 18), ('2027-02-01', None, 30)]
+    assert d['abos'][-1]['bezeichnung'] == 'B'
+    d, _ = _w16_tu('preis', 'Claude', 'A', '31', 'ab', '2027-02-01')
+    assert [(a['ab'], a['bis'], a['betrag']) for a in d['abos'] if a['bezeichnung'] == 'A'] == [
+        (None, '2026-10-31', 10), ('2026-11-01', '2027-01-31', 18), ('2027-02-01', None, 31)]
+    _w16_tu('abo', 'Claude', 'C', '10', 'ab', '2026-12-15')
+    _w16_tu('ende', 'Claude', 'C', '2026-12-31')
+    d, aus = _w16_tu('preis', 'Claude', 'C', '20', 'ab', '2026-12-01')
+    assert d['abos'][-1] == dict(anbieter='Claude', bezeichnung='C', betrag=20, ab='2026-12-15', bis='2026-12-31')
+    assert any('2026-12-15' in z for z in aus)
+    vor = ablage.read_bytes()
+    assert rk.ausfuehren(['preis', 'Claude', 'C', '30', 'ab', '2027-01-01'])[0] == 2
+    assert ablage.read_bytes() == vor
+    # Ein beendetes Abo darf spaeter wieder beginnen; ein Preis ueberbrueckt die Luecke nicht.
+    _w16_tu('abo', 'Claude', 'C', '40', 'ab', '2027-02-01')
+    d, _ = _w16_tu('preis', 'Claude', 'C', '21', 'ab', '2026-12-15')
+    assert [(a['ab'], a['bis'], a['betrag']) for a in d['abos'] if a['bezeichnung'] == 'C'] == [
+        ('2026-12-15', '2026-12-31', 21), ('2027-02-01', None, 40)]
+    _, aus = _w16_tu('preis', 'Claude', 'C', '21', 'ab', '2026-12-01')
+    assert any('2026-12-15' in z for z in aus)  # Auch unveraenderter Preis nennt den wirklichen Beginn.
+
+
+def test_w16_weiter_nimmt_nur_das_ende(ablage):
+    # Nachbar: test_befehl_ende_kurs_zeigen; neu: Weiter ohne Preis-/Beginn-Aenderung.
+    _w16_tu('abo', 'Claude', 'A', '10', 'ab', '2026-12-01')
+    _w16_tu('abo', 'Claude', 'A', '20', 'ab', '2027-02-01')
+    verworfen = []
+    assert rk.ausfuehren(['ende', 'Claude', 'A', '2026-12-31'], verworfene_abos=verworfen)[0] == 0
+    assert len(verworfen) == 1
+    vor = rk.lade_preisliste()['abos']
+    d, _ = _w16_tu('weiter', 'Claude', 'A')
+    assert d['abos'] == [{**vor[0], 'bis': None}]
+    roh = ablage.read_bytes()
+    assert rk.ausfuehren(['weiter', 'Claude', 'A'])[0] == 2
+    assert ablage.read_bytes() == roh
+
+
+def test_w16_keine_aufladung_je_monat(ablage):
+    # Nachbar: test_beispiel12_daten_aufladung_und_zurueck; neu: explizite Vollstaendigkeit je Monat.
+    _w16_tu('abo', 'Command Code', 'A', '10', 'aufladbar')
+    d, _ = _w16_tu('keine-aufladung', 'Command Code', '2026-12')
+    assert 'keine Aufladung' in rk.monatskosten(d, 2026, 12)['anbieter']['Command Code']['text']
+    assert 'unbekannt' in rk.monatskosten(d, 2027, 1)['anbieter']['Command Code']['text']
+    fenster = (date(2026, 11, 23), date(2026, 12, 22))
+    assert 'Aufladungen unbekannt' in rk.verhaeltnis(d, 'Command Code', 1, fenster)['gruende']
+    d, _ = _w16_tu('keine-aufladung', 'Command Code', '2026-11')
+    assert 'Aufladungen unbekannt' not in rk.verhaeltnis(d, 'Command Code', 1, fenster)['gruende']
+    d, _ = _w16_tu('aufladung', 'Command Code', '2026-12-20', '25')
+    assert d['keine_aufladung'] == [{'anbieter': 'Command Code', 'monat': '2026-11'}]
+    d, _ = _w16_tu('aufladung', 'Command Code', '2026-11-20', '25')
+    assert 'keine_aufladung' not in d
+    vor = ablage.read_bytes()
+    for monat in ('2026-12', '2026-13', '0000-01'):
+        assert rk.ausfuehren(['keine-aufladung', 'Command Code', monat])[0] == 2
+        assert ablage.read_bytes() == vor
+    _w16_tu('zurueck')
+    assert rk.lade_preisliste()['keine_aufladung'] == [{'anbieter': 'Command Code', 'monat': '2026-11'}]
+
+
+def test_w16_zuruecknehmen_laesst_fremdes_stehen():
+    # Nachbar: test_beispiel12_daten_aufladung_und_zurueck; neu: gezielt statt letzter Snapshot.
+    _w16_tu('abo', 'Command Code', 'A', '10', 'aufladbar')
+    d, _ = _w16_tu('aufladung', 'Command Code', '2026-12-20', '25')
+    zeit = d['journal'][-1]['zeit']
+    _w16_tu('aufladung', 'Command Code', '2026-12-20', '25')
+    _w16_tu('abo', 'Command Code', 'A', '20')
+    d, aus = _w16_tu('zuruecknehmen', zeit)
+    assert d['aufladungen'] == [{'anbieter': 'Command Code', 'datum': '2026-12-20', 'betrag': 25}]
+    assert d['abos'][0]['betrag'] == 20
+    assert any('aufladung' in z.lower() and '25' in z for z in aus)
+    assert d['journal'][-1]['eingabe'] == ['zuruecknehmen', zeit]
+    # Ruecknahme der Ruecknahme stellt nur diese Zahlung wieder her.
+    rueckzeit = d['journal'][-1]['zeit']
+    d, _ = _w16_tu('zuruecknehmen', rueckzeit)
+    assert len(d['aufladungen']) == 2 and d['abos'][0]['betrag'] == 20
+    d, _ = _w16_tu('keine-aufladung', 'Command Code', '2026-11')
+    markenzeit = d['journal'][-1]['zeit']
+    _w16_tu('kurs', '1.1', 'usd-je-eur', '2026-12-22')
+    d, _ = _w16_tu('zuruecknehmen', markenzeit)
+    assert 'keine_aufladung' not in d
+    assert d['kurs'] == {'usd_je_eur': 1.1, 'datum': '2026-12-22'}
+
+
+def test_w16_ruecknahme_nach_handkorrektur(ablage):
+    # Nachbar: test_w16_zuruecknehmen_laesst_fremdes_stehen; dort steht jede
+    # Aenderung im Journal, hier liegt eine von Hand nach einer Ruecknahme.
+    _w16_tu('abo', 'Claude', 'A', '10')
+    d, _ = _w16_tu('abo', 'Claude', 'B', '15')
+    _w16_tu('zuruecknehmen', d['journal'][-1]['zeit'])
+    def von_hand(liste):
+        liste['abos'][0]['betrag'] = 11
+        return liste
+    assert az.aendere(rk.ABLAGE_NAME, von_hand, lambda t: pytest.fail(t))
+    d, _ = _w16_tu('abo', 'Claude', 'C', '12')
+    d, _ = _w16_tu('zuruecknehmen', d['journal'][-1]['zeit'])
+    assert [(a['bezeichnung'], a['betrag']) for a in d['abos']] == [('A', 11)]
+
+
+def test_w16_zuruecknehmen_gleiche_stelle_abgelehnt(ablage):
+    # Nachbar: test_w16_zurueck_nur_erwartete_eingabe; neu: gleicher Teil statt nur letzte Kennung.
+    d, _ = _w16_tu('abo', 'Claude', 'A', '10')
+    zeit = d['journal'][-1]['zeit']
+    _w16_tu('abo', 'Claude', 'A', '20')
+    vor = ablage.read_bytes()
+    code, aus, fehler = rk.ausfuehren(['zuruecknehmen', zeit])
+    assert code == 2 and not aus and 'derselben Stelle' in ' '.join(fehler)
+    assert ablage.read_bytes() == vor
+    _w16_tu('abo', 'Claude', 'A', '10')
+    vor = ablage.read_bytes()
+    assert rk.ausfuehren(['zuruecknehmen', zeit])[0] == 2
+    assert ablage.read_bytes() == vor  # Auch geaendert und wieder gleich ist eine fremde Aenderung.
+    d, _ = _w16_tu('abo', 'Claude', 'B', '15')
+    zeit = d['journal'][-1]['zeit']
+    _w16_tu('zuruecknehmen', zeit)
+    vor = ablage.read_bytes()
+    assert rk.ausfuehren(['zuruecknehmen', zeit])[0] == 2
+    assert ablage.read_bytes() == vor
+
+
+def test_w16_kennung_bei_gleicher_uhrzeit(monkeypatch):
+    # Nachbar: test_w16_zurueck_nur_erwartete_eingabe; neu: gleiche Uhr statt verschiedener Minuten.
+    monkeypatch.setattr(rk, '_jetzt', lambda: '2026-12-22T10:00:00+00:00')
+    _w16_tu('abo', 'Claude', 'A', '10')
+    d, _ = _w16_tu('abo', 'Claude', 'B', '20')
+    zeiten = [z['zeit'] for z in d['journal']]
+    assert len(set(zeiten)) == 2
+    d, _ = _w16_tu('zuruecknehmen', zeiten[0])
+    assert [a['bezeichnung'] for a in d['abos']] == ['B']
+
+
+def test_w16_vorpruefung_unter_dem_schloss(ablage, monkeypatch):
+    # Nachbar: test_w16_zurueck_nur_erwartete_eingabe; neu: Doppelzahlung nach Anzeige vor Schloss.
+    _w16_tu('abo', 'Command Code', 'A', '10', 'aufladbar')
+    original = az.aendere
+    zahlung = ['aufladung', 'Command Code', '2026-12-22', '50']
+    stand = {}
+    def dazwischen(name, fn, melder):
+        assert original(name, lambda d: (rk._anwenden(d, zahlung), d)[1], melder)
+        stand['bytes'] = ablage.read_bytes()
+        return original(name, fn, melder)
+    monkeypatch.setattr(az, 'aendere', dazwischen)
+    gesehen = []
+    def pruefen(daten):
+        gesehen.extend(daten['aufladungen'])
+        raise rk.EingabeAbgewiesen('Wirklich eine zweite Zahlung?')
+    assert rk.ausfuehren(zahlung, vorpruefung=pruefen) == (2, [], ['Wirklich eine zweite Zahlung?'])
+    assert gesehen == [{'anbieter': 'Command Code', 'datum': '2026-12-22', 'betrag': 50}]
+    assert ablage.read_bytes() == stand['bytes']
+    monkeypatch.setattr(az, 'aendere', original)
+    assert rk.ausfuehren(zahlung, vorpruefung=lambda d: None)[0] == 0
+    assert len(rk.lade_preisliste()['aufladungen']) == 2
 
 
 def test_w16_ausfuehren_liefert_meldungen(ablage, monkeypatch, capsys):
@@ -119,6 +681,7 @@ def ablage(tmp_path, monkeypatch):
     ordner = tmp_path / "ablage_zustand"
     monkeypatch.setenv("KS_ABLAGE_ORDNER", str(ordner))
     monkeypatch.setattr(rk, "_heute", lambda: date(2026, 12, 22), raising=False)
+    monkeypatch.setattr(rk, '_jetzt', lambda: '2026-12-22T10:00:00+00:00')
     return ordner / rk.ABLAGE_NAME
 
 
@@ -999,8 +1562,6 @@ def test_fund_8bf6_6_mindestens_sieben_tage():
     assert rk.verhaeltnis(liste, "ChatGPT/Codex", tageswerte, FENSTER)["status"] == "schaetzwert"
 
 
-# E2f notwendigkeit: muss. Beruehrt: scripts/cockpit_realkosten.py und diese
-# Datei; ablage_zustand und annahme_weiteres_konto unveraendert; weitere Ziele: leer.
 PREIS_CHATGPT = 100.0  # Auftrag cr-0271-1: ChatGPT/Codex Monatsbetrag.
 GEGENWERT_CHATGPT_USD = 5741.68  # Auftrag cr-0271-1: 30 Tage Listenpreis.
 TAGESWERT_CLAUDE_USD = 100.0  # Auftrag cr-0271-1: Claude-Tagesfixture.
@@ -1105,9 +1666,6 @@ def test_fund_0271_1_konto_endet_mitten_im_fenster(preise):
     assert taeglich["text"] == "1 € echt = 57,3 € Gegenwert"
 
 
-# E2g notwendigkeit: muss. Beruehrt: diese Datei und scripts/cockpit_realkosten.py.
-# Abhaengigkeiten: ablage_zustand unveraendert; annahme_weiteres_konto konsumiert
-# wert/status; weitere Schreibziele und Schnittstellenaenderungen: leer.
 TAGESWERT_COMMAND_USD = 50.0  # Auftrag cr-a6fd-1: 50 USD je Fenstertag.
 
 
@@ -1236,9 +1794,6 @@ def test_fund_91af_s1_3_gegenwert_ohne_preis(preise):
                           modelle_ohne_preis=["claude-neu"])["gegenwert_eur"] > 0
 
 
-# E2h notwendigkeit: muss. Beruehrt: diese Datei und scripts/cockpit_realkosten.py.
-# Abhaengigkeiten: ablage_zustand und annahme_weiteres_konto unveraendert;
-# weitere Schreibziele: leer. Nur summe_kacheln erhaelt fehlende_orca_tage.
 VORWOCHE_CLAUDE_USD = 7954.03  # Auftrag cr-91af-1, Beispiel 4.
 VORWOCHE_FUND_USD = 200.0  # Auftrag cr-91af-2: 100 gegen 200 USD.
 KLEINER_TAGESWERT_USD = 5.0  # Auftrag cr-91af-4: Tageswert vor None.
@@ -1365,3 +1920,33 @@ def test_fund_91af_7_konto_unbekannt_im_text():
     reihen["D"] = []
     assert rk.ausgeschoepft(reihen, jetzt)["text"] == "Letzte volle Woche: 2 von 4 Claude-Konten ausgeschöpft (ab 95 %), 2 unbekannt"
     assert basis["text"] == "Letzte volle Woche: 2 von 2 Claude-Konten ausgeschöpft (ab 95 %)"
+
+
+def test_w16_ruecknahme_mit_ganzzahl_von_hand(ablage):
+    # Nachbar: test_w16_ruecknahme_nach_handkorrektur; dort kein gleicher Betrag
+    # in zwei Schreibweisen (180 von Hand, 180.0 aus der Eingabe).
+    liste = rk._leer()
+    liste['abos'] = [dict(anbieter='Claude', bezeichnung=n, betrag=b, ab=None, bis=None)
+                     for n, b in (('A', None), ('B', 180))]
+    assert az.aendere(rk.ABLAGE_NAME, lambda _: liste, lambda t: pytest.fail(t))
+    d, _ = _w16_tu('preis', 'Claude', 'A', '180', 'ab', '0001-01-01')
+    d, _ = _w16_tu('zuruecknehmen', d['journal'][-1]['zeit'])
+    assert [(a['bezeichnung'], a['betrag']) for a in d['abos']] == [('A', None), ('B', 180)]
+
+
+def test_w16_ruecknahme_mit_ungueltiger_gesperrter_ruecknahme(ablage):
+    # Nachbar: test_w16_ruecknahme_der_ruecknahme; dort sind alle Ziele gueltig.
+    _w16_tu('abo', 'Claude', 'A', '10')
+    d, _ = _w16_tu('abo', 'Claude', 'B', '15')
+    zeit = d['journal'][-1]['zeit']
+
+    def defekt(liste):
+        vorher = rk._stand(liste)
+        for kennung, eingabe in (('x1', ['zuruecknehmen']), ('x2', ['zuruecknehmen', 'x1']),
+                                 ('x3', ['zuruecknehmen', 'gibt-es-nicht']), ('x4', ['zuruecknehmen', 'x3'])):
+            liste['journal'].append(dict(zeit=kennung, eingabe=eingabe, vorher=vorher))
+        return liste
+
+    assert az.aendere(rk.ABLAGE_NAME, defekt, lambda t: pytest.fail(t))
+    d, _ = _w16_tu('zuruecknehmen', zeit)
+    assert [a['bezeichnung'] for a in d['abos']] == ['A']

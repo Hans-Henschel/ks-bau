@@ -2455,7 +2455,10 @@ def test_konfiguration_12_bereiche_60_teile_und_zweite_seite():
     assert "auth" not in cfg
     assert cfg["document"]["head"] == (
         '<script src="/assets/cockpit.js?v=@@JS_V@@" defer></script>\n'
-        '<link rel="stylesheet" href="/assets/cockpit.css?v=@@CSS_V@@">\n')
+        '<link rel="stylesheet" href="/assets/cockpit.css?v=@@CSS_V@@">\n'
+        '<script src="/assets/idiomorph.min.js?v=@@IDIO_JS_V@@" defer></script>\n'
+        '<script src="/assets/abo_eingabe.js?v=@@ABO_JS_V@@" data-dienst="http://127.0.0.1:@@ABO_PORT@@" defer></script>\n'
+        '<link rel="stylesheet" href="/assets/abo_eingabe.css?v=@@ABO_CSS_V@@">\n')
     assert "custom-css-file" not in cfg["theme"]
     assert cfg["theme"]["disable-picker"] is True
 
@@ -2565,7 +2568,12 @@ def test_ro_alle_dauer_und_grund_werden_aus_details_gespeist():
 
 
 def test_z5_nur_get_und_kein_browser_schreibweg():
+    from tools.cockpit.pruefen_e15 import z5_abo_ausnahme
+    # E8c: dieselbe fail-closed Regel wie der Pruefer, keine zweite Erlaubnisliste.
+    assert z5_abo_ausnahme(VORLAGE.parents[1])
     for pfad in VORLAGE.rglob("*"):
+        if pfad == VORLAGE / 'assets/abo_eingabe.js':
+            continue
         # §8 P-Z5(a): Browser-/Konfiguration, nicht Python-Messskripte.
         if pfad.is_file() and pfad.suffix in ('.js', '.css', '.yml', '.yaml', '.html'):
             text = pfad.read_text(encoding="utf-8")
@@ -2966,7 +2974,7 @@ def e5b_seite(tmp_path, monkeypatch, e5b_quellen, e5b_limits):
                      ab=None, bis=None) for a, b in [('Agy', 20), ('opencode-go', 40), ('Command Code', 10)]],
              'aufladungen': [], 'aufladbar': ['Command Code'], 'kurs': None,
              'journal': [{'zeit': '2026-12-21T04:24:00+01:00'}]}
-    monkeypatch.setattr(rk, 'lade_preisliste', lambda: deepcopy(liste))
+    monkeypatch.setattr(rk, 'lade_preisliste_gesperrt', lambda: deepcopy(liste))
     for tag in c['tage']:
         c['tage'][tag] = {'claude-opus-5-6': {'usd': 29044.67 / 30, 'tokens': 100}}
     with glance_starten(tmp_path / 'e5b', True) as (url, ziel):
@@ -2983,9 +2991,9 @@ def e5b_seite(tmp_path, monkeypatch, e5b_quellen, e5b_limits):
             if preis_aus:
                 def kaputt():
                     raise rk.QuelleNichtLesbar('Fixture')
-                monkeypatch.setattr(rk, 'lade_preisliste', kaputt)
+                monkeypatch.setattr(rk, 'lade_preisliste_gesperrt', kaputt)
             else:
-                monkeypatch.setattr(rk, 'lade_preisliste', lambda: deepcopy(liste))
+                monkeypatch.setattr(rk, 'lade_preisliste_gesperrt', lambda: deepcopy(liste))
             # Drei erfundene Konten passend zu den drei Claude-Abos gelten
             # nur fuer diese Quelle, nie fuer die nachfolgende Limit-Antwort.
             with monkeypatch.context() as konten_patch:
