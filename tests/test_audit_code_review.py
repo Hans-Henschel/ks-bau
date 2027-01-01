@@ -2055,7 +2055,7 @@ def _5971_handlauf(werk, issue, monkeypatch, capsys, *, abschnitt=False,
         assert gelesen == []
         assert code == gc.EX_SECRET
         assert gesendet == []
-        assert not ziel.exists()
+        assert not list(ziel.parent.glob("auftrag_mit_berichten_*.md"))
         assert "pruef_unterlagen.py" not in ausgabe.err
         return
     assert code == 0, ausgabe.err + ausgabe.out
@@ -2184,6 +2184,8 @@ def test_5971_relativer_aufruf_verfaelscht_keine_dateinamen(
         werk, issue, monkeypatch, capsys, selbstpfad=True, relativ=True, pfade=pfade)
     for text in (prompt, papiere[0]):
         assert b"docs/bauplan.md" in text.splitlines()
+        assert ("Jeder Verweis auf die Auftragsdatei, gleich in welcher Schreibweise, "
+                "meint dieses Papier.").encode() in text
         assert str(repo / "plan.md").encode() not in text
         assert (repo / "plan.md").as_posix().encode() not in text
     # Der Laufordner ist veränderlich; der Eigenverweis meint das Papier selbst.
@@ -2205,7 +2207,24 @@ def test_5971_genannter_bericht_hebt_suchbefund_auf(werk, issue, monkeypatch, ca
     assert text.index(satz) < text.index("PRUEFBLOCKADE: Bau-Bericht fehlt", text.index(satz) + len(satz))
 
 
-@pytest.mark.parametrize("abschnitt", ["### Bau-Bericht", "## Bau-Bericht:", "## Bau-Berichte"])
+@pytest.mark.parametrize("abschnitt", [
+    "```\r\n## Bau-Bericht\r\n```", "~~~\r\n## Bau-Bericht\r\n~~~",
+    "### Bau-Bericht prüfen",
+    "````\r\n## Bau-Bericht\r\n```\r\n", "~~~~\r\n## Bau-Bericht",
+])
+def test_5971_scheinbare_ueberschrift_zaehlt_nicht(
+        werk, issue, monkeypatch, capsys, abschnitt):
+    _, _, (prompt, papiere), report, _ = _5971_handlauf(
+        werk, issue, monkeypatch, capsys, abschnitt=abschnitt)
+    assert "prompt_file_ergaenzt" in report
+    assert b"BERICHT-5971" in papiere[0]
+    assert b"BERICHT-5971" in prompt
+
+
+@pytest.mark.parametrize("abschnitt", [
+    "### Bau-Bericht", "## Bau-Bericht:", "## Bau-Berichte",
+    "## Bau-Bericht Runde 2", "## Bau-Bericht (build-Anzeige)",
+])
 def test_5971_andere_schreibweise_gilt_als_abschnitt(
         werk, issue, monkeypatch, capsys, abschnitt):
     _, vorher, (_, papiere), report, err = _5971_handlauf(

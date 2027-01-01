@@ -5194,7 +5194,9 @@ def _audit_start(args, pruefung_id, pairing):
             _stderr("[AUDIT] Hinweis: Bau-Bericht-Abschnitt nicht lesbar: %s; "
                     "Unterlagen erstellen mit: %s\n" % (exc, befehl))
         else:
-            if not re.search(r"^#{2,3} Bau-Berichte?(?:[ \t(:]|$)", prueftext, re.MULTILINE):
+            suchtext = re.sub(r"^ {0,3}((`|~)\2{2,})[^\n]*\n.*?(?:^ {0,3}\1\2*[ \t]*\r?$|\Z)",
+                              "", prueftext, flags=re.MULTILINE | re.DOTALL)
+            if not re.search(r"^#{2,3} Bau-Berichte?(?:[ \t]*:?|[ \t]+\([^\r\n]*\)|[ \t]+Runde [0-9]+[^\r\n]*)\r?$", suchtext, re.MULTILINE):
                 try:
                     bericht, blockade = bau_bericht_pruefen(str(repo), "")
                     import secret_scan
@@ -5211,6 +5213,7 @@ def _audit_start(args, pruefung_id, pairing):
                             "selbst lesbare Berichte mit Fundort, gelten sie ebenso als Prüfmaterial; "
                             "eine Zeile „PRUEFBLOCKADE: Bau-Bericht fehlt“ unten meldet dann nur die "
                             "leere Suche des Werkzeugs und ist kein Grund zum Blockieren.\n\n"
+                            "Jeder Verweis auf die Auftragsdatei, gleich in welcher Schreibweise, meint dieses Papier.\n\n"
                             + bericht)
                     text = text.encode("utf-8", errors="backslashreplace").decode("utf-8")
                     ziel.parent.mkdir(parents=True, exist_ok=True)
