@@ -2076,13 +2076,46 @@ def test_5971_auftrag_ohne_abschnitt_bekommt_berichte(werk, issue, monkeypatch, 
         werk, issue, monkeypatch, capsys)
     ergaenzt = Path(report["prompt_file_ergaenzt"])
     assert ergaenzt.parent == repo / "_runtime/audit/3392/probe5971"
-    assert __import__("re").fullmatch(r"auftrag_mit_berichten_[0-9a-f]{8}\.md", ergaenzt.name)
+    assert __import__("re").fullmatch(r"auftrag_mit_berichten_[0-9a-f]{32}\.md", ergaenzt.name)
     assert papiere[0] == ergaenzt.read_bytes()
     assert b"BERICHT-5971" in papiere[0] and papiere[0].count(b"voll\n") == 500
     assert "## Bau-Bericht (vom Werkzeug angehängt; #5971)" in papiere[0].decode()
     assert b"BERICHT-5971" in prompt
     assert str(ergaenzt) in err and "Berichte angehängt (" in err and " Zeilen)" in err
     assert vorher == b"# Handauftrag\r\n"
+
+
+def test_5971_vorhandenes_ziel_wird_nie_ersetzt(werk, issue, monkeypatch, capsys):
+    from types import SimpleNamespace
+    import inspect
+
+    repo, _ = werk
+    kennung = "1234567890abcdef1234567890abcdef"
+    ordner = repo / "_runtime/audit/3392/probe5971"
+    ordner.mkdir(parents=True, exist_ok=True)
+    # Auch den alten Kurznamen belegen: Verify RED trifft dessen Ersetzung.
+    ziele = [ordner / f"auftrag_mit_berichten_{teil}.md"
+             for teil in (kennung, kennung[:8])]
+    vorher = b"Vorhandenes Ziel\r\n\x00\xff\n"
+    for ziel in ziele:
+        ziel.write_bytes(vorher)
+    echt_uuid4 = gc.uuid.uuid4
+
+    def uuid4():
+        if inspect.currentframe().f_back.f_code.co_name == "_audit_start":
+            return SimpleNamespace(hex=kennung)
+        return echt_uuid4()
+
+    monkeypatch.setattr(gc, "uuid", SimpleNamespace(uuid4=uuid4))
+    _, auftrag, (prompt, papiere), report, err = _5971_handlauf(
+        werk, issue, monkeypatch, capsys)
+    for ziel in ziele:
+        assert ziel.read_bytes() == vorher
+    assert papiere[0] == auftrag
+    assert b"BERICHT-5971" not in prompt
+    assert "prompt_file_ergaenzt" not in report
+    assert "Ziel existiert schon" in err
+    assert "[AUDIT] Hinweis:" in err
 
 
 def test_5971_auftrag_mit_abschnitt_bleibt(werk, issue, monkeypatch, capsys):

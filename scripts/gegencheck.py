@@ -5201,7 +5201,7 @@ def _audit_start(args, pruefung_id, pairing):
                     if secret_scan.scan_text(bericht, immer_fenster=True):
                         befehl = None
                         raise ValueError("Geheimnis-Muster im Bericht gefunden")
-                    ziel = lauf._laufordner() / ("auftrag_mit_berichten_%s.md" % uuid.uuid4().hex[:8])
+                    ziel = lauf._laufordner() / ("auftrag_mit_berichten_%s.md" % uuid.uuid4().hex)
                     grenze = r"(?![\w/\\-]|\.[\w-])"
                     prueftext = re.sub("(?:" + "|".join(map(re.escape, (
                         str(prompt.resolve()), prompt.resolve().as_posix()))) + ")" + grenze,
@@ -5214,6 +5214,8 @@ def _audit_start(args, pruefung_id, pairing):
                             + bericht)
                     text = text.encode("utf-8", errors="backslashreplace").decode("utf-8")
                     ziel.parent.mkdir(parents=True, exist_ok=True)
+                    if ziel.exists():
+                        raise FileExistsError("Ziel existiert schon")
                     with contextlib.redirect_stdout(sys.stderr):
                         atomic_write_text(ziel, text, caller_hint="audit-bau-berichte")
                     hinweis = ("[AUDIT] Hinweis: Abschnitt '## Bau-Bericht' fehlte; "
