@@ -36,6 +36,18 @@ def _griffe_zu():
         yield
 
 
+@pytest.fixture(autouse=True)
+def _abbruch_nie_im_echten_steuerbaum(tmp_path, monkeypatch):
+    # H5: main durchsucht jetzt auch ROOT; diese Systemgrenze bleibt Wegwerf-Ort.
+    echt = v.main
+    def main(*args, **kwargs):
+        with monkeypatch.context() as lokal:
+            if v.ROOT == ROOT:
+                lokal.setattr(v, 'ROOT', tmp_path)
+            return echt(*args, **kwargs)
+    monkeypatch.setattr(v, 'main', main)
+
+
 def git(wo, *args):
     p = subprocess.run(['git', '-C', str(wo), *args], capture_output=True,
                        stdin=subprocess.DEVNULL, timeout=SCHUTZ_S, **verborgen_kwargs())
@@ -60,6 +72,7 @@ def welt(tmp_path, monkeypatch):
     git(ticket, 'config', 'user.email', 'test@localhost')
     git(ticket, 'config', 'core.autocrlf', 'false')
     schreiben(ticket / '.gitignore', b'_runtime/\n')
+    schreiben(ticket / 'config/verteiler.json', b'{"an":false}')
     schreiben(ticket / '.gitattributes', b'*.ps1 text eol=crlf\n')
     schreiben(ticket / 'offen.txt', b'vorher\n')
     schreiben(ticket / 'weg.txt', b'weg\n')
@@ -3239,6 +3252,7 @@ def test_unbestaetigter_abbruch_wird_ohne_beleg_nicht_bestaetigt(tmp_path, monke
 @pytest.mark.parametrize('zweig', ['main', 'ticket/4711-fremd', None])
 def test_abbrechen_aus_fremdem_ordner_meldet_die_grenze(tmp_path, monkeypatch, capsys, zweig):
     from types import SimpleNamespace
+    monkeypatch.setattr(v, 'ROOT', tmp_path)  # Kein echter Steuerbaum im Abbruch-Test.
     if zweig is not None:
         git(tmp_path, 'init', '-q')
         git(tmp_path, 'symbolic-ref', 'HEAD', 'refs/heads/' + zweig)

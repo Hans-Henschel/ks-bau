@@ -38,8 +38,10 @@ Freigabe einer Warteschlangen-Nummer. Der Vertreter braucht dort keinen
 Modell-Platz. Auf dem Worker (`KS_VERTEILER_WORKER`) bleibt die bisherige Reihe
 wirksam; dessen Adapter erkennt den vom Worker gehaltenen Platz.
 `graph_pytest`, `ci`, `helfer`, `cli_adapter` und `engine` bleiben unverändert.
-Insbesondere ein bis E4 örtlicher Projekt-Auftrag holt seinen Platz am
-Adapter-Eingang, auch wenn der äußere Bau schon frei gegeben wurde.
+Packbare Projekt-Aufträge laufen verteilt; ihr ungelandeter Projekt-Stand
+reist nur an den privaten Transport-Server, nie an das Projekt-`origin`.
+Nur nicht packbare und git-freie Projekte bleiben örtlich und holen ihren Platz
+am Adapter-Eingang, auch wenn der äußere Bau schon frei gegeben wurde.
 
 `anfragen(..., ohne_warten=True)` lehnt nach dem ersten Prüfzyklus mit `None`
 ab und entfernt seine Nummer ausschließlich unter `_gesperrt()`. Das gilt auch,

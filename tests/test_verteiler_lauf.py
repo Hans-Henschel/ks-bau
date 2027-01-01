@@ -230,6 +230,11 @@ def _graph_test(monkeypatch, tmp_path, ausgang):
         return subprocess.CompletedProcess(cmd, *ausgang)
 
     monkeypatch.setattr(g.subprocess, 'run', run)
+    # Vertreter-Prozess ist hier Systemgrenze; echte Abmeldung separat geprueft.
+    kanon = importlib.import_module('verteiler')
+    # Git-Wurzel ist an dieser Graph-Naht unecht wie der Kindprozess.
+    monkeypatch.setattr(kanon, 'ticket_ordner_hier', lambda *a: tmp_path)
+    monkeypatch.setattr(kanon, 'lauf_vertreter', lambda *a, **k: g.subprocess.run(*a, **k))
     return g, aufrufe
 
 
@@ -293,6 +298,9 @@ def test_beispielform_holt_platz_nur_oertlich(tmp_path, monkeypatch, verteilt):
     from tests import test_graph_beispiel_kette as bk
     kanon = importlib.import_module('verteiler')
     monkeypatch.setattr(kanon, 'aktiv', lambda: True)
+    monkeypatch.setattr(kanon, 'ticket_ordner_hier', lambda *a: tmp_path)
+    # Der eigene Vertreter ist wie der oertliche Prozess an dieser Naht unecht.
+    monkeypatch.setattr(kanon, 'lauf_vertreter', lambda *a, **k: bk.gp.subprocess.run(*a, **k))
     monkeypatch.setattr(kanon, 'verteiler_ticket', lambda *a: tmp_path if verteilt else None)
     monkeypatch.setattr(bk.gp, 'REPO_ROOT', tmp_path)
     einlaesse, innen = [], []
