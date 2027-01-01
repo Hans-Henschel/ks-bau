@@ -1158,9 +1158,13 @@ def ersatz_eintraege(findings, historie, overrides, ausgeschlossen, reserve=(), 
         wechsel = [w for w in historie if w["slot"] == platz and w["ersatz"] == paar
                    and (w["herkunft"] == "lauf" or (w["herkunft"] == "eskalation" and gesetzt))]
         if wechsel:
+            import secret_scan
             w = wechsel[-1]
+            # Anbietertext darf nicht ungeprueft in die oeffentliche Ticket-Spur.
+            ausfall = ("Pruefer-Ausfall" if secret_scan.scan_text(
+                w["grund"], immer_fenster=True) else w["grund"])
             grund = "%s/%s ausgefallen: %s" % (
-                w["ersetzt"]["cli"], w["ersetzt"]["model"], w["grund"])
+                w["ersetzt"]["cli"], w["ersetzt"]["model"], ausfall)
         elif gesetzt:
             grund = "ausdrücklich gesetzt"
         else:
