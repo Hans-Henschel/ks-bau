@@ -17,6 +17,13 @@ import model_registry as mr
 import modellkarte as mk
 import pruefer_rotation as pr
 import pruef_freigabe
+import pruef_zeilen as pz
+import audit_code_review as cr
+import test_audit_code_review as audit_tests
+
+# Gemeinsame hermetische Git-/GitHub-Grenzen, keine kopierte Audit-Testwelt.
+werk = audit_tests.werk
+issue = audit_tests.issue
 
 SOL = ("opencode", "openai/gpt-6-sol")
 OPUS = ("claude", "claude-opus-5-5")
@@ -102,7 +109,8 @@ def lauf(monkeypatch, tmp_path, pool, ausfall=None, **extra):
     def adapter(cli, model, prompt_file, timeout, effort=None, **kw):
         starts.append((cli, model, kw.get("wahl_grund")))
         f = dict(cli=cli, model=model, adapter_exit=0, returncode=0,
-                 raw_output="VERDIKT: GO\n", error="")
+                 raw_output="VERDIKT: GO\n", error="",
+                 pruef_platz=kw.get("pruef_platz"), pruef_versuch=kw.get("pruef_versuch"))
         if (cli, model) == ausfall:
             f.update(adapter_exit=1, returncode=1, raw_output="",
                      abbruch_grund="kontingent_erschoepft")
@@ -220,6 +228,7 @@ def test_smoke_bleibt_unveraendert(monkeypatch, tmp_path, ersatz, ausfall):
     ("paar", False, False), ("paar", True, False),
     ("eskalation", False, False), ("eskalation", True, True),
     ("falscher_platz", True, False), ("falsches_modell", True, False),
+    ("vorrunde", True, False),
     ("aufrufer", False, True)])
 def test_folgerunde_gibt_ersatz_platz_frei(monkeypatch, tmp_path, capsys,
                                            quelle, vermerk, bleibt):
@@ -240,6 +249,8 @@ def test_folgerunde_gibt_ersatz_platz_frei(monkeypatch, tmp_path, capsys,
                    ersetzt=dict(cli=OPUS[0], model=OPUS[1]),
                    ersatz=dict(cli=GLM[0], model=GLM[1]) if quelle == "falsches_modell"
                    else dict(cli=DEEP[0], model=DEEP[1]), grund="Zugang ausgefallen")
+    if quelle == "vorrunde":
+        wechsel["herkunft"] = "vorrunde"
     state = dict(welle_id="TEST-6468", set_id="ticket-6468", workspace_root=str(tmp_path),
         prompt_file="", native="claude", build_model="kimi-for-coding/k3",
         pruefer_paar_bauer="kimi-for-coding/k3", pruefer_paar_fest=[(1, *DEEP)],
@@ -288,4 +299,137 @@ def test_anlass_steht_vor_familie_ohne_freigabe_rauschen():
     assert grund.index("Konto leer") < grund.index("Familie openai")
     assert grund.count("Familie openai bereits besetzt") == 1
     assert "keine Freigabe" not in grund
+
+
+@pytest.mark.parametrize("station", ["kontra", "treue", "plan-gc", "audit"])
+@pytest.mark.parametrize("einsatz", [True, False])
+def test_ersatz_grund_steht_im_ticket_kommentar(monkeypatch, tmp_path_factory, werk, issue,
+                                               station, einsatz):
+    # Fehler: der Bericht nennt Ersatz, Befund und echter Ticket-Kommentar nicht.
+    pool = (SOL, DEEP) if einsatz else (SOL, OPUS)
+    repo, daten = werk
+    if station == "audit":
+        audit = cr.AuditLauf(repo, "3392", "6468", ["plan.md"])
+    modelllauf = tmp_path_factory.mktemp("modelllauf")
+    code, report, _, err = lauf(monkeypatch, modelllauf, pool)
+    assert code == gc.EX_GO, err
+    for finding in report["findings"]:
+        finding["pruefung_id"] = "test-6468"
+    f = report["findings"][1]
+    if einsatz:
+        assert f.get("ersatz_grund") == report["ersatz_pruefer"][0]["grund"]
+    else:
+        assert "ersatz_grund" not in f
+    if station == "audit":
+        frueh = dict(f)
+        frueh.pop("ersatz_grund", None)
+        audit.sichern(frueh, nummer="r0-s1-v0")
+        vorher = issue[0][0]["body"]
+        if einsatz:
+            audit.ersatz_nachtragen(report["findings"])
+        text = issue[0][0]["body"]
+        if not einsatz:
+            assert text == vorher
+        assert len(issue[0]) == 1
+        # Wiederholte Sicherung desselben fruehen Befundes bleibt idempotent.
+        audit.sichern(frueh, nummer="r0-s1-v0")
+        assert issue[0][0]["body"] == text
+        if einsatz:
+            import ticket_sitzung as ts
+            name = audit.urteile[0][0]
+            for falsch in ("NO-GO", "GO", "GO · nur als Ersatz: anderer Grund"):
+                with pytest.raises(pz.PruefZeilenFehler, match="Urteile entfernt/geaendert"):
+                    ts.audit_inventar_sichern("3392", audit.daten, [(name, falsch)])
+            assert issue[0][0]["body"] == text
+    else:
+        state = dict(plan_docs=["plan.md"], treue_berichte="test-6468.json",
+                     kontra_report={"gegencheck": report}, kontra_angriffe=[],
+                     treue_report={"pruefer": [dict(f, auswertbar=True,
+                         verdikt_motor_nur_anzeige="GO")], "geprueft_von": "2 von 2"})
+        if station == "treue":
+            from test_kontra import _treue_docs, _treue_lauf
+            treue_ort = tmp_path_factory.mktemp("treue")
+            with monkeypatch.context() as m:
+                _, _, treport, _, _ = _treue_lauf(m, treue_ort,
+                    _treue_docs(treue_ort), report=report)
+            if einsatz:
+                assert treport["pruefer"][1]["ersatz_grund"] == f["ersatz_grund"]
+            else:
+                assert "ersatz_grund" not in treport["pruefer"][1]
+            state["treue_report"] = treport
+        laeufe = [{"report": report, "plan_doc": "plan.md"}]
+        text = dict(pz.baue_kommentare(state, laeufe, wurzel=repo,
+            erwarteter_pruefwert=daten["fingerabdruck"], stationen=(station,)))[station]
+        if not einsatz:
+            # Ohne optionales Feld bleibt der vorhandene Kommentar zeichengleich.
+            f["ersatz_grund"] = ""
+            neu = dict(pz.baue_kommentare(state, laeufe, wurzel=repo,
+                erwarteter_pruefwert=daten["fingerabdruck"], stationen=(station,)))[station]
+            assert neu == text
+    gelesen = pz.lies_kommentar(text)
+    assert gelesen["station"] == station
+    assert (" · nur als Ersatz: " in text) == einsatz
+    if einsatz:
+        assert any(" · nur als Ersatz: " + f["ersatz_grund"] in z
+                   for z in gelesen["urteile"])
+
+
+def test_alter_vermerk_bei_ausdruecklicher_wahl(monkeypatch, tmp_path):
+    # Fehler: gesetzt machte auch einen Vermerk der Vorrunde zum aktuellen Grund.
+    wechsel = json.dumps(dict(slot=1, ersetzt=dict(cli=OPUS[0], model=OPUS[1]),
+        ersatz=dict(cli=DEEP[0], model=DEEP[1]), grund="ALTER AUSFALL", herkunft="vorrunde"))
+    code, report, _, err = lauf(monkeypatch, tmp_path, (SOL, DEEP),
+        pruefer_override=["1=%s:%s" % DEEP], wechsel_vermerk=[wechsel])
+    assert code == gc.EX_GO, err
+    assert report["ersatz_pruefer"][0]["grund"] == "ausdrücklich gesetzt"
+
+
+def test_grund_nennt_startpaar(monkeypatch, tmp_path):
+    # Fehler: nach SOL-Ausfall verschwand die bei Erstwahl besetzte Familie.
+    code, report, starts, err = lauf(monkeypatch, tmp_path, (SOL, DEEP, GLM), ausfall=SOL)
+    assert code == gc.EX_GO, err
+    assert {(c, m) for c, m, _ in starts} == {SOL, DEEP, GLM}
+    grund = next(e["grund"] for e in report["ersatz_pruefer"] if e["modell"] == "%s/%s" % DEEP)
+    assert SOL[1] in grund and "Familie openai bereits besetzt" in grund
+
+
+@pytest.mark.parametrize("leer", ["gemerkt", "aufruf"])
+@pytest.mark.parametrize("nachrang", [True, False])
+def test_gleichstand_leerer_konten_behaelt_nachrang(monkeypatch, leer, nachrang):
+    # Fehler: innerhalb einer Leer-Gruppe hob Rotation den Nachrang wieder auf.
+    if not nachrang:
+        monkeypatch.setattr(gc, "PRUEFER_NUR_ERSATZ", frozenset())
+    pool = (DEEP, OPUS)
+    sperren = {gc.konto(m, cli=c): {"grund": "kontingent_erschoepft"} for c, m in pool}
+    monkeypatch.setattr(pr.time, "time", lambda: 1000.0)
+    merker = {k: dict(v, bis=2000.0) for k, v in sperren.items()}
+    # Datei-Snapshot statt lies_sperren: die gemeinsame Wahl liest rein ueber _lies_roh.
+    monkeypatch.setattr(pr, "_lies_roh", lambda *a, **k: dict(
+        schema=pr.SCHEMA, achse=pr.ACHSE_KONTO, gesperrt=merker if leer == "gemerkt" else {}))
+    aus = es.wahl_reihe("pruefer-plan", kandidaten_fn=lambda *a, **k: roh(pool),
+        kontingent=False, zuletzt=[pr.schluessel(*OPUS)],
+        gesperrte_konten=[gc.konto(m, cli=c) for c, m in pool] if leer == "aufruf" else ())
+    assert [(w.cli, w.model) for w in aus.wahlen] == list(reversed(pool) if nachrang else pool)
+
+
+@pytest.mark.parametrize("nachrang", [True, False])
+def test_ersatz_kette_gleichstand_gemerkt_leer(monkeypatch, nachrang):
+    # Fehler: auch die Lauf-Ersatzsortierung bevorzugte leeren DeepSeek vor Opus.
+    if not nachrang:
+        monkeypatch.setattr(gc, "PRUEFER_NUR_ERSATZ", frozenset())
+    findings = [dict(cli=SOL[0], model=SOL[1], adapter_exit=1, returncode=1,
+                     raw_output="", abbruch_grund="kontingent_erschoepft")]
+    reserve = [dict(k, familie=gc.familie(k["model"]), rang_sperre=2,
+                    konto=gc.konto(k["model"], cli=k["cli"])) for k in roh((DEEP, OPUS))]
+    gezogen = []
+
+    def runde(pairing, efforts, runde_nr, parallel, **kw):
+        gezogen.extend(pairing)
+        return [dict(cli=c, model=m, adapter_exit=0, returncode=0,
+                     raw_output="VERDIKT: GO", error="") for c, m in pairing]
+
+    # Native OpenAI: Opus ist hier wirklich ein zulaessiger fremder Pruefer.
+    gc._ersatz_kette("codex", [SOL], [None], findings, reserve,
+                     runde, SimpleNamespace(pruef_art="plan"))
+    assert gezogen == [OPUS if nachrang else DEEP]
 
