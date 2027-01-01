@@ -1012,7 +1012,7 @@ def _check_f6_kern(papiere, gh_fn):
 # ---------------------------------------------------------------------------
 # Check E — Disziplin-Titel-Drift + Parität-Canary (W-NEU-OC-REMINDER, SYS-06)
 #
-# Die 9 Reaktivierungs-Titel liegen in mehreren Trägern (getrackte Einzelquelle
+# Die Reaktivierungs-Titel liegen in mehreren Trägern (getrackte Einzelquelle
 # `regeln/disziplin_kern_titel.txt`, Repo-Backup des Live-Hooks, OpenCode-Plugin) plus
 # dem user-globalen Live-Hook (untracked). Dieser Check bindet sie aneinander:
 #   (a) PORTABEL (immer, CI-tauglich): titel.txt == Backup == Plugin, per Text-Extraktion
@@ -1112,8 +1112,10 @@ def extract_disziplin_titel(text, is_shell=False):
 
 # Fix 3 (Codex-Post W-NEU-OC-REMINDER): das produktive Tor darf sich nicht mit „nicht leer
 # + Träger gleich" begnügen — driften alle Träger gemeinsam auf 7 oder falsche Nummerierung,
-# wäre das grün. Jeder Träger muss GENAU 12 Titel tragen, lückenlos 1..12 nummeriert.
-DISZIPLIN_TITEL_ERWARTET = 12
+# wäre das grün. Jeder Träger muss GENAU 6 Titel tragen, lückenlos 1..6 nummeriert.
+# Dieselbe Zahl: TITEL_ZAHL (scripts/hooks/agy_lifecycle_adapter.py), ksDisziplin()
+# (.pi/extensions/ks_disziplin.js).
+DISZIPLIN_TITEL_ERWARTET = 6
 
 
 def pruefe_titel_struktur(label, titel):
@@ -1172,8 +1174,8 @@ def check_disziplin_drift(*, live_hook=LIVE_HOOK, run_opencode=True):
             result["portable"].append(_befund("E", label, None,
                                                "keine Disziplin-Titel extrahiert"))
         else:
-            # Fix 3: jeder Träger muss GENAU 8 Titel, lückenlos 1..8 tragen — sonst
-            # driftet die Single-Source unbemerkt (z.B. gemeinsam auf 7).
+            # Fix 3: jeder Träger muss GENAU DISZIPLIN_TITEL_ERWARTET Titel lückenlos tragen —
+            # sonst driftet die Single-Source unbemerkt (z.B. gemeinsam auf einen weniger).
             result["portable"].extend(pruefe_titel_struktur(label, titel))
 
     # (a) portabler Gleichheits-Check — jede Quelle gegen titel.txt (bzw. erste vorhandene).
@@ -1893,8 +1895,8 @@ def _selftest():
        extract_disziplin_titel("/* 1. X — kommentar. */\n1. A — echt.") == ["1. A — echt."])
 
     # Fix 3: Struktur-Assertion — genau DISZIPLIN_TITEL_ERWARTET Titel, lückenlos 1..N.
-    # Die Fixture folgt der Konstante (seit b7ec00785, 2026-09-10: 12 Titel in allen
-    # Trägern, regeln/disziplin_kern_titel.txt), statt eine Zahl zu wiederholen.
+    # Die Fixture folgt der Konstante (Zahl der Titel in regeln/disziplin_kern_titel.txt),
+    # statt eine Zahl zu wiederholen.
     n = DISZIPLIN_TITEL_ERWARTET
     voll = [f"{i}. T{i} — x." for i in range(1, n + 1)]
     ck(f"struktur Fix3: exakt {n}, 1..{n} → kein Befund",

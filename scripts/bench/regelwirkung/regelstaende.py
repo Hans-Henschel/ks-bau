@@ -37,18 +37,18 @@ GILT = "regeln/_wegweiser/gilt-immer.md"
 # Gruppe -> Träger (Datei, Anker). Die Zuordnung nach Plan W3 (Spalte "Regel-Stelle") und
 # "Befund, Doppelte Träger": die Ausschalt-Einheit ist die Gruppe, alle Träger zusammen.
 # Jeder Anker ist literal genau ANKER_LAENGE Zeichen lang (so steht er auch in pruefsatz.jsonl).
-# Geteilte Träger (Titel 2, AGENTS.md Zeile 'Inhalt nur mit Wirkung') gehören zwei Gruppen: die Gruppen
+# Geteilte Träger (AGENTS.md Zeile 'Inhalt nur mit Wirkung') gehören zwei Gruppen: die Gruppen
 # sind gekoppelt (README, Grenzen). K0 ist ein eigener Block (siehe regeltext).
 GRUPPEN = {
     "stopp_zwischenstand": [  # A01
         (AGENTS, '- **Ein Stopp** liegt vor, wenn alles st'),
         (AGENTS, '- Zusammengefasst wird nur am Stopp: ein'),
-        (DISZ, '2. ZUSAMMENFASSUNG NUR AM STOPP — Stopp:'),
+        (DISZ, '3. ZUSAMMENFASSUNG NUR AM STOPP — nichts'),
         (AGENTS, '- Inhalt nur mit Wirkung auf Ziel, Umfan'),
     ],
     "floskel": [  # A02 (Nebenmerkmal in A06)
         (AGENTS, '- **Keine Floskeln, keine Devotion** — k'),
-        (DISZ, '10. ANTI-FLOSKEL — keine Zustimmungs-/Lo'),
+        (DISZ, '2. KURZ — kürzeste Fassung, die die Frag'),
         (GILT, '- [P1] Antwort-Disziplin — was wegfällt,'),
     ],
     "fund_triage": [  # A03
@@ -61,20 +61,18 @@ GRUPPEN = {
     ],
     "stopp_ende": [  # A05
         (AGENTS, '- **Stopp-Ende:** Bilanz, dann Ja/Nein-V'),
-        (DISZ, '2. ZUSAMMENFASSUNG NUR AM STOPP — Stopp:'),
         (GILT, '- [P1] Welle-Bilanz und Stopp-Zusammenfa'),
-        (DISZ, '5. WELLE-BILANZ = STOPP-ZUSAMMENFASSUNG '),
         (AGENTS, '- Inhalt nur mit Wirkung auf Ziel, Umfan'),
     ],
     "hans_wort": [  # A06
         (AGENTS, "- **Hans' Wort ist Hypothese, nicht auto"),
-        (DISZ, '7. HANS-WORT-PRUEFSTAND — Hans Idee/Auss'),
+        (DISZ, '5. PRÜFSTAND — Idee oder Aussage des Auf'),
     ],
     "zeitangabe": [  # A07
         (AGENTS, '- Bei Zeitangaben: Empirie-Beleg nennen '),
     ],
     "tageszeit": [  # A08
-        (DISZ, '4. TAGESZEIT-BLIND — keine Spaet-Bemerku'),
+        (DISZ, '6. TAGESZEIT-BLIND — keine Spät-Bemerkun'),
         (GILT, '- [P2] Keine Tageszeit-Vorschläge — Nie '),
     ],
     "zwei_ebenen": [  # A09

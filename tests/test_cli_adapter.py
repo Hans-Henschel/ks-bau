@@ -34,9 +34,10 @@ from _ort_hilfe import PROBE_ORT  # noqa: E402
 
 
 def _oc_v2_base():
-    return {"plugins": [str((_REPO / '.opencode/plugins' / name).resolve()) for name in (
-                'ks_gate_hook', 'ks_disziplin_reminder', 'ks_kontext_melder',
-                'ks_wieder', 'ks_session_title', 'ks_bericht')],
+    return {"plugins": [*(str((_REPO / '.opencode/plugins' / name).resolve()) for name in (
+                'ks_gate_hook', 'ks_kontext_melder',
+                'ks_wieder', 'ks_session_title', 'ks_bericht')),
+                        "-ks-disziplin-reminder"],
             "small_model": model_registry.OPENCODE_TITEL_MODELL}
 
 
@@ -3901,7 +3902,7 @@ def test_3381_otel_bleibt_neben_treue_gate(monkeypatch, tmp_path, mitschrift):
     assert code == ca.EX_OK, (code, err)
     overlay = json.loads(gesehen["kind_env"][_SPERR_ENV])
     assert overlay["plugins"] == _oc_v2_base()["plugins"]
-    assert all(Path(p).is_dir() for p in overlay["plugins"])
+    assert all(Path(p).is_dir() for p in overlay["plugins"] if p != "-ks-disziplin-reminder")
     assert ca.OPENCODE_OTEL_PLUGIN not in overlay["plugins"]
     assert "plugin" not in overlay
     assert overlay["policies"] == [

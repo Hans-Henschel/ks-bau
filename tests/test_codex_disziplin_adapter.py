@@ -36,7 +36,7 @@ Die zwei gemessenen UTF-8-Kanten des Adapters:
     Faehigkeit.
   Kante B (Ausgabe): Bash-stdout wird roh gelesen und strikt als UTF-8 dekodiert.
 
-Zusaetzlich bleiben die bestehenden Vertraege erhalten: genau 12 Titel 12/12
+Zusaetzlich bleiben die bestehenden Vertraege erhalten: genau 6 Titel 6/6
 zeichengleich zur kanonischen Titeldatei `regeln/disziplin_kern_titel.txt`,
 fremdes cwd liefert `{}`, Maschinenpraefixe liefern keinen Regelblock, nur
 `hookSpecificOutput.sessionTitle` wird entfernt, leere Ausgabe und nativer Fehler werden
