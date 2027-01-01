@@ -4804,6 +4804,33 @@ def _verwerfen_seite_unveraendert(naht, s, kopf, beleg):
         return False
 
 
+def _liegt_in(naht, haupt, kopf, staende, erlaubt=(0, 1)):
+    """True, wenn `kopf` Vorfahr (oder gleich) eines der `staende` im Repo `haupt` ist."""
+    return any(naht.git("merge-base", "--is-ancestor", kopf, stand, erlaubt=erlaubt, cwd=haupt).returncode == 0
+               for stand in staende)
+
+
+def _verwerfen_lose_koepfe_pruefen(naht, nr, s, roh, wege, plan):
+    """Registrierungen von Hand geloeschter Ordner, die der Lauf austraegt: ihr HEAD muss gesichert sein.
+
+    `roh` = `worktree list --porcelain -z` im Repo der Seite, `wege` = normierte Pfade, die der Lauf austragen wuerde,
+    `plan` = Sicherungsplan der Seite. Ein HEAD auf einem Ticket-Zweig haengt an diesem Zweig. Jeder andere ist nach
+    dem Austrag unter Umstaenden unerreichbar; unlesbar zaehlt wie nicht gesichert."""
+    staende = [*(sha for _, _, sha in plan[0]), *(sha for _, sha in plan[1]), "origin/main"]
+    for eintrag in roh.split("\0\0"):
+        zeilen = eintrag.split("\0")
+        if not zeilen[0].startswith("worktree ") or norm(zeilen[0][9:]) not in wege or _pfad_steht(zeilen[0][9:]):
+            continue
+        if any(z.startswith(f"branch refs/heads/ticket/{nr}-") for z in zeilen):
+            continue
+        kopf = next((z[5:] for z in zeilen if z.startswith("HEAD ")), "")
+        if kopf and _liegt_in(naht, s.haupt, kopf, staende, erlaubt=(0, 1, 128)):
+            continue
+        raise Abbruch(f"{s.art}: Ordner {zeilen[0][9:]} fehlt, sein Commit {kopf or 'unlesbar'} liegt in keinem "
+                      f"gesicherten Stand und nicht in origin/main; Handgriff: `git branch ticket/{nr}-rest "
+                      f"{kopf or '<commit>'}` im Repo {s.haupt}, danach denselben Befehl wiederholen; nichts geaendert")
+
+
 class _TicketNichtZu(Abbruch):
     """Waehrend des Raeumens ist das Ticket nicht belegt zu: keine weitere Raeum-Wirkung."""
 
@@ -4873,6 +4900,8 @@ def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_er
 
     Vor jeder Wirkung teilt jeder vorhandene Ordner Git-Verzeichnis und Orca-Repo mit seinem Hauptklon;
     vor dem Schliessen liegt sein HEAD in einem gesicherten Stand der Seite oder in ihrem origin/main.
+    Fehlt ein Ordner, den der Lauf austragen wuerde, und liegt sein HEAD weder auf einem Ticket-Zweig noch in
+    einem Stand des Sicherungsplans oder in origin/main, endet der Lauf vor jeder Wirkung mit dem Handgriff.
     Orca-Eintraege fremder Repos zaehlen nicht, mit oder ohne Ordner. Ein Projekt-Eintrag ohne Ordner
     ist ein Handgriff in Orca, kein Fortsetzen.
 
@@ -5023,10 +5052,10 @@ def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_er
         naht.git("fetch", "origin", cwd=s.haupt)
     zweige = {s.art: _ticket_zweige(naht, nr, s.haupt) for s in seiten}
     # Ein anderswo ausgecheckter Ticket-Zweig liesse spaeter `git branch -D` nach dem Schliessen scheitern.
+    listen = {}
     for s in seiten:
-        if not zweige[s.art]:
-            continue
         liste = naht.git("worktree", "list", "--porcelain", "-z", cwd=s.haupt)
+        listen[s.art] = liste.stdout
         warn = lesung_vollstaendig(liste, f"worktree list --porcelain {s.haupt}")
         if warn:
             raise Abbruch(f"worktree list --porcelain {s.haupt}: Lesung unvollständig: {warn}; nichts geaendert")
@@ -5038,6 +5067,11 @@ def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_er
                 raise Abbruch(f"Ticket-Zweig {z} in anderem Worktree ausgecheckt ({ort}); nichts geaendert")
     plaene = {s.art: _ruhe_sichern_planen(naht, nr, zweige[s.art], None, s.haupt, ks_bau=True,
                                           alle_origin=True) for s in seiten}
+    for s in seiten:
+        wege = {norm(e["path"]) for rs, e in reste if rs.art == s.art}
+        if s.ordner is None and s.soll is not None:
+            wege.add(norm(s.soll))
+        _verwerfen_lose_koepfe_pruefen(naht, nr, s, listen[s.art], wege, plaene[s.art])
     marken = _verworfen_marken(_verworfen_kommentare(naht, nr), nr)
     fortsetzung = zustand == "CLOSED" and bool(marken)
     if fortsetzung:
@@ -5078,8 +5112,7 @@ def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_er
         # Geraeumt wird der Ordner: sein festgehaltener Stand muss in einem gesicherten liegen.
         for s in vorhanden:
             staende = [*(sha for _, _, sha in sich[s.art]), "origin/main"]
-            if not any(naht.git("merge-base", "--is-ancestor", koepfe[s.art], stand, erlaubt=(0, 1),
-                                cwd=s.haupt).returncode == 0 for stand in staende):
+            if not _liegt_in(naht, s.haupt, koepfe[s.art], staende):
                 raise Abbruch(f"{s.art}: Stand {koepfe[s.art]} im Ordner {s.ordner} liegt in keinem gesicherten "
                               "Stand und nicht in origin/main")
     except (Abbruch, OSError, KeyboardInterrupt, SystemExit) as exc:

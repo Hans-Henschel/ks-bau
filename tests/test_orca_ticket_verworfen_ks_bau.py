@@ -2210,3 +2210,35 @@ def test_projekt_wieder_geoeffnet_waehrend_werkstueck_raeumen_behaelt_zweig(baue
     assert w.projekt_dir.exists() == (nach == "lesung") and w.projekt_entry and w.code.is_dir(), out
     assert bool(_git(w.projekt_haupt, "branch", "--list", ZWEIG)) == (nach != "zweig"), out
     assert not [a for a in w.effects if a[:3] == ("orca", "worktree", "rm") and str(w.projekt_dir) in a[-1]], out
+
+
+@pytest.mark.parametrize("lage", ["papier-rest", "papier-soll", "code-rest", "projekt-soll"])
+def test_geloeschter_ordner_mit_losem_head_bricht_ab(bauen, capsys, lage):
+    """Fehler: Commits eines von Hand geloeschten Ordners mit losem HEAD gehen ohne Meldung verloren.
+
+    Naechster: test_loser_head_bricht_ab; neu: Ordner fehlt, nur die Git-Registrierung haelt den HEAD.
+    `rest`: Austrag ueber den Orca-Rest; `soll`: ohne Orca-Eintrag ueber den Soll-Pfad.
+    Rueckverfolgung: Bauplan V1 | "Zuerst liegt alles nachweislich auf GitHub, dann wird das Ticket
+    geschlossen, dann werden die Ordner geraeumt."
+    """
+    seite, weg = lage.split("-")
+    w = bauen(seite == "projekt")
+    remote, haupt, pfad, _, flag = w.seiten()[seite]
+    _git(pfad, "checkout", "--detach")
+    _git(pfad, "commit", "--allow-empty", "-m", "loser Kopf")
+    los = _git(pfad, "rev-parse", "HEAD")
+    shutil.rmtree(pfad, onerror=_beschreibbar)  # eigener tmp_path-Worktree; Registrierung absichtlich behalten
+    if weg == "soll":
+        setattr(w, flag, False)
+    rc, out = lauf(w, capsys)
+    assert rc == 1 and los in out and ot.norm(str(pfad)) in ot.norm(out), out
+    assert f"git branch ticket/{NR}-rest {los}" in out, out
+    assert w.state == "OPEN" and not marken(w) and not w.effects, out
+    assert all(v is None for v in w.auf_github().values()), out
+    assert los in _git(haupt, "worktree", "list", "--porcelain"), out
+
+    _git(haupt, "branch", f"ticket/{NR}-rest", los)  # der genannte Handgriff
+    rc, out = lauf(w, capsys)
+    assert rc == 0, out
+    assert _git(remote, "rev-parse", f"ticket/{NR}-rest") == los, out
+    assert w.state == "CLOSED" and not _git(haupt, "branch", "--list", f"ticket/{NR}-*"), out

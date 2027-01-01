@@ -310,7 +310,7 @@ Jeder vorhandene Ordner teilt vor jeder Wirkung sein Git-Verzeichnis (`git_commo
 Hauptklon seiner Seite, und sein Orca-Eintrag führt dessen Repo-Id; sonst Abbruch mit Pfad. Das
 Git-Verzeichnis wird vor dem Räumen erneut verglichen. Nach dem Sichern und vor dem Schließen liegt
 der festgehaltene HEAD jedes Ordners in einem gesicherten Stand der Seite oder in ihrem
-`origin/main`; sonst wird nichts geschlossen und nichts geräumt. Die Repo-Ids stehen vorab je Seite
+`origin/main`; sonst wird nichts geschlossen und nichts geräumt. Fehlt ein Ordner, führt Git ihn noch und liegt sein HEAD weder auf einem Ticket-Zweig noch in einem Stand des Sicherungsplans oder in `origin/main`, endet der Lauf vor jeder Wirkung und nennt Pfad, Commit und den Handgriff `git branch ticket/<nr>-rest <commit>`. Die Repo-Ids stehen vorab je Seite
 fest: Für Papier und Code ist „nicht eindeutig“ ein Abbruch; ein Projekt ohne eigenen Ordner darf in
 Orca fehlen, mehrere Treffer bleiben ein Abbruch. Ein Eintrag ohne Ordner aus einem Repo ohne Seite
 wird übergangen; ist sein Host nicht lokal oder die Zuordnung mehrdeutig, nennt der Abbruch Id und Pfad.
