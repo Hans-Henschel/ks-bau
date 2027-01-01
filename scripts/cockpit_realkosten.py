@@ -303,21 +303,28 @@ def _aufladungen(liste, anbieter, zeitraum):
 
 
 def aufladungen_erwartet(liste, anbieter, zeitraum):
-    """Monatsrechnung und Eingabe-Aufgabe verwenden dieselbe Laufzeit-Regel."""
+    """Monatsrechnung und Eingabe-Aufgabe verwenden dieselbe Laufzeit-Regel.
+
+    Ein unbekannter Anbieter ohne jedes Abo und ohne jede Aufladung steht nur
+    noch in `aufladbar` (etwa nach einer Absage): von ihm wird nichts erwartet.
+    """
+    hat_abo = any(a['anbieter'] == anbieter for a in liste['abos'])
+    if (anbieter not in BEKANNTE_ANBIETER and not hat_abo
+            and not any(z['anbieter'] == anbieter for z in liste['aufladungen'])):
+        return False
     return (anbieter in liste['aufladbar']
             and (bool(_aktive_eintraege(liste, anbieter, zeitraum))
                  or bool(_aufladungen(liste, anbieter, zeitraum))
-                 or not any(a['anbieter'] == anbieter for a in liste['abos'])))
+                 or not hat_abo))
 
 
 def monatskosten(liste, jahr, monat):
     """Ein Tarif je Abo: am ersten aktiven Tag, nicht belegte Zahlungen."""
     zeitraum = (date(jahr, monat, ERSTER_TAG), date(jahr, monat, monthrange(jahr, monat)[LETZTER_INDEX]))
+    # `aufladbar` allein bringt keinen Anbieter in die Rechnung.
     namen = dict.fromkeys(BEKANNTE_ANBIETER)
     for abo in liste["abos"]:
         namen[abo["anbieter"]] = None
-    for name in liste["aufladbar"]:
-        namen[name] = None
     for ladung in liste["aufladungen"]:
         namen[ladung["anbieter"]] = None
     anbieter = {}
@@ -816,7 +823,7 @@ def _neu_abspielen(journal, wirksam, start, bisher_wirksam=None):
         except (ValueError, OverflowError) as exc:
             raise EingabeAbgewiesen('Datum der Journal-Eingabe nicht bestimmbar: ' + z['zeit']) from exc
         try:
-            _anwenden(neu, z['eingabe'], heute=tag, journalisieren=False, journal_davor=journal[:i])
+            _anwenden(neu, z['eingabe'], heute=tag, journalisieren=False)
         except EingabeAbgewiesen as exc:
             if bisher_wirksam is not None and i not in bisher_wirksam:
                 raise EingabeAbgewiesen('Voraussetzung fehlt für ' + ' '.join(z['eingabe'])
@@ -886,21 +893,7 @@ def absage(abos, anbieter, bezeichnung, datum, heute):
     return reihe if datum == vortag else []
 
 
-def _erst_durch_anlage_aufladbar(journal, anbieter):
-    """Wahr, wenn erst eine Anlage den Anbieter aufladbar gemacht hat.
-
-    Massgeblich ist der Stand vor der juengsten Anlage, vor der er kein Abo
-    hatte. Ohne solche Anlage im Journal kam er nicht durch sie hinzu.
-    """
-    for z in reversed(journal):
-        if (z['eingabe'][:2] == ['abo', anbieter]
-                and not any(a['anbieter'] == anbieter for a in z['vorher']['abos'])):
-            return anbieter not in z['vorher']['aufladbar']
-    return False
-
-
-def _anwenden(daten, argv, *, heute=None, journalisieren=True, zeitpunkt=None, journal_davor=None):
-    """journal_davor: beim Neu-Abspielen die Eintraege vor dieser Eingabe."""
+def _anwenden(daten, argv, *, heute=None, journalisieren=True, zeitpunkt=None):
     if argv == ["zurueck"]:
         if not daten["journal"]:
             raise EingabeAbgewiesen("Journal ist leer")
@@ -963,7 +956,7 @@ def _anwenden(daten, argv, *, heute=None, journalisieren=True, zeitpunkt=None, j
             _datum(datum)
             passend = [a for a in daten["abos"]
                        if (a["anbieter"], a["bezeichnung"]) == (anbieter, bezeichnung)]
-            abgesagt = entfernt = absage(daten["abos"], anbieter, bezeichnung, datum, heute)
+            entfernt = absage(daten["abos"], anbieter, bezeichnung, datum, heute)
             if not entfernt:
                 ziele = [a for a in passend if a["ab"] is None or a["ab"] <= datum]
                 if not ziele:
@@ -973,19 +966,9 @@ def _anwenden(daten, argv, *, heute=None, journalisieren=True, zeitpunkt=None, j
                 if not (entfernt and ziel["bis"] is not None and ziel["bis"] < datum):
                     ziel["bis"] = datum
             daten["abos"] = [a for a in daten["abos"] if a not in entfernt]
-            # Eine Absage darf keinen aufladbaren Anbieter ohne Abo zuruecklassen,
-            # den es ohne die Anlage nicht gaebe (sonst "Preis fehlt" fuer immer).
-            if (abgesagt
-                    and not any(x["anbieter"] == anbieter for x in [*daten["abos"], *daten["aufladungen"]])
-                    and _erst_durch_anlage_aufladbar(
-                        daten["journal"] if journal_davor is None else journal_davor, anbieter)):
-                daten["aufladbar"] = [name for name in daten["aufladbar"] if name != anbieter]
         case ["aufladung", anbieter, datum, betrag]:
             if anbieter not in daten["aufladbar"]:
                 raise EingabeAbgewiesen("Anbieter nicht aufladbar; nutze abo ... aufladbar")
-            if anbieter not in BEKANNTE_ANBIETER and not any(
-                    a["anbieter"] == anbieter for a in daten["abos"]):
-                raise EingabeAbgewiesen("Unbekannter Anbieter")
             daten["aufladungen"].append({"anbieter": anbieter,
                                           "datum": _datum(datum).isoformat(),
                                           "betrag": _eingabe_betrag(betrag)})

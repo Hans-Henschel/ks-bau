@@ -891,7 +891,7 @@ def test_w16_geplantes_abo_beenden(welt):
     nicht = p.get_by_role('button', name='Testdienst doch nicht', exact=True)
     expect(nicht).to_have_text('Doch nicht')
     nicht.click()
-    # E8c-7: „Doch nicht“ sagt ueber `ende` ab, statt die Eingabe zurueckzunehmen.
+    # E8c-7: „Doch nicht“ sagt ueber `absagen` ab, statt die Eingabe zurueckzunehmen.
     expect(p.locator('#ae-meldung')).to_contain_text('Abgesagt: Testdienst')
     expect(nicht).to_have_count(0)
     assert abos(welt, 'Testdienst') == []

@@ -1989,7 +1989,7 @@ def test_w16_geplantes_abo_faellt_ganz_weg(ablage, monkeypatch):
 
 # Rueckverfolgung: W13 Beispiel 45 („dann läuft es ohne Ende weiter“; Gegenstueck
 # Absage) und E8c-7 A. Nachbar: test_w16_geplantes_abo_faellt_ganz_weg prueft nur
-# die Abos; hier der Anbieter in `aufladbar`, den erst die Anlage eingetragen hat.
+# die Abos; hier, was vom abgesagten Anbieter sichtbar bleibt.
 def test_w16_absage_hinterlaesst_keinen_anbieter(ablage, monkeypatch):
     uhr = ['2026-12-20T10:00:00+00:00']
     monkeypatch.setattr(rk, '_jetzt', lambda: uhr[0])
@@ -1999,10 +1999,10 @@ def test_w16_absage_hinterlaesst_keinen_anbieter(ablage, monkeypatch):
         return d
 
     def kein_rest(d):
-        assert 'Testdienst' not in d['aufladbar']
         kosten = rk.monatskosten(d, 2026, 12)
         assert 'Testdienst' not in kosten['anbieter']
         assert not any('Testdienst' in grund for grund in kosten['gruende'])
+        assert not rk.aufladungen_erwartet(d, 'Testdienst', DEZEMBER)
 
     _w16_tu('abo', 'Agy', 'Abo', '17')
     frueher = rk.lade_preisliste()['journal'][-1]['zeit']
@@ -2011,7 +2011,8 @@ def test_w16_absage_hinterlaesst_keinen_anbieter(ablage, monkeypatch):
     kein_rest(weg)
     assert len(weg['journal']) == len(angelegt['journal']) + 1
     d, _ = _w16_tu('zuruecknehmen', weg['journal'][-1]['zeit'])
-    assert (d['abos'], d['aufladbar']) == (angelegt['abos'], ['Testdienst'])
+    assert d['abos'] == angelegt['abos']
+    assert 'Testdienst' in rk.monatskosten(d, 2026, 12)['anbieter']
     d, _ = _w16_tu('zuruecknehmen', d['journal'][-1]['zeit'])
     kein_rest(d)
     # Neu abgespielt (Ruecknahme einer aelteren Eingabe) faellt er ebenso weg.
@@ -2021,14 +2022,62 @@ def test_w16_absage_hinterlaesst_keinen_anbieter(ablage, monkeypatch):
     # Zwei geplante Reihen: erst mit der letzten faellt der Anbieter weg.
     _w16_tu('abo', 'Testdienst', 'A', '29', 'neu', 'ab', '2027-01-01', 'aufladbar')
     _w16_tu('abo', 'Testdienst', 'B', '7', 'ab', '2027-01-01')
-    assert absagen('Testdienst', 'A')['aufladbar'] == ['Testdienst']
+    assert 'Testdienst' in rk.monatskosten(absagen('Testdienst', 'A'), 2026, 12)['anbieter']
     kein_rest(absagen('Testdienst', 'B'))
-    # Vorher schon aufladbar (hier von Hand in der Liste): er bleibt.
-    assert az.aendere(rk.ABLAGE_NAME, lambda d: {**d, 'aufladbar': ['Command Code']},
-                      lambda t: pytest.fail(t))
+    # Ein bekannter Anbieter behaelt seine Fragen.
     _w16_tu('abo', 'Command Code', 'Abo', '7', 'ab', '2027-01-01', 'aufladbar')
-    assert absagen('Command Code')['aufladbar'] == ['Command Code']
-    # Mit eingetragener Zahlung bleibt er auch, wenn erst die Anlage ihn eintrug.
+    d = absagen('Command Code')
+    assert 'Preis Command Code fehlt' in rk.monatskosten(d, 2026, 12)['gruende']
+    assert rk.aufladungen_erwartet(d, 'Command Code', DEZEMBER)
+    # Mit eingetragener Zahlung bleibt er sichtbar.
     _w16_tu('abo', 'Probedienst', 'Abo', '29', 'neu', 'ab', '2027-01-01', 'aufladbar')
     _w16_tu('aufladung', 'Probedienst', '2026-12-20', '17')
-    assert 'Probedienst' in absagen('Probedienst')['aufladbar']
+    assert 'Probedienst' in rk.monatskosten(absagen('Probedienst'), 2026, 12)['anbieter']
+
+
+DEZEMBER = (date(2026, 12, 1), date(2026, 12, 31))
+
+
+# Rueckverfolgung: W13 Beispiel 45 („dann läuft es ohne Ende weiter“; Gegenstueck
+# Absage) und E8c-7. Nachbar: test_w16_absage_hinterlaesst_keinen_anbieter sagt
+# nur ab; hier zaehlt allein der Listenstand, auch nach zurueckgenommener Zahlung.
+def test_w16_anbieter_ohne_abo_und_aufladung_zaehlt_nicht(ablage, monkeypatch):
+    monkeypatch.setattr(rk, '_jetzt', lambda: '2026-12-20T10:00:00+00:00')
+    d, _ = _w16_tu('abo', 'Agy', 'Abo', '17')
+    ohne = rk.monatskosten(d, 2026, 12)
+
+    def unsichtbar(d):
+        assert rk.monatskosten(d, 2026, 12) == ohne
+        assert not rk.aufladungen_erwartet(d, 'Testdienst', DEZEMBER)
+
+    def zahlen():
+        d, _ = _w16_tu('aufladung', 'Testdienst', '2026-12-20', '17')
+        assert rk.monatskosten(d, 2026, 12)['anbieter']['Testdienst']['aufladungen_eur'] == 17
+        return d['journal'][-1]['zeit']
+
+    def planen_und_absagen(name):
+        _w16_tu('abo', 'Testdienst', name, '29', 'neu', 'ab', '2027-01-01', 'aufladbar')
+        return _w16_tu('ende', 'Testdienst', name, '2026-12-31')[0]
+
+    unsichtbar(planen_und_absagen('A'))
+    # Eine Aufladung bleibt moeglich, macht ihn sichtbar und laesst sich zuruecknehmen.
+    unsichtbar(_w16_tu('zuruecknehmen', zahlen())[0])
+    # Zahlung vor zwei abgesagten Reihen: nach ihrer Ruecknahme bleibt nichts haengen.
+    erste = zahlen()
+    planen_und_absagen('B')
+    planen_und_absagen('C')
+    unsichtbar(_w16_tu('zuruecknehmen', erste)[0])
+
+
+# Rueckverfolgung: W13 Beispiel 46 („dann fallen nur Deine 25 € weg“). Nachbar:
+# test_w16_zuruecknehmen_behaelt_aufladbar_bei_abhaengigen kennt keine Absage.
+def test_w16_absage_sperrt_keine_ruecknahme(monkeypatch):
+    monkeypatch.setattr(rk, '_jetzt', lambda: '2026-12-20T10:00:00+00:00')
+    _w16_tu('abo', 'Command Code', 'Abo', '7', 'ab', '2027-01-01', 'aufladbar')
+    d, _ = _w16_tu('aufladung', 'Command Code', '2026-12-10', '25')
+    falsch = d['journal'][-1]['zeit']
+    _w16_tu('ende', 'Command Code', 'Abo', '2026-12-31')
+    _w16_tu('aufladung', 'Command Code', '2026-12-20', '30')
+    d, _ = _w16_tu('zuruecknehmen', falsch)
+    assert [z['betrag'] for z in d['aufladungen']] == [30]
+    assert d['abos'] == []

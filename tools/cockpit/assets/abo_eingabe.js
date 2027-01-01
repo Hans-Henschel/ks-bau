@@ -266,7 +266,7 @@
     else if (act === 'sichern') sichern(k); else if (act === 'doppelja') sichern(k, true);
     else if (act === 'keine') { const [, p] = JSON.parse(k); senden({aktion: 'keine', anbieter: p, monat: st.heute.slice(0, 7)}, null, [knopf(K('laden', p, 'liste'), 'auf')]); }
     else if (act === 'weiter') { const [, p, n] = JSON.parse(k); senden({aktion: 'weiter', anbieter: p, name: n}, null, [knopf(k, 'auf')]); }
-    else if (act === 'absagen') { const [, p, n] = JSON.parse(k); senden({aktion: 'ende', anbieter: p, name: n, bis: b.dataset.bis}, null, [knopf(K('neu'), 'auf'), a => a.dataset.act === 'verlauf']); }
+    else if (act === 'absagen') { const [, p, n] = JSON.parse(k); senden({aktion: 'absagen', anbieter: p, name: n, bis: b.dataset.bis}, null, [knopf(K('neu'), 'auf'), a => a.dataset.act === 'verlauf']); }
     else if (act === 'undo') {
       // Aus der Meldung zurueck zur letzten Stelle, aus der Liste zum neuen Eintrag.
       const ziele = b.closest('#ae-meldung') ? letztesZiel : [a => a.dataset.act === 'undo' && a.closest('.ae-verlauf')];
@@ -372,7 +372,7 @@
       if (!zurueck) letztesZiel = ziel;
       const g = r.daten.gespeichert;
       // Ruecknahme und Absage nennen sich selbst, ohne „Gespeichert:“ davor.
-      const eigen = g && (zurueck || (koerper.aktion === 'ende' && g.text.startsWith('Abgesagt: ')));
+      const eigen = g && (zurueck || (['ende', 'absagen'].includes(koerper.aktion) && g.text.startsWith('Abgesagt: ')));
       if (ohneAnzeige) {
         const satz = g ? (eigen ? g.text : 'Gespeichert: ' + g.text) : 'Gespeichert';
         nachher = {satz: satz.replace(/\.$/, '')}; schutz();

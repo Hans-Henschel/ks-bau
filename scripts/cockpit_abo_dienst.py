@@ -11,7 +11,7 @@ GET /stand -> {merkmal, heute: ISO-Tag, monat, naechster, summe: Zahl|null,
  abos: [{name,titel,preis: Text|null,endet,notiz,ab,bis,geplant: [Abo],
          ende: ISO-Tag|null (Ende der ganzen Reihe),
          absage_bis: ISO-Tag|null (gesetzt, solange die Reihe erst geplant ist;
-         `ende` mit diesem Tag sagt sie ab)}],
+         `absagen` mit diesem Tag sagt sie ab, Befehl `ende`)}],
  aufladungen: {zahl,summe,zuletzt,keine,eintraege: [Zahlung],letzter_betrag}}],
  aufgaben: [{art,anbieter,name,text,ab?,bis?}], verlauf: [{zeit,anzeigezeit: ISO-Zeit|null,text,ruecknehmbar,zurueckgenommen}],
  erstpreis traegt ab als Text (leer = Abschnitt ohne Beginn); die Aufgabe
@@ -77,6 +77,7 @@ AKTIONEN = {
     'preis': ('anbieter name betrag ab', lambda f, h: ['preis', f['anbieter'], f['name'], f['betrag'], 'ab', f['ab']]),
     'erstpreis': ('anbieter name betrag ab', lambda f, h: ['preis', f['anbieter'], f['name'], f['betrag'], 'ab', f['ab'] or date.min.isoformat()]),
     'ende': ('anbieter name bis', lambda f, h: ['ende', f['anbieter'], f['name'], f['bis']]),
+    'absagen': ('anbieter name bis', lambda f, h: ['ende', f['anbieter'], f['name'], f['bis']]),
     'weiter': ('anbieter name', lambda f, h: ['weiter', f['anbieter'], f['name']]),
     'neu': ('anbieter name betrag ab aufladbar', lambda f, h: ['abo', f['anbieter'], f['name'], f['betrag'], 'neu', 'ab', f['ab'], *(['aufladbar'] if f['aufladbar'] == 'ja' else [])]),
     'aufladung': ('anbieter betrag datum bestaetigt', lambda f, h: ['aufladung', f['anbieter'], f['datum'], f['betrag']]),
@@ -716,7 +717,7 @@ class Anfrage(BaseHTTPRequestHandler):
             return self.fehler(503, 'nicht_gespeichert', 'Nicht gespeichert. Die Eingabe konnte nicht vorbereitet werden.')
         frage, ruecknahme, bestaetigung, verworfen, abweisung_details = [], [], [], [], []
         hoch, direkt = [], []  # Rueckfrage zum Betrag; eigene, schon fertige Meldung.
-        absagen = []  # Name des Abos, wenn dieses `ende` ein geplantes Abo absagt.
+        absagen = []  # Name des Abos, wenn der Befehl `ende` ein geplantes Abo absagt.
         def vorher(d):
             if 'anbieter' in e:
                 bekannte = dict.fromkeys([*rk.BEKANNTE_ANBIETER, *d['aufladbar'],
@@ -744,12 +745,15 @@ class Anfrage(BaseHTTPRequestHandler):
             if e['aktion'] == 'zuruecknehmen':
                 if any(z['zeit'] == e['zeit'] for z in d['journal']):
                     ruecknahme.append(ruecknahme_satz(e['zeit'], heute, d['journal']))
-            if e['aktion'] == 'ende':
+            if e['aktion'] in ('ende', 'absagen'):
                 bis = rk._datum(e['bis']).isoformat()
                 beginne = [a['ab'] for a in d['abos']
                            if (a['anbieter'], a['bezeichnung']) == (e['anbieter'], e['name'])]
                 if rk.absage(d['abos'], e['anbieter'], e['name'], bis, heute):
                     absagen.append(abo_name(e['anbieter'], e['name']))
+                elif e['aktion'] == 'absagen':  # Veraltete Seite: nie ein laufendes Abo beenden.
+                    direkt.append(True)
+                    raise rk.EingabeAbgewiesen('Dieses Abo läuft inzwischen. Bitte neu ansehen.')
                 elif beginne and all(b and b > bis for b in beginne):
                     direkt.append(True)
                     raise rk.EingabeAbgewiesen(f'Das Abo beginnt erst am {tag(min(beginne), heute)}. '

@@ -127,7 +127,7 @@ HTTP-Grenze; kein Test legt Aufgaben an oder startet den Dienst dauerhaft.
 ### Lokaler Abo-Dienst (E8c-2)
 
 - Zweck: `scripts/cockpit_abo_dienst.py` liefert den Stand für „Was Du zahlst“
-  und nimmt genau acht feste Aktionen an. Schreiben der Liste ausschließlich
+  und nimmt genau neun feste Aktionen an. Schreiben der Liste ausschließlich
   über `cockpit_realkosten.ausfuehren()`. Der vollständige JSON-Vertrag steht
   im Modul-Kopf; Browser-Seite siehe E8c-3 unten. Windows-Aufgabe siehe E8c-4.
 - Start: `python scripts/cockpit_abo_dienst.py` (auch `pythonw` möglich).
@@ -188,12 +188,16 @@ HTTP-Grenze; kein Test legt Aufgaben an oder startet den Dienst dauerhaft.
   wird mit 409 `art=hoch` einmal nachgefragt; bestätigt wird mit dem wahlfreien
   Feld `betrag_bestaetigt=ja`. Ein Ende vor dem Beginn eines Abos hat eine eigene
   Meldung. Ein erst geplantes Abo trägt `absage_bis` (Tag vor dem Beginn der
-  Reihe, sonst `null`): „Doch nicht“ sendet damit die Aktion `ende`, auch nach
-  späteren Preisänderungen; Meldung „Abgesagt: <Abo>“, im Verlauf „<Abo>
-  abgesagt“. Bleiben dem Anbieter danach weder Abo noch Aufladung und hat erst
-  die Anlage ihn in `aufladbar` eingetragen, fällt er im selben Journal-Eintrag
-  auch dort weg (vorher schon aufladbar: bleibt); Rücknahme und Neu-Abspielen
-  stellen beides wieder her. `ende` trägt je Zeile das Ende der ganzen Reihe (sonst `null`).
+  Reihe, sonst `null`): „Doch nicht“ sendet damit die Aktion `absagen`
+  (Felder `anbieter`, `name`, `bis`), auch nach späteren Preisänderungen. Der
+  Dienst prüft unter dem Schloss, dass die Reihe noch ganz in der Zukunft
+  liegt, sonst 422 „Dieses Abo läuft inzwischen. Bitte neu ansehen.“ ohne
+  Schreiben; geschrieben wird der Befehl `ende`. Meldung „Abgesagt: <Abo>“, im
+  Verlauf „<Abo> abgesagt“. `aufladbar` ändert die Absage nicht: Ein nicht
+  bekannter Anbieter ohne jedes Abo und jede Aufladung zählt weder in
+  `monatskosten()` noch in `aufladungen_erwartet()` (kein fehlender Preis, keine
+  Aufgabe); eine Aufladung bleibt möglich und macht ihn wieder sichtbar.
+  `ende` trägt je Zeile das Ende der ganzen Reihe (sonst `null`).
   Bei `preis` steht ein Preis desselben Abos mit demselben Beginn als
   „(vorher 29 €)“ hinter der Bestätigung; „Dabei weggefallen“ nennt nur Preise,
   die der neue nicht genau ersetzt (anderer Zeitraum oder anderes Abo).
