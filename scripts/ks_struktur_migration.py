@@ -1,28 +1,34 @@
-"""Umschalten, wo NEUE Ticket-Ordner eines Projekts entstehen, mit Rueckweg (W-KSBAU-6, B'8.2a).
+"""Umschalten, wo NEUE Ticket-Ordner eines Projekts entstehen, mit Rueckweg (W-KSBAU-6, B'8.2a), und
+ruhende Ticket-Ordner verschieben (B'8.2b-V).
 
 Laien-Ebene: Neue Ticket-Ordner sollen unter `<Ort>/<projekt>` entstehen. Dafuer muessen zwei Stellen
-zusammenpassen: die Basis in Orca und der Schalter-Eintrag des Systems. Dieses Skript stellt beide um
-und wieder zurueck. Bestehende Ordner werden nicht verschoben und nichts wird geloescht.
+zusammenpassen: die Basis in Orca und der Schalter-Eintrag des Systems. `umstellen`/`zurueck` stellen
+beide um und wieder zurueck. `verschieben` zieht bestehende, ruhende und saubere Ticket-Ordner (Code und
+Papier) an den neuen Ort und zurueck. Nichts wird geloescht.
 
-Technik: Der Zustand je Projekt wird bei jedem Aufruf nur aus dem Befund abgeleitet (Orca-Basis und
-`<Ort>/_betrieb/umzug/<projekt>.json`); es gibt kein Journal. Fuer `kalter-stern` zaehlt allein der
-Eintrag: Papier-Ordner legt `git worktree add` an, die Orca-Basis des Repos bleibt unberuehrt.
-Wirkend nur mit `--ja-echt`.
+Technik: Der Zustand wird bei jedem Aufruf nur aus dem Befund abgeleitet (Orca-Basis und
+`<Ort>/_betrieb/umzug/<projekt>.json`, fuer `verschieben` die `git worktree list` beider Repos); es gibt
+kein Journal. Fuer `kalter-stern` zaehlt allein der Eintrag: Papier-Ordner legt `git worktree add` an, die
+Orca-Basis des Repos bleibt unberuehrt. Wirkend nur mit `--ja-echt`.
 """
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import re
+import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
+from pathlib import Path
 from types import SimpleNamespace
 
 _SKRIPTE = os.path.dirname(os.path.abspath(__file__))
 if _SKRIPTE not in sys.path:
     sys.path.insert(0, _SKRIPTE)
 
+import ks_claude_verlauf as kv  # noqa: E402
 import orca_ticket as ot  # noqa: E402
 import ticket_sitzung as ts  # noqa: E402
 import wurzeln  # noqa: E402
@@ -56,11 +62,21 @@ class Lokal:
     Ohne das lenken ORCA_ENVIRONMENT/ORCA_PAIRING_CODE auf einen anderen, dessen Zeilen auch `local`
     heissen."""
 
+    # Die Sitzungs-Lesungen der Naht, aber ueber `self.orca`, also ebenfalls nur am eigenen Rechner.
+    sitzungen_im = ot.Naht.sitzungen_im
+    sitzung_offen = ot.Naht.sitzung_offen
+
     def __init__(self, naht):
         self.naht = naht
 
     def orca(self, *args):
         return self.naht.orca(*args, "--environment", "local")
+
+    def git(self, *args, **kw):
+        return self.naht.git(*args, **kw)
+
+    def halter_messen(self, pfad):
+        return self.naht.halter_messen(pfad)
 
 
 # --- Lesen ----------------------------------------------------------------------------------------
@@ -423,6 +439,511 @@ def plan(projekte, naht):
     return code
 
 
+# --- verschieben ----------------------------------------------------------------------------------
+# Was eine Messung oder ein Schritt an den Systemgrenzen werfen kann; "nicht messbar" ist nie Entwarnung.
+MESSFEHLER = FEHLER + (ValueError, KeyError, TypeError, ImportError, SyntaxError, SystemExit)
+ANDERS = {"neu": "alt", "alt": "neu"}
+# Papier zuerst: in dieser Reihenfolge wird gemessen und verschoben.
+SEITEN = (("Papier", wurzeln.PAPIER_ORDNERNAME), ("Code", wurzeln.CODE_ORDNERNAME))
+_PAPIER_ABSCHNITT = re.compile(r"^## Papier[ \t]*\r?$.*?(?=^## |\Z)", re.MULTILINE | re.DOTALL)
+_PAPIER_PFAD = re.compile(r"^(Papier zu Ticket #\d+: `)([^`\r\n]+)(`)", re.MULTILINE)
+
+
+@dataclass
+class Seite:
+    name: str                   # "Papier" | "Code"
+    haupt: str                  # Grundkopie des Repos
+    quelle: str
+    ziel: str
+    ist: str | None = None      # wo der Ordner steht
+    kopf: str | None = None     # HEAD laut Git
+    zweig: str = ""
+
+    @property
+    def am_ziel(self):
+        return self.ist == self.ziel
+
+
+@dataclass
+class Befund:
+    nr: str
+    seiten: list
+    gruende: list
+    eintraege: list | None = None       # Orca-Liste vor jeder Wirkung; None: nicht lesbar
+    orca_fehler: str = ""
+
+    @property
+    def fertig(self):
+        return not self.gruende and all(s.am_ziel for s in self.seiten)
+
+
+def gleicher_pfad(a, b):
+    return bool(a and b) and ot.norm(a) == ot.norm(b)
+
+
+def grundkopien():
+    return {"Code": code_klon(), "Papier": wurzeln.hauptordner_ort()}
+
+
+def baeume(naht, haupt):
+    """{normierter Pfad: Felder} aus `git worktree list` des Repos."""
+    roh = naht.git("worktree", "list", "--porcelain", "-z", cwd=haupt).stdout
+    erg = {}
+    for block in roh.split("\0\0"):
+        felder = {z.partition(" ")[0]: z.partition(" ")[2] for z in block.split("\0") if z}
+        if "worktree" in felder:
+            erg[ot.norm(felder["worktree"])] = felder
+    return erg
+
+
+def orte_paar(projekt, nr):
+    alt, neu = wurzeln.ticket_orte(projekt, nr, alter_ort(projekt))
+    if neu is None:
+        raise Vorbedingung("kein neuer Ort ableitbar fuer %s" % projekt,
+                           "KS_SYSTEM_ORT setzen; KS_TICKET_WORKTREES bzw. KS_FREMD_ABLAGE leeren")
+    return str(Path(alt)), str(Path(neu))
+
+
+def alte_wege(listen):
+    """{nr: Pfad} der Arbeitsbaeume des Papier-Repos unter dem alten Code-Dach."""
+    dach = alter_ort(wurzeln.CODE_ORDNERNAME)
+    erg = {}
+    for felder in listen["Papier"].values():
+        pfad = Path(felder["worktree"])
+        if pfad.name.isdigit() and gleicher_pfad(pfad.parent, dach):
+            erg[pfad.name] = str(pfad)
+    return erg
+
+
+def kandidaten(listen, alt_weg):
+    """Nummern mit Ordner oder Git-Eintrag an einem der vier Orte; auch halbe Paare, damit sie genannt
+    werden."""
+    nummern = set()
+    for name, projekt in SEITEN:
+        for ort in orte_paar(projekt, "0"):
+            dach = os.path.dirname(ort)
+            nummern.update(os.path.basename(f["worktree"]) for f in listen[name].values()
+                           if gleicher_pfad(os.path.dirname(f["worktree"]), dach))
+            if wurzeln.ordner_steht(dach):
+                nummern.update(n for n in os.listdir(dach) if os.path.isdir(os.path.join(dach, n)))
+    return sorted((n for n in nummern if n.isdigit() and n not in alt_weg), key=int)
+
+
+def messe(was, messung, *args):
+    """Gruende einer Bedingung; scheitert die Messung, ist das selbst ein Grund."""
+    try:
+        return messung(*args)
+    except MESSFEHLER as exc:
+        return ["%s nicht messbar: %s" % (was, exc)]
+
+
+def bed_ort(s):
+    """Setzt `s.ist`. Steht der Ordner schon am Ziel, gilt dieser (abgebrochener Umzug)."""
+    quelle, ziel = wurzeln.pfad_steht(s.quelle), wurzeln.pfad_steht(s.ziel)
+    if quelle and ziel:
+        return ["%s: Ziel steht schon: %s (Ordner auch an %s)" % (s.name, s.ziel, s.quelle)]
+    if not quelle and not ziel:
+        return ["%s-Ordner fehlt: %s" % (s.name, s.quelle)]
+    s.ist = s.quelle if quelle else s.ziel
+    return []
+
+
+def bed_registriert(s, liste):
+    if s.ist is None:
+        return []
+    felder = liste.get(ot.norm(s.ist))
+    if felder is None:
+        return ["%s-Ordner steht nicht in `git worktree list` von %s: %s" % (s.name, s.haupt, s.ist)]
+    s.kopf, s.zweig = felder.get("HEAD"), felder.get("branch", "").removeprefix("refs/heads/")
+    gruende = ["%s-Ordner ist %s: %s" % (s.name, art, s.ist) for art in ("locked", "prunable") if art in felder]
+    if not os.path.isdir(s.ist):
+        gruende.append("%s-Ordner fehlt: %s" % (s.name, s.ist))
+    return gruende
+
+
+def bed_schalter():
+    return ["Schalter %s steht nicht auf neu" % projekt for _, projekt in SEITEN
+            if not wurzeln.umzug_aktiv(projekt)]
+
+
+def bed_sauber(naht, s):
+    if naht.git("status", "--porcelain", cwd=s.ist).stdout.strip():
+        return ["%s-Ordner hat ungesicherte Aenderungen: %s" % (s.name, s.ist)]
+    return []
+
+
+def bed_sitzungen(naht, s):
+    erreichbar, _beendet = ot.sitzungen_teilen(naht, s.ist, lokaler_beleg=True)
+    return ["erreichbare Sitzung %s in %s" % (e.get("orcaSessionId"), s.ist) for e in erreichbar]
+
+
+def bed_halter(naht, s):
+    befund = naht.halter_messen(s.ist)
+    gruende = ["Prozess haelt %s: %s (PID %s)" % (s.ist, name, pid) for pid, name in befund.treffer]
+    return gruende + ["Halter in %s nicht messbar: %s" % (s.ist, f) for f in befund.fehler]
+
+
+def _laufwerk(pfad):
+    return os.path.splitdrive(os.path.abspath(pfad))[0].lower()
+
+
+def bed_laufwerk(s):
+    if not s.am_ziel and _laufwerk(s.quelle) != _laufwerk(s.ziel):
+        return ["%s: Ziel liegt auf einem anderen Laufwerk: %s" % (s.name, s.ziel)]
+    return []
+
+
+def bed_standort(s):
+    return ["%s %s" % (wer, s.ist) for wer, wo in (("das Skript laeuft aus", _SKRIPTE),
+                                                   ("der Aufrufer steht in", os.getcwd()))
+            if ot.im_orca_ordner(wo, s.ist)]
+
+
+def bed_graph(nr, seiten):
+    """Kein laufender oder auf Antwort wartender Graph-Lauf, Quittungen in beiden Ordnern."""
+    import graph_starter as gs
+
+    welle, gruende, vorher = "ticket-%s" % nr, [], gs._LAUF_DIR
+    try:
+        for s in seiten:
+            ordner = str(wurzeln.runtime_pfad(s.ist, "graph_laeufe"))
+            if not wurzeln.ordner_steht(ordner):
+                continue
+            sets = set()
+            for name in os.listdir(ordner):
+                if name.startswith(welle + "__") and name.endswith(".json") and not name.endswith(".env.json"):
+                    with open(os.path.join(ordner, name), encoding="utf-8") as fh:
+                        daten = json.load(fh)
+                    if not isinstance(daten, dict):
+                        raise ValueError("Quittung %s ist kein Objekt" % name)
+                    sets.add(daten.get("set_id"))
+            gs._LAUF_DIR = ordner
+            for set_id in sets:
+                lauf = gs._lebender_lauf(welle, set_id)
+                if lauf is not None:
+                    gruende.append("Bau-Graph laeuft oder ist nicht sicher beendet (PID %s, %s) in %s"
+                                   % (lauf[0].get("pid"), lauf[1], ordner))
+                    continue
+                gruende.extend(offener_halt(gs, welle, set_id, s.ist))
+    finally:
+        gs._LAUF_DIR = vorher
+    return gruende
+
+
+def offener_halt(gs, welle, set_id, ordner):
+    quittung = gs._lade_quittung(welle, set_id, None)
+    ende = gs._eigene_endmarke(quittung)
+    if not ende or ende.get("exit_code") != 2 or gs._eigene_stopp_marke(quittung):
+        return []
+    # Die Quittung nennt einen festen Pfad; nach einem Umzug liegt die Datei im Ordner selbst.
+    for db in (quittung.get("checkpoint_db"), str(wurzeln.runtime_pfad(ordner, "graph_checkpoints.sqlite"))):
+        if db and os.path.isfile(db):
+            faden = gs._gp().faden_steuere_stand(db, welle)
+            if faden["fehler"]:
+                return ["Halt des Bau-Graphen nicht messbar: %s" % faden["fehler"]]
+            return ["Bau-Graph wartet auf Antwort in %s" % ordner] if faden["next"] else []
+    return ["Halt des Bau-Graphen nicht messbar: Checkpoint-Datei fehlt in %s" % ordner]
+
+
+def lies_orca(naht, seiten):
+    pfad = next((s.ist for s in seiten if s.name == "Code" and s.ist), None)
+    return ot.orca_eintraege(naht, "Orca-Liste unvollstaendig", lokaler_pfad=pfad)
+
+
+def messen(naht, nr, nach):
+    """Alle Bedingungen eines Tickets, frisch gelesen. Steht schon beides am Ziel, zaehlen nur Ort und
+    Git-Eintrag."""
+    haupt = grundkopien()
+    listen = {name: baeume(naht, pfad) for name, pfad in haupt.items()}
+    alt_weg = alte_wege(listen)
+    if nr in alt_weg:
+        return Befund(nr, [], ["Ordner des alten Wegs: %s" % alt_weg[nr]])
+    seiten, gruende = [], []
+    for name, projekt in SEITEN:
+        alt, neu = orte_paar(projekt, nr)
+        s = Seite(name, haupt[name], *((alt, neu) if nach == "neu" else (neu, alt)))
+        gruende += messe("%s-Ort" % name, bed_ort, s)
+        gruende += messe("%s-Git-Eintrag" % name, bed_registriert, s, listen[name])
+        seiten.append(s)
+    befund = Befund(nr, seiten, gruende)
+    try:
+        befund.eintraege = lies_orca(naht, seiten)
+    except MESSFEHLER as exc:
+        befund.orca_fehler = str(exc)
+    if befund.fertig:
+        return befund
+    if befund.orca_fehler:
+        gruende.append("Orca-Liste nicht messbar: %s" % befund.orca_fehler)
+    if nach == "neu":
+        gruende += messe("Schalter", bed_schalter)
+    vorhanden = [s for s in seiten if s.ist]
+    for s in vorhanden:
+        if os.path.isdir(s.ist):
+            gruende += messe("git status in %s" % s.ist, bed_sauber, naht, s)
+            gruende += messe("Sitzungen in %s" % s.ist, bed_sitzungen, naht, s)
+            gruende += messe("Halter in %s" % s.ist, bed_halter, naht, s)
+        gruende += messe("Laufwerk", bed_laufwerk, s)
+        gruende += messe("Standort", bed_standort, s)
+    gruende += messe("Bau-Graph", bed_graph, nr, vorhanden)
+    return befund
+
+
+def verschiebe(naht, befund):
+    """Je Seite `git worktree move`, danach der Git-Verweis am neuen Ort."""
+    for s in befund.seiten:
+        if s.am_ziel:
+            continue
+        os.makedirs(os.path.dirname(s.ziel), exist_ok=True)
+        naht.git("worktree", "move", s.quelle, s.ziel, cwd=s.haupt)
+        oben = naht.git("rev-parse", "--show-toplevel", cwd=s.ziel).stdout.strip()
+        kopf = naht.git("rev-parse", "HEAD", cwd=s.ziel).stdout.strip()
+        schmutz = naht.git("status", "--porcelain", cwd=s.ziel).stdout.strip()
+        if not gleicher_pfad(oben, s.ziel) or kopf != s.kopf or schmutz:
+            raise Vorbedingung("%s: Git-Verweis am neuen Ort weicht ab (Kopf %s, HEAD %s, status %r)"
+                               % (s.name, oben, kopf, schmutz), "git -C \"%s\" status" % s.ziel)
+
+
+# --- Nachzug --------------------------------------------------------------------------------------
+def orca_schalter(befund, s, alt, neu, neue, frisch):
+    """Schalter fuer `orca worktree set` am neuen Eintrag. Ohne `frisch` (frueher verschoben) werden nur
+    Luecken gefuellt, damit spaetere Aenderungen von Hand stehen bleiben."""
+    erg = []
+    nummer = (alt or {}).get("linkedIssue") or (befund.nr if s.name == "Code" else None)
+    ist = neu.get("linkedIssue")
+    if nummer is not None and str(ist) != str(nummer) and (frisch or ist is None):
+        erg += ["--issue", str(nummer)]
+    if alt is None:
+        return erg
+    name, ist = alt.get("displayName"), neu.get("displayName")
+    if name and name != ist and (frisch or ist in (None, "", os.path.basename(s.ziel), s.zweig)):
+        erg += ["--display-name", name]
+    eltern, ist = alt.get("parentWorktreeId"), neu.get("parentWorktreeId")
+    for andere in befund.seiten:        # Eltern ist der andere Ordner desselben Tickets: dessen neue Id
+        if eltern and gleicher_pfad(ot.worktree_pfad_teil(eltern), andere.quelle) and andere.name in neue:
+            eltern = neue[andere.name]["id"]
+    if eltern and eltern != ist and (frisch or not ist):
+        erg += ["--parent-worktree", "id:" + eltern]
+    elif not eltern and ist and frisch:
+        erg += ["--no-parent"]
+    return erg
+
+
+def orca_offen(naht, befund, frisch):
+    """(offene `worktree set`-Aufrufe, fehlende neue Eintraege)."""
+    if befund.eintraege is None:
+        raise Vorbedingung("Orca-Liste nicht lesbar: %s" % befund.orca_fehler, ORCA_HANDGRIFF)
+    jetzt = lies_orca(naht, befund.seiten)
+    neue, fehlt, aufrufe = {}, [], []
+    for s in befund.seiten:
+        eintrag = ot.eintrag_finden(jetzt, s.ziel)
+        if eintrag is not None:
+            neue[s.name] = eintrag
+    for s in befund.seiten:
+        alt, neu = ot.eintrag_finden(befund.eintraege, s.quelle), neue.get(s.name)
+        if neu is None:
+            if alt is not None or s.name in frisch:
+                fehlt.append(s.ziel)
+            continue
+        schalter = orca_schalter(befund, s, alt, neu, neue, s.name in frisch)
+        if schalter:
+            aufrufe.append(["worktree", "set", "--worktree", "path:" + s.ziel, *schalter])
+        # Kinder: wer heute oder vor dem Verschieben auf den alten Ordner zeigte.
+        frueher = {ot.norm(e["path"]) for e in befund.eintraege
+                   if gleicher_pfad(ot.worktree_pfad_teil(e.get("parentWorktreeId")), s.quelle)}
+        for kind in jetzt:
+            if (kind.get("hostId") != "local" or not os.path.isdir(kind["path"])
+                    or kind.get("parentWorktreeId") == neu["id"]
+                    or any(gleicher_pfad(kind["path"], x.ziel) for x in befund.seiten)):
+                continue
+            if (ot.norm(kind["path"]) in frueher
+                    or gleicher_pfad(ot.worktree_pfad_teil(kind.get("parentWorktreeId")), s.quelle)):
+                aufrufe.append(["worktree", "set", "--worktree", "path:" + kind["path"],
+                                "--parent-worktree", "id:" + neu["id"]])
+    return aufrufe, fehlt
+
+
+def auftrag_offen(befund):
+    """(Datei, neuer Inhalt), wenn `## Papier` in Auftrag.md noch den alten Papier-Pfad nennt, sonst None."""
+    seiten = {s.name: s for s in befund.seiten}
+    datei = Path(seiten["Code"].ziel) / ts.AUFTRAG
+    if not datei.is_file():
+        return None
+    papier = seiten["Papier"]
+    alt = datei.read_bytes().decode("utf-8")
+
+    def pfad(m):
+        return m[1] + papier.ziel + m[3] if gleicher_pfad(m[2], papier.quelle) else m[0]
+
+    neu = _PAPIER_ABSCHNITT.sub(lambda a: _PAPIER_PFAD.sub(pfad, a[0]), alt)
+    return None if neu == alt else (datei, neu.encode("utf-8"))
+
+
+def verlauf_offen(befund):
+    """[(Projekte-Ordner, Eintrag, Seite)]: alter Claude-Verlauf vorhanden, am neuen Pfad noch keiner."""
+    projekte = kv.projekte_vorgabe()
+    if not os.path.isdir(projekte):
+        return []
+    return [(projekte, e, s) for s in befund.seiten
+            for e in kv.plan(projekte, s.quelle, s.ziel, genau=True) if not e["ziel_vorhanden"]]
+
+
+def nachzug_offen(naht, befund, frisch):
+    """Beschreibung dessen, was noch fehlt (nur lesend)."""
+    offen = []
+    try:
+        if auftrag_offen(befund):
+            offen.append("Papier-Pfad in Auftrag.md")
+        offen += ["Claude-Verlauf %s" % s.ist for _, _, s in verlauf_offen(befund)]
+        aufrufe, fehlt = orca_offen(naht, befund, frisch)
+        offen += [subprocess.list2cmdline(["orca", *a]) for a in aufrufe]
+        offen += ["kein Orca-Eintrag fuer %s" % p for p in fehlt]
+    except MESSFEHLER + (kv.VerlaufFehler,) as exc:
+        offen.append("nicht messbar: %s" % exc)
+    return offen
+
+
+def nachziehen(naht, befund, frisch):
+    """(erledigt-Zahl, Fehler mit Handgriff). Jeder Teil laeuft auch, wenn ein anderer scheitert."""
+    zahl, fehler = 0, []
+    try:
+        auftrag = auftrag_offen(befund)
+        if auftrag:
+            auftrag[0].write_bytes(auftrag[1])
+            zahl += 1
+    except MESSFEHLER as exc:
+        fehler.append("Auftrag.md: %s | Handgriff: den Pfad unter `## Papier` von Hand setzen" % exc)
+    try:
+        for projekte, eintrag, s in verlauf_offen(befund):
+            (ergebnis,) = kv.kopiere(projekte, [eintrag])
+            if ergebnis["status"] == "kopiert":
+                zahl += 1
+            else:
+                fehler.append("Claude-Verlauf: %s | Handgriff: python scripts/ks_claude_verlauf.py kopieren "
+                              "--alt-ort \"%s\" --neu-ort \"%s\" --genau --ja-echt"
+                              % (ergebnis["status"], s.quelle, s.ziel))
+    except MESSFEHLER + (kv.VerlaufFehler,) as exc:
+        fehler.append("Claude-Verlauf: %s | Handgriff: python scripts/ks_claude_verlauf.py pruefen" % exc)
+    aufrufe = []
+    try:
+        aufrufe, fehlt = orca_offen(naht, befund, frisch)
+        for aufruf in aufrufe:
+            naht.orca(*aufruf)
+        if aufrufe:
+            rest, fehlt = orca_offen(naht, befund, frisch)
+            fehler += ["Orca nicht uebernommen | Handgriff: %s"
+                       % subprocess.list2cmdline(["orca", *a, "--json"]) for a in rest]
+            zahl += len(aufrufe) - len(rest)
+        fehler += ["kein Orca-Eintrag fuer %s | Handgriff: orca worktree list --json" % p for p in fehlt]
+    except MESSFEHLER as exc:
+        fehler.append("Orca: %s" % exc)
+        fehler += ["Handgriff: %s" % subprocess.list2cmdline(["orca", *a, "--json"]) for a in aufrufe]
+    return zahl, fehler
+
+
+# --- Ablauf ---------------------------------------------------------------------------------------
+def befehl_verschieben(nr, nach):
+    return "%s verschieben %s--nach %s --ja-echt" % (AUFRUF, "--ticket %s " % nr if nr else "", nach)
+
+
+def zeige_befund(naht, befund):
+    """Eine Vorschau-Zeile; Rueckgabe: "zieht um" | "bleibt" | "am Ziel"."""
+    if befund.gruende:
+        sag("#%s: bleibt: %s" % (befund.nr, " | ".join(befund.gruende)))
+        return "bleibt"
+    if befund.fertig:
+        offen = nachzug_offen(naht, befund, frozenset())
+        sag("#%s: schon am Ziel%s" % (befund.nr, ", Nachzug offen: " + " | ".join(offen) if offen else ""))
+        return "am Ziel"
+    sag("#%s: zieht um: %s" % (befund.nr, "; ".join(
+        "%s %s %s %s" % (s.name, s.quelle, "steht schon unter" if s.am_ziel else "->", s.ziel)
+        for s in befund.seiten)))
+    return "zieht um"
+
+
+def zieh_um(naht, befund, nach):
+    """Ein Ticket: verschieben und nachziehen. True: alles erledigt."""
+    nr = befund.nr
+    frisch = frozenset(s.name for s in befund.seiten if not s.am_ziel)
+    if frisch:
+        try:
+            verschiebe(naht, befund)
+        except MESSFEHLER as exc:
+            sag("FEHLER #%s beim Verschieben: %s" % (nr, exc), sys.stderr)
+            for s in befund.seiten:
+                steht = [p for p in (s.quelle, s.ziel) if os.path.lexists(p)]
+                sag("#%s: %s steht an: %s" % (nr, s.name, " und ".join(steht) or "keinem der beiden Orte"),
+                    sys.stderr)
+            sag("weiter:  %s" % befehl_verschieben(nr, nach), sys.stderr)
+            sag("zurueck: %s" % befehl_verschieben(nr, ANDERS[nach]), sys.stderr)
+            return False
+        for s in befund.seiten:
+            s.ist = s.ziel
+    zahl, fehler = nachziehen(naht, befund, frisch)
+    if fehler:
+        sag("#%s: am Ziel, aber Nachzug unvollstaendig" % nr, sys.stderr)
+        for zeile in fehler:
+            sag("#%s: %s" % (nr, zeile), sys.stderr)
+        sag("nachholen: %s" % befehl_verschieben(nr, nach), sys.stderr)
+        return False
+    if frisch:
+        sag("#%s: verschoben" % nr)
+    elif zahl:
+        sag("#%s: Nachzug nachgeholt" % nr)
+    return True
+
+
+def verschieben(naht, tickets, nach, ja_echt):
+    """Exit 0: Vorschau oder alles Gewuenschte erledigt. 2: ein genanntes Ticket erfuellt eine Bedingung
+    nicht (oder nichts messbar), nichts veraendert. 1: Fehler nach Beginn."""
+    try:
+        listen = {name: baeume(naht, pfad) for name, pfad in grundkopien().items()}
+        alt_weg = alte_wege(listen)
+        nummern = list(dict.fromkeys(tickets)) if tickets else kandidaten(listen, alt_weg)
+        befunde = [messen(naht, nr, nach) for nr in nummern]
+    except MESSFEHLER as exc:
+        sag("ABBRUCH, nichts geaendert: %s" % exc, sys.stderr)
+        return 2
+    arten = [zeige_befund(naht, b) for b in befunde]
+    if alt_weg:
+        sag("Ordner des alten Wegs (werden nicht verschoben):")
+        for nr in sorted(alt_weg, key=int):
+            sag("#%s: %s | Handgriff: python scripts/orca_ticket.py ruhen %s, dann auf %s --weg ks-bau; "
+                "oder ende %s" % (nr, alt_weg[nr], nr, nr, nr))
+    sag("Zahlen: %d ziehen um, %d bleiben, %d am Ziel, %d alter Weg"
+        % (arten.count("zieht um"), arten.count("bleibt"), arten.count("am Ziel"), len(alt_weg)))
+    if tickets and "bleibt" in arten:
+        sag("ABBRUCH, nichts geaendert: ein genanntes Ticket erfuellt eine Bedingung nicht", sys.stderr)
+        return 2
+    if not ja_echt:
+        sag("VORSCHAU, nichts veraendert. Ausfuehren: %s%s"
+            % (befehl_verschieben(None, nach), "".join(" --ticket %s" % n for n in dict.fromkeys(tickets or ()))))
+        return 0
+    gewirkt = False
+    for erster, art in zip(befunde, arten):
+        if art == "bleibt":
+            continue
+        try:
+            befund = messen(naht, erster.nr, nach)     # unmittelbar vor der Wirkung neu
+        except MESSFEHLER as exc:
+            sag("ABBRUCH #%s: %s" % (erster.nr, exc), sys.stderr)
+            return 1 if gewirkt else 2
+        if befund.gruende:
+            sag("#%s: bleibt: %s" % (befund.nr, " | ".join(befund.gruende)), sys.stderr)
+            if tickets:
+                return 1 if gewirkt else 2
+            continue
+        gewirkt = gewirkt or not befund.fertig
+        if not zieh_um(naht, befund, nach):
+            return 1
+    return 0
+
+
+def ticket_nummer(wert):
+    if not wert.isdigit():
+        raise argparse.ArgumentTypeError("Ticket-Nummer muss eine Zahl sein: %r" % wert)
+    return wert
+
+
 def main(argv=None, naht=None) -> int:
     ap = argparse.ArgumentParser(description="Umschalten, wo neue Ticket-Ordner entstehen, mit Rueckweg.")
     unter = ap.add_subparsers(dest="befehl", required=True)
@@ -434,8 +955,15 @@ def main(argv=None, naht=None) -> int:
         p.add_argument("--projekt", choices=PROJEKTE, required=pflicht)
         if pflicht:
             p.add_argument("--ja-echt", action="store_true", help="wirklich schreiben; ohne: nur Vorschau")
+    p = unter.add_parser("verschieben", help="ruhende, saubere Ticket-Ordner (Code und Papier) umziehen")
+    p.add_argument("--ticket", nargs="+", action="extend", type=ticket_nummer, metavar="<nr>",
+                   help="nur diese Tickets; ohne: alle Paare")
+    p.add_argument("--nach", choices=("neu", "alt"), default="neu", help="Zielort (Vorgabe: neu)")
+    p.add_argument("--ja-echt", action="store_true", help="wirklich verschieben; ohne: nur Vorschau")
     a = ap.parse_args(argv)
     naht = Lokal(ot.Naht() if naht is None else naht)
+    if a.befehl == "verschieben":
+        return verschieben(naht, a.ticket, a.nach, a.ja_echt)
     if a.befehl in ("umstellen", "zurueck"):
         return wirken(a.befehl, a.projekt, naht, a.ja_echt)
     projekte = PROJEKTE if a.projekt is None else (a.projekt,)
