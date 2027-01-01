@@ -7118,6 +7118,39 @@ def _e8_zustand_ci():
     return _e8_zaehlen(ci)
 
 
+def test_w16_rolle_planer_deutsch(e2):
+    # Nachbar: test_kopfkarten_tickets_und_ideen; neu: rolle:planer und unbekannte Marke.
+    tickets = _e6_tickets()
+    tickets['zuletzt'][0]['marken'] = ['rolle:planer', 'unbekannte-probemarke']
+    tickets['marken_zaehlung'] = {'rolle:planer': 1, 'unbekannte-probemarke': 1}
+    with _e6_daten(e2, tickets=tickets):
+        dom = _e4_dom(e2, E6_TICKETS)
+        for roh, wort in (('rolle:planer', 'Rolle: Planer'),
+                          ('unbekannte-probemarke', 'unbekannte-probemarke')):
+            marken = dom.select(f'.dl-wortmarke[title="Original: {roh}"]')
+            assert marken and all(_glatt(m) == wort for m in marken)
+            verteilung = dom.select_one(f'.dk-verteilung [data-marke="{roh}"]')
+            assert verteilung is not None and wort in _glatt(verteilung)
+            assert verteilung.get('title') == f'Original: {roh}'
+        assert 'rolle:planer' not in _glatt(dom.select_one('.detail-liste'))
+
+
+def test_w16_ci_queued_deutsch(e2):
+    # Nachbar: test_e8_zustand_als_wort_mit_farbe; neu: queued in Liste UND Auswahl.
+    ci = _e8_ci()
+    ci['laeufe'][0]['ergebnis'] = 'queued'
+    with _e8_daten(e2, tests_ci=_e8_zaehlen(ci)):
+        eintraege = _e8_eintraege(_e8_dom(e2, E8_CI), E8_CI, len(ci['laeufe']))
+        _e8_pille(eintraege[0].select_one('summary'), 'queued', {'queued': ('wartet', 'mute')}, E8_CI)
+        assert 'queued' not in _glatt(eintraege[0])
+        with _e8_offen(e2, E8_CI) as page:
+            optionen = _auswahl(page, 'select.dl-filter[data-auswahl="ergebnis"]')
+            assert ['queued', 'wartet'] in optionen
+            assert not any(wort == 'queued' for _, wort in optionen)
+            page.select_option('select.dl-filter[data-auswahl="ergebnis"]', 'queued')
+            assert _sichtbare_eintraege(page) == [0]
+
+
 def test_e8_zustand_als_wort_mit_farbe(e2):
     """W14 E8 Nachtrag, „Zustand als Farbzeichen“: te_ci, te_mut, sy_dienste.
 

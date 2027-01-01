@@ -15,7 +15,8 @@ import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
+from copy import deepcopy
 from datetime import date, datetime
 from pathlib import Path
 
@@ -349,6 +350,10 @@ def schema_pruefen(quelle, daten):
             raise ValueError("Quarantäne: keine lesbare Zeile; " + "; ".join(daten["hinweise"]))
     pruefe(daten, SCHEMATA[quelle])
     if quelle == 'realkosten':
+        if 'konten_orca' in daten:
+            pruefe(daten['konten_orca'], nullable(int), 'realkosten.konten_orca')
+            if daten['konten_orca'] is not None and daten['konten_orca'] < 0:
+                raise ValueError('realkosten.konten_orca: negative Kontenzahl')
         # E8b-6: additiv wie gruppen; alte Ausgaben bleiben gueltig.
         for feld, schema in (('cache_fehlt', {str: int}), ('aufschlag_offen_usd', {str: ZAHL}),
                              ('aufschlag_unbekannt', {str: int}), ('token_arten_tage', {str: [str]})):
@@ -667,13 +672,14 @@ def json_schreiben(pfad, daten):
 
 
 @contextmanager
-def lauf_sperre(ziel, name="laeufe.lock", warten=True):
+def lauf_sperre(ziel, name="laeufe.lock", warten=True, *, warte_s=None):
     """V26: OS-Sperre; ohne Warten meldet BlockingIOError sofort belegt."""
     fd = os.open(Path(ziel) / name, os.O_CREAT | os.O_RDWR)
     with os.fdopen(fd, "r+b") as f:
         # V26: genau ein Sperrbyte (Bestand pruefer_rotation); O_EXCL ist
         # keine Prozesssperre. Windows sperrt auch Bereiche hinter EOF
         # (Microsoft LockFile); initialisiert wird erst unter der Sperre.
+        frist = None if warte_s is None else time.monotonic() + warte_s
         meldung = time.monotonic() + SPERR_MELDUNG_S
         while True:
             try:
@@ -688,7 +694,7 @@ def lauf_sperre(ziel, name="laeufe.lock", warten=True):
             except OSError as exc:
                 if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
                     raise
-                if not warten:
+                if not warten or (frist is not None and time.monotonic() >= frist):
                     raise BlockingIOError(exc.errno, f"Sperre {name} belegt") from exc
                 if time.monotonic() >= meldung:
                     print(f"V26: wartet auf Sperre {name}", file=sys.stderr, flush=True)
@@ -765,9 +771,16 @@ def quellprozess(befehl, *, stdout, stderr, timeout):
         return subprocess.CompletedProcess(befehl, p.returncode)
 
 
-def sammeln_quelle(quelle, befehl, ziel, *, zeitgrenze=ZEITGRENZE_S, uhr=jetzt_iso):
-    pfad = Path(ziel) / "assets" / "daten" / (quelle + ".json")
-    pfad.parent.mkdir(parents=True, exist_ok=True)
+def sammeln_quelle(quelle, befehl, ziel, *, zeitgrenze=ZEITGRENZE_S, uhr=jetzt_iso, preis_laden=None):
+    """E8c: Quelle ohne Dateisperre; kurzer gesperrter Lese-/Schreibschritt.
+
+    preis_laden liest die Preisliste im eigenen Prozess (Dienst: unter Schloss).
+    """
+    return _sammeln_quelle(quelle, befehl, ziel, zeitgrenze=zeitgrenze, uhr=uhr, preis_laden=preis_laden)
+
+
+def _alte_huelle(pfad, quelle):
+    """Aufrufer haelt bei realkosten die kurze Dateisperre."""
     alt = None
     alt_fehler = None
     if pfad.exists():
@@ -788,6 +801,43 @@ def sammeln_quelle(quelle, befehl, ziel, *, zeitgrenze=ZEITGRENZE_S, uhr=jetzt_i
             alt = kandidat
         except (ValueError, UnicodeError, TypeError, KeyError, OSError) as exc:
             alt_fehler = f"Alte Hülle nicht lesbar: {exc}"
+    return alt, alt_fehler
+
+
+def _quell_dateisperre(quelle, ziel):
+    return lauf_sperre(ziel, 'realkosten.lock') if quelle == 'realkosten' else nullcontext()
+
+
+# Quellen-Grenze von realkosten: Import, beide Preisschritte und Sperre laufen im
+# Sammler selbst; ihr Fehler faellt wie im Kindprozess nur diese Quelle aus.
+PREIS_FEHLER = (ImportError, SyntaxError, ValueError, TypeError, KeyError, OSError, OverflowError)
+
+
+def _sperre_ausfall(quelle, versuch, start, exc):
+    """Ohne Sperre wird nichts geschrieben; Rueckgabe und Index tragen den Ausfall."""
+    text = " ".join(f"Sperre: {exc}".splitlines())
+    print(f"{quelle}: {text}", file=sys.stderr, flush=True)
+    return {"schema": 1, "quelle": quelle, "erzeugt_um": None, "versuch_um": versuch,
+            "zustand": "ausgefallen", "fehler": {"art": "exit", "text": text, "seit": versuch},
+            "dauer_s": time.monotonic() - start, "daten": None, "schreibfehler": True}
+
+
+def _sammeln_quelle(quelle, befehl, ziel, *, zeitgrenze=ZEITGRENZE_S, uhr=jetzt_iso, preis_laden=None):
+    pfad = Path(ziel) / 'assets/daten' / (quelle + '.json')
+    pfad.parent.mkdir(parents=True, exist_ok=True)
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(_quell_dateisperre(quelle, ziel))
+        except OSError as exc:
+            return _sperre_ausfall(quelle, uhr(), time.monotonic(), exc)
+        alt, alt_fehler = _alte_huelle(pfad, quelle)
+    preis_fehler = None
+    if quelle == 'realkosten':
+        try:
+            from cockpit_realkosten_quelle import preisteil, preisstand, preisteil_einsetzen, PREIS_WARNUNG
+            preis_beginn = preisstand(preisteil(laden=preis_laden))
+        except PREIS_FEHLER as exc:
+            preis_fehler = exc
     versuch, start = uhr(), time.monotonic()
     if quelle in ("system", "leistung"):
         # E6/V13: Prometheus exakt zur späteren erzeugt_um-Zeit abfragen,
@@ -806,37 +856,39 @@ def sammeln_quelle(quelle, befehl, ziel, *, zeitgrenze=ZEITGRENZE_S, uhr=jetzt_i
             # §4/Z3: beschädigter Bestand ist nur ein Ausfall dieser Quelle.
             # Keine erfundene letzte gute Zahl, kein Abbruch des Laufindex.
             raise ValueError(alt_fehler)
-        # V2: quellprozess beendet/wartet bei Timeout den eigenen Prozessbaum.
-        # stdout in Datei: Enkel können nach Abschuss keine geerbte PIPE offenhalten.
-        # V9: auch die Prozess-Ausgaben bleiben ausschließlich im eigenen Ausgabeort.
-        with tempfile.TemporaryFile(dir=pfad.parent) as aus, tempfile.TemporaryFile(dir=pfad.parent) as err:
-            p = quellprozess(befehl, stdout=aus, stderr=err, timeout=zeitgrenze)
-            aus.seek(0)
-            err.seek(0)
-            diagnose = err.read().decode("utf-8")
-            if diagnose:
-                print(f"{quelle}: {diagnose}", end="", file=sys.stderr)
-            if p.returncode:
-                raise subprocess.CalledProcessError(p.returncode, befehl, stderr=diagnose)
-            daten = json.loads(aus.read().decode("utf-8"))
-        if quelle == "tests_quarantaene" and isinstance(daten, dict) and "defekte_anzahl" in daten:
-            pruefe(daten, {"defekte_anzahl": int, "defekte_zeilen": [int], "hinweise": [str]})
-            quarantaene_diagnose = {k: daten[k] for k in ("defekte_anzahl", "defekte_zeilen", "hinweise")}
-        schema_pruefen(quelle, daten)
-        if quelle == 'langfuse':
-            # W13 E6: Seitenzeilen aus den geprueften Kacheln; Import erst hier (Zyklus).
-            from cockpit_realkosten_quelle import langfuse_details
-            try:
-                langfuse_details(daten)
-                # W13 E6b: auch die neu erzeugte Projektion hat den Schema-Vertrag.
-                schema_pruefen(quelle, daten)
-            except (ValueError, TypeError, KeyError) as exc:
-                # Nur die drei Seiten sperren, nicht die zuvor geprueften Kacheln.
-                for ident in ('ke_nein', 'ke_merge', 'ke_runden'):
-                    if ident in daten.get('kacheln', {}):
-                        kachel = daten['kacheln'][ident]
-                        kachel.pop('detail', None)
-                        kachel['detail_fehler'] = str(exc)
+        # Steht der Preisfehler fest, ist der Ausfall entschieden: kein Quellenlauf.
+        if preis_fehler is None:
+            # V2: quellprozess beendet/wartet bei Timeout den eigenen Prozessbaum.
+            # stdout in Datei: Enkel können nach Abschuss keine geerbte PIPE offenhalten.
+            # V9: auch die Prozess-Ausgaben bleiben ausschließlich im eigenen Ausgabeort.
+            with tempfile.TemporaryFile(dir=pfad.parent) as aus, tempfile.TemporaryFile(dir=pfad.parent) as err:
+                p = quellprozess(befehl, stdout=aus, stderr=err, timeout=zeitgrenze)
+                aus.seek(0)
+                err.seek(0)
+                diagnose = err.read().decode("utf-8")
+                if diagnose:
+                    print(f"{quelle}: {diagnose}", end="", file=sys.stderr)
+                if p.returncode:
+                    raise subprocess.CalledProcessError(p.returncode, befehl, stderr=diagnose)
+                daten = json.loads(aus.read().decode("utf-8"))
+            if quelle == "tests_quarantaene" and isinstance(daten, dict) and "defekte_anzahl" in daten:
+                pruefe(daten, {"defekte_anzahl": int, "defekte_zeilen": [int], "hinweise": [str]})
+                quarantaene_diagnose = {k: daten[k] for k in ("defekte_anzahl", "defekte_zeilen", "hinweise")}
+            schema_pruefen(quelle, daten)
+            if quelle == 'langfuse':
+                # W13 E6: Seitenzeilen aus den geprueften Kacheln; Import erst hier (Zyklus).
+                from cockpit_realkosten_quelle import langfuse_details
+                try:
+                    langfuse_details(daten)
+                    # W13 E6b: auch die neu erzeugte Projektion hat den Schema-Vertrag.
+                    schema_pruefen(quelle, daten)
+                except (ValueError, TypeError, KeyError) as exc:
+                    # Nur die drei Seiten sperren, nicht die zuvor geprueften Kacheln.
+                    for ident in ('ke_nein', 'ke_merge', 'ke_runden'):
+                        if ident in daten.get('kacheln', {}):
+                            kachel = daten['kacheln'][ident]
+                            kachel.pop('detail', None)
+                            kachel['detail_fehler'] = str(exc)
     except subprocess.TimeoutExpired:
         fehler = ("zeitgrenze", f"V2: Quelle nach {zeitgrenze} s beendet")
         if quelle == "tickets":
@@ -867,38 +919,81 @@ def sammeln_quelle(quelle, befehl, ziel, *, zeitgrenze=ZEITGRENZE_S, uhr=jetzt_i
             modus = {"reissleine": True, "vollprobe_um": time.time()}
             json_schreiben(messpfad, modus)
             fehler = ("ungueltig", f"Ticket-Merkzettel: {exc}; Merkzettel neu angelegt (Reißleine aktiv)")
-    if fehler is None:
-        huelle = {"schema": 1, "quelle": quelle,
-                  "erzeugt_um": versuch if quelle in ("system", "leistung") else uhr(), "versuch_um": versuch,
-                  "zustand": "ok", "fehler": None, "dauer_s": time.monotonic() - start, "daten": daten}
-    else:
-        seit = versuch
-        if alt is not None and alt["zustand"] == "ausgefallen":
-            seit = alt["fehler"]["seit"]
-        huelle = {"schema": 1, "quelle": quelle, "erzeugt_um": None if alt is None else alt["erzeugt_um"],
-                  "versuch_um": versuch, "zustand": "ausgefallen",
-                  "fehler": {"art": fehler[0], "text": " ".join(fehler[1].splitlines()), "seit": seit},
-                  "dauer_s": time.monotonic() - start, "daten": None if alt is None else alt["daten"]}
-    if quarantaene_diagnose is not None:
-        # Additive Diagnose der aktuellen Lesung, auch bei letzter guter Zahl.
-        huelle.update(quarantaene_diagnose)
-    if quelle == "tickets":
-        # E8: Einschränkung in der Hülle, auch bei Ausfall/letzter guter Zahl.
-        huelle["kommentare_eingeschraenkt"] = (
-            bool(huelle["daten"] is not None and huelle["daten"].get("kommentare_eingeschraenkt"))
-            or bool(modus is not None and modus["reissleine"]))
-    try:
-        json_schreiben(pfad, huelle)
-    except PermissionError as exc:
-        # Die gesperrte Datei kann auch keine Fehlerhülle aufnehmen. Der
-        # Rückgabewert und index.json tragen den Ausfall statt job.result()
-        # den gesamten Lauf abbrechen zu lassen. Keine erfundene neue Zahl.
-        text = f"V9-R1: Quelldatei nach Wiederholungen nicht ersetzbar: {exc}"
-        huelle.update(zustand="ausgefallen", erzeugt_um=None if alt is None else alt["erzeugt_um"],
-                      daten=None if alt is None else alt["daten"],
-                      fehler={"art": "exit", "text": text, "seit": versuch}, schreibfehler=True)
-        print(f"{quelle}: {text}", file=sys.stderr, flush=True)
-    return huelle
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(_quell_dateisperre(quelle, ziel))
+        except OSError as exc:
+            return _sperre_ausfall(quelle, versuch, start, exc)
+        ueberholt = False
+        if quelle == 'realkosten':
+            # Ein Dienst kann waehrend der Quelle bereits neu geschrieben haben.
+            # Auch im Fehlerweg zaehlt nur die JETZT gueltige letzte gute Huelle.
+            alt, _ = _alte_huelle(pfad, quelle)
+            # E8c: Takt und Dienst laufen nebeneinander. Das Ergebnis eines spaeter
+            # begonnenen Versuchs bleibt; dieser Lauf erneuert nur den Preisteil.
+            # Ein geglueckter eigener Lauf ersetzt auch einen spaeteren Ausfall.
+            # Ein Versuch aus der Zukunft (Uhr zurueckgestellt) lief nicht nebenher:
+            # sonst bliebe der alte Stand stehen, bis die Uhr ihn einholt.
+            ueberholt = (alt is not None and (alt['zustand'] == 'ok' or fehler is not None)
+                         and datetime.fromisoformat(versuch) < datetime.fromisoformat(alt['versuch_um'])
+                         <= datetime.fromisoformat(uhr()))
+        if ueberholt:
+            huelle = dict(alt)
+        elif fehler is None:
+            huelle = {"schema": 1, "quelle": quelle,
+                      "erzeugt_um": versuch if quelle in ("system", "leistung") else uhr(), "versuch_um": versuch,
+                      "zustand": "ok", "fehler": None, "dauer_s": time.monotonic() - start, "daten": daten}
+        else:
+            seit = versuch
+            if alt is not None and alt["zustand"] == "ausgefallen":
+                seit = alt["fehler"]["seit"]
+            huelle = {"schema": 1, "quelle": quelle, "erzeugt_um": None if alt is None else alt["erzeugt_um"],
+                      "versuch_um": versuch, "zustand": "ausgefallen",
+                      "fehler": {"art": fehler[0], "text": " ".join(fehler[1].splitlines()), "seit": seit},
+                      "dauer_s": time.monotonic() - start, "daten": None if alt is None else alt["daten"]}
+        if quelle == 'realkosten':
+            # Die letzte gute Huelle bleibt bei einem Fehler im Preisschritt intakt.
+            try:
+                if preis_fehler is not None:
+                    raise preis_fehler
+                if huelle['daten'] is not None:
+                    d = deepcopy(huelle['daten'])
+                    p = preisteil(konten=d.get('konten_orca'), laden=preis_laden)
+                    letzte_gute = fehler is not None or ueberholt
+                    if letzte_gute:
+                        # Die Daten stammen nicht aus diesem Lauf: ihr Stand entscheidet.
+                        nachrechnen = (preisstand(p) != preisstand(d['preisliste']) or
+                            PREIS_WARNUNG in d['kacheln']['rk_bringt']['pillen'])
+                    else:
+                        nachrechnen = preisstand(p) != preis_beginn
+                    preisteil_einsetzen(d, p, nachrechnen=nachrechnen, letzte_gute=letzte_gute)
+                    schema_pruefen(quelle, d)
+                    huelle['daten'] = d
+            except PREIS_FEHLER as exc:
+                # Quellen-Grenze: nur realkosten faellt aus, Gesamtindex laeuft weiter.
+                huelle.update(zustand='ausgefallen',
+                    erzeugt_um=None if alt is None else alt['erzeugt_um'],
+                    daten=None if alt is None else alt['daten'],
+                    fehler={'art': 'ungueltig', 'text': ' '.join(('Preisteil: ' + str(exc)).splitlines()),
+                            'seit': alt['fehler']['seit'] if alt is not None and alt['zustand'] == 'ausgefallen' else huelle['versuch_um']})
+        if quarantaene_diagnose is not None:
+            # Additive Diagnose der aktuellen Lesung, auch bei letzter guter Zahl.
+            huelle.update(quarantaene_diagnose)
+        if quelle == "tickets":
+            # E8: Einschraenkung in der Huelle, auch bei Ausfall/letzter guter Zahl.
+            huelle["kommentare_eingeschraenkt"] = (
+                bool(huelle["daten"] is not None and huelle["daten"].get("kommentare_eingeschraenkt"))
+                or bool(modus is not None and modus["reissleine"]))
+        try:
+            json_schreiben(pfad, huelle)
+        except PermissionError as exc:
+            # Datei nicht ersetzbar: Rueckgabe/Index tragen den Ausfall weiter.
+            text = f"V9-R1: Quelldatei nach Wiederholungen nicht ersetzbar: {exc}"
+            huelle.update(zustand="ausgefallen", erzeugt_um=None if alt is None else alt["erzeugt_um"],
+                          daten=None if alt is None else alt["daten"],
+                          fehler={"art": "exit", "text": text, "seit": versuch}, schreibfehler=True)
+            print(f"{quelle}: {text}", file=sys.stderr, flush=True)
+        return huelle
 
 
 def tafel_lauf(ziel, *, befehl=None, uhr=jetzt_iso):
@@ -956,6 +1051,19 @@ def tafel_lauf(ziel, *, befehl=None, uhr=jetzt_iso):
     return h
 
 
+# Bauplan W13 E8c Schutz-Wertetabelle: einziger Vorgabe-Port fuer beide Wege.
+ABO_PORT = 47932
+
+
+def port_lesen(name, standard):
+    """Leere optionale Umgebung ist ungesetzt; falsche Ports sind kein Ersatzwert."""
+    roh = os.environ.get(name, '').strip()
+    port = standard if not roh else int(roh)
+    if not 1 <= port <= 65535:
+        raise ValueError(name + ': Port muss zwischen 1 und 65535 liegen')
+    return port
+
+
 def vorlagen_kopieren(ziel, vorlagen, port):
     """V9: ausschließlich eigene Ausgabe; fehlende E1/E9-Vorlagen sind laut."""
     ziel, vorlagen = Path(ziel), Path(vorlagen)
@@ -966,13 +1074,25 @@ def vorlagen_kopieren(ziel, vorlagen, port):
     # atomar schreibt mit newline="\n" ebenfalls ohne Zeilenumwandlung.
     with (vorlagen / "glance.yml").open(encoding="utf-8", newline="") as f:
         config = f.read()
+    portfehler = None
+    try:
+        abo_port = port_lesen('KS_ABO_PORT', ABO_PORT)
+        config = config.replace('@@ABO_PORT@@', str(abo_port))
+    except ValueError:
+        # Seiten-Systemgrenze: keine falsche Dienstadresse ausliefern, aber
+        # Assets und alle Quellen weiter nachziehen; kein Ersatz-Port.
+        portfehler = 'Abo-Eingabe nicht verbunden: KS_ABO_PORT ist ungültig.'
     config = config.replace("@@PORT@@", str(port)).replace("@@ASSETS@@", assets)
     json_daten = ziel / "assets" / "daten"
     json_daten.mkdir(parents=True, exist_ok=True)
     schreibfehler = {}
+    if portfehler is not None:
+        schreibfehler['seiten/glance/glance.yml'] = dict(art='ungueltig', text=portfehler, seit=jetzt_iso())
+        print(portfehler, file=sys.stderr, flush=True)
     dateien = [(pfad, ziel / "assets" / pfad.relative_to(vorlagen / "assets"))
                for pfad in (vorlagen / "assets").rglob("*") if pfad.is_file()]
-    dateien.append((None, ziel / "glance" / "glance.yml"))
+    if portfehler is None:
+        dateien.append((None, ziel / "glance" / "glance.yml"))
     for pfad, ausgabe in dateien:
         try:
             if pfad is None:
@@ -981,7 +1101,10 @@ def vorlagen_kopieren(ziel, vorlagen, port):
                 # koennte eine alte Browser-Kopie weiterverwenden lassen.
                 # Zielbytes nach dem Kopieren hashen, nicht Zeitstempel/Quelle.
                 for name, platzhalter in (("cockpit.js", "@@JS_V@@"),
-                                          ("cockpit.css", "@@CSS_V@@")):
+                                          ("idiomorph.min.js", "@@IDIO_JS_V@@"),
+                                          ("cockpit.css", "@@CSS_V@@"),
+                                          ("abo_eingabe.js", "@@ABO_JS_V@@"),
+                                          ("abo_eingabe.css", "@@ABO_CSS_V@@")):
                     if platzhalter in config:
                         version = hashlib.sha256((ziel / "assets" / name).read_bytes()).hexdigest()[:12]
                         config = config.replace(platzhalter, version)

@@ -55,7 +55,7 @@ Das ersetzt auf ausdrücklichen Nachbesserungsauftrag die im Plan E8b-3 noch
 beschriebene Auffrischung erst nach erneutem Öffnen.
 
 `--help` und der Kind-Start `--ignore-gooey` importieren Gooey nicht.
-`ausfuehren(argv, erwartete_zeit=None, *, ablage_meldungen=None, verworfene_abos=None)`
+`ausfuehren(argv, erwartete_zeit=None, *, ablage_meldungen=None, verworfene_abos=None, vorpruefung=None)`
 liefert weiter Code, Ausgabe- und Fehlerzeilen; `ablage_meldungen` erhält
 Ablage-Hinweise separat fürs Fenster. `verworfene_abos` erhält nur bei Erfolg
 die unter dem Schloss entfernten Preis-Einträge für die lesbare Ergebnismeldung. Die CLI-Ausgabe von
@@ -63,6 +63,330 @@ die unter dem Schloss entfernten Preis-Einträge für die lesbare Ergebnismeldun
 Tests setzen `KS_ABLAGE_ORDNER` auf Wegwerf-Ablagen; keine echte Preisliste.
 Rückweg der Einrichtung: eigene Umgebung und Symbol nach Freigabe entfernen,
 keine Änderung am Takt-Python. Echter Doppelklick und Bedienprobe bleiben E8b-5.
+
+### Windows-Aufgabe für den Abo-Dienst (E8c-4)
+
+`tools/cockpit/abo_dienst_einrichten.ps1` richtet ausschließlich die Aufgabe
+`\KS_cockpit_abo` für das aktuelle interaktive Windows-Konto ein. Pfade kommen
+aus dem Skriptort, nicht aus dem Arbeitsordner. `pythonw.exe` muss im PATH liegen;
+sein benachbartes `python.exe` löst Ausgabeort und Ports über den bestehenden
+Sammler-Vertrag auf. Kein Dienststart während dieser Auflösung, kein Zugriff
+auf die Preisliste. Vor der echten Einrichtung die Preisliste sichern.
+
+```powershell
+# Vorschau: keine Aufgabenänderung, kein Start, keine HTTP-Anfrage
+& ./tools/cockpit/abo_dienst_einrichten.ps1 -NurZeigen
+# Einrichten und starten; anschließend Antwort prüfen
+& ./tools/cockpit/abo_dienst_einrichten.ps1
+# Nur vorhandene Aufgabe und Dienstantwort prüfen, nichts starten
+& ./tools/cockpit/abo_dienst_einrichten.ps1 -Pruefen
+# Nur diese Aufgabe stoppen und entfernen, andere Aufgaben bleiben bestehen
+& ./tools/cockpit/abo_dienst_einrichten.ps1 -Entfernen
+```
+
+Start bei Anmeldung und jede **Minute**, `IgnoreNew` verhindert zweite Instanzen,
+`Limited` statt erhöhter Rechte, interaktive Anmeldung, **0 Sekunden**
+Laufzeitgrenze bedeutet unbegrenzt. Quelle: geprüfter Plan E8c-4 und Muster
+Ideen-Eingang. **1.440 Startversuche pro Tag**, bei laufendem Dienst verworfen;
+die Last wird erst bei der echten Einrichtung gemessen. Keine Kopie von
+Zugangsdaten in Aufgabenargumente, Skript oder Protokoll.
+
+Ist die Aufgabe schon vorhanden, wird sie vor dem Neuanlegen gestoppt und ihr
+Ende abgewartet (**EndeFristSekunden = 20**, Probe alle **500 ms**, beides wie im
+Muster). Läuft sie dann noch: Exit **1**, nichts wird neu eingetragen.
+Nach Registrierung folgt `Start-ScheduledTask`, dann `GET /stand` mit dem
+passenden `Origin` für den konfigurierten Glance-Port. Nur HTTP 200 mit einem
+nichtleeren Dienstmerkmal gilt als Antwort; dessen Wert wird nie ausgegeben.
+**AntwortFristSekunden = 20** wie im Muster `tools/ideen_eingang/einrichten.ps1`;
+**ProbeTaktMillisekunden = 100** (BAUCH, begrenzt erneute HTTP-Proben).
+PowerShell 5.1 rundet die verbleibende HTTP-Frist auf ganze Sekunden auf,
+also weniger als eine Sekunde Überhang. Keine Antwort: Exit **1** mit
+Protokollort, keine Erfolgsmeldung. Die Aufgabe bleibt zur Fehlersuche bestehen.
+Protokoll: `<Ausgabeort>/abo_dienst_<JJJJ-MM>.jsonl`, je UTC-Monat;
+Ausgabeort über `cockpit_erzeuger.ausgabeort()` wie beim Dienst.
+
+Langfuse-Status nennt ausschließlich **gesetzt** oder **nicht gesetzt**:
+Geprüft werden nur registrierte Variablennamen der Benutzer-/Maschinenumgebung
+(`LANGFUSE_BASE_URL`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`), niemals
+Werte. Beide Cockpit-Aufgaben müssen unter demselben Konto laufen. Die Präsenz
+von Namen beweist weder nichtleere Werte noch die bereits vom Aufgabenplaner
+geerbte Umgebung; reine Terminal-Variablen reichen nicht. Bei der echten
+Einrichtung deshalb die Umgebung gegenüber `KS_cockpit_takt`, Langfuse-Nachlauf,
+bytegleiche Preisliste und Rückkehr nach Dienstende prüfen/messen. Das ist
+hier nicht durchgeführt. Entfernen stoppt zuerst die eigene Aufgabe; die Seite
+bleibt als Leseansicht mit Ausfallhinweis erhalten. Fehlende Aufgabe beim
+Prüfen ergibt einen Fehler; `-Entfernen` ohne Aufgabe meldet „war nicht
+eingerichtet“ mit Exit 0. Jeder andere Fehler der Aufgabenplanung ergibt Exit 1.
+
+Tests: `python -m pytest tests/test_cockpit_abo_einrichten.py --durations=10`.
+Der echte PowerShell-Kontrollfluss läuft mit ersetzter Aufgabenplaner- und
+HTTP-Grenze; kein Test legt Aufgaben an oder startet den Dienst dauerhaft.
+
+### Lokaler Abo-Dienst (E8c-2)
+
+- Zweck: `scripts/cockpit_abo_dienst.py` liefert den Stand für „Was Du zahlst“
+  und nimmt genau acht feste Aktionen an. Schreiben der Liste ausschließlich
+  über `cockpit_realkosten.ausfuehren()`. Der vollständige JSON-Vertrag steht
+  im Modul-Kopf; Browser-Seite siehe E8c-3 unten. Windows-Aufgabe siehe E8c-4.
+- Start: `python scripts/cockpit_abo_dienst.py` (auch `pythonw` möglich).
+  Ausgabeort wie der Sammler über `KS_COCKPIT_ORDNER`, Preisliste über den
+  vorhandenen Ablagevertrag (`KS_ABLAGE_ORDNER` nur in Tests umlenken).
+  Nur `127.0.0.1`, Dienst-Port **47932**, über `KS_ABO_PORT` änderbar;
+  Glance-Port **8080** (Vorgabe aus `cockpit_erzeuger.PORT`), über `KS_COCKPIT_PORT` änderbar. Ungültig oder belegt:
+  Exit **1** mit Grund in `abo_dienst_<JJJJ-MM>.jsonl`, kein Ersatz-Port.
+  Leere Port-Variablen gelten als ungesetzt. Der Vorgabe-Dienst-Port steht nur
+  in `cockpit_erzeuger.ABO_PORT`; ein falscher Port meldet im Sammler einen
+  Seiten-Schreibfehler, ohne andere Quellen anzuhalten.
+  Orca-Pfad wie im Takt über `orca_fuer_kind()`; keine eigene Orca-Abfrage
+  des Diensts, `konten_orca` stammt aus der letzten Quellenhülle (optional,
+  unbekannt ist `null`, nie eine erfundene 0).
+- Schutz: Host genau einmal, exakt `127.0.0.1:<Dienst-Port>`; Origin genau
+  einmal und exakt `http://127.0.0.1:<Glance-Port>` oder `http://localhost:<Glance-Port>`,
+  auch beim Lesen. Freigabe nur dieser Herkunft, nie `*`. Pro Start neues
+  Merkmal, nur in `GET /stand`, Pflicht in `X-KS-Merkmal` bei `POST /eingabe`.
+  `OPTIONS` nur für diese beiden Pfade. Nur JSON, höchstens **2048 Byte**
+  und **80 Zeichen je Feld** (W13 Schutz-Wertetabelle, BAUCH; längere Eingaben
+  abgewiesen). Hängende Verbindung endet nach **10 s** (W13, BAUCH, Schaden:
+  aufgestaute Verbindungen); die Frist umfasst Kopf und Körper insgesamt,
+  auch bei tröpfelnden Bytes (Leserichtung am Socket wird beendet). Eine laufende
+  Speicherung und ihre Antwort werden nicht abgeschnitten. Parallele Anfragen
+  laufen unabhängig. Vor frühen
+  Ablehnungen wird der Körper bis zur Bytegrenze gelesen und verworfen,
+  innerhalb derselben Verbindungsfrist, auch bei getrenntem Kopf und Körper.
+- Wirkung: je Eingabe ein Zeitpunkt für Vorprüfung, Berlin-Tag und Journal;
+  Kennung bleibt unter dem Ablage-Schloss eindeutig. Gleiche Zahlung fragt
+  nach, zukünftiger Zahltag wird abgewiesen. Die Antwort enthält den neuen
+  Stand und die letzten **acht** Eingaben (Entwurf A), ohne Journal-Snapshots.
+  Die eigene Bestätigung kommt unter dem Schreibschloss aus `ausfuehren(…,
+  bestaetigung=…)`, nicht aus einer späteren fremden Eingabe. Alte, nicht
+  deutbare Journal-Einträge erscheinen neutral ohne Rückgängig; erst kürzen,
+  dann formulieren. Eine defekte Übersicht sperrt die Eingabe nicht; nur eine
+  unlesbare Preisliste wird als solche gemeldet. Unbekannte Fehlertexte ergeben
+  eine neutrale Meldung und ein festes Protokoll-Ereignis, nie rohe Befehle.
+  Abo-Zeilen: heute laufender, sonst nächster geplanter, sonst jüngster beendeter
+  Preis; weitere Wechsel im Monat, Pläne, Lücken und Ende stehen dabei
+  (`abo_zeile()`). Erstpreis-Aufgaben tragen den Abschnittsbeginn (`ab`,
+  beim Senden leer für ohne Beginn); unter dem Schloss wird geprüft, dass
+  genau dort noch der Preis fehlt. Neues Abo mit gleichem Namen wird nur bei
+  überschneidender Laufzeit abgewiesen. Aufladungs-Aufgaben und Monatsrechnung
+  verwenden gemeinsam `aufladungen_erwartet()`. `keine` sendet den angezeigten
+  Monat als `monat` (JJJJ-MM); ein inzwischen gewechselter Monat wird unter dem
+  Schloss abgewiesen (`art=monat`), die Seite liest dann neu. Anbieter-Schreibweisen
+  werden im Dienst unter demselben Schloss gegen alle bekannten Anbieter abgeglichen.
+  Ein vorhandenes Konto ohne Preis erzeugt nur die Erstpreis-, keine Neu-Aufgabe.
+  Verlauf: `ruecknehmbar` und `zurueckgenommen` sind unabhängige Felder; nur sicher
+  zurückgenommene Zeilen tragen diesen Text. `anzeigezeit` ist ISO mit Zone oder
+  null („Zeit unbekannt“); `zeit` bleibt die unveränderte Kennung. Abhängige
+  Rücknahmen liefern `blockierende_eingabe` mit `zeit`, `eingabe`, `art` aus
+  `ausfuehren(abweisung_details=...)`, dazu Alltagstext mit Eingabetag.
+  Entfernte Preisabschnitte aus `verworfene_abos` werden in der Speicherbestätigung
+  genannt; ein erstmals gefüllter leerer Preis zählt nicht als entfernt.
+  Der Fehler-Vorsatz entsteht ausschließlich im Dienst.
+  Ein Betrag über **2.000 €** (`RUECKFRAGE_AB_EUR`, BAUCH, Tippfehler-Schutz)
+  wird mit 409 `art=hoch` einmal nachgefragt; bestätigt wird mit dem wahlfreien
+  Feld `betrag_bestaetigt=ja`. Ein Ende vor dem Beginn eines Abos hat eine eigene
+  Meldung. Ein erst geplantes Abo trägt `doch_nicht` (Kennung der einzigen Eingabe,
+  die es angelegt hat; die Seite nimmt sie über `zuruecknehmen` zurück), sonst
+  `null`: nach späteren Änderungen oder ohne Journal-Eintrag gibt es dafür keinen
+  Befehl. Rücknahmen nennen im Verlauf ihr Ziel („Zurückgenommen: …“,
+  „Wiederhergestellt: …“). Die Seite liest unmittelbar vor jedem Senden den Stand:
+  kommt keine Verbindung zustande, ist nichts gesendet („Nicht gespeichert“).
+  Fehler davor: „Nicht gespeichert“; Abbruch während Schreiben: „Unklar, ob
+  gespeichert, bitte unter Letzte Eingaben nachsehen“; bestätigter Erfolg mit
+  Anzeigefehler: „Gespeichert, aber die Anzeige ließ sich nicht erneuern“.
+  Nur eine ausdrückliche Merkmal-Abweisung darf die spätere Seite einmal
+  wiederholen; andere Fehler niemals still wiederholen. Kommt „gespeichert“ ohne
+  neuen Stand, liest die Seite nach wie bei „unklar“.
+  Trifft die Aktion `preis` einen Abschnitt ohne Preis, auf den ein schon
+  begonnener mit eigenem Preis folgt, gilt der Preis ab dessen Beginn; der leere
+  bleibt als Frage offen. Der Befehl `preis` und die Aktion `erstpreis` bleiben.
+- Übersicht: sofort nur `preisliste` und `rk_zahlt` mit `preisteil()` /
+  `preiskachel()` nachziehen, an `rk_bringt` „neuer Preis wird noch eingerechnet“
+  anhängen. Dann höchstens ein laufender und ein folgender Quellenlauf über
+  `sammeln_quelle('realkosten', ...)`; unveränderte Quellgrenze **120 s**
+  (Erzeuger V2). Dieselbe `realkosten.lock` schützt nur Lesen, Zusammenführen
+  und Schreiben der Datei, im Takt wie im Dienst; nie den Quellprozess.
+  Vor jedem Austausch setzt der Sammler den Preisteil aus der jetzt gültigen
+  Liste mit `preisteil()` / `preiskachel()` neu ein, auch im Quellenfehlerweg.
+  Ein Lauf gilt nur als überholt, wenn der gespeicherte `versuch_um` nach seinem
+  Beginn und nicht nach „jetzt“ liegt (zurückgestellte Uhr friert nichts ein).
+  Scheitert schon der erste Preisschritt, startet der Quellenlauf nicht.
+  Ohne Langfuse erledigt der nächste geglückte Sofortschritt einen früheren
+  Übersichts-Fehler.
+  Hat sich die Liste seit Laufbeginn geändert, bleibt an `rk_bringt` der Hinweis
+  „neuer Preis wird noch eingerechnet“. Ein erfolgreicher Folgelauf mit seit
+  Beginn unveränderter Liste entfernt ihn. Ein Ausfall allein behauptet keinen
+  neuen Preis: im Fehlerweg wird mit dem Preisstand der letzten guten Hülle
+  verglichen und ein schon ausstehender Hinweis erhalten. Ein defekter Preisschritt
+  macht nur diese Quelle zu „ausgefallen“ und bewahrt ihre letzte gute Hülle;
+  der Gesamtindex läuft weiter. Die Kontenzahl-Abfrage liegt außerhalb des
+  eigenen Langfuse-Budgets. Eine beim Zusammenführen unlesbare
+  Liste ergibt wie beim Quellenleser einen unlesbaren Preisteil, keine Summe.
+  Ausnahme: Stammen die zusammengeführten Daten aus der letzten guten Hülle
+  (Quellenfehler oder überholter Lauf), sagt nur `rk_zahlt`, dass die Liste
+  nicht lesbar ist; `preisliste`, Verhältnisse, Annahme und `rk_bringt`, also
+  der Ertrag, bleiben stehen.
+  Dienst-Stand, Takt und Quellenlauf lesen die Preisliste unter dem
+  Schreib-Schloss (`lade_preisliste_gesperrt()`), damit kein offener Leser eine
+  Eingabe scheitern lässt.
+  Sind alle Anbieter eingetragen, läuft aber im Monat kein Abo und ist nichts
+  aufgeladen, nennt `/stand` **0 €** (Summe und Abo-Zwischensummen); `null`
+  („noch offen“) bleibt, solange ein Preis oder Eintrag fehlt.
+  Der Sofortschritt schreibt die neue Summe vor der Antwort; er wartet weiterhin
+  **0 s** auf die kurze Dateisperre (`SOFORT_SPERR_WARTEN_S`; Nachbesserung 1:
+  höchstens 1 s). Nur im Störfall einer belegten Dateisperre meldet die Antwort
+  „Die Übersicht rechnet gerade nach“. Der vorgemerkte Arbeiter holt den
+  Preisschritt nach, auch ohne Langfuse.
+  `eingabe_sperre` umfasst nur das Schreiben. `index.json` bleibt unberührt.
+  Ohne Langfuse-Zugang kein voller Lauf und keine Überschreibung guter
+  Ertragszahlen; Hinweis „Was das Abo bringt rechnet in spätestens 15 Minuten
+  nach.“, wenn der letzte Lauf der Quelle (`versuch_um`) höchstens einen Takt alt
+  ist, sonst „rechnet später nach“.
+  Beim geordneten Ende wartet der Dienst auf den Nachzug höchstens die
+  Quellgrenze plus **10 s** (`NACHZUG_ENDE_S`, BAUCH; Schaden: eine gehaltene
+  Dateisperre ließe ihn nie enden) und protokolliert sonst
+  `nachzug_ende_unbestimmt`.
+- Protokoll: `abo_dienst_<JJJJ-MM>.jsonl` im Ausgabeort, nur Zeit und feste
+  Ereignisse/Statuscodes (beim Startfehler zusätzlich ein fester Grund), keine
+  Namen, Beträge, Merkmale oder Anfrageinhalte. Ist das Protokoll nicht
+  schreibbar, melden folgende HTTP-Antworten das im Feld `hinweise`; eine
+  Speicherantwort reißt deswegen nicht ab, es gibt keinen stillen Ersatzort.
+  Änderungen der geladenen Dienst-Dateien beenden den Dienst geordnet nach
+  laufenden Anfragen/Nachzug; Prüfung alle **0,5 s** (Python-
+  `serve_forever`-Standard, keine Anfrage wird dafür abgebrochen).
+- Rückweg: Dienst nicht mehr starten/beenden; Leseseite und Preisliste bleiben.
+  Kein Installieren einer Aufgabe, keine Anmeldung, kein Löschen von Daten.
+  Tests: die vier Dateien `test_cockpit_{abo_dienst,erzeuger,realkosten,realkosten_quelle}.py`,
+  unabhängige Dateien mit höchstens drei Prozessen. Browser und Windows-Betrieb
+  sind damit ausdrücklich nicht abgenommen.
+
+### Abo-Eingabe im Cockpit (E8c-3)
+
+- Auf `/rk_zahlt-detail` zeichnet `assets/abo_eingabe.js` Entwurf A innerhalb
+  der echten Navigation; die bisherige Leseansicht bleibt unter „Alle Einträge
+  und Rechenweg“. Nach einer Änderung trägt das Fach sichtbar „Stand vor Deiner
+  letzten Eingabe“, ohne Neuladen und ohne Getipptes zu verwerfen.
+  Auf jeder anderen Seite endet das Skript vor jedem Zugriff.
+  `glance.yml::document.head` bindet Skript, `data-dienst` und eigenen Stil ein;
+  Erzeuger ersetzt Port und Asset-Hashes wie bei den übrigen Assets.
+- Betrag anklicken, tippen, Enter; Esc verwirft und gibt den Fokus zurück.
+  Vier Anliegen: Aufladen, Preis, Beenden/Doch behalten, neues Abo. Aufgaben
+  kommen vollständig aus `/stand`, Erstpreis mit seinem Abschnittsbeginn.
+  Summen und neue Preise kommen ausschließlich aus der Dienstantwort.
+  Fehlender Preis, Doppelzahlung, Monatsmeldung „Es gab keine“, letzte Zahlung
+  als Vorgabe, „heute“/„gestern“ und gezieltes Rückgängig gehören zum Feld.
+  Rücknahme nennt die ursprüngliche Eingabe; Konflikte bleiben sichtbar.
+  Nach unklarem Ausgang verschwindet die Doppelzahlungs-Bestätigung, die Seite
+  liest zuerst neu und öffnet „Letzte Eingaben“. Nach „unklar“, Merkmal-Abweisung
+  oder Monatswechsel bleibt die Eingabe bis zum gelesenen Stand beschäftigt (der
+  Takt bricht dieses Lesen nicht ab); gelingt das Lesen nicht, ist Speichern mit
+  sichtbarem Satz gesperrt, bis wieder ein Stand da ist. Dasselbe gilt nach
+  bestätigtem Speichern ohne lesbaren Stand: Das abgeschickte Formular bleibt
+  mit dem Gesendeten gesperrt als „gespeichert“ stehen, alles Übrige ist als
+  letzter Stand gekennzeichnet; die Seite rechnet nichts nach. Takt und
+  Quellenlauf lesen die Preisliste unter dem Schreib-Schloss.
+- Gezeichnet wird durch Angleichen des vorhandenen DOM (`Idiomorph.morph`,
+  `morphStyle: 'innerHTML'`), nicht durch Austausch: Elemente mit `data-k` oder
+  `data-act` tragen eine feste `id` aus Schlüssel und Rolle, Knöpfe, Felder,
+  Cursor und Auswahl überleben jeden neuen Stand. Nichts wird aufgeschoben.
+  Bibliothek: Idiomorph **0.9.0** (bigskysoftware), unverändert aus dem
+  npm-Paket (`dist/idiomorph.min.js`, `LICENSE` als `idiomorph.LICENSE`, 0BSD
+  laut beiliegendem Lizenztext; Paket-Prüfsumme gegen die Registry geprüft).
+  SHA-256 der Dateien mit LF-Zeilenenden:
+  `idiomorph.min.js` `37253342afcd1dbe82ff3537a8d09d5352992f995890f730b7060af157e92b56`,
+  `idiomorph.LICENSE` `d3d2456f76414f2456104660ebd65aff1c04cd7966b942bdabd63f3cdb316a38`.
+  `glance.yml` bindet sie vor `abo_eingabe.js` mit `@@IDIO_JS_V@@` ein; kein
+  Netzzugriff zur Laufzeit, der allgemeine Z5-Scan gilt ohne Ausnahme.
+- Während einer Anfrage veränderter Text bleibt einschließlich Cursor
+  erhalten; ein zweites Absenden meldet die laufende Speicherung. Erledigt ein
+  neu gelesener Stand die Aufgabe, bleibt ihr noch offenes Formular sichtbar.
+  „Jetzt eintragen“ ersetzt kein schon begonnenes neues Abo.
+- Werte aus W13/Entwurf A: Lesen **60 s**, nur bei sichtbarer Seite (Probe
+  **2 ms** pro Lesen); ohne Inhaltsänderung kein Neuzeichnen. Schreiben wartet
+  **8 s**, danach unbekannter Ausgang, niemals automatisch wiederholen.
+  Nur ausdrückliche Merkmal-Abweisung erlaubt genau einen Wiederholversuch
+  nach neuem Lesen. Rückgängig-Meldung **10 s**, sonstige Meldung **4 s**;
+  Hover/Fokus hält die Meldung sichtbar (erneute Prüfung **2 s**, Entwurf A).
+  Verlauf: die letzten **acht**, ältere bleiben im Journal. Eingabefelder
+  höchstens **80 Zeichen**, identisch mit dem Dienstvertrag.
+- `cockpit.js::erneuern()` schützt diese Seite am gemeinsamen Einstieg vor
+  Takt, Sichtbarwerden und Fenster-Schließen: kein Neuladen bei Verbindung
+  **oder** offenen/veränderten Feldern, auch während eines Ausfalls.
+  Ohne Dienst beim Öffnen bleibt die Leseansicht mit Hinweis. Nach Ausfall
+  bleiben Text und Fokus erhalten; ohne Verbindung und offene Eingabe gilt
+  wieder das normale Neuladen. Meldungen werden als Status/Alarm angesagt.
+- `pruefen_e15.py::z5_abo_ausnahme()` ist die einzige Z5-Ausnahmeregel, auch
+  in Seitentests. Sie prüft ausschließlich die Struktur, keine Fingerabdrücke:
+  einen `fetch(DIENST + pfad)`, ein POST, genau den lokalen Zielplatzhalter und
+  die festen Aktionen/`data-act`-Werte. Keine dynamischen Knöpfe oder `data-act`-
+  Attribute, kein eval/Function/import, keine weiteren Netzwege (XHR, Beacon,
+  WebSocket, EventSource, Formular, location-Zuweisung). Die Dienst-Aktionsliste
+  wird per AST gelesen; nachträgliche Erweiterungen fallen auf. Kommentare
+  brauchen keinen Nachzug. Alle übrigen Dateien behalten die strengen Muster.
+- Tests: `test_cockpit_abo_seite.py` mit echtem Glance/Edge, gestellter Uhr,
+  freien Ports, einem Glance-/Browser-Start je Datei und echter Wegwerf-Ablage;
+  `test_cockpit_pruefen.py` mit veränderten Kopien und unverändertem Original;
+  aus `test_cockpit_seite.py` die Z5-Fälle. Programme über
+  `KS_COCKPIT_GLANCE_EXE` und `KS_COCKPIT_BROWSER`, keine festen Rechnerpfade.
+  Bildtreue/Verständlichkeit durch fremden Helfer (E8c-5) und Windows-Aufgabe
+  (E8c-4) sind damit nicht abgenommen. Ohne die benannten ausführbaren Programme
+  werden nur die Browser-Fälle sichtbar übersprungen (wie W14); mit Runtime
+  laufen sie vollständig. E8c-3-Nachbesserung ändert auch den Dienst-Vertrag.
+
+### Speicher-Befehle (E8c-1)
+
+`scripts/cockpit_realkosten.py` bietet zusätzlich:
+
+- `preis <Anbieter> <Name> <Betrag> ab <JJJJ-MM-TT>` ersetzt ab diesem Tag
+  schon wirksame Preise, auch hinter einer Laufzeit-Lücke; die Lücke, ein Ende
+  und geplante Preise bleiben. Ein Tag vor Beginn wird auf den wirklichen
+  Beginn begrenzt und so ausgegeben. Ersetzte Beträge erscheinen als
+  `Verworfen:` und in `verworfene_abos`. Ein nur am Ende gekürztes, weiter
+  vorhandenes Segment gilt nicht als verworfen. Ausnahme (Router E8c-2):
+  Fehlt dem getroffenen Abschnitt der Betrag und ist der Tag sein Beginn
+  (oder hat er keinen Beginn), füllt `preis` nur diesen Abschnitt, ohne Beginn,
+  Ende oder spätere Abschnitte mit eigenem Preis zu ändern.
+- `weiter <Anbieter> <Name>` entfernt nur das Ende des jüngsten beendeten
+  Abo-Eintrags; verworfene geplante Preise kommen dadurch nicht zurück.
+  Steht als jüngster Eintrag ein noch offener geplanter Preis in der Zukunft,
+  wird `weiter` abgewiesen („Kein beendetes Abo“), statt den Plan zu verändern.
+- `keine-aufladung <Anbieter> <JJJJ-MM>` meldet den Monat vollständig ohne
+  Aufladung. Eine doppelte Marke wird ohne Journal-Eintrag abgewiesen
+  („ist schon so eingetragen“). Das optionale Feld `keine_aufladung` fehlt
+  bis zur ersten Marke; Lesen füllt nichts auf. Eine Aufladung löst die Marke
+  im selben Monat ab; ohne Marken verschwindet das Feld wieder. Im Verhältnis
+  zählt jeder berührte Monat mit Marke oder eingetragener Zahlung als gemeldet,
+  auch bei Zahlung außerhalb des Fensters; Zahlungen ergeben höchstens einen
+  Schätzwert. Älterer Code lehnt Listen ab der ersten Marke laut ab.
+- `zuruecknehmen <Zeit>` nimmt gezielt eine Journal-Eingabe zurück und nennt
+  sie in der Ausgabe. Wirksam ist ein Eintrag, solange keine wirksame spätere
+  Rücknahme auf ihn zeigt; eine Rücknahme ist selbst rücknehmbar. Der Speicher
+  spielt alle wirksamen Befehle ab dem Snapshot vor dem frühesten Eintrag neu
+  ab, dessen Wirkung sich jetzt ändert; zeigt eine Rücknahme ab dort auf ein
+  früheres Ziel, beginnt es vor diesem Ziel. Ältere Rücknahmen und spätere
+  Handkorrekturen der Liste sperren so kein neues Rückgängig. Abgespielt wird
+  mit dem jeweiligen Eingabedatum in
+  `ANZEIGE_ZONE`, nicht dem heutigen Tag. Zuerst muss das Abspielen der bisher
+  wirksamen Eingaben den heutigen Zustand ergeben (Abo-/Zahlungs-Reihenfolge
+  zählt beim Vergleich nicht), sonst wird ohne Schreiben abgewiesen.
+  Eine spätere wirksame Änderung desselben Abo-Preises oder Kurses sperrt die
+  Rücknahme wie bisher. Für Zahlungen, Marken und `aufladbar` gelten allein die
+  normalen Befehlsregeln beim Abspielen. Braucht eine spätere Eingabe die
+  zurückgenommene, lautet die Abweisung: „Eine spätere Eingabe baut darauf auf:
+  <Eingabe>. Bitte zuerst diese zurücknehmen.“ Scheitert dagegen eine bisher
+  unwirksame, gerade wiederherzustellende Eingabe, nennt die Meldung deren
+  fehlende Voraussetzung und rät, zuerst deren Rücknahme aufzuheben (nicht die
+  bereits unwirksame Eingabe nochmals zurückzunehmen). Ein nicht bestimmbares
+  Journal-Datum wird laut abgewiesen, nie durch heute ersetzt. Bestehende Listen
+  bleiben lesbar. Zeit-Kennungen sind unter dem Schloss eindeutig; Journal-Form
+  und `zurueck` bleiben unverändert.
+
+`vorpruefung(daten)` ist wahlfrei und läuft unter dem Schreibschloss auf dem
+frischen Stand vor der Änderung. Sie kann mit `EingabeAbgewiesen` abbrechen
+(Code 2, nichts geschrieben), etwa für eine Doppelzahlungs-Nachfrage im Dienst.
+Ohne Vorprüfung bleibt der Set-Befehl ohne Nachfrage. `abo`, `ende`, `zurueck`
+und der Vergleich `erwartete_zeit` bleiben bestehen. Das alte Fenster zeigt
+neue Journal-Aktionen neutral als „Eingabe im Cockpit“.
 
 ### Fremdtext-Lizenz der Eingabe-Sprache
 

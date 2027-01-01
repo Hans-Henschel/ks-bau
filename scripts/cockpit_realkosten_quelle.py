@@ -276,17 +276,18 @@ def _rechnungshinweise(uebrige, von, bis, *, zusaetzlich=None):
     return cache
 
 
-def kacheln(daten, *, jetzt=None):
-    """Alle Texte und Balken im Sammler, nie eine Rechnung im Template."""
-    def leer(grund, alter):
-        return dict(text='noch nicht belastbar', grund=grund, zeilen=[], pillen=[],
-                    fehlt=[], datenalter=alter, kennzeichnung='', annahme='',
-                    kopf_zusatz='', fenster='', details=[])
-    p = daten['preisliste']
+def _leere_kachel(grund, alter):
+    return dict(text='noch nicht belastbar', grund=grund, zeilen=[], pillen=[],
+                fehlt=[], datenalter=alter, kennzeichnung='', annahme='',
+                kopf_zusatz='', fenster='', details=[])
+
+
+def preiskachel(p, konten=None):
+    """E8c: identische rk_zahlt-Projektion fuer Sofortantwort und vollen Lauf."""
     alter = ('Datenalter: Stand der Liste ' + datum(p['stand']) + ' · Kurs ' +
              (deutsch(p['kurs'], 4) + ' $ je 1 €' if p['kurs'] is not None else 'unbekannt') +
              ' vom ' + datum(p['kursdatum']))
-    zahlt = leer(p['hinweis'], alter)
+    zahlt = _leere_kachel(p['hinweis'], alter)
     zahlt['kennzeichnung'] = 'Monatspreise laut Deiner Liste, nicht aus Rechnungen'
     if p['lesbar']:
         kosten = p['kosten']
@@ -302,10 +303,21 @@ def kacheln(daten, *, jetzt=None):
                                         info=w['hinweise'], pillen=w['pillen']))
         zahlt['pillen'] = ['Zuordnung angenommen: openai/ = ChatGPT/Codex']
     zahlt['detail'] = _detail_zahlt(p, zahlt)
+    if konten is None:
+        hinweis = 'Konten-Vergleich nicht möglich: Orca-Kontenliste nicht lesbar'
+        zahlt['pillen'].append(hinweis)
+        zahlt['detail']['hinweise'].append(hinweis)
+    return zahlt
+
+
+def kacheln(daten, *, jetzt=None):
+    """Alle Texte und Balken im Sammler, nie eine Rechnung im Template."""
+    p = daten['preisliste']
+    zahlt = preiskachel(p, daten.get('konten_orca'))
     c = daten['claude']
     veraltet = c.get('veraltet', '')
     abozeilen = []
-    bringt = leer(p['hinweis'] if not p['lesbar'] else c['hinweis'],
+    bringt = _leere_kachel(p['hinweis'] if not p['lesbar'] else c['hinweis'],
         'Datenalter: Claude letzter voller Tag ' + datum(c['letzter_voller_tag']) +
         ' · Orca-Scan ' + (c['stand'] or 'unbekannt') + ' · Liste ' + datum(p['stand']) +
         ' · Kurs ' + datum(p['kursdatum']))
@@ -681,29 +693,92 @@ def langfuse_details(daten):
     return daten
 
 
+PREIS_WARNUNG = 'neuer Preis wird noch eingerechnet'
+
+
+def preisstand(p):
+    """Listeninhalt ohne kontenabhaengige Anzeige; auch Hand-Aenderungen erkennen."""
+    return {k: p[k] for k in ('lesbar', 'stand', 'posten', 'kurs', 'kursdatum')}
+
+
+def preisteil_einsetzen(daten, p, *, nachrechnen, letzte_gute=False):
+    """Gemeinsamer Dateischritt fuer Dienst und Sammler, ohne Quellenaufruf.
+
+    letzte_gute: `daten` stammen nicht aus diesem Lauf. Ist dann nur die Liste
+    gerade nicht lesbar, sagt das allein die Preiskachel; `preisliste`,
+    Verhaeltnisse, Annahme und `rk_bringt` behalten den letzten guten Stand.
+    """
+    if letzte_gute and not p['lesbar']:
+        daten['kacheln']['rk_zahlt'] = preiskachel(p, daten.get('konten_orca'))
+        return
+    daten['preisliste'] = p
+    daten['kacheln']['rk_zahlt'] = preiskachel(p, daten.get('konten_orca'))
+    if not p['lesbar']:
+        # Derselbe Vertrag wie lesen(): ohne Liste kein Verhaeltnis und
+        # keine Annahmerechnung, auch nicht versteckt in der Detailansicht.
+        daten['verhaeltnisse'] = {}
+        daten['annahme'] = None
+        daten['kacheln']['rk_bringt'] = kacheln(daten)['rk_bringt']
+    bringt = daten['kacheln']['rk_bringt']
+    for hinweise in (bringt['pillen'], bringt['detail']['hinweise']):
+        if nachrechnen and PREIS_WARNUNG not in hinweise:
+            hinweise.append(PREIS_WARNUNG)
+        elif not nachrechnen and PREIS_WARNUNG in hinweise:
+            hinweise.remove(PREIS_WARNUNG)
+
+
+def _preise_unlesbar():
+    return {'lesbar': False, 'hinweis': 'Quelle nicht lesbar: Preisliste',
+            'kosten': None, 'kurs': None, 'kursdatum': None, 'stand': None, 'posten': []}
+
+
+def preisteil(*, jetzt=None, liste=None, konten=None, laden=None):
+    """E8c Wirkung sofort: nur Liste/Monatskosten, nie Orca oder Langfuse.
+
+    konten ist der letzte bekannte Sammler-Wert, None bedeutet unbekannt.
+    Eine uebergebene Liste vermeidet ein zweites Lesen im vollen Lauf.
+    Ohne laden wird unter dem Schreib-Schloss gelesen, damit kein offener
+    Leser eine Eingabe scheitern laesst.
+    """
+    jetzt = datetime.now(rk.ANZEIGE_ZONE) if jetzt is None else jetzt.astimezone(rk.ANZEIGE_ZONE)
+    heute = jetzt.date()
+    try:
+        liste = (laden or rk.lade_preisliste_gesperrt)() if liste is None else liste
+        journal, kurs = liste['journal'], liste['kurs']
+        kosten = rk.monatskosten(liste, heute.year, heute.month)
+        if konten is not None:
+            preise = rk.claude_preise(liste, heute)
+            if konten > preise:
+                kosten['gruende'].append(rk.konten_preise_text(konten, preise))
+                kosten.update(belastbar=False, status_text='noch nicht belastbar')
+        return {'lesbar': True, 'hinweis': '', 'kosten': kosten,
+                'kurs': rk.KURS_USD_JE_EUR if kurs is None else kurs['usd_je_eur'],
+                'kursdatum': rk.KURS_DATUM if kurs is None else kurs['datum'],
+                'stand': journal[-1]['zeit'] if journal else None,
+                'posten': ([dict(anbieter=a['anbieter'], art='Abo', name=a['bezeichnung'],
+                                betrag=a['betrag'], ab=a['ab'], bis=a['bis']) for a in liste['abos']] +
+                           [dict(anbieter=a['anbieter'], art='Aufladung', name='Aufladung',
+                                 betrag=a['betrag'], ab=a['datum'], bis=None) for a in liste['aufladungen']])}
+    except rk.QuelleNichtLesbar:
+        return _preise_unlesbar()
+
+
 def lesen(*, jetzt=None, ende=None):
     """Ein Budget fuer beide Langfuse-Teile; kein Netz ohne angeschlossenen Zugang."""
     import cockpit_quellen as cq
     jetzt = datetime.now(cv.ZONE) if jetzt is None else jetzt.astimezone(cv.ZONE)
-    ende = monotonic() + cq.LF_BUDGET_S if ende is None else ende
     heute = jetzt.date()
+    import cockpit_orca_limits as limits
+    konten = limits.konten_zahl()
+    # Die unabhaengige Orca-Abfrage verbraucht kein Langfuse-Budget.
+    # Ein vom Aufrufer vorgegebenes Ende bleibt dessen verbindliche Frist.
+    ende = monotonic() + cq.LF_BUDGET_S if ende is None else ende
     liste = None
     try:
-        liste = rk.lade_preisliste()
-        journal = liste.get('journal', [])
-        kurs = liste.get('kurs')
-        preise = {'lesbar': True, 'hinweis': '', 'kosten': rk.monatskosten(liste, heute.year, heute.month),
-                  'kurs': rk.KURS_USD_JE_EUR if kurs is None else kurs['usd_je_eur'],
-                  'kursdatum': rk.KURS_DATUM if kurs is None else kurs['datum'],
-                  'stand': journal[-1]['zeit'] if journal else None,
-                  'posten': ([dict(anbieter=a['anbieter'], art='Abo', name=a['bezeichnung'],
-                                   betrag=a['betrag'], ab=a['ab'], bis=a['bis']) for a in liste['abos']] +
-                             [dict(anbieter=a['anbieter'], art='Aufladung', name='Aufladung',
-                                   betrag=a['betrag'], ab=a['datum'], bis=None)
-                              for a in liste['aufladungen']])}
+        liste = rk.lade_preisliste_gesperrt()
+        preise = preisteil(jetzt=jetzt, liste=liste, konten=konten)
     except rk.QuelleNichtLesbar:
-        preise = {'lesbar': False, 'hinweis': 'Quelle nicht lesbar: Preisliste',
-                  'kosten': None, 'kurs': None, 'kursdatum': None, 'stand': None, 'posten': []}
+        preise = _preise_unlesbar()
     c = cv.lesen(jetzt=jetzt)
     # E4e: ein gemeinsames Ende fuer abgeschlossene Ortszeit- und UTC-Tage.
     bis = min(c['letzter_voller_tag'] if c['lesbar'] else heute - TAG,
@@ -817,19 +892,13 @@ def lesen(*, jetzt=None, ende=None):
             wert['gruende'].append(nullgrund)
             wert['text'] += ' · ' + nullgrund
         verhaeltnisse[a] = {**wert, 'von': von, 'bis': bis}
-    import cockpit_orca_limits as limits
-    konten = limits.konten_zahl()
     konten_hinweis = ('Konten-Vergleich nicht möglich: Orca-Kontenliste nicht lesbar'
                      if konten is None else '')
     neuer_preis = None
     if liste is not None and konten is not None:
-        preise_bis = len(rk._aktive_eintraege(liste, 'Claude', (bis, bis)))
-        preise_heute = len(rk._aktive_eintraege(liste, 'Claude', (heute, heute)))
-        # Monats-Kachel = heute laufende Preise; Verhaeltnis/Annahme = bis.
-        if konten > preise_heute:
-            grund = rk.konten_preise_text(konten, preise_heute)
-            preise['kosten']['gruende'].append(grund)
-            preise['kosten'].update(belastbar=False, status_text='noch nicht belastbar')
+        preise_bis = rk.claude_preise(liste, bis)
+        preise_heute = rk.claude_preise(liste, heute)
+        # Monats-Kachel wird ausschliesslich in preisteil berechnet.
         if konten > preise_bis:
             if konten <= preise_heute:
                 # Der letzte volle Scan-Tag kann auch vor gestern liegen.
@@ -949,11 +1018,11 @@ def lesen(*, jetzt=None, ende=None):
                               {t: {m: werte[m]} for t, werte in tage.items() if m in werte}, wvon, bis),
                           'tokens': None if gesperrt or (token_summe == 0 and menge_fehlt) else token_summe,
                           'anteil': woche['claude_anteile'].get(m) if a == 'Claude' and not gesperrt else None}
-    daten = {'preisliste': preise, 'claude': claude, 'uebrige': uebrige, 'indiz': indiz,
+    daten = {'konten_orca': konten, 'preisliste': preise, 'claude': claude, 'uebrige': uebrige, 'indiz': indiz,
              'verhaeltnisse': verhaeltnisse, 'annahme': annahme, 'woche': woche, 'modelle': modelle}
     daten['kacheln'] = kacheln(daten, jetzt=jetzt)
     if konten_hinweis:
-        for ident in ('rk_zahlt', 'rk_bringt'):
+        for ident in ('rk_bringt',):
             daten['kacheln'][ident]['pillen'].append(konten_hinweis)
             daten['kacheln'][ident]['detail']['hinweise'].append(konten_hinweis)
     return _json_daten(daten)
