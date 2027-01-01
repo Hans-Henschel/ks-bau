@@ -102,7 +102,7 @@ def _lauf_cmd_build(fake_result, cli="opencode", model="openai/gpt-6.1-sol",
     orig = build.run_adapter
     auftraege = []
 
-    def fake_run_adapter(cli_, model_, prompt_file, timeout, effort=None):
+    def fake_run_adapter(cli_, model_, prompt_file, timeout, effort=None, **kw):
         auftraege.append((cli_, model_))
         return dict(fake_result, cli=cli_, model=model_)
 

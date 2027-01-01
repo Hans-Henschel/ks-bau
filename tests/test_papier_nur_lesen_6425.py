@@ -250,7 +250,7 @@ def _punkt25(tmp_path, monkeypatch, text="", **kw):
     return next(row for row in rows if row[0] == 25)
 
 
-@pytest.mark.parametrize("fall", ["fehlt", "relativ", "systemexit", "unlesbar", "plan_papier"])
+@pytest.mark.parametrize("fall", ["fehlt", "relativ", "systemexit", "unlesbar", "plan_papier", "fett", "link"])
 def test_self_check_hinweis(tmp_path, monkeypatch, fall):
     """Nachbar test_self_check_good_brief_exit0_with_urteil prueft keine Plan-Lesbarkeit."""
     import brief_preflight as bp
@@ -274,6 +274,10 @@ def test_self_check_hinweis(tmp_path, monkeypatch, fall):
         monkeypatch.setattr(Path, "read_bytes", lesen)
     kw = {"plan_papiere": ["MEMO_fehlt.md"]} if fall == "plan_papier" else {}
     text = "docs/MEMO_fehlt.md" if fall == "fehlt" else "docs/MEMO_probe.md"
+    if fall == "fett":
+        text = "**docs/MEMO_fehlt.md**"
+    elif fall == "link":
+        text = "[docs/MEMO_fehlt.md](ziel)"
     _, rows = bp.self_check(text, "probe", "ticket-1", str(tmp_path), str(tmp_path),
                             None, None, None, lese_lauf=True, **kw)
     row = next(row for row in rows if row[0] == 25)
@@ -288,9 +292,10 @@ def test_self_check_ohne_hinweis(tmp_path, monkeypatch, fall):
     import brief_preflight as bp
     papier = tmp_path / "papier"
     papier.mkdir()
-    plan = (tmp_path if fall == "lokal" else papier) / "KONZEPT_probe.md"
+    plan = (tmp_path / "docs" if fall == "lokal" else papier) / "KONZEPT_probe.md"
+    plan.parent.mkdir(exist_ok=True)
     plan.write_text("Plan", encoding="utf-8")
-    text = str(plan) if fall == "absolut" else plan.name if fall == "lokal" else ""
+    text = str(plan) if fall == "absolut" else "docs/" + plan.name if fall == "lokal" else ""
     kw = {"plan_docs": [plan.name]} if fall == "parameter_relativ" else {}
     assert _punkt25(tmp_path, monkeypatch, text, **kw)[1] == bp._SC_GREEN
 
@@ -319,3 +324,68 @@ def test_starter_zeigt_hinweis(tmp_path, monkeypatch, capsys, rc):
     ausgabe = capsys.readouterr().out
     assert "Plan-Papier lesbar" in ausgabe and "Plan fehlt" in ausgabe
     assert ("self-check OK." if rc == 0 else "self-check Exit 2") in ausgabe
+
+
+@pytest.mark.parametrize("tool", ["patch", "apply_patch"])
+def test_opencode_patch_prozess(tmp_path, monkeypatch, tool):
+    """Nachbar test_opencode prueft edit/write, nicht patchText (Plan Vertrag 5).
+
+    V1: Echter Prozess belegt fuer beide Namen den Adapter-Einstieg und Exit-Code.
+    """
+    papier = tmp_path / "papier"
+    monkeypatch.setenv("KS_NUR_LESEN_ORDNER", str(papier))
+    adapter = Path(mf.__file__).resolve().parents[1] / "opencode_gate_adapter.py"
+    for ziel, rc, grund in [(papier / "plan.md", 2, mf.NUR_LESEN_GRUND),
+                            (tmp_path / "Bau_System" / "plan.md", 2, mf.HAUPTORDNER_GRUND),
+                            (tmp_path / "werk" / "plan.md", 0, None)]:
+        patch = "*** Begin Patch\n*** Add File: " + ziel.as_posix() + "\n+Plan\n*** End Patch\n"
+        result = subprocess.run([sys.executable, str(adapter)], input=json.dumps({
+            "tool": tool, "args": {"patchText": patch}, "cwd": str(tmp_path)}),
+            text=True, capture_output=True, encoding="utf-8", timeout=30)
+        assert result.returncode == rc, (result.stdout, result.stderr)
+        if grund:
+            urteil = json.loads(result.stdout)
+            assert urteil["decision"] == "block" and grund in urteil["reason"]
+        else:
+            assert not result.stdout.strip()
+
+
+@pytest.mark.parametrize("tool", ["patch", "apply_patch"])
+def test_opencode_plugin_reicht_patch_weiter(tmp_path, monkeypatch, tool):
+    """Nachbar test_registered_v2_gate: patch fehlt dort im echten JS-Hook.
+
+    30 s: vorhandener Plugin-Test-Haengeschutz, kein Laufzeit-Limit fuer Helfer.
+    """
+    import shutil
+    node = shutil.which("node")
+    assert node, "Node wird fuer den echten Plugin-Aufruf benoetigt"
+    papier = tmp_path / "papier"
+    monkeypatch.setenv("KS_NUR_LESEN_ORDNER", str(papier))
+    plugin = Path(__file__).resolve().parents[1] / ".opencode/plugins/ks_gate_hook/index.js"
+    script = r'''
+const plugin = (await import(process.argv[1])).default;
+let handler;
+await plugin.setup({location:{directory:process.argv[2]}, tool:{hook:(name, fn)=>{
+  if(name !== "execute.before") throw Error("wrong hook");
+  handler=fn;
+}}});
+if (!handler) throw Error("no gate registered");
+const results=[];
+for (const event of JSON.parse(process.argv[3])) {
+  try { await handler(event); results.push({denied:false}); }
+  catch(e) { results.push({denied:true, reason:e.message}); }
+}
+console.log(JSON.stringify(results));
+'''
+    events = [{"tool": tool, "input": {"patchText":
+        "*** Begin Patch\n*** Add File: " + ziel.as_posix() + "\n+Plan\n*** End Patch\n"}}
+        for ziel in (papier / "plan.md", tmp_path / "Bau_System" / "plan.md",
+                     tmp_path / "werk" / "plan.md")]
+    result = subprocess.run([node, "--input-type=module", "-e", script,
+        plugin.as_uri(), str(tmp_path), json.dumps(events)], stdin=subprocess.DEVNULL,
+        capture_output=True, text=True, encoding="utf-8", timeout=30)
+    assert result.returncode == 0, result.stderr
+    actual = json.loads(result.stdout)
+    assert [row["denied"] for row in actual] == [True, True, False], actual
+    for row, grund in zip(actual, (mf.NUR_LESEN_GRUND, mf.HAUPTORDNER_GRUND)):
+        assert "KS_GATE_DENY:" in row["reason"] and grund in row["reason"]

@@ -1148,8 +1148,8 @@ def _p25_plan_lesbar(brief_text, root, genannte):
     from contextlib import suppress
     from pathlib import Path
     hinweise = []
-    texte = [p for p in re.findall(
-        r"[^\s`\"'<>|()]*?(?:BAUPLAN_|KONZEPT_|MEMO_)[^\s`\"'<>|()]*\.md", brief_text)
+    texte = [p for p in (p.strip("*[]") for p in re.findall(
+        r"[^\s`\"'<>|()]*?(?:BAUPLAN_|KONZEPT_|MEMO_)[^\s`\"'<>|()]*\.md", brief_text))
         if "/" in p.replace("\\", "/") and not any(c in p for c in "*?[]")]
     try:
         papier = _p19_papier_wurzel(root)
