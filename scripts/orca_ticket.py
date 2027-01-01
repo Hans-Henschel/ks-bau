@@ -2394,7 +2394,9 @@ def _skript_weg(naht):
 
 
 def _alt_aufruf(naht, befehl, nr=None, titel=None, *, verworfen=False, lesend=False):
-    """U6 F3: PowerShell-Aufruf aus dem Papier-Hauptordner; --pruefen bleibt lesend.
+    """U6 F3: Handlauf fuer nicht umleitbare Alt-Faelle; --pruefen bleibt lesend.
+
+    Ende mit altem Ordner laeuft aus ks-bau; ordnerlose Alt-Faelle behalten diesen Hinweis.
 
     Pfad/Titel sind woertliche Argumente; <WORT> bleibt ein nicht ausfuehrbarer Platzhalter.
     """
@@ -2428,8 +2430,8 @@ def _alt_aufruf(naht, befehl, nr=None, titel=None, *, verworfen=False, lesend=Fa
 class _AltEndeNaht:
     """#6049: implizite Git-/PR-Aufrufe ans Papier-Repo; explizite Orte bleiben erhalten.
 
-    Lokale patch.object-Huellen und die bereits markierte innere Naht bleiben unabhaengig
-    patchbar; gebundene Methoden benutzen weiter die innere Naht samt Ende-Marke.
+    Ende aus ks-bau nutzt denselben Abschluss-Kern fuer alte Ordner.
+    Ende-Marken werden an der inneren Naht gebunden, auch fuer deren Methoden.
     """
     def __init__(self, naht):
         self._naht = naht
@@ -2659,6 +2661,28 @@ def worktrees(naht, zeit=None, lesend=False, nr=None, sammel=False):
                     ziele[norm(pfad)] = ziel
                 pfad, zweig, prunable = None, None, False
     return list(ziele.values())
+
+
+def ende_naht(naht, nr, *, lesend=False):
+    """#6466: alte Ordner sichtbar machen; Abschluss-Entscheide bleiben im Kern."""
+    from ticket_sitzung import PAPIER_PROJEKT
+    from welle_merge import TICKET_REPO
+    if _skript_weg(naht) != "ks-bau":
+        return naht
+    haupt = Path(naht.grundkopie_pfad(PAPIER_PROJEKT))
+    if not (haupt / ".git").exists():
+        return naht
+    umleitung = _AltEndeNaht(naht)
+    ziele = [z for z in worktrees(umleitung, lesend=lesend, nr=str(nr)) if z.nr == str(nr)]
+    alte = [z for z in ziele if z.repo is None]
+    if not alte:
+        return naht
+    if any(z.repo is not None for z in ziele) and not any(os.path.lexists(z.pfad) for z in alte):
+        print(f"HINWEIS: Ticket #{nr}: alte Registrierung ohne Ordner; ks-bau-Weg unveraendert",
+              file=sys.stderr)
+        return naht
+    _herkunft_pruefen(naht, haupt, TICKET_REPO)
+    return umleitung
 
 
 def ignorierte_dateien(naht, pfad):
@@ -7720,6 +7744,8 @@ def praxis_vorschau(naht, nr, zustand, *, code=None):
 def ende_kommentare(naht, nr):
     """Nur Kommentare dieses Abschluss-Tickets markieren, auch ueber gebunden()."""
     from absender_vormerkung import mit_endemarke
+    if isinstance(naht, _AltEndeNaht):
+        naht = naht._naht
     gh = naht.gh
 
     def markiert(*args, **kwargs):
@@ -10364,6 +10390,7 @@ def fern_beenden_vor_ort(naht, nr, wort, lesend, ort=None, handgriffe=None, *, o
     """
     if ort is None:
         ort = "Fern-Rechner"
+    urspruengliche_naht = naht
     original = naht.orca
 
     def gezielt(*args, **kwargs):
@@ -10386,6 +10413,7 @@ def fern_beenden_vor_ort(naht, nr, wort, lesend, ort=None, handgriffe=None, *, o
 
     naht.orca = gezielt
     try:
+        naht = ende_naht(naht, nr, lesend=lesend)
         # Erst das Ziel bestimmen, dann je Ordner lokal belegen: ausgelassene Fremdhosts
         # (`hostScope.omittedHostIds`) werden nur uebergangen, wenn der bezogene Ordner
         # nachweislich lokal ist (`lokal_belegt`, wie `orca_liste`/`beenden` es lokal tun).
@@ -10439,7 +10467,7 @@ def fern_beenden_vor_ort(naht, nr, wort, lesend, ort=None, handgriffe=None, *, o
             raise Abbruch(f"{ziel.pfad}: {b.urteil}{ursache_text(b)}; nichts geschlossen oder geraeumt")
         return beenden(naht, b, wort, handgriffe=handgriffe)
     finally:
-        naht.orca = original
+        urspruengliche_naht.orca = original
 
 
 # B'7.5a (b): Der Fern-Weg (`--rechner`) laeuft auch fuer `ks-bau`-Tickets; die Sperr-Tafel von B'7.3 (b) (E7-7,
@@ -10479,7 +10507,7 @@ def fern_beenden(naht, args, handgriffe=None):
                   f"{args.pruefen!r}, {ort!r}, {handgriffe!r}, ordnerlos_erlaubt={erlaubt!r}"
                   + (", verworfen=True" if getattr(args, "verworfen", False) else "") + ")")
         return fern_lauf(naht, args.rechner, nr, funktionen, aufruf, ort, nur_lesen=args.pruefen,
-                         repo="ks-bau" if erlaubt else None)
+                         repo="ks-bau")
     try:
         return lauf(False)
     except _FernOrdnerFehlt as exc:
@@ -10840,7 +10868,9 @@ KS_BAU_KLON_HANDGRIFFE = (
 
 
 def fern_code_klon(naht, rechner, nr, worktrees, *, klon=None, repo=None, start=False):
-    """#6080: Code aus ks-bau; fuer belegte Alt-Tickets zaehlt jedes Dach.
+    """#6080/#6466: Ende immer aus ks-bau; ruhen/neustart behalten die Repo-Wahl.
+
+    Fuer deren belegte Alt-Tickets zaehlt jedes Dach.
 
     Eine Repo-Vorgabe zaehlt allein. Beim Start ohne Ordner entscheidet ein erkannter
     Alt-Weg vor dem Schalter; unlesbare Listen/Wege prueft der Ziel-Code selbst.
@@ -14758,6 +14788,7 @@ def _befehl_ausfuehren(argv, naht):
         if args.ticket is not None and not args.alle_pruefen:
             # Sammel-Nachbesserung 2 (gc-s1-v0-2): ein Einzel-Ticket liest den Klon fail-closed (`nr`, `lesend`), nie als
             # Sammellauf; sonst gilt ein ks-bau-Ticket bei unlesbarem Klon faelschlich als ordnerlos.
+            n = ende_naht(n, str(args.ticket), lesend=lesend)
             ziele = worktrees(n, lesend=lesend, nr=str(args.ticket))
         else:
             ziele = worktrees(n, sammel=True)
