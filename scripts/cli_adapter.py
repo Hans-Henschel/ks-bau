@@ -2762,6 +2762,8 @@ def _resolve_bin(cli):
     return None
 
 
+# `agy` fehlt bewusst. Gemessen an 1.6.7 (2027-01-01, #6477): bei ausgefallenem
+# oder haengendem Haken laesst `agy` fremdes Lesen und Web-Suche durch.
 TREUE_CLIS = ("opencode", "claude", "pi")
 # Belegte Lese-Grenzen: nur Versionen, deren E6-Messung bestanden ist.
 # Wert: 1.19.6 · Quelle: Papiere zu SYS-TREUE-PRUEFERWAHL-01 (#3120),
