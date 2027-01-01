@@ -12,12 +12,28 @@ GET /stand -> {merkmal, heute: ISO-Tag, monat, naechster, summe: Zahl|null,
          ende: ISO-Tag|null (Ende der ganzen Reihe),
          absage_bis: ISO-Tag|null (gesetzt, solange die Reihe erst geplant ist;
          `absagen` mit diesem Tag sagt sie ab, Befehl `ende`)}],
- aufladungen: {zahl,summe,zuletzt,keine,eintraege: [Zahlung],letzter_betrag}}],
+ nachtragbar: bool (vergangener Monat, aufladbar, irgendwann Abo oder
+ Aufladung: die Aufladungs-Zeile steht dort auch ohne beides im Monat),
+ aufladungen: {zahl,summe,zuletzt,keine,erwartet: bool (der Rechenkern
+ erwartet in diesem Monat eine Aufladung),eintraege: [Zahlung],letzter_betrag}}],
  aufgaben: [{art,anbieter,name,text,ab?,bis?}], verlauf: [{zeit,anzeigezeit: ISO-Zeit|null,text,ruecknehmbar,zurueckgenommen}],
  erstpreis traegt ab als Text (leer = Abschnitt ohne Beginn); die Aufgabe
  liefert ab/bis als ISO-Tag|null. Die Vorpruefung schuetzt fremde Preisnachtraege.
  liste_stand: ISO-Zeit|null, kosten: monatskosten(), konten_orca: int|null,
- uebersicht: {laeuft: bool,fehler: Text|null,meldung: Text}}.
+ uebersicht: {laeuft: bool,fehler: Text|null,meldung: Text},
+ gezeigt: JJJJ-MM, gezeigt_name: Text, lage: vergangen|laufend|kommend,
+ zurueck: JJJJ-MM|null, zurueck_name: Text|null, vor: JJJJ-MM|null,
+ vor_name: Text|null}.
+Die Kopfzeile `X-KS-Monat: JJJJ-MM` waehlt bei GET /stand und POST /eingabe
+den gezeigten Monat der Antwort; auf das Schreiben wirkt sie nicht. Falsche
+Form oder doppelt: 400 vor jedem Schreiben. Fehlt sie oder liegt der Monat
+ausserhalb der Reichweite (frueh: Vormonat oder frueherer erster Monat mit
+Eintrag; spaet: Folgemonat): laufender Monat, `gezeigt` sagt welcher.
+summe, kosten, anbieter und aufgaben gelten fuer den gezeigten Monat; heute,
+monat, naechster und abos_* bleiben beim echten Tag. Ein anderer Monat nennt
+nur darin laufende Abos und keine Preis- oder Konto-Frage, ein kommender auch
+keine Aufladungs-Frage und rechnet ohne Aufladungen (summe, kosten,
+aufladungen.zahl 0). Aktion `keine` gilt nicht fuer kommende Monate.
 POST /eingabe -> {art: gespeichert|anzeige|nicht_gespeichert|unklar|doppelt|
  merkmal, meldung, gespeichert: {zeit,text}|null, stand: obiger Stand|null}.
 Nur GET enthaelt merkmal. POST hat exakt aktion und die Felder aus AKTIONEN;
@@ -121,7 +137,7 @@ def gegenstand(argv, heute):
         case ['weiter', p, n]:
             return f'„Doch behalten“ für {abo_name(p, n)}'
         case ['keine-aufladung', p, m]:
-            return f'„Keine Aufladung“ für {p} im {MONATE[int(m[5:]) - 1]}'
+            return f'„Keine Aufladung“ für {p} im {monat_name(m, heute)}'
         case ['kurs', *_]:
             return 'Wechselkurs'
     return 'eine ältere Eingabe'
@@ -182,7 +198,7 @@ def satz(argv, heute, journal=()):
         case ['weiter', p, n]:
             return f'{abo_name(p, n)} läuft weiter'
         case ['keine-aufladung', p, m]:
-            return f'{p} im {MONATE[int(m[5:]) - 1]} nicht aufgeladen'
+            return f'{p} im {monat_name(m, heute)} nicht aufgeladen'
         case ['zuruecknehmen', zeit]:
             return ruecknahme_satz(zeit, heute, journal)
         case ['kurs', b, 'usd-je-eur' | 'eur-je-usd', d]:
@@ -259,6 +275,48 @@ def abo_zeile(reihe, p, n, heute):
                            if reihe[0]['ab'] and reihe[0]['ab'] > iso else None)
 
 
+def monats_zeile(reihe, p, n, heute, zeitraum):
+    """Nur-Lese-Zeile eines anderen Monats; None, wenn das Abo darin nicht lief.
+
+    Preis ist der Abschnitt, den monatskosten zaehlt: der erste im Monat aktive.
+    Hinweise nennen nur, was in diesem Monat beginnt, endet oder wechselt.
+    """
+    anfang, letzter = (t.isoformat() for t in zeitraum)
+    aktive = [x for x, _, _ in sorted(rk._aktive_eintraege({'abos': reihe}, p, zeitraum), key=lambda t: t[1])]
+    if not aktive:
+        return None
+    a, notiz = aktive[0], []
+    for x in aktive:
+        if x['ab'] and (x['ab'] > anfang or (x['ab'] == anfang and x is not a)):
+            geld = 'Preis fehlt' if x['betrag'] is None else rk._geld(x['betrag']) + ' €'
+            notiz.append('ab ' + tag(x['ab'], heute) + ' ' + geld)
+    for links, rechts in zip(reihe, reihe[1:]):
+        if links['bis'] and rechts['ab']:
+            beginn = (rk._datum(links['bis']) + rk.VORTAG).isoformat()
+            ende = (rk._datum(rechts['ab']) - rk.VORTAG).isoformat()
+            if beginn <= ende and beginn <= letzter and ende >= anfang:
+                notiz.append('kein Abo vom ' + tag(beginn, heute) + ' bis ' + tag(ende, heute))
+    ende = reihe[-1]['bis']
+    if ende and anfang <= ende <= letzter:
+        notiz.append(('endete am ' if ende < heute.isoformat() else 'endet am ') + tag(ende, heute))
+    if a['betrag'] is not None and any(x['betrag'] != a['betrag'] for x in aktive):
+        notiz.append(f"Preiswechsel im Monat: für {MONATE[zeitraum[0].month - 1]} zählt {rk._geld(a['betrag'])} €")
+    return dict(name=n, titel=abo_name(p, n), preis=None if a['betrag'] is None else rk._geld(a['betrag']).replace('.', ''),
+                endet=bool(reihe[-1]['bis']), notiz=', '.join(notiz), ab=a['ab'], bis=a['bis'], geplant=[],
+                ende=reihe[-1]['bis'], absage_bis=None)
+
+
+def nachbarmonat(monat, schritt):
+    """JJJJ-MM um `schritt` Monate verschoben."""
+    jahr, rest = divmod(int(monat[:4]) * 12 + int(monat[5:]) - 1 + schritt, 12)
+    return f'{jahr:04d}-{rest + 1:02d}'
+
+
+def monat_name(monat, heute):
+    """Anzeigename; die Jahreszahl nur, wenn es nicht das heutige Jahr ist."""
+    return MONATE[int(monat[5:]) - 1] + (' ' + monat[:4] if int(monat[:4]) != heute.year else '')
+
+
 def wirksamer_tag(abos, e, heute):
     """Tag, ab dem die Seiten-Aktion `preis` wirklich gilt.
 
@@ -313,15 +371,28 @@ def summe_oder_null(kosten):
     return kosten['bekannt_eur']
 
 
-def stand(ziel, nachzug, *, jetzt=None):
+def stand(ziel, nachzug, *, jetzt=None, monat=None):
     liste = rk.lade_preisliste_gesperrt()
     jetzt = datetime.now(rk.ANZEIGE_ZONE) if jetzt is None else jetzt.astimezone(rk.ANZEIGE_ZONE)
     h = jetzt.date()
-    anfang, ende = date(h.year, h.month, 1), date(h.year, h.month, monthrange(h.year, h.month)[1])
+    laufend = h.isoformat()[:7]
     folge = date(h.year + h.month // 12, h.month % 12 + 1, 1)
-    kosten = rk.monatskosten(liste, h.year, h.month)
+    # Abos ohne Beginn verschieben die Grenze nicht: davor waere die Summe geraten.
+    frueh = min([nachbarmonat(laufend, -1), *(a['ab'][:7] for a in liste['abos'] if a['ab']),
+                 *(z['datum'][:7] for z in liste['aufladungen']),
+                 *(m['monat'] for m in liste.get('keine_aufladung', []))])
+    spaet = nachbarmonat(laufend, 1)
+    gezeigt = monat if monat is not None and frueh <= monat <= spaet else laufend
+    lage = 'laufend' if gezeigt == laufend else 'vergangen' if gezeigt < laufend else 'kommend'
+    jahr, mon = int(gezeigt[:4]), int(gezeigt[5:])
+    anfang, ende = date(jahr, mon, 1), date(jahr, mon, monthrange(jahr, mon)[1])
+    zurueck = nachbarmonat(gezeigt, -1) if gezeigt > frueh else None
+    vor = nachbarmonat(gezeigt, 1) if gezeigt < spaet else None
     # Auch die Abo-Zwischensummen entstehen nur im Rechenkern, nicht hier.
     nur_abos = {**liste, 'aufladungen': []}
+    # Die Vorschau zaehlt keine Aufladung, auch keine mit kuenftigem Datum.
+    gerechnet = nur_abos if lage == 'kommend' else liste
+    kosten = rk.monatskosten(gerechnet, jahr, mon)
     abos_jetzt = summe_oder_null(rk.monatskosten(nur_abos, h.year, h.month))
     abos_naechst = summe_oder_null(rk.monatskosten(nur_abos, folge.year, folge.month))
     uebersicht = nachzug.lage(jetzt)
@@ -336,36 +407,46 @@ def stand(ziel, nachzug, *, jetzt=None):
         namen = dict.fromkeys(a['bezeichnung'] for a in liste['abos'] if a['anbieter'] == p)
         for n in namen:
             reihe = sorted((a for a in liste['abos'] if (a['anbieter'], a['bezeichnung']) == (p, n)), key=lambda a: a['ab'] or '')
-            zeile = abo_zeile(reihe, p, n, h)
-            abos.append(zeile)
+            if lage != 'laufend':  # Anderer Monat: nur lesen, keine Preis-Frage.
+                zeile = monats_zeile(reihe, p, n, h, (anfang, ende))
+                if zeile is not None:
+                    abos.append(zeile)
+                continue
+            abos.append(abo_zeile(reihe, p, n, h))
             for a in reihe:
                 if a['betrag'] is None:
                     aufgaben.append(dict(art='erstpreis', anbieter=p, name=n, ab=a['ab'], bis=a['bis'],
                         text=abo_name(p, n) + ': Was kostet es?' + (' ab ' + tag(a['ab'], h) if a['ab'] else '')
                              + (' bis ' + tag(a['bis'], h) if a['bis'] else '')))
-        lad = [z for z in liste['aufladungen'] if z['anbieter'] == p and anfang.isoformat() <= z['datum'] <= ende.isoformat()]
+        lad = [z for z in gerechnet['aufladungen'] if z['anbieter'] == p and anfang.isoformat() <= z['datum'] <= ende.isoformat()]
         alle_lad = sorted((z for z in liste['aufladungen'] if z['anbieter'] == p), key=lambda z: z['datum'])
         auf = p in liste['aufladbar']
         keine = rk.keine_aufladung(liste, p, (anfang, ende))
-        if rk.aufladungen_erwartet(liste, p, (anfang, ende)) and not lad and not keine:
-            aufgaben.append(dict(art='aufladung', anbieter=p, name='', text=p + ': Was hast Du diesen Monat aufgeladen?'))
-        if p in rk.BEKANNTE_ANBIETER and not namen:
+        erwartet = rk.aufladungen_erwartet(liste, p, (anfang, ende))
+        if lage != 'kommend' and erwartet and not lad and not keine:
+            wann = 'diesen Monat' if lage == 'laufend' else 'im ' + monat_name(gezeigt, h)
+            aufgaben.append(dict(art='aufladung', anbieter=p, name='', text=f'{p}: Was hast Du {wann} aufgeladen?'))
+        if lage == 'laufend' and p in rk.BEKANNTE_ANBIETER and not namen:
             aufgaben.append(dict(art='neu', anbieter=p, name='', text=p + ': Was kostet es?'))
         anbieter.append(dict(name=p, summe=rk._geld(w['bekannt_eur']) + ' €',
             anteil=0 if not kosten['bekannt_eur'] else w['bekannt_eur'] / kosten['bekannt_eur'] * 100,
-            abos=abos, aufladbar=auf, aufladungen=dict(zahl=len(lad), summe=rk._geld(w['aufladungen_eur']) + ' €',
-            zuletzt=tag(max(z['datum'] for z in lad), h) if lad else '', keine=keine, eintraege=lad,
+            abos=abos, aufladbar=auf,
+            nachtragbar=lage == 'vergangen' and auf and bool(namen or alle_lad), aufladungen=dict(zahl=len(lad), summe=rk._geld(w['aufladungen_eur']) + ' €',
+            zuletzt=tag(max(z['datum'] for z in lad), h) if lad else '', keine=keine, erwartet=erwartet, eintraege=lad,
             letzter_betrag=None if not alle_lad else rk._geld(alle_lad[-1]['betrag']).replace('.', ''))))
     laufende = len(rk._aktive_eintraege(liste, 'Claude', (h, h)))
     preise = rk.claude_preise(liste, h)
-    if konten is not None and konten > laufende:
+    if lage == 'laufend' and konten is not None and konten > laufende:
         aufgaben = [a for a in aufgaben if not (a['art'] == 'neu' and a['anbieter'] == 'Claude')]
         aufgaben.append(dict(art='neu', anbieter='Claude', name='', text=rk.konten_preise_text(konten, preise) + '. Was kostet das fehlende?'))
     verlauf = verlauf_lesen(liste['journal'], h)
     return dict(heute=h.isoformat(), monat=MONATE[h.month - 1], naechster=MONATE[folge.month - 1],
         summe=summe_oder_null(kosten), abos_jetzt=abos_jetzt, abos_naechst=abos_naechst,
         anbieter=anbieter, aufgaben=aufgaben, verlauf=verlauf, kosten=kosten, konten_orca=konten,
-        liste_stand=liste['journal'][-1]['zeit'] if liste['journal'] else None, uebersicht=uebersicht)
+        liste_stand=liste['journal'][-1]['zeit'] if liste['journal'] else None, uebersicht=uebersicht,
+        gezeigt=gezeigt, gezeigt_name=monat_name(gezeigt, h), lage=lage,
+        zurueck=zurueck, zurueck_name=None if zurueck is None else monat_name(zurueck, h),
+        vor=vor, vor_name=None if vor is None else monat_name(vor, h))
 
 
 def uebersicht_sofort(ziel, *, jetzt=None, warten=False):
@@ -538,7 +619,7 @@ def alltag(text, eingabe, protokoll):
     eigene = {'Dieser Tag kommt erst noch.', 'Diese Zahlung steht schon da. Noch einmal gezahlt?',
               'Der Name ist in diesem Zeitraum schon belegt. Bitte einen anderen Namen wählen oder den Preis am vorhandenen Abo ändern.',
               'Der fehlende Preis wurde inzwischen geändert. Bitte die Seite neu verbinden.',
-              'Der angezeigte Monat ist vorbei. Bitte den neuen Monat ansehen.',
+              'Dieser Monat kommt erst noch. Bitte den Monat neu ansehen.',
               'Mehrere Anbieter haben diese Schreibweise. Bitte die Liste prüfen.'}
     if text in eigene:
         return text
@@ -596,7 +677,7 @@ class Anfrage(BaseHTTPRequestHandler):
             self.send_header('Access-Control-Allow-Origin', self.headers['Origin'])
         if self.command == 'OPTIONS' and code == 200:
             self.send_header('Access-Control-Allow-Methods', 'GET, POST')
-            self.send_header('Access-Control-Allow-Headers', 'Content-Type, X-KS-Merkmal')
+            self.send_header('Access-Control-Allow-Headers', 'Content-Type, X-KS-Merkmal, X-KS-Monat')
         self.end_headers()
         self.close_connection = True
         try:
@@ -637,13 +718,26 @@ class Anfrage(BaseHTTPRequestHandler):
         self.antworte(code, dict(art=art, meldung=text, gespeichert=None, stand=None,
                                 blockierende_eingabe=blockierende_eingabe))
 
+    def kopf_monat(self):
+        """Gewuenschter Anzeigemonat oder None; falsche Form oder doppelt wirft."""
+        werte = self.headers.get_all('X-KS-Monat')
+        if werte is None:
+            return None
+        if len(werte) != 1 or not re.fullmatch(rk.MONAT_MUSTER, werte[0]):
+            raise ValueError('Monat')
+        return werte[0]
+
     def do_GET(self):
         if not self.tor():
             return self.fehler(403, 'herkunft', 'Diese Seite darf nicht zugreifen.')
         if self.path != '/stand':
             return self.fehler(404, 'pfad', 'Diese Adresse gibt es nicht.')
         try:
-            st = stand(self.server.ziel, self.server.nachzug)
+            monat = self.kopf_monat()
+        except ValueError:
+            return self.fehler(400, 'eingabe', 'Der gewünschte Monat ist nicht lesbar.')
+        try:
+            st = stand(self.server.ziel, self.server.nachzug, monat=monat)
         except rk.QuelleNichtLesbar:
             return self.fehler(503, 'liste', 'Die Preisliste ist nicht lesbar. Es wird nichts überschrieben.')
         except Exception:  # Produktgrenze: keine falsche Ursachenbehauptung.
@@ -676,6 +770,10 @@ class Anfrage(BaseHTTPRequestHandler):
         if not merkmale or len(merkmale) != 1 or not secrets.compare_digest(merkmale[0].encode(), self.server.merkmal.encode()):
             return self.fehler(409, 'merkmal', 'Nicht gespeichert. Bitte die Seite neu verbinden.')
         try:
+            monat = self.kopf_monat()
+        except ValueError:
+            return self.fehler(400, 'eingabe', 'Nicht gespeichert. Der gewünschte Monat ist nicht lesbar.')
+        try:
             roh = self.rfile.read(n)
             self.koerper_gelesen = True
             if len(roh) != n:
@@ -705,9 +803,9 @@ class Anfrage(BaseHTTPRequestHandler):
                 raise ValueError('Ja')
         except (ValueError, TypeError, RecursionError, OSError):
             return self.fehler(400, 'eingabe', 'Nicht gespeichert. Die Eingabe ist nicht lesbar.')
-        self.speichern(e, bau)
+        self.speichern(e, bau, monat)
 
-    def speichern(self, e, bau):
+    def speichern(self, e, bau, monat):
         try:
             zeitpunkt = rk._jetzt()
             jetzt = datetime.fromisoformat(zeitpunkt).astimezone(rk.ANZEIGE_ZONE)
@@ -718,6 +816,10 @@ class Anfrage(BaseHTTPRequestHandler):
         frage, ruecknahme, bestaetigung, verworfen, abweisung_details = [], [], [], [], []
         hoch, direkt = [], []  # Rueckfrage zum Betrag; eigene, schon fertige Meldung.
         absagen = []  # Name des Abos, wenn der Befehl `ende` ein geplantes Abo absagt.
+        def monat_kommt():
+            # Erst die Form: ein unlesbarer Monat ist kein kommender, ihn weist `rk` ab.
+            return (e['aktion'] == 'keine' and re.fullmatch(rk.MONAT_MUSTER, e['monat']) is not None
+                    and e['monat'] > heute.strftime('%Y-%m'))
         def vorher(d):
             if 'anbieter' in e:
                 bekannte = dict.fromkeys([*rk.BEKANNTE_ANBIETER, *d['aufladbar'],
@@ -728,8 +830,8 @@ class Anfrage(BaseHTTPRequestHandler):
                 if treffer:
                     e['anbieter'] = treffer[0]
                     befehl[:] = bau(e, heute)
-            if e['aktion'] == 'keine' and e['monat'] != heute.strftime('%Y-%m'):
-                raise rk.EingabeAbgewiesen('Der angezeigte Monat ist vorbei. Bitte den neuen Monat ansehen.')
+            if monat_kommt():
+                raise rk.EingabeAbgewiesen('Dieser Monat kommt erst noch. Bitte den Monat neu ansehen.')
             if e['aktion'] == 'erstpreis':
                 treffer = [a for a in d['abos'] if (a['anbieter'], a['bezeichnung'], a['ab']) ==
                            (e['anbieter'], e['name'], e['ab'] or None)]
@@ -791,10 +893,9 @@ class Anfrage(BaseHTTPRequestHandler):
             except Exception:  # Abgewiesen ist sicher nichts geschrieben: trotzdem antworten.
                 self.server.protokoll('meldung_fehler')
                 text = 'Die Eingabe konnte nicht übernommen werden.'
-            monat_alt = e['aktion'] == 'keine' and e['monat'] != heute.strftime('%Y-%m')
             rueckfrage = 'doppelt' if frage else 'hoch' if hoch else None
             return self.fehler(409 if rueckfrage else 422 if code == rk.ABWEISUNG else 503,
-                rueckfrage or ('monat' if monat_alt else 'nicht_gespeichert'),
+                rueckfrage or ('monat' if monat_kommt() else 'nicht_gespeichert'),
                 ('' if rueckfrage else 'Nicht gespeichert. ') + text, blockierende_eingabe=block)
         gespeichert, st = None, None
         anzeigefehler = False
@@ -833,7 +934,7 @@ class Anfrage(BaseHTTPRequestHandler):
         except Exception:
             anzeigefehler = True
         try:
-            st = stand(self.server.ziel, self.server.nachzug, jetzt=jetzt)
+            st = stand(self.server.ziel, self.server.nachzug, jetzt=jetzt, monat=monat)
             # Der Stand darf neuer als die eigene Bestaetigung sein.
         except Exception:
             anzeigefehler = True
