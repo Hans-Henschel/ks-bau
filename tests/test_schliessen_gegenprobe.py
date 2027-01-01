@@ -1273,3 +1273,29 @@ def test_5107_live_praxis_gruen_vertrag_schreiber(tmp_path, monkeypatch):
     assert "Aufgeraeumt: haupt, haupt.worktrees in 19.6 s; Logs bleiben: " in text
     assert gp._praxis_gruen(text) is True
     assert gp._praxis_gruen(text.rstrip("\n") + "\n\n<!-- ks-sitzung probe123 -->\n") is True
+
+
+# --- #6418 AB-1: die Bilanz unter dem Auto-Stand ist Erzaehltes ---------------------------------------------------
+
+_ERZAEHLT_AB1 = ("> Offen: alter Punkt, bleibt offen  \n> Stopp (4) sobald Blocker: Messung ablesen  \n>\n"
+                 "> Wartet auf Hans: [k] Soll X?  \n> Hans: „ja, go“  ")
+
+
+def _mit_bilanz_ab1(kommentar):
+    return dict(kommentar, body=kommentar["body"] + "\n<!-- ks-bilanz ticket-%d -->\n" % NR5107 + _ERZAEHLT_AB1
+                + "\n\n<!-- ks-sitzung probe -->")
+
+
+def test_ab1_erzaehltes_in_bilanz_sperrt_nicht():
+    import wartet_marke as wm
+    import zu_hans_zaehlung as zz
+    auto = _mit_bilanz_ab1(_auto5107(2))
+    assert _v5107(_k5107(1, LANDE5107), auto) == ("durch", "")
+    ticket = {"number": NR5107, "title": "T", "body": "", "labels": [], "state": "OPEN", "comments": []}
+    assert gp.stand_maengel(ticket, auto["body"], heute=HEUTE5107) == []
+    assert wm.offene_gruende("", [auto]) == wm.offene_gruende("", [_auto5107(2)])
+    assert zz.antwort_eintrag(auto, NR5107) is None
+
+
+def test_ab1_offenes_in_feldern_sperrt_trotz_bilanz():
+    assert _v5107(_mit_bilanz_ab1(_auto5107(2, ["Offen: x"]))) == ("gesperrt", "S3")

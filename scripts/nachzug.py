@@ -1322,7 +1322,7 @@ def _fertig_vorabprobe(daten, cwd, text, ticket=None):
         ordner = _auftrag_ordner(cwd)
         stand = _abschluss_stand_text(ordner, cwd, text)
         merk = _meldung_merk_pfad(_sitzung(daten), cwd)
-        if _merk_lesen(merk[:-len(".meldung.json")] + ".autostand.json") == hashlib.sha256(stand.encode("utf-8")).hexdigest():
+        if _merk_lesen(merk[:-len(".meldung.json")] + ".autostand.json") == _abschluss_schluessel(stand, text):
             return False
         nr = _ticket_nr(ordner, cwd)
         lesen = partial(_gh_lesen, cwd)
@@ -1783,6 +1783,10 @@ def _mini_melden(cwd, session, marke, text, zweiter):
 # Wartet-Marke (`wartet_marke.ist_auto_stand`) erkennen ihn nur an genau dieser Form (Vertragstest test_5107_t15).
 AUTO_STAND_KOPF = "## Stand %s (ticket-%s) — fertig gemeldet"
 AUTO_STAND_QUELLE = "Quelle: FERTIG-Meldung (nachzug)"
+# AB-1: Wert 65536 Zeichen; Quelle: Bauplan AB-1 (Laengengrenze eines GitHub-Kommentars); Folge: passt Stand samt
+# Bilanz und Sitzungs-Endmarke nicht hinein, geht der Stand ohne Bilanz mit Hinweiszeile hinaus, nichts wird gekuerzt.
+KOMMENTAR_OBERGRENZE = 65536
+BILANZ_FEHLT = "Bilanz: fehlt hier, %d Zeichen, eigene Obergrenze %d"
 # Zeilen, die der Bericht der Sitzung selbst traegt und die wörtlich in den Auto-Stand gehen: die Gegenprobe prueft
 # sie (Geklaert/Erledigt klaeren Anker und Luecke, Offen/Als Naechstes muessen S3/S4 sehen koennen, R3-H2).
 _UEBERNAHME = re.compile(r"^(?:Geklärt|Erledigt|Offen|Als Nächstes):")
@@ -1807,7 +1811,10 @@ def _uebernommene_zeilen(text, namen):
 
 
 def _abschluss_stand_text(ordner, cwd, text):
-    """Kommentartext des Auto-Stands aus dem FERTIG-Bericht; ValueError bei fehlender Ticket-Nummer/Pflichtzeile."""
+    """Kommentartext des Auto-Stands aus dem FERTIG-Bericht, darunter der ganze Bericht als Bilanz (AB-1); ueber
+    `KOMMENTAR_OBERGRENZE` nur der Stand mit Hinweiszeile. ValueError bei fehlender Ticket-Nummer/Pflichtzeile."""
+    import absender_vormerkung
+    import wartet_marke
     nr = _ticket_nr(ordner, cwd)
     if not nr:
         raise ValueError("keine Ticket-Nummer erkennbar")
@@ -1818,7 +1825,17 @@ def _abschluss_stand_text(ordner, cwd, text):
               "Befunde: " + _bericht_feld(text, "Befunde")]
     zeilen += _uebernommene_zeilen(text, ("Geklärt", "Erledigt", "Offen", "Als Nächstes"))
     zeilen.append("Wartet auf Hans: Nichts")
-    return "\n".join(zeilen)
+    stand = "\n".join(zeilen)
+    voll = wartet_marke.bilanz_anhaengen(stand, nr, text)
+    laenge = len(voll + absender_vormerkung.sitzungsmarke())
+    if laenge <= KOMMENTAR_OBERGRENZE:
+        return voll
+    return stand + "\n" + BILANZ_FEHLT % (laenge, KOMMENTAR_OBERGRENZE)
+
+
+def _abschluss_schluessel(koerper, text):
+    """Merker gegen Doppel-Kommentare ueber Stand UND Bilanz, auch wenn die Bilanz nicht in den Kommentar passt."""
+    return hashlib.sha256((koerper + "\n" + text.replace("\r\n", "\n")).encode("utf-8")).hexdigest()
 
 
 def _abschluss_stand(ordner, cwd, merk, text):
@@ -1831,15 +1848,21 @@ def _abschluss_stand(ordner, cwd, merk, text):
     except ValueError as exc:
         return "fehler", "FERTIG zugestellt, aber Abschluss-Stand am Ticket nicht geschrieben (%s); Gegenprobe bleibt S5" % exc
     merk_auto = merk[:-len(".meldung.json")] + ".autostand.json"
-    schluessel = hashlib.sha256(koerper.encode("utf-8")).hexdigest()
+    schluessel = _abschluss_schluessel(koerper, text)
     if (_merk_lesen(merk_auto) or "") == schluessel:
         return None
     status = _ticket_kommentar(ordner, cwd, "", koerper, kopf="")
+    import wartet_marke
+    zu_lang = wartet_marke.bilanz_abtrennen(koerper)[1] is None
     if status == "geschrieben" or status == KOMMENTAR_UNGEWISS:
         gemerkt = _merk_schreiben(os.path.dirname(merk_auto), merk_auto, schluessel)
         if status == KOMMENTAR_UNGEWISS:
             return "fehler", ("FERTIG zugestellt, Abschluss-Stand am Ticket: %s; `gh issue view` prüfen, bei Fehlen "
                               "den Stand von Hand nachtragen, sonst bleibt die Gegenprobe S5" % status)
+        if zu_lang:
+            return "fehler", ("Abschluss-Stand ohne Bilanz geschrieben: über der Obergrenze %d Zeichen, nichts gekürzt; "
+                              "die Bilanz steht nur im Chat%s" % (KOMMENTAR_OBERGRENZE,
+                              "" if gemerkt else "; Merker nicht geschrieben (Doppelkommentar möglich)"))
         if not gemerkt:
             return "zeile", "Abschluss-Stand geschrieben, Merker nicht geschrieben (Doppelkommentar möglich)"
         return None
@@ -2176,16 +2199,17 @@ def _ticket_kommentar(ordner, cwd, betreff, koerper, fehler=None, *, kopf=None, 
         if repo.casefold() == absender_vormerkung.HERZSCHLAG_REPO.casefold():
             kommentar = absender_vormerkung.mit_sitzungsmarke(kommentar)
         try:
-            p = subprocess.run([*gh, "issue", "comment", nr, "--repo", repo, "--body", kommentar],
-                               cwd=str(cwd), capture_output=True, text=True, encoding="utf-8", errors="replace",
-                               stdin=subprocess.DEVNULL, timeout=_zeit(GH_SEKUNDEN), **verborgen_kwargs())
+            # Standard-Eingabe statt Argument (AB-1: Windows-Befehlszeile zu kurz); Bytes, damit `\n` nicht zu `\r\n` wird.
+            p = subprocess.run([*gh, "issue", "comment", nr, "--repo", repo, "--body-file", "-"],
+                               cwd=str(cwd), capture_output=True, input=kommentar.encode("utf-8"),
+                               timeout=_zeit(GH_SEKUNDEN), **verborgen_kwargs())
         except subprocess.TimeoutExpired:
             # Nur der gestartete Schreib-Aufruf kann trotz ausbleibender Antwort zugestellt haben.
             return KOMMENTAR_UNGEWISS
     except (OSError, subprocess.SubprocessError, ValueError, ImportError) as exc:
         return "nicht geschrieben (%s: %s)" % (type(exc).__name__, exc)
     if p.returncode != 0:
-        zeilen = (p.stderr or p.stdout or "").strip().splitlines()
+        zeilen = (p.stderr or p.stdout or b"").decode("utf-8", "replace").strip().splitlines()
         return "nicht geschrieben (%s)" % (zeilen[0][:200] if zeilen else "gh endet mit %d" % p.returncode)
     return "geschrieben"
 

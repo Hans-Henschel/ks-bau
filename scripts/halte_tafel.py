@@ -1775,25 +1775,29 @@ def _halte_in(kommentare, seit):
     Keine Doppelzaehlung: ein Kommentar mit `Stopp (...)` am Zeilenanfang zaehlt allein ueber seine Stopp-Zeilen; seine
     `Wartet auf Hans:`-Zeile (Erinnerung an denselben Halt) wird dann nicht noch einmal gezaehlt. Ohne Stopp zaehlt der
     Kommentar einmal ueber seine Wartet-Zeile (egal in welcher Zeile); `Wartet auf Hans: Nichts` ist nie ein Halt."""
+    import wartet_marke
+
     halte = []
     for k in kommentare:
         if k["createdAt"][:10] < seit:
             continue
-        stopps = list(_STOPP.finditer(k["body"]))
+        # AB-1 (#6418): die zitierte Bilanz im Auto-Stand ist Erzaehltes und zaehlt nicht als Halt.
+        body = wartet_marke.bilanz_abtrennen(k["body"])[0]
+        stopps = list(_STOPP.finditer(body))
         if stopps:
             nummern, schluessel_je_zeile = [], []
             for t in stopps:
                 zeile_nr = _nummern(t.group(1))
                 if not zeile_nr:
                     # Schalter dieser Stopp-Zeile: Anlass in der Klammer plus Rest genau dieser Zeile, nie der ganze Kommentar.
-                    ende = k["body"].find("\n", t.end())
-                    zeile = k["body"][t.start():(len(k["body"]) if ende < 0 else ende)].lower()
+                    ende = body.find("\n", t.end())
+                    zeile = body[t.start():(len(body) if ende < 0 else ende)].lower()
                     schluessel_je_zeile.append(next((x for w, x in STICHWORTE if w in zeile), SONSTIG))
                 nummern += [n for n in zeile_nr if n not in nummern]
             art = "Stopp (unnummeriert)"
         else:
-            gefunden, nummern = _wartet_nummern(k["body"])
-            klein = k["body"].lower()
+            gefunden, nummern = _wartet_nummern(body)
+            klein = body.lower()
             schluessel_je_zeile = [next((x for w, x in STICHWORTE if w in klein), SONSTIG)] if gefunden and not nummern else []
             art = "Wartet auf Hans"
         for n in nummern:

@@ -315,7 +315,8 @@ def _nachzug_prozess(repo):
     def prozess(args, **kwargs):
         assert args[1:3] == ['issue', 'comment']
         assert args[args.index('--repo') + 1] == repo
-        melden(args[3], args[args.index('--body') + 1])
+        assert args[args.index('--body-file') + 1] == '-'
+        melden(args[3], kwargs['input'].decode('utf-8'))
         return SimpleNamespace(returncode=0, stdout='', stderr='')
     return prozess
 
