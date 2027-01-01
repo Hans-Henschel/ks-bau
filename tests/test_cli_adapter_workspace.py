@@ -169,6 +169,60 @@ def test_6053_opencode_laedt_kernregeln(tmp_path, prompt, monkeypatch, capsys, f
     assert list(werk.iterdir()) == []
 
 
+@pytest.mark.parametrize("fall", [
+    "konfig", "rolle", "konfig-deny", "rolle-deny", "ohne-block",
+    "ohne-eintrag", "agent-falsch", "rolle-falsch", "permission-falsch",
+    "permission-null", "wert-falsch", "wert-objekt", "echt",
+])
+def test_audit_rolle_uebernimmt_verbot_aus_steuer_konfig(tmp_path, fall):
+    # Fehler: Fremd-Audit verliert agent.<rolle>.permission aus opencode.json.
+    # Nachbar test_6053_rolle_aus_steuerbaum_nur_im_audit prueft nur Rollen-Rechte.
+    if fall == "echt":
+        _, agent, _ = ca._audit_opencode_rolle(_REPO, "ks-pruefer")
+        assert agent["permission"]["task"] == "deny"
+        assert agent["permission"]["edit"] == "deny"
+        return
+    rollen = tmp_path / ".opencode" / "agent"
+    rollen.mkdir(parents=True)
+    rollen_recht = {"rolle": "deny", "konfig-deny": "allow", "rolle-deny": "deny"}
+    rechte = "permission:\n  edit: deny\n"
+    if fall in rollen_recht:
+        rechte += "  task: " + rollen_recht[fall] + "\n"
+    if fall == "ohne-block":
+        rechte = ""
+    (rollen / "probe.md").write_text(
+        "---\ndescription: Probe\nmode: all\ntools:\n  read: true\n"
+        + rechte + "---\nNur lesen.\n", encoding="utf-8")
+    (tmp_path / "AGENTS.md").write_text("Kern.\n", encoding="utf-8")
+    config = {"permission": {"task": "allow"},
+              "agent": {"probe": {"permission": {"task": "deny"}}}}
+    if fall in ("rolle", "ohne-eintrag"):
+        config.pop("agent")
+    elif fall == "rolle-deny":
+        config["agent"]["probe"]["permission"]["task"] = "allow"
+    elif fall == "agent-falsch":
+        config["agent"] = []
+    elif fall == "rolle-falsch":
+        config["agent"]["probe"] = []
+    elif fall in ("permission-falsch", "permission-null"):
+        config["agent"]["probe"]["permission"] = [] if fall == "permission-falsch" else None
+    elif fall in ("wert-falsch", "wert-objekt"):
+        config["agent"]["probe"]["permission"]["task"] = (
+            "unknown" if fall == "wert-falsch" else {"*": "deny"})
+    (tmp_path / "opencode.json").write_text(json.dumps(config), encoding="utf-8")
+    if fall in ("agent-falsch", "rolle-falsch", "permission-falsch", "permission-null",
+                "wert-falsch", "wert-objekt"):
+        with pytest.raises(ValueError, match="permission|agent"):
+            ca._audit_opencode_rolle(tmp_path, "probe")
+        return
+    permission, agent, _ = ca._audit_opencode_rolle(tmp_path, "probe")
+    assert permission == {"task": "allow"}
+    erwartet = {} if fall == "ohne-block" else {"edit": "deny"}
+    if fall != "ohne-eintrag":
+        erwartet["task"] = "deny"
+    assert agent["permission"] == erwartet
+
+
 @pytest.mark.parametrize("standard", [False, True])
 @pytest.mark.parametrize("block", ["permission", "tools"])
 def test_6053_rolle_ohne_rechte_klare_meldung(tmp_path, prompt, monkeypatch, capsys, block, standard):

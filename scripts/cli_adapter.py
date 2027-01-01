@@ -2678,7 +2678,20 @@ def _audit_opencode_rolle(control_root, rolle, *, maschinen_default=False):
     if unbekannt:
         raise ValueError("Audit-Rolle mit unbekannten Kopf-Feldern: %s" % ", ".join(sorted(unbekannt)))
     bloecke = _pi_kopf_rechte(teile[1], rolle)
-    fehlende = [block for block in ("permission", "tools") if block not in bloecke]
+    konfig_agent = config.get("agent", {})
+    if not isinstance(konfig_agent, dict):
+        # ValueError ist der bestehende Vertrag fuer ungueltige Audit-Konfig.
+        raise ValueError("Audit-Steuerbaum mit ungueltigem agent-Block")  # noqa: TRY004
+    konfig_rolle = konfig_agent.get(rolle, {})
+    if not isinstance(konfig_rolle, dict):
+        raise ValueError(f"Audit-Steuerbaum mit ungueltigem agent-Eintrag: {rolle}")  # noqa: TRY004
+    konfig_rechte = konfig_rolle.get("permission", {})
+    if not isinstance(konfig_rechte, dict):
+        raise ValueError(f"Audit-Steuerrolle mit ungueltigem permission-Block: {rolle}")  # noqa: TRY004
+    if any(w not in ("allow", "ask", "deny") for w in konfig_rechte.values()):
+        raise ValueError(f"Audit-Steuerrolle mit unbekanntem permission-Wert: {rolle}")
+    fehlende = [block for block in ("permission", "tools") if block not in bloecke
+                and not (block == "permission" and "permission" in konfig_rolle)]
     if fehlende and not maschinen_default:
         raise ValueError("Audit-Rolle %s: Block %s fehlt" % (rolle, fehlende[0]))
     # Das Maschinen-Schild ohne eigene Rechte erbt allein die Steuer-Konfig.
@@ -2694,6 +2707,11 @@ def _audit_opencode_rolle(control_root, rolle, *, maschinen_default=False):
         raise ValueError("Audit-Rolle ohne Beschreibung/gueltigen mode")
     if any(w not in ("allow", "ask", "deny") for w in rechte.values()):
         raise ValueError("Audit-Rolle mit unbekanntem permission-Wert")
+    # #6066: Projekt-Konfig ist im Fremd-Audit aus; agent-Rechte selbst
+    # uebernehmen. Keine Quelle darf ein deny der anderen wieder oeffnen.
+    for tool, wert in konfig_rechte.items():
+        if rechte.get(tool) != "deny":
+            rechte[tool] = wert
     for tool, erlaubt in tools.items():
         if not erlaubt:
             rechte[tool] = "deny"
@@ -2703,7 +2721,7 @@ def _audit_opencode_rolle(control_root, rolle, *, maschinen_default=False):
         rechte["edit"] = "deny"
     agent = {"description": kopf["description"], "mode": kopf["mode"],
              "prompt": teile[2].strip()}
-    if "permission" in bloecke:
+    if "permission" in bloecke or "permission" in konfig_rolle:
         agent["permission"] = rechte
     if "temperature" in kopf:
         temperatur = json.loads(kopf["temperature"])

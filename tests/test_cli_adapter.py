@@ -5033,7 +5033,7 @@ def test_war8_sperre_laesst_nur_feste_vorlage_zu(monkeypatch, tmp_path):
 def test_audit_maschinenrolle_behaelt_websuche_sperre():
     # Fehler: die echte Rollendatei .opencode/agent/ks-maschine.md (permission-
     # Block ohne tools-Block) faellt im Audit-Weg durch oder das Overlay gibt
-    # der Maschinenrolle mehr Rechte als `websearch: deny`.
+    # der Maschinenrolle mehr Rechte als ihre beiden Sperren.
     # Nachbar test_6053_rolle_ohne_rechte_klare_meldung prueft denselben Zweig
     # an einer Attrappen-Rolle; hier laeuft die echte Rolle mit der echten
     # Steuer-Konfig des Repos durch `_audit_opencode_rolle()` — nur dieser Weg
@@ -5042,7 +5042,8 @@ def test_audit_maschinenrolle_behaelt_websuche_sperre():
     # erteilt.
     _permission, agent, _instructions = ca._audit_opencode_rolle(
         _REPO, ca.OC_MASCHINEN_ROLLE, maschinen_default=True)
-    assert agent["permission"] == {"websearch": "deny"}
+    # #6066: task ist oben erlaubt, die Rolle sperrt es selbst.
+    assert agent["permission"] == {"websearch": "deny", "task": "deny"}
 
 
 def test_pi_weist_maschinenrolle_weiter_ab():

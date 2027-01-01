@@ -18,8 +18,12 @@ export default {
     if (!cwd) throw new Error("KS_GATE_UNAVAILABLE: no working directory");
     // Pending notices belong only to the emitting session, never a global fallback.
     const meldungen = new Map();
+    let anzeigeSteht = false;
     function merken(sessionID, text) {
-      if (typeof sessionID !== "string" || !sessionID) return;
+      if (!anzeigeSteht || typeof sessionID !== "string" || !sessionID) {
+        console.error(text);
+        return;
+      }
       if (!meldungen.has(sessionID)) meldungen.set(sessionID, new Set());
       meldungen.get(sessionID).add(text);
     }
@@ -92,6 +96,7 @@ export default {
             meldungen.delete(event.sessionID);
           }
         });
+        anzeigeSteht = true;
       } catch (_error) {
         console.error("KS-Waechter (OpenCode): context-Anmeldung fehlgeschlagen; Waechter steht ohne Anzeige.");
       }

@@ -489,6 +489,58 @@ console.log("guard without display: OK");
     assert "KS-Waechter (OpenCode): context-Anmeldung fehlgeschlagen; Waechter steht ohne Anzeige." in result.stderr.splitlines()
 
 
+@pytest.mark.schwer(
+    warum_nicht_leichter="Real Node plugin and Python adapter prove stderr delivery at the host boundary",
+    zustaendig="Ticket #6066")
+@pytest.mark.parametrize("anzeige", ["fehlt", "context-fehler", "ohne-session-id", "steht"])
+def test_meldung_ohne_anzeige_geht_auf_fehlerausgabe(tmp_path, anzeige):
+    # Fehler: erlaubter ungepruefter Aufruf verliert seine Meldung ohne Anzeige.
+    # Nachbar test_waechter_steht_auch_ohne_anzeige prueft nur gesperrte Aufrufe.
+    # V1: echte Node/Python-Grenze; 30-s-Haengerdeckel unveraendert vom Nachbarn.
+    root = kopie(tmp_path)
+    (root / "scripts/hooks/checks/mainfolder.py").write_text(
+        'raise RuntimeError("synthetic")\n', encoding="utf-8")
+    script = r'''
+import assert from "node:assert/strict";
+const plugin=(await import(process.argv[1])).default;
+const mode=process.argv[3];
+let gate, context;
+const ctx={location:{directory:process.argv[2]},
+  tool:{hook:(name,fn)=>{assert.equal(name,"execute.before");gate=fn;}}};
+if(mode!=="fehlt") ctx.session={hook:(name,fn)=>{
+  if(name==="context") {
+    if(mode==="context-fehler") throw Error("unsupported");
+    context=fn;
+  }
+}};
+await plugin.setup(ctx);
+assert.equal(typeof gate,"function");
+assert.doesNotThrow(()=>gate({tool:"shell",input:{command:"echo fixture"},
+  sessionID:mode==="ohne-session-id"?undefined:"one"}));
+if(mode==="steht") {
+  const event={sessionID:"one",system:[]};
+  await context(event);
+  assert.equal(event.system.length,1);
+  assert.match(event.system[0].text,/Hauptordner/);
+}
+console.log("allowed: OK");
+'''
+    result = subprocess.run(["node", "--input-type=module", "-e", script,
+                             (root / ".opencode/plugins/ks_gate_hook/index.js").as_uri(),
+                             str(tmp_path), anzeige],
+                            check=False, stdin=subprocess.DEVNULL, capture_output=True,
+                            text=True, encoding="utf-8", timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "allowed: OK" in result.stdout
+    if anzeige == "steht":
+        assert result.stderr == ""
+    else:
+        notices = [line for line in result.stderr.splitlines() if "Hauptordner" in line]
+        assert len(notices) == 1, result.stderr
+        assert "ungeprueft" in notices[0]
+        assert "fixture" not in notices[0]
+
+
 def test_rollen_ohne_schreibrecht_starten_keinen_helfer(tmp_path):
     # Fehler: task erbt die Leserechte nicht; der Bauer darf keinen Code weiterreichen.
     from test_generate_recon_adapter import lauf, welt
