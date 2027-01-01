@@ -4,9 +4,12 @@ Testgrenze: faengt halb verschobene Tickets, Eingriff unter laufender Arbeit und
 faengt nicht das Verhalten der echten Orca-App und andere Rechner. Echtes git an Mini-Repos in tmp_path
 mit gesetztem KS_SYSTEM_ORT; Orca ist nachgebaut, die Prozess-Messung meist auch (echt im Sperr-Test).
 """
+import base64
 import io
 import json
 import os
+import shutil
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -25,6 +28,27 @@ pytestmark = pytest.mark.schwer(
                          "`git worktree move` sind nur an echtem git belegt",
     zustaendig="W-KSBAU-6-B8",
 )
+
+
+def powershell_liest_namen(zeile):
+    """Wert hinter `--display-name`, wie der PowerShell-Parser ihn liest (nur Parser, nichts wird
+    ausgefuehrt); None ohne PowerShell."""
+    shell = shutil.which("pwsh") or shutil.which("powershell")
+    if not shell:
+        return None
+    skript = (
+        "$a = [System.Management.Automation.Language.Parser]::ParseInput($env:KS_ZEILE, [ref]$null, [ref]$null);"
+        "if ($a.EndBlock.Statements.Count -ne 1) { exit 2 };"
+        "$e = $a.Find({ param($x) $x -is [System.Management.Automation.Language.CommandAst] }, $true).CommandElements;"
+        "for ($i = 0; $i -lt $e.Count; $i++) { if ($e[$i].Extent.Text -eq '--display-name') {"
+        "$w = $e[$i + 1]; if ($w -isnot [System.Management.Automation.Language.StringConstantExpressionAst])"
+        " { exit 3 }; [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($w.Value)) } }"
+    )
+    lauf_ps = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-Command", skript], capture_output=True,
+                             text=True, stdin=subprocess.DEVNULL, timeout=60,
+                             env={**os.environ, "KS_ZEILE": zeile})
+    assert lauf_ps.returncode == 0, (lauf_ps.returncode, lauf_ps.stderr)
+    return base64.b64decode(lauf_ps.stdout.strip()).decode("utf-8")
 
 
 class Rechner:
@@ -615,15 +639,25 @@ def test_orca_und_verlauf_werden_nachgezogen(r, welt, monkeypatch, capsys):
         return zeile
 
     # Orca antwortet, fuehrt den verschobenen Ordner aber noch nicht: Ersatz-Befehl auch nach dem Abbruch;
-    # der Umlaut im Anzeigenamen bleibt einfuegbar.
+    # der Anzeigename bleibt einfuegbar und wird von der Einfuege-Shell PowerShell nicht ausgewertet.
     paar(r, "14")
     papier_14 = orte(welt, "14")[1]
-    r.meta[sm.ot.norm(papier_14[0])] = {"displayName": "Gr\u00fcn vierzehn"}
+    name = "Gr\u00fcn $(Write-Output MARKER) & 'vier' \u2019zehn\u2018 \u201a\u201b `n; x"
+    r.meta[sm.ot.norm(papier_14[0])] = {"displayName": name}
     r.unsichtbar.add(sm.ot.norm(papier_14[1]))
     r.git_bricht = "code"
     capsys.readouterr()
     assert lauf(r, "--ticket", "14", "--ja-echt") == 1
-    assert '--display-name "Gr\u00fcn vierzehn"' in befehlszeile(text(capsys), papier_14[1])
+    zeile = befehlszeile(text(capsys), papier_14[1])
+    wort = ("'Gr\u00fcn $(Write-Output MARKER) & ''vier'' \u2019\u2019zehn\u2018\u2018 \u201a\u201a\u201b\u201b `n; x'")
+    assert "--display-name %s " % wort in zeile, zeile
+    gelesen = powershell_liest_namen(zeile.partition("Handgriff: ")[2])   # wie eingefuegt
+    assert gelesen in (None, name)                          # None: kein PowerShell auf diesem Rechner
+    for unpassend in ('a "b"', "a\nb", "a\rb"):             # nicht sicher einfuegbar: Schalter faellt weg
+        zeile = sm.orca_zeile(sm.set_aufruf("C:/x", ["--issue", "14", "--display-name", unpassend]))
+        befehl, _, hinweis = zeile.partition("  # ")
+        assert befehl == "orca worktree set --worktree path:C:/x --issue 14 --json --environment local" and hinweis
+        assert "\n" not in zeile and "\r" not in zeile
     roh = io.BytesIO()                                     # Konsole ohne Umlaut: kein Absturz
     with io.TextIOWrapper(roh, encoding="ascii") as konsole:
         sm.sag("Gr\u00fcn", konsole)

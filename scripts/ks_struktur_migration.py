@@ -18,7 +18,6 @@ import json
 import os
 import re
 import sqlite3
-import subprocess
 import sys
 import tempfile
 import time
@@ -894,8 +893,24 @@ def set_aufruf(pfad, schalter):
     return ["worktree", "set", "--worktree", "path:" + pfad, *schalter]
 
 
+def ps_wort(text):
+    """Ein Argument eines Handbefehls, woertlich fuer die Einfuege-Shell PowerShell. Sie behandelt auch die
+    typografischen einfachen Anfuehrungszeichen wie `'`, darum werden alle verdoppelt."""
+    if re.fullmatch(r"[A-Za-z0-9_./:\\-]+", text):
+        return text
+    return "'%s'" % re.sub("(['\u2018\u2019\u201a\u201b])", r"\1\1", text)
+
+
 def orca_zeile(aufruf):
-    return subprocess.list2cmdline(["orca", *aufruf, *ORCA_LOKAL])
+    """Einfuegbarer Handbefehl; ausgefuehrt wird er hier nie (ausgefuehrte Aufrufe sind Listen ohne Shell)."""
+    woerter, hinweis = ["orca", *aufruf, *ORCA_LOKAL], ""
+    if "--display-name" in woerter:
+        stelle = woerter.index("--display-name")
+        if any(zeichen in woerter[stelle + 1] for zeichen in '"\r\n'):
+            del woerter[stelle:stelle + 2]
+            hinweis = ("  # Anzeigename fehlt (Zeilenumbruch oder doppeltes Anfuehrungszeichen): "
+                       "bitte in Orca von Hand setzen.")
+    return " ".join(map(ps_wort, woerter)) + hinweis
 
 
 def orca_befehle(aufrufe):
