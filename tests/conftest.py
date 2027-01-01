@@ -391,7 +391,7 @@ def _build_rohausgabe_isoliert(request, tmp_path):
 def monkeypatch(_rot_tor_isoliert, _build_rohausgabe_isoliert, _e9_altwelt_eingaben,
                 _e3_auftrag_mit_diff_hermetisch, _spuren_umgebung_je_test,
                 _isolate_sys_path, _isolate_process_wide_profile_slots,
-                _graph_checkpoint_je_test, monkeypatch):
+                _graph_checkpoint_je_test, _papier_ort_repo_vorgabe, monkeypatch):
     """#5385/#5852: `monkeypatch` entsteht NACH jeder eigenen Isolation.
 
     Warum die Reihenfolge zaehlt: pytest baut in umgekehrter Reihenfolge ab.
@@ -867,32 +867,45 @@ def _git_nie_interaktiv(monkeypatch):
         monkeypatch.setenv(name, wert)
 
 
+_GRAPH_TESTDATEIEN = {}
+
+
 @pytest.fixture(autouse=True)
-def _papier_ort_repo_vorgabe(monkeypatch):
-    # #6346: Repo-Papier wie in der Warteschlange, ohne Git bei run-Fakes.
-    # Nur der echte Repo-Ordner ist vorgegeben; alle anderen suchen weiter echt.
-    monkeypatch.syspath_prepend(str(_SCRIPTS))
-    import wurzeln
+def _papier_ort_repo_vorgabe(request):
+    # #6346: Graph-Repo-Papier wie in der Warteschlange, ohne Git bei run-Fakes.
+    # Andere Testdateien und fremde Ordner suchen ihr Papier weiterhin echt.
+    datei = request.module.__file__
+    if datei not in _GRAPH_TESTDATEIEN:
+        _GRAPH_TESTDATEIEN[datei] = (
+            "graph_prototype_w_graph2" in Path(datei).read_text(encoding="utf-8"))
+    if not _GRAPH_TESTDATEIEN[datei]:
+        yield
+        return
 
     def vergleich(pfad):
-        return os.path.realpath(str(pfad).replace("\\", "/")).replace("\\", "/").casefold()
+        return os.path.normcase(os.path.realpath(str(pfad).replace("\\", "/")))
 
     repo = vergleich(_REPO_ROOT)
+    quelle = vergleich(_SCRIPTS / "wurzeln.py")
 
-    def ersetzen(modul):
-        echt = modul.ticket_papier_ordner
-
+    def vorgabe(echt):
         def papier(workspace_root, *args, **kwargs):
             if vergleich(workspace_root) == repo:
                 return None
             return echt(workspace_root, *args, **kwargs)
+        return papier
 
-        monkeypatch.setattr(modul, "ticket_papier_ordner", papier)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.syspath_prepend(str(_SCRIPTS))
+        import wurzeln
 
-    ersetzen(wurzeln)
-    paket = sys.modules.get("scripts.wurzeln")
-    if paket is not None and paket is not wurzeln:
-        ersetzen(paket)
+        for modul in set(sys.modules.values()) | {wurzeln}:
+            datei = getattr(modul, "__file__", None)
+            if (datei is None or Path(datei).name != "wurzeln.py"
+                    or vergleich(datei) != quelle):
+                continue
+            patch.setattr(modul, "ticket_papier_ordner", vorgabe(modul.ticket_papier_ordner))
+        yield
 
 
 # --- SYS-GRAPH-PFLEGE-01 E3: hermetischer Pruef-Auftrag --------------------
