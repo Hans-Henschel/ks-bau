@@ -269,7 +269,9 @@ Anmeldung im Konto `ks-review`: `cswap login` je Konto und `GH_TOKEN`.
 Derselbe Befehl, kein eigener Schalter. „Zweiter Lauf“ heißt: `KS-Freigabe-Lauf`
 und `KS-Review-Bot` sind vorhanden. Übersprungen wird nur, wenn Konto (SYSTEM
 bzw. `ks-review`, auch als `NT AUTHORITY\SYSTEM`, `<Rechner>\ks-review`, SID) und
-Argumente zum Plan passen; ist nur eine Aufgabe da oder passt sie nicht, bricht
+Argumente zum Plan passen, jede Aufgabe genau eine Aktion hat und der Wrapper
+`powershell.exe` startet (auch mit vollem System32-Pfad); ist nur eine Aufgabe da
+oder passt sie nicht, bricht
 das Skript vor jeder Änderung ab. Das Programm der Bot-Aufgabe wird nur angezeigt.
 
 Vor der ersten Kopie werden geprüft: alle Quellen, Schalter `aus`, alle Ordner
@@ -316,7 +318,7 @@ Version von `Microsoft.DesktopAppInstaller_<Version>_x64__8wekyb3d8bbwe` (kein
 Rückfall auf ältere) und verlangt für Ordner und `winget.exe`: keine Verknüpfung,
 Link-Zahl 1, Besitzer SYSTEM. Die Paketliste läuft über den vollen Pfad mit
 `list --accept-source-agreements --disable-interactivity`; maßgeblich ist der
-Exit-Code. Nur bei Klasse `paket` steht dieser Ordner vorn im `PATH` des
+Exit-Code, und eine leere Ausgabe auf stdout zählt trotz Exit 0 als Fehlschlag. Nur bei Klasse `paket` steht dieser Ordner vorn im `PATH` des
 gestarteten Skripts. **Im Antrags-Skript `winget` schreiben** (ohne `.exe` und
 ohne Pfad); `winget.exe` wird unter SYSTEM als `QUELLE` abgelehnt. Fehlt `winget`
 oder scheitert die Liste: Grund `SICHERUNG`, die Freigabe bleibt liegen.

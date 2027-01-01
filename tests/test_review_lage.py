@@ -939,6 +939,37 @@ def test_r2_abgebrochene_laeufe_zaehlen_und_melden_beim_start(welt, monkeypatch)
     assert len(_kommentare(welt, "Erledigt: ")) == 1
 
 
+def test_r2_erledigter_letzter_antrag_wird_beim_start_nicht_gemeldet(welt, monkeypatch):
+    schalter(welt.w)
+    _karten(welt, "alt")
+    assert _lauf(welt, monkeypatch, frei()) == 0  # entschieden; das Lebenszeichen behält seine Id
+    echt = ra.offene_antraege
+
+    def abbruch():
+        raise RuntimeError("abgebrochen")
+    monkeypatch.setattr(ra, "offene_antraege", abbruch)
+    for nr in range(1, 4):  # Fehlläufe vor dem ersten Antrag
+        with pytest.raises(RuntimeError):
+            rl.arbeiter(welt.w, jetzt=JETZT + timedelta(minutes=nr * 15))
+    monkeypatch.setattr(ra, "offene_antraege", echt)
+    _karten(welt, "neu")
+    assert _lauf(welt, monkeypatch, AUS, 60) == 1
+    meldungen = _kommentare(welt, "## Bot-Ausfall")
+    assert len(meldungen) == 1 and "4980-neu" in meldungen[0] and "4980-alt" not in meldungen[0]
+    assert _ausfall(welt)["zaehler"] == 4
+
+
+def test_r2_meldung_sagt_nur_das_gemessene(welt, monkeypatch):
+    schalter(welt.w)
+    _karten(welt, "a")
+    for nr in range(3):
+        _lauf(welt, monkeypatch, AUS, nr * 15)
+    text = _kommentare(welt, "## Bot-Ausfall")[0]
+    assert f"Seit {iso(JETZT)} enden Arbeiter-Läufe mit Fehler." in text
+    assert "Zuletzt gescheiterte Anträge: 4980-a" in text
+    assert "arbeitet nicht" not in text
+
+
 def test_r2_schalter_aus_ohne_fehler_laesst_zaehler_unveraendert(welt, monkeypatch):
     schalter(welt.w)
     _karten(welt, "a")
@@ -1023,7 +1054,8 @@ def test_r4_blockende_zaehlt_nicht_inhalt_zaehlt():
 
 
 @pytest.mark.parametrize("text", [*KARTE_LAGEN, "", "\n\n", "**Von Hans abgenommen am 2026-12-18**\n", "A\r\nB\r---\r",
-                                  "Ziel\u2028x \u00a0\n", "A\n---\n**Vom Review-Bot abgenommen am 2026-12-19** · x\n"])
+                                  "Ziel\u2028x \u00a0\n", "A\n---\n**Vom Review-Bot abgenommen am 2026-12-19** · x\n",
+                                  "A\n\u00a0**Von Hans abgenommen am 2026-12-18**\n"])
 def test_r4_bot_und_pruefstelle_rechnen_gleich(text):
     assert rl.karte_sha12(text) == vs.karte_sha12(text)
 

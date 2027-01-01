@@ -202,13 +202,16 @@ def test_winget_vorgaben_sind_windowsapps_und_system():
 
 
 # Beispiel 9: „dann liegt vorher eine Paketliste in der Sicherung“. Beispiel 11: „die Paketliste scheitert“.
-@pytest.mark.parametrize('lage', ['gut', 'exit', 'fehlt'])
+@pytest.mark.parametrize('lage', ['gut', 'exit', 'fehlt', 'leer', 'nur-stderr'])
 def test_paketliste_kommt_vom_vollen_pfad_mit_zustimmung_trotz_stderr(tmp_path, lage):
     ordner = tmp_path / 'winget ordner'
     ordner.mkdir()
     if lage != 'fehlt':
-        quelle = ('class P { static int Main(string[] a) { System.Console.WriteLine(string.Join(" ", a)); '
-                  'System.Console.Error.WriteLine("hinweis"); return ' + ('7' if lage == 'exit' else '0') + '; } }')
+        # 'leer'/'nur-stderr': Exit 0, aber keine Liste auf stdout.
+        aus = '' if lage in ('leer', 'nur-stderr') else 'System.Console.WriteLine(string.Join(" ", a)); '
+        fehler = '' if lage == 'leer' else 'System.Console.Error.WriteLine("hinweis"); '
+        quelle = ('class P { static int Main(string[] a) { ' + aus + fehler +
+                  'return ' + ('7' if lage == 'exit' else '0') + '; } }')
         bau = powershell(['-Command', 'Add-Type -TypeDefinition ' + ps(quelle) + ' -OutputAssembly ' +
                           ps(ordner / 'winget.exe') + ' -OutputType ConsoleApplication'])
         assert bau.returncode == 0, bau.stderr

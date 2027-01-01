@@ -532,7 +532,7 @@ _ABNAHME_ZEILE_RE = re.compile(r"^[ \t]*\*\*(?:Von Hans|Vom Review-Bot) abgenomm
 def karte_sha12(text):
     """S4: erste 12 Hex-Zeichen SHA-256 über den UTF-8-Text des Ziel-Karten-Blocks OHNE Abnahme-Zeilen.
 
-    Nach dem Block-Schnitt entfällt jede Zeile, die (nach führendem Leerraum) mit `**Von Hans abgenommen am` oder
+    Nach dem Block-Schnitt entfällt jede Zeile, die (nach führenden Leerzeichen/Tabulatoren) mit `**Von Hans abgenommen am` oder
     `**Vom Review-Bot abgenommen am` beginnt; danach Zeilenenden auf `\\n` normalisiert. Grund: die Sitzung setzt die
     Bot-Zeile nach dem Entscheid in den Block, der Hash muss davor und danach gleich sein.
     Am Blockende entfallen Leerzeilen, Trennlinien (`---`) und Leerzeichen/Tabulatoren; Anfang und Mitte bleiben.
@@ -814,9 +814,9 @@ def _ausfall_melden(w, stand, antraege, jetzt):
         return
     text = "\n".join([
         "## Bot-Ausfall",
-        f"Seit {stand['beginn']} ist kein Arbeiter-Lauf mehr fehlerfrei zu Ende gegangen.",
-        f"Gescheiterte Anträge: {', '.join(aid for _, aid in antraege)}",
-        (f"Wartet auf Hans: [{_ausfall_kennung(stand)}] Der Review-Bot arbeitet nicht; "
+        f"Seit {stand['beginn']} enden Arbeiter-Läufe mit Fehler.",
+        f"Zuletzt gescheiterte Anträge: {', '.join(aid for _, aid in antraege)}",
+        (f"Wartet auf Hans: [{_ausfall_kennung(stand)}] Arbeiter-Läufe des Review-Bots enden mit Fehler; "
          "der Grund steht in stempel\\tor.log im Freigabe-Ordner.")])
     stand["meldung"] = _ausfall_posten(w, antraege[0][0], text, jetzt)
     if stand["meldung"]:
@@ -869,7 +869,8 @@ def arbeiter(w, *, jetzt=None):
                  "beginn": vorher["beginn"] or _iso(jetzt or _jetzt())}
         _ausfall_schreiben(w, stand, jetzt)
         m = ra.ID_RE.fullmatch(letzter or "")
-        if vorher["zaehler"] >= AUSFALL_SCHWELLE and m:
+        # Nur ein noch nicht entschiedener Antrag; sonst meldet erst das Lauf-Ende mit den gescheiterten.
+        if vorher["zaehler"] >= AUSFALL_SCHWELLE and m and not ra.erledigt(letzter):
             _ausfall_melden(w, stand, [(int(m.group(1)), letzter)], jetzt)
         try:
             while True:

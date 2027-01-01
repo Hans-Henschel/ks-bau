@@ -89,7 +89,7 @@ def karte_sha12(block: str) -> str:
     """
     normal = block.replace("\r\n", "\n").replace("\r", "\n")
     zeilen = [z for z in normal.split("\n")
-              if not z.lstrip().startswith(("**Von Hans abgenommen am", "**Vom Review-Bot abgenommen am"))]
+              if not z.lstrip(" \t").startswith(("**Von Hans abgenommen am", "**Vom Review-Bot abgenommen am"))]
     while zeilen and zeilen[-1].strip(" \t") in ("", "---"):
         zeilen.pop()
     inhalt = "\n".join(zeilen).rstrip(" \t")

@@ -115,7 +115,8 @@ function Get-VorhandeneAufgabe([string]$Name) {
     if ($task.Count -eq 0) { return $null }
     return @{konto=[string]$task[0].Principal.UserId
              argumente=[string](@($task[0].Actions | ForEach-Object { $_.Arguments }) -join ' ')
-             befehl=[string](@($task[0].Actions | ForEach-Object { $_.Execute }) -join ' ')}
+             befehl=[string](@($task[0].Actions | ForEach-Object { $_.Execute }) -join ' ')
+             aktionen=@($task[0].Actions).Count}
 }
 # 'erster': neither task exists. 'zweiter': both exist and match the plan. Else abort.
 function Get-LaufArt($Plan, $Wrapper, $Bot, [string]$BotSid, [string]$Rechner = $env:COMPUTERNAME) {
@@ -127,6 +128,14 @@ function Get-LaufArt($Plan, $Wrapper, $Bot, [string]$BotSid, [string]$Rechner = 
     if ($Plan.wrapper.konto -ieq 'SYSTEM') { $system += @('NT AUTHORITY\SYSTEM', 'S-1-5-18') }
     $review = @('ks-review', ($Rechner + '\ks-review'))
     if ($BotSid) { $review += $BotSid }
+    if ($Wrapper.aktionen -ne 1 -or $Bot.aktionen -ne 1) {
+        throw 'Aufgabe: nicht genau eine Aktion je Aufgabe; nichts geaendert'
+    }
+    # The bot program stays unchecked (it is printed); the SYSTEM wrapper program must be PowerShell.
+    $programme = @('powershell.exe', (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'))
+    if ([Environment]::ExpandEnvironmentVariables($Wrapper.befehl) -notin $programme) {
+        throw 'Aufgabe KS-Freigabe-Lauf: anderes Programm als powershell.exe; nichts geaendert'
+    }
     if ($Wrapper.konto -notin $system -or $Wrapper.argumente -ine $Plan.wrapper.argumente) {
         throw 'Aufgabe KS-Freigabe-Lauf: Konto oder Argumente passen nicht zum Plan; nichts geaendert'
     }

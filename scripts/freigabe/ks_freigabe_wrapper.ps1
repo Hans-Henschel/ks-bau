@@ -453,6 +453,10 @@ function Save-Vorher([string]$klasse, [string]$ziel, [string]$winget) {
                 $code = $LASTEXITCODE
             } catch { throw 'SICHERUNG: Paketliste nicht startbar' }
             if ($code -ne 0) { throw 'SICHERUNG: Paketliste fehlgeschlagen' }
+            # Exit 0 without a list on stdout is no usable backup (stderr lines do not count).
+            if (@($lines | Where-Object { $_ -isnot [Management.Automation.ErrorRecord] -and "$_".Trim() }).Count -eq 0) {
+                throw 'SICHERUNG: Paketliste leer'
+            }
             [IO.File]::WriteAllLines((Join-Path $ziel 'paketliste.txt'), [string[]]$lines, $utf8)
         }
         'firewall' {

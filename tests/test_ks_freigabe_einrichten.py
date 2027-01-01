@@ -3,6 +3,7 @@ No account/task/ACL writes, even on an elevated runner. Does not prove B5 effect
 Nearest part-1 tests only cover wrapper input provenance, not installer contracts.
 """
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -452,8 +453,8 @@ $sd.DiscretionaryAcl | Where-Object { $_.SecurityIdentifier -eq $sid } | ForEach
 
 def stand(tmp_path, wrapper='$w', bot='$b', vorher=''):
     code = ("$plan = Get-AufgabenPlan 'C:\\W' SYSTEM 'C:\\P\\python.exe'\n"
-            "$w = @{konto='SYSTEM'; argumente=$plan.wrapper.argumente; befehl='powershell.exe'}\n"
-            "$b = @{konto='ks-review'; argumente=$plan.bot.argumente; befehl='C:\\P\\python.exe'}\n" + vorher +
+            "$w = @{konto='SYSTEM'; argumente=$plan.wrapper.argumente; befehl='powershell.exe'; aktionen=1}\n"
+            "$b = @{konto='ks-review'; argumente=$plan.bot.argumente; befehl='C:\\P\\python.exe'; aktionen=1}\n" + vorher +
             "\ntry { Get-LaufArt $plan " + wrapper + ' ' + bot + " 'S-1-5-21-7' 'RECHNER' }"
             ' catch { $_.Exception.Message }')
     r = skript_funktionen(tmp_path, 'einrichten_freigabe.ps1', code)
@@ -483,6 +484,34 @@ def test_lauf_art_bricht_bei_halber_oder_fremder_aufgabe_ab(tmp_path, wrapper, b
     assert stand(tmp_path, wrapper, bot, vorher).startswith('Aufgabe')
 
 
+# R7, Plan: „Uebersprungen wird nur, wenn Konto (SYSTEM oder `ks-review`) und Argumente zum Plan passen,
+# sonst Abbruch.“ Genau eine Aktion je Aufgabe; beim Wrapper auch das Programm.
+@pytest.mark.parametrize('vorher', [
+    '$w.aktionen = 2', '$b.aktionen = 2', '$w.aktionen = 0', "$w.befehl = 'cmd.exe'",
+    "$w.befehl = 'C:\\Temp\\powershell.exe'", "$w.befehl = '.\\powershell.exe'"])
+def test_lauf_art_bricht_bei_fremder_aktion_ab(tmp_path, vorher):
+    assert stand(tmp_path, vorher=vorher).startswith('Aufgabe')
+
+
+@pytest.mark.parametrize('programm', [
+    'PowerShell.exe', '%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+    os.environ['SystemRoot'] + '\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'])
+def test_lauf_art_nimmt_powershell_auch_mit_vollem_system_pfad(tmp_path, programm):
+    assert stand(tmp_path, vorher='$w.befehl = ' + ps(programm)) == 'zweiter'
+
+
+# Zwei Aktionen, deren Argumente zusammengesetzt passen: die echte Abfrage zaehlt sie.
+def test_zusammengesetzte_argumente_aus_zwei_aktionen_brechen_ab(tmp_path):
+    vorher = r"""$teile = $plan.wrapper.argumente -split ' ', 2
+function Get-ScheduledTask { [CmdletBinding()] param()
+  [pscustomobject]@{TaskName='KS-Freigabe-Lauf'; TaskPath='\'; Principal=@{UserId='SYSTEM'}
+    Actions=@([pscustomobject]@{Execute='powershell.exe'; Arguments=$teile[0]},
+              [pscustomobject]@{Execute=''; Arguments=$teile[1]})} }
+$w = Get-VorhandeneAufgabe 'KS-Freigabe-Lauf'
+$w.befehl = 'powershell.exe'"""
+    assert stand(tmp_path, vorher=vorher).startswith('Aufgabe')
+
+
 # R7: die echte Abfrage, nur das Windows-Cmdlet ersetzt.
 def test_aufgaben_abfrage_liefert_konto_argumente_und_programm(tmp_path):
     code = r"""function Get-ScheduledTask { [CmdletBinding()] param()
@@ -494,7 +523,8 @@ if ($null -eq (Get-VorhandeneAufgabe 'KS-Freigabe-Lauf')) { 'fehlt' }"""
     r = skript_funktionen(tmp_path, 'einrichten_freigabe.ps1', code)
     assert r.returncode == 0, r.stderr
     objekt, rest = r.stdout.decode().rsplit('}', 1)
-    assert json.loads(objekt + '}') == {'konto': 'ks-review', 'argumente': '"a.py"', 'befehl': 'py.exe'}
+    assert json.loads(objekt + '}') == {'konto': 'ks-review', 'argumente': '"a.py"', 'befehl': 'py.exe',
+                                          'aktionen': 1}
     assert rest.strip() == 'fehlt'
 
 
@@ -505,8 +535,8 @@ def zweites_element(tmp_path, zusatz=''):
     text = p.read_text(encoding='ascii') + r"""
 function Get-VorhandeneAufgabe($Name) {
     $plan = Get-AufgabenPlan $Wurzel $Konto $Python
-    if ($Name -eq 'KS-Freigabe-Lauf') { return @{konto='SYSTEM'; argumente=$plan.wrapper.argumente; befehl='powershell.exe'} }
-    return @{konto='ks-review'; argumente=$plan.bot.argumente; befehl='C:\Bot\python.exe'}
+    if ($Name -eq 'KS-Freigabe-Lauf') { return @{konto='SYSTEM'; argumente=$plan.wrapper.argumente; befehl='powershell.exe'; aktionen=1} }
+    return @{konto='ks-review'; argumente=$plan.bot.argumente; befehl='C:\Bot\python.exe'; aktionen=1}
 }
 """
     for name in ('Set-BereichAcl', 'Set-AufgabeExecute', 'Register-ScheduledTask', 'Register-BotAufgabe',
