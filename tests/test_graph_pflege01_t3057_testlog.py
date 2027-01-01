@@ -113,7 +113,10 @@ def test_fingerabdruck_und_rueckgabe_unveraendert(monkeypatch, capsys):
     assert rueck["test_output_tail"] == [
         "zeile-4", "zeile-5", "zeile-6", "zeile-7",
         "FAILED tests/a.py::test_x - boom"]
+    # V7: E2 verlangt das additive Feld; Schluesselmenge bleibt exakt, Wert leer.
+    assert rueck["test_fremd_rot"] == []
     assert set(rueck) == {
+        "test_fremd_rot",
         "test_returncode", "test_commit_sha", "test_output_tail", "rot_tor_exit",
         "test_gelaufen_anzahl", "test_uebersprungen_anzahl",
         "test_beleg_art", "letzte_quelle", "test_rot_namen", "test_rot_block"}

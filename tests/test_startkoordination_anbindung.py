@@ -42,6 +42,7 @@ ERWARTET = {
     ("verteiler_worker.py", "ausfuehren", "cli_adapter"),
     ("build.py", "cmd_build", "build"),
     ("gegencheck.py", "cmd_check", "gegencheck"),
+    ("fremdes_rot.py", "pruefe_fremdes_rot", "graph_pytest"),
     ("graph_prototype_w_graph2.py", "test_node", "graph_pytest"),
     ("graph_prototype_w_graph2.py", "_test_node_projekt", "graph_pytest"),
     ("ticket_sitzung.py", "_tests_laufen", "landen"),
