@@ -874,11 +874,19 @@ def test_audit_ohne_bericht_block_meldet_hinweis_und_laeuft(werk, tmp_path, monk
     args = SimpleNamespace(pruef_art="audit", prompt_file=str(prompt), audit_workspace_root=str(werk))
     monkeypatch.setattr(gc, "_audit_pflichtangaben", lambda args: ("anthropic", 5815, [], None))
     aufrufe = []
-    monkeypatch.setattr(audit_code_review, "AuditLauf", lambda *a, **k: aufrufe.append(a) or "LAUF")
-    assert gc._audit_start(args, "lauf", [("opencode", "openai/gpt-6.1-sol")]) == "LAUF"
+    lauf = SimpleNamespace(_laufordner=lambda: tmp_path / "audit", ergaenzter_auftrag=None)
+    monkeypatch.setattr(audit_code_review, "AuditLauf", lambda *a, **k: aufrufe.append(a) or lauf)
+
+    def schreibfehler(*a, **kw):
+        raise OSError("gezielte Schreibprobe")
+
+    monkeypatch.setattr("builtins.open", schreibfehler)
+    assert gc._audit_start(args, "lauf", [("opencode", "openai/gpt-6.1-sol")]) is lauf
+    assert lauf.ergaenzter_auftrag is None
     assert len(aufrufe) == 1
     err = capsys.readouterr().err
     assert "Hinweis" in err
+    assert "gezielte Schreibprobe" in err
     assert shlex.quote(str(Path(gc.__file__).resolve().with_name("pruef_unterlagen.py"))) + " --prompt-file" in err
     assert "--wurzel" in err and "--out" in err
     prompt.write_text("## Bau-Bericht\nVOLLSTAENDIG", encoding="utf-8")
