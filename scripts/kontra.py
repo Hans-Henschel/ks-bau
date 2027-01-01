@@ -1251,7 +1251,7 @@ def treue(args: argparse.Namespace) -> int:
                 "raw_output_truncated": bool(finding.get("raw_output_truncated")),
                 "raw_output": finding.get("raw_output"),
             })
-            for feld in ("lese_nachweis", "lese_kontrollantwort", "lese_grenze_warnung"):
+            for feld in ("lese_nachweis", "lese_kontrollantwort", "lese_grenze_warnung", "ersatz_grund"):
                 if feld in finding:
                     pruefer[-1][feld] = finding[feld]
             nachweis = finding.get("lese_nachweis")

@@ -2245,7 +2245,13 @@ def audit_inventar_sichern(nr, daten, urteile):
         alt = pruef_zeilen.lies_kommentar(k["body"])
         neue_urteile = ["Prüfer: %s · Urteil: %s" % (
             pruef_zeilen._einzeilig(n), pruef_zeilen._einzeilig(u)) for n, u in urteile]
-        if not set(alt["urteile"]).issubset(neue_urteile):
+        # #6468: nur den Einsatz-Grund monoton ergaenzen; weder Urteil noch
+        # bereits gesicherten Grund ersetzen. Der fruehe Versuch bleibt belegt.
+        if any(not any(neu == z or (
+                " · nur als Ersatz: " not in z
+                and neu.startswith(z + " · nur als Ersatz: ")
+                and neu[len(z + " · nur als Ersatz: "):].strip())
+                for neu in neue_urteile) for z in alt["urteile"]):
             raise pruef_zeilen.PruefZeilenFehler("Audit: gesicherte Urteile entfernt/geaendert")
         # Nur die Urteil-Zeilen ergaenzen; Antwort-/Fuellstand-Nachtraege erhalten.
         zeilen = body.splitlines()

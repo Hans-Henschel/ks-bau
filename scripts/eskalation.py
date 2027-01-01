@@ -1484,7 +1484,7 @@ def wahl_reihe(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
         geeignet = pr.reihum(geeignet, zuletzt)
     frei = geeignet
     # Nach reihum: Regel-Pruefer (auch gebremst/hinten), Ersatz-Familien,
-    # gemerkt leer, im Aufruf leer. Innerhalb der Gruppen bleibt die Ordnung.
+    # gemerkt leer, im Aufruf leer; auch in Leer-Gruppen Regel vor Ersatz.
     # Ungewisser Stand (kontingent_hinten) bleibt vor Ersatz: kein belegter Mangel.
     # Andere Rollen behalten den bisherigen Schluessel unveraendert.
     if not konten_hart:
@@ -1497,6 +1497,7 @@ def wahl_reihe(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
           2 if pr.sperr_rang(k["konto"], sperren) == 2 else
           1 if k["familie"] in gegencheck.PRUEFER_NUR_ERSATZ else 0)
          if pruef_rolle and gegencheck.PRUEFER_NUR_ERSATZ else 0),
+        (pruef_rolle and k["familie"] in gegencheck.PRUEFER_NUR_ERSATZ),
         k["konto"] in gesperrte_konten,
         pr.sperr_rang(k["konto"], sperren),
         bevorzugte_cli_nicht is not None and k["cli"] == bevorzugte_cli_nicht,

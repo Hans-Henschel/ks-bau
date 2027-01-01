@@ -581,6 +581,13 @@ def _kontra_urteil(f) -> str:
     return urteil
 
 
+def urteil_mit_ersatz(urteil, befund):
+    """Optionalen Einsatz-Grund anhaengen; ohne Einsatz zeichengleich."""
+    if befund.get("ersatz_grund"):
+        return urteil + " · nur als Ersatz: " + befund["ersatz_grund"]
+    return urteil
+
+
 def _kontra_teil(state):
     kreport = state.get("kontra_report")
     if not isinstance(kreport, dict):
@@ -588,7 +595,7 @@ def _kontra_teil(state):
     kf = _findings(kreport.get("gegencheck"))
     angriffe = state.get("kontra_angriffe")
     return {"station": "kontra", "pruef_kennung": _kennung(_pruef_ids(kf), "kontra"),
-            "urteile": [(_modell_name(f), _kontra_urteil(f)) for f in kf],
+            "urteile": [(_modell_name(f), urteil_mit_ersatz(_kontra_urteil(f), f)) for f in kf],
             "einwaende": list(angriffe or [])}
 
 
@@ -608,7 +615,8 @@ def _treue_teil(state, wurzel):
         v = p.get("verdikt_motor_nur_anzeige")
         einzel = (v.strip() if isinstance(v, str) and v.strip()
                   else "fehlt: kein Einzel-Urteil im Zustand")
-        urteile.append((_modell_name(p), "%s; geprüft von %s" % (einzel, stand)))
+        urteile.append((_modell_name(p), urteil_mit_ersatz(
+            "%s; geprüft von %s" % (einzel, stand), p)))
         # Der Wortlaut eines Treue-Prüfers steht in `raw_output` (kontra.py,
         # `treue`: je Platz der Rohtext des Motors) — ungekuerzt uebernommen.
         if not p.get("auswertbar"):
@@ -636,7 +644,7 @@ def _plan_gc_teil(laeufe, wurzel):
         return None
     urteile, ids, logs, einwaende = [], [], [], []
     for lauf in laeufe:
-        reihenfolge, verdikt = [], {}
+        reihenfolge, verdikt, befunde = [], {}, {}
         for v in (lauf, lauf.get("wiederholung")):
             if not isinstance(v, dict):
                 continue
@@ -647,6 +655,7 @@ def _plan_gc_teil(laeufe, wurzel):
                 # #6085: familien=aus laesst dasselbe Modell zweimal pruefen.
                 zahl[name] = zahl.get(name, 0) + 1
                 platz = (name, zahl[name])
+                befunde[platz] = f
                 if platz not in reihenfolge:
                     reihenfolge.append(platz)
                 if f.get("verdict") in ("GO", "NO-GO") \
@@ -674,7 +683,8 @@ def _plan_gc_teil(laeufe, wurzel):
             if lp and lp not in logs:
                 logs.append(lp)
         zusatz = " (%s)" % lauf.get("plan_doc") if len(laeufe) > 1 else ""
-        urteile += [(p[0], verdikt.get(p, "fehlt: kein auswertbares Urteil") + zusatz)
+        urteile += [(p[0], urteil_mit_ersatz(
+            verdikt.get(p, "fehlt: kein auswertbares Urteil") + zusatz, befunde[p]))
                     for p in reihenfolge]
     return {"station": "plan-gc", "pruef_kennung": _kennung(ids, "plan-gc"),
             "urteile": urteile, "einwaende": einwaende,
