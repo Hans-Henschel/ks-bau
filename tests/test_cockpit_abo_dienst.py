@@ -1100,3 +1100,44 @@ def test_w16_ohne_laufendes_abo_null_euro(welt):
     assert (st['summe'], st['abos_jetzt'], st['abos_naechst']) == (17, 17, 0)
     st = setzen(None, None)  # Laeuft ohne Preis: wirklich noch offen.
     assert st['abos_naechst'] is None
+
+
+def test_w16_preis_korrektur_klingt_nicht_nach_verlust(welt):
+    # Nachbar: test_w16_beenden_nennt_weggefallene_preise (echter Verlust ohne
+    # Ersatz); hier ersetzt der neue Preis genau den alten. W13 Beispiel 41.
+    def preis(betrag, ab):
+        code, _, aus = anfrage(welt, 'POST', '/eingabe', daten=dict(
+            aktion='preis', anbieter='Claude', name='A', betrag=betrag, ab=ab))
+        assert code == 200, aus
+        return aus['gespeichert']['text']
+    preis('200', '2026-12-01')
+    text = preis('190', '2026-12-01')
+    assert text.endswith('(vorher 200 €)'), text
+    assert 'weggefallen' not in text
+    # Anderer Zeitraum: Der Dezember-Preis faellt weg, ohne genau ersetzt zu sein.
+    text = preis('150', '2026-11-01')
+    assert 'Dabei weggefallen: Claude A 190 € ab 1. Dezember' in text
+    assert 'vorher' not in text
+
+
+# Rueckverfolgung: W13 Beispiel 47 („dann passiert nichts, und die Seite sagt, dass
+# dort inzwischen etwas geaendert wurde“). Nachbar:
+# test_w16_beenden_nennt_weggefallene_preise beendet bewusst; hier „Doch nicht“.
+def test_w16_absagen_beendet_kein_laufendes_abo(welt):
+    def absagen():
+        return anfrage(welt, 'POST', '/eingabe', daten=dict(
+            aktion='absagen', anbieter='Claude', name='B', bis='2026-12-31'))
+    # Die Seite zeigte B noch ab Januar; inzwischen laeuft es seit Dezember.
+    assert rk.ausfuehren(['abo', 'Claude', 'B', '29', 'ab', '2026-12-01'])[0] == 0
+    vor = welt.liste.read_bytes()
+    code, _, aus = absagen()
+    assert code == 422 and aus['art'] == 'nicht_gespeichert', aus
+    assert aus['meldung'] == 'Nicht gespeichert. Dieses Abo läuft inzwischen. Bitte neu ansehen.'
+    assert welt.liste.read_bytes() == vor
+    # Noch ganz in der Zukunft: derselbe Knopf schreibt den Befehl `ende`.
+    assert rk.ausfuehren(['zurueck'])[0] == 0
+    assert rk.ausfuehren(['abo', 'Claude', 'B', '29', 'ab', '2027-01-01'])[0] == 0
+    code, _, aus = absagen()
+    assert code == 200 and aus['gespeichert']['text'] == 'Abgesagt: Claude B', aus
+    assert _LADER()['journal'][-1]['eingabe'] == ['ende', 'Claude', 'B', '2026-12-31']
+    assert [a['bezeichnung'] for a in _LADER()['abos']] == ['A', 'Abo']

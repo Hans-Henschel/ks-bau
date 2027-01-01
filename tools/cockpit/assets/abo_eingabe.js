@@ -46,7 +46,21 @@
   const tagText = t => new Date(t + 'T12:00:00').toLocaleDateString('de-DE', {day: 'numeric', month: 'long'});
   // Ein erst geplanter Abschnitt wird ab seinem Beginn geaendert, nicht ab dem Monatsersten.
   const geplantAb = a => a?.ab > st.heute ? a.ab : null;
-  const wahlAb = a => [['monat', geplantAb(a) ? `Ab Beginn (${tagText(a.ab)})` : 'Ab ' + esc(st.monat)], ['naechster', 'Ab ' + esc(st.naechster)], ['anders', 'Anderer Tag']];
+  const beendet = a => !!a?.bis && a.bis < st.heute;
+  // Der Tag, den die Wahl „monat“ meint, eine Regel für alle Abos: der Erste des
+  // laufenden Monats (beendet: des Endmonats), nie vor dem Beginn des gezeigten
+  // Abschnitts. So liegt er immer darin, nie davor oder in einer Lücke.
+  const monatTag = a => {
+    const erster = (beendet(a) ? a.bis : st.heute).slice(0, 8) + '01';
+    return a?.ab > erster ? a.ab : erster;
+  };
+  const monatName = t => new Date(t + 'T12:00:00').toLocaleDateString('de-DE', {month: 'long', ...(t.slice(0, 4) === st.heute.slice(0, 4) ? {} : {year: 'numeric'})});
+  // Monate nach dem Ende der ganzen Reihe werden nicht angeboten.
+  const wahlAb = a => {
+    const t = monatTag(a), monat = geplantAb(a) || !t.endsWith('-01') ? `Ab Beginn (${tagText(t)})` : 'Ab ' + monatName(t);
+    const {y, m} = H(), spaeter = !beendet(a) && (!a?.ende || a.ende >= tage(y, m + 1, 1));
+    return [['monat', monat], ...(spaeter ? [['naechster', 'Ab ' + esc(st.naechster)]] : []), ['anders', 'Anderer Tag']];
+  };
   const wahlEnde = () => [['ja', `Ja, Ende ${esc(st.monat)} ist Schluss`], ['nein', 'Nein, schon vorher beendet'], ['anders', 'Anderer Tag']];
   const rueckfrage = (k, x) => `<span class="ae-frage" role="alert">${esc(x.doppel || x.hoch)}</span><span class="ae-tun"><button type="button" class="ae-knopf ae-haupt" ${aid('doppelja', k)} data-act="doppelja" data-k="${esc(k)}">${x.doppel ? 'Ja, zweite Aufladung' : 'Ja, stimmt'}</button><button type="button" class="ae-knopf" ${aid('zu', k)} data-act="zu" data-k="${esc(k)}" ${x.doppel ? '' : 'data-nur-frage'}>Nein</button></span>`;
   const offen = x => x?.geaendert ? '<span class="ae-ungespeichert">noch nicht gespeichert</span>' : '';
@@ -76,7 +90,7 @@
     const jahr = Number(st.heute.slice(0, 4));
     const notiz = st.heute.slice(5, 7) === '12' ? a.notiz.replace(new RegExp('(ab \\d+\\. Januar) ' + (jahr + 1) + ' ', 'g'), '$1 ') : a.notiz;
     const k = K('preis', p.name, a.name), x = e.get(k), ke = K('ende', p.name, a.name), n = a.preis;
-    const akt = a.doch_nicht ? `<button type="button" class="ae-leise" ${aid('undo', ke, a.doch_nicht)} data-act="undo" data-zeit="${esc(a.doch_nicht)}" data-k="${esc(ke)}" aria-label="${esc(a.titel)} doch nicht">Doch nicht</button>` : n === null ? '' : a.endet ? `<button type="button" class="ae-leise" ${aid('weiter', ke)} data-act="weiter" data-k="${esc(ke)}">Doch behalten</button>` : auf(ke, 'Beenden', 'ae-leise', a.titel + ' beenden');
+    const akt = a.absage_bis ? `<button type="button" class="ae-leise" ${aid('absagen', ke)} data-act="absagen" data-k="${esc(ke)}" data-bis="${esc(a.absage_bis)}" aria-label="${esc(a.titel)} doch nicht">Doch nicht</button>` : n === null ? '' : a.endet ? `<button type="button" class="ae-leise" ${aid('weiter', ke)} data-act="weiter" data-k="${esc(ke)}">Doch behalten</button>` : auf(ke, 'Beenden', 'ae-leise', a.titel + ' beenden');
     return `<div><div class="ae-zeile${kopf ? '' : ' ae-unter'}">${kopf ? `<h3>${esc(p.name)}</h3>${balken}` : `<span class="ae-name">${esc(a.name)}</span><span class="ae-notiz">${esc(notiz)}</span>`}<span class="ae-aktion">${akt}</span>${geldfeld(k, x, a.titel + ', Preis im Monat', x?.betrag ?? n ?? '', n === null ? 'offen' : '')}</div>${kopf && notiz ? `<p class="ae-notiz" style="padding-bottom:8px">${esc(notiz)}</p>` : ''}${x ? panel(k, (n === null ? '' : auswahl(k, x, 'Ab wann gilt der neue Preis?', wahlAb(a))) + tun(k) + fehlertext(k, x)) : ''}${e.has(ke) ? panel(ke, auswahl(ke, e.get(ke), `${esc(a.titel)}: Hast Du ${esc(st.monat)} noch bezahlt?`, wahlEnde()) + tun(ke, 'Abo beenden') + fehlertext(ke, e.get(ke))) : ''}</div>`;
   }
   const lageText = () => st.uebersicht.meldung;
@@ -189,7 +203,7 @@
   async function laden() {
     const nr = ++folge;
     const aus = text => getrennt(ohneStand ? text + ' ' + SPERRSATZ : text);
-    let r; try { r = await ruf('/stand'); } catch (x) { if (nr === folge) aus('Eintragen geht gerade nicht, das Eingabe-Programm antwortet nicht. ' + (st ? 'Was Du siehst, ist der letzte Stand.' : 'Die Zahlen hier sind vom letzten Durchlauf.')); return; }
+    let r; try { r = await ruf('/stand'); } catch (x) { if (nr === folge) aus('Eintragen geht gerade nicht, das Eingabe-Programm antwortet nicht. ' + (st ? 'Was Du siehst, ist der letzte Stand.' : 'Es startet von selbst binnen etwa einer Minute, die Seite lädt dann nach. Wenn nicht: den Rechner neu anmelden.')); return; }
     if (nr !== folge) return;
     if (r.code !== 200) { aus('Eintragen geht gerade nicht: ' + r.daten.meldung); return; }
     const war = nachher; nachher = null;
@@ -252,9 +266,10 @@
     else if (act === 'sichern') sichern(k); else if (act === 'doppelja') sichern(k, true);
     else if (act === 'keine') { const [, p] = JSON.parse(k); senden({aktion: 'keine', anbieter: p, monat: st.heute.slice(0, 7)}, null, [knopf(K('laden', p, 'liste'), 'auf')]); }
     else if (act === 'weiter') { const [, p, n] = JSON.parse(k); senden({aktion: 'weiter', anbieter: p, name: n}, null, [knopf(k, 'auf')]); }
+    else if (act === 'absagen') { const [, p, n] = JSON.parse(k); senden({aktion: 'absagen', anbieter: p, name: n, bis: b.dataset.bis}, null, [knopf(K('neu'), 'auf'), a => a.dataset.act === 'verlauf']); }
     else if (act === 'undo') {
-      // Aus der Meldung zurueck zur letzten Stelle, aus der Liste zum neuen Eintrag, „Doch nicht“ zu „Neues Abo“.
-      const ziele = b.closest('#ae-meldung') ? letztesZiel : b.closest('.ae-verlauf') ? [a => a.dataset.act === 'undo' && a.closest('.ae-verlauf')] : [knopf(K('neu'), 'auf')];
+      // Aus der Meldung zurueck zur letzten Stelle, aus der Liste zum neuen Eintrag.
+      const ziele = b.closest('#ae-meldung') ? letztesZiel : [a => a.dataset.act === 'undo' && a.closest('.ae-verlauf')];
       senden({aktion: 'zuruecknehmen', zeit}, null, [...ziele, a => a.dataset.act === 'verlauf'], true, st.verlauf.find(v => v.zeit === zeit)?.text);
     }
   }
@@ -293,7 +308,7 @@
     }
     if (x.wahl === 'anders' && !x.tag) return falsch('tag', 'Welcher Tag war es?');
     if (art === 'laden' && x.wahl === 'anders' && x.tag > heute()) return falsch('tag', 'Dieser Tag kommt erst noch.');
-    const tag = {heute: heute(), gestern: iso(new Date(new Date(heute() + 'T12:00:00').getTime() - 86400000)), monat: (art === 'preis' && geplantAb(abschnitt(p, n))) || tage(y, m, 1), naechster: tage(y, m + 1, 1), ja: tage(y, m + 1, 0), nein: tage(y, m, 0), anders: x.tag}[x.wahl];
+    const tag = {heute: heute(), gestern: iso(new Date(new Date(heute() + 'T12:00:00').getTime() - 86400000)), monat: monatTag(art === 'preis' ? abschnitt(p, n) : undefined), naechster: tage(y, m + 1, 1), ja: tage(y, m + 1, 0), nein: tage(y, m, 0), anders: x.tag}[x.wahl];
     const koerper = {laden: () => ({aktion: 'aufladung', anbieter: p, betrag: b, datum: tag, bestaetigt: x.doppelJa ? 'ja' : 'nein'}), ende: () => ({aktion: 'ende', anbieter: p, name: n, bis: tag}), erstpreis: () => ({aktion: 'erstpreis', anbieter: p, name: n, betrag: b, ab: ab ?? ''}),
       preis: () => wertAlt(k) === '' ? {aktion: 'erstpreis', anbieter: p, name: n, betrag: b, ab: st.anbieter.find(a => a.name === p).abos.find(a => a.name === n).ab ?? ''} : {aktion: 'preis', anbieter: p, name: n, betrag: b, ab: tag},
       neu: () => ({aktion: 'neu', anbieter: bp ? bp.name : x.name.trim(), name: bp ? (x.konto ?? kontoname(bp)).trim() : 'Abo', betrag: b, ab: tag, aufladbar: x.auflad ? 'ja' : 'nein'})}[art]();
@@ -356,15 +371,17 @@
       if (k && unveraendert) { if (ohneAnzeige) Object.assign(x, {gespeichert: true, geaendert: false}); else e.delete(k); }
       if (!zurueck) letztesZiel = ziel;
       const g = r.daten.gespeichert;
+      // Ruecknahme und Absage nennen sich selbst, ohne „Gespeichert:“ davor.
+      const eigen = g && (zurueck || (['ende', 'absagen'].includes(koerper.aktion) && g.text.startsWith('Abgesagt: ')));
       if (ohneAnzeige) {
-        const satz = g ? (zurueck ? g.text : 'Gespeichert: ' + g.text) : 'Gespeichert';
+        const satz = g ? (eigen ? g.text : 'Gespeichert: ' + g.text) : 'Gespeichert';
         nachher = {satz: satz.replace(/\.$/, '')}; schutz();
       }
       rechenwegAlt();
       if (r.daten.stand) uebernehmen({...r.daten.stand, merkmal: st.merkmal}, unveraendert ? ort : undefined); else male(unveraendert ? ort : undefined);
       // Die Ruecknahme einer Ruecknahme benennt der Dienst selbst („Wiederhergestellt: …“).
       const selbst = !ruecktext || /^(Zurückgenommen|Wiederhergestellt): /.test(ruecktext);
-      const text = r.daten.art === 'anzeige' ? r.daten.meldung : zurueck ? (selbst ? r.daten.meldung : 'Zurückgenommen: ' + ruecktext) : g ? 'Gespeichert: ' + g.text : r.daten.meldung;
+      const text = r.daten.art === 'anzeige' ? r.daten.meldung : zurueck ? (selbst ? r.daten.meldung : 'Zurückgenommen: ' + ruecktext) : g ? (eigen ? g.text : 'Gespeichert: ' + g.text) : r.daten.meldung;
       sag(text, zurueck ? null : g?.zeit); schutz(); return;
     }
     if (art === 'merkmal' && nochmal) { if (gelesen && unveraendert) return senden(koerper, k, ziel, false, ruecktext); sag(r.daten.meldung); return; }

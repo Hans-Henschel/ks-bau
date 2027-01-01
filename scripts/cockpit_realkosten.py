@@ -303,21 +303,28 @@ def _aufladungen(liste, anbieter, zeitraum):
 
 
 def aufladungen_erwartet(liste, anbieter, zeitraum):
-    """Monatsrechnung und Eingabe-Aufgabe verwenden dieselbe Laufzeit-Regel."""
+    """Monatsrechnung und Eingabe-Aufgabe verwenden dieselbe Laufzeit-Regel.
+
+    Ein unbekannter Anbieter ohne jedes Abo und ohne jede Aufladung steht nur
+    noch in `aufladbar` (etwa nach einer Absage): von ihm wird nichts erwartet.
+    """
+    hat_abo = any(a['anbieter'] == anbieter for a in liste['abos'])
+    if (anbieter not in BEKANNTE_ANBIETER and not hat_abo
+            and not any(z['anbieter'] == anbieter for z in liste['aufladungen'])):
+        return False
     return (anbieter in liste['aufladbar']
             and (bool(_aktive_eintraege(liste, anbieter, zeitraum))
                  or bool(_aufladungen(liste, anbieter, zeitraum))
-                 or not any(a['anbieter'] == anbieter for a in liste['abos'])))
+                 or not hat_abo))
 
 
 def monatskosten(liste, jahr, monat):
     """Ein Tarif je Abo: am ersten aktiven Tag, nicht belegte Zahlungen."""
     zeitraum = (date(jahr, monat, ERSTER_TAG), date(jahr, monat, monthrange(jahr, monat)[LETZTER_INDEX]))
+    # `aufladbar` allein bringt keinen Anbieter in die Rechnung.
     namen = dict.fromkeys(BEKANNTE_ANBIETER)
     for abo in liste["abos"]:
         namen[abo["anbieter"]] = None
-    for name in liste["aufladbar"]:
-        namen[name] = None
     for ladung in liste["aufladungen"]:
         namen[ladung["anbieter"]] = None
     anbieter = {}
@@ -873,6 +880,19 @@ def _zuruecknehmen(daten, zeit):
     return []
 
 
+def absage(abos, anbieter, bezeichnung, datum, heute):
+    """Abschnitte, die `ende` mit `datum` ganz absagt, sonst [].
+
+    Nur wenn die ganze Reihe erst nach heute beginnt und `datum` der Tag vor
+    ihrem Beginn ist. Jedes andere Ende vor dem Beginn bleibt abgewiesen.
+    """
+    reihe = [a for a in abos if (a['anbieter'], a['bezeichnung']) == (anbieter, bezeichnung)]
+    if not reihe or not all(a['ab'] is not None and a['ab'] > heute.isoformat() for a in reihe):
+        return []
+    vortag = (_datum(min(a['ab'] for a in reihe)) - VORTAG).isoformat()
+    return reihe if datum == vortag else []
+
+
 def _anwenden(daten, argv, *, heute=None, journalisieren=True, zeitpunkt=None):
     if argv == ["zurueck"]:
         if not daten["journal"]:
@@ -936,20 +956,19 @@ def _anwenden(daten, argv, *, heute=None, journalisieren=True, zeitpunkt=None):
             _datum(datum)
             passend = [a for a in daten["abos"]
                        if (a["anbieter"], a["bezeichnung"]) == (anbieter, bezeichnung)]
-            ziele = [a for a in passend if a["ab"] is None or a["ab"] <= datum]
-            if not ziele:
-                raise EingabeAbgewiesen("Abo nicht gefunden")
-            ziel = max(ziele, key=lambda a: a["ab"] or "")
-            entfernt = [a for a in passend if a["ab"] is not None and a["ab"] > datum]
-            if not (entfernt and ziel["bis"] is not None and ziel["bis"] < datum):
-                ziel["bis"] = datum
+            entfernt = absage(daten["abos"], anbieter, bezeichnung, datum, heute)
+            if not entfernt:
+                ziele = [a for a in passend if a["ab"] is None or a["ab"] <= datum]
+                if not ziele:
+                    raise EingabeAbgewiesen("Abo nicht gefunden")
+                ziel = max(ziele, key=lambda a: a["ab"] or "")
+                entfernt = [a for a in passend if a["ab"] is not None and a["ab"] > datum]
+                if not (entfernt and ziel["bis"] is not None and ziel["bis"] < datum):
+                    ziel["bis"] = datum
             daten["abos"] = [a for a in daten["abos"] if a not in entfernt]
         case ["aufladung", anbieter, datum, betrag]:
             if anbieter not in daten["aufladbar"]:
                 raise EingabeAbgewiesen("Anbieter nicht aufladbar; nutze abo ... aufladbar")
-            if anbieter not in BEKANNTE_ANBIETER and not any(
-                    a["anbieter"] == anbieter for a in daten["abos"]):
-                raise EingabeAbgewiesen("Unbekannter Anbieter")
             daten["aufladungen"].append({"anbieter": anbieter,
                                           "datum": _datum(datum).isoformat(),
                                           "betrag": _eingabe_betrag(betrag)})
