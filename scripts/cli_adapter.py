@@ -6017,11 +6017,10 @@ def cmd_run(args):
         try:
             # Nur der eingeschaltete Weg braucht Git. Auch aus Unterordnern
             # reist der ganze Ticket-Baum, nie die Steuerfassung des Werkzeugs.
-            ticket = verteiler.verteiler_ticket(Path.cwd())
-            if ticket is None and verteiler.ticket_ordner_hier(Path.cwd()) is not None:
-                steuer = getattr(args, "control_root", None)
-                if steuer is not None:
-                    ticket = verteiler.verteiler_ticket(steuer)
+            steuer = getattr(args, "control_root", None)
+            ticket = verteiler.verteiler_ticket(steuer) if steuer is not None else None
+            if ticket is None:
+                ticket = verteiler.verteiler_ticket(Path.cwd())
             befehl = _verteiler_befehl(args, ticket) if ticket is not None else None
             if (ticket is None or getattr(args, "bild", None) or
                     verteiler.projekt_ticket(befehl, ticket)):
