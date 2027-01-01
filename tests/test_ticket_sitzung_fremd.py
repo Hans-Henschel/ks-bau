@@ -506,6 +506,8 @@ def test_e8_werkstueck_startanleitung_erfuellt_plan_modell_pflicht(tmp_path, mon
     args = gs.build_parser().parse_args(argv)
     assert gt.plan_modell_fehler(vars(args), pruefung_laeuft=True) is None
     assert args.plan_modell == "claude-sonnet-5-5"
+    assert args.build_cli is None and args.build_model is None
+    assert "--build-cli" not in text and "--build-model" not in text
     assert args.workspace_root == str(tmp_path / "werk stueck")
     assert '--plan-modell keins --plan-modell-grund "<Grund im Wortlaut>"' in text
     assert "Mit `--plan-auftrag`" in text

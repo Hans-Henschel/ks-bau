@@ -173,13 +173,19 @@ def test_kommandozeile_plan_auftrag_vorgabe_none_und_hilfe_nennt_sie():
 
 # --- Abnahme 2: argv byte-genau, danach Kontra ------------------------------
 
+@pytest.mark.parametrize("grund", [None, "Grund der Starter-Wahl"])
 def test_plandoc_node_argv_byte_genau_ohne_ausdrueckliche_wurzel(
-        tmp_path, form_nur_marker, monkeypatch):
+        tmp_path, form_nur_marker, monkeypatch, grund):
     monkeypatch.setattr(gp, "arbeits_wurzel_mit_herkunft",
                         lambda state: (str(tmp_path), False))
-    state = _state(tmp_path)
+    state = _state(tmp_path, wahl_grund=grund)
     calls, fake = _build_fake(tmp_path)
     out = _lauf(state, fake)
+    if grund is not None:
+        assert calls[0][-2:] == ["--wahl-grund", grund]
+        calls[0] = calls[0][:-2]
+    else:
+        assert "--wahl-grund" not in calls[0]
     assert calls == [[
         sys.executable, str(gp.BUILD_SCRIPT),
         "--cli", "opencode", "--model", "some-model",

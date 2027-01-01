@@ -751,6 +751,7 @@ class GraphState(TypedDict):
     set_id: str
     build_cli: str
     build_model: str
+    wahl_grund: Optional[str]  # Grund der Starter-Wahl, bleibt bis zum Bau erhalten.
     build_task_file: str
     build_out_dir: str
     # S1-2 (SYS-BAUSYSTEM-01): WELCHER Baum gebaut und geprueft wird.
@@ -2150,6 +2151,8 @@ def build_node(state: GraphState) -> dict:
         ]
     else:
         cmd += ["--cli", build_cli, "--model", build_model]
+        if state.get("wahl_grund") is not None:
+            cmd += ["--wahl-grund", state["wahl_grund"]]
     cmd += [
         "--task-file",
         task_file,
@@ -9058,6 +9061,8 @@ def plandoc_node(state: GraphState) -> dict:
            "--welle-id", state["welle_id"], "--set-id", state["set_id"],
            # W1c-E1 (#1502): Plan-Schreiben, nicht Bau — eigenes Rollen-Etikett.
            "--lauf-rolle", "planer"]
+    if state.get("wahl_grund") is not None:
+        cmd += ["--wahl-grund", state["wahl_grund"]]
     if ausdruecklich:
         cmd += ["--workspace-root", arbeitsbaum,
                 "--control-root", str(REPO_ROOT)]
@@ -10576,6 +10581,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--build-cli", default=None,
                         choices=tuple(_build.SCHREIBFAEHIGE_CLIS))
     parser.add_argument("--build-model", default=None)
+    parser.add_argument("--wahl-grund", default=None)
     parser.add_argument("--beispiel-auftrag", default=None, metavar="PFAD")
     parser.add_argument("--beispiel-test", action="append", default=None, metavar="PFAD")
     parser.add_argument("--beispiel-cli", default=None)
@@ -10960,6 +10966,7 @@ def main(argv: Optional[list] = None) -> int:
         "set_id": args.set_id,
         "build_cli": args.build_cli,
         "build_model": args.build_model,
+        "wahl_grund": args.wahl_grund,
         "build_task_file": args.build_task_file,
         "build_out_dir": args.build_out_dir,
         # S1-2 (Audit-Befund 1, angenommen): NICHT die Vorgabe einsetzen.

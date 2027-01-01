@@ -449,7 +449,7 @@ def test_beispiel_1_fortsetzen_uebernimmt_angaben(sw):
 # =========================================================================== #
 def test_beispiel_2_ausdrueckliches_geht_vor(sw):
     sw.quittung(sw.basis())
-    erg = sw.start(["--build-model", "m2", "--fortsetzen", "go"])
+    erg = sw.start(["--build-cli", "pi", "--build-model", "m2", "--fortsetzen", "go"])
     assert erg.rc == 0, erg.err
     assert erg.args.build_model == "m2"
     assert erg.args.build_cli == "pi"
@@ -457,7 +457,7 @@ def test_beispiel_2_ausdrueckliches_geht_vor(sw):
     assert zeile is not None, erg.out
     assert "--build-model" not in zeile and "--build-cli" not in zeile, zeile
     # Gruppe G3 (--build-model/--build-cli) auch nach der Parser-Auswertung ausnehmen:
-    # angaben() setzt die Parser-Vorgabe --build-cli pi wieder ein.
+    # 4d: angaben() setzt keine stille --build-cli mehr ein.
     for flag, wert in _paare(sw.angaben(_ohne(sw.basis(), "--build-model", "--build-cli"))):
         if flag in ("--build-model", "--build-cli"):
             continue
@@ -473,11 +473,10 @@ def test_beispiel_2_ausdrueckliches_geht_vor(sw):
     assert nur_cli.args.build_cli == "pi" and nur_cli.args.build_model is None
     assert nur_cli.rc == 2 and "Paar unvollständig: --build-model fehlt" in nur_cli.err, nur_cli.err
     assert not nur_cli.starts
-    # Nur --build-model ausdruecklich: Vorgabe-CLI, kein Paar-Abbruch, die Freigabe entscheidet laut.
+    # 4d: Nur --build-model ist ein halber Wunsch, keine Vorgabe-CLI.
     nur_modell = sw.start(["--build-model", "m3", "--fortsetzen", "go"])
-    assert nur_modell.args.build_cli == "pi" and nur_modell.args.build_model == "m3"
-    assert "Paar unvollständig" not in nur_modell.err
-    assert nur_modell.rc == 2 and "nicht zur Bau-Freigabe zugelassen" in nur_modell.err
+    assert nur_modell.args.build_cli is None and nur_modell.args.build_model == "m3"
+    assert nur_modell.rc == 2 and "beide angeben oder beide weglassen" in nur_modell.err
     assert not nur_modell.starts
     # Ohne beide Schalter: codex und sein Modell werden uebernommen und genannt.
     beide = sw.start(["--fortsetzen", "go"])
@@ -493,14 +492,14 @@ def test_beispiel_2_ausdrueckliches_geht_vor(sw):
 def test_beispiel_3_ohne_quittung_bleibt_pflicht_meldung(sw):
     ohne = sw.start(["--fortsetzen", "go"])
     assert ohne.rc == 2
-    assert "the following arguments are required" in ohne.err, ohne.err
+    assert "Fortsetzen braucht das gespeicherte Bau-Paar" in ohne.err, ohne.err
     assert not ohne.starts and sw.quittungen() == []
 
     sw.quittung(sw.basis(), mit_angaben=False)
     vorher = sw.quittungen()
     alt = sw.start(["--fortsetzen", "go"])
     assert alt.rc == 2
-    assert "the following arguments are required" in alt.err, alt.err
+    assert "Fortsetzen braucht das gespeicherte Bau-Paar" in alt.err, alt.err
     assert "Quittung ohne start_angaben" in alt.out + alt.err
     assert not alt.starts and sw.quittungen() == vorher
 
@@ -1124,9 +1123,8 @@ def test_beispiel_21_pflichtpaare_laut_statt_pruefausfall(sw):
     assert cli.args.build_model is None
     assert cli.rc == 2 and "Paar unvollständig: --build-model fehlt" in cli.err, cli.err
     modell = sw.start(["--von", "bau", "--build-model", "m3"])
-    assert modell.args.build_cli == "pi"
-    assert "Paar unvollständig" not in modell.err
-    assert modell.rc == 2 and "nicht zur Bau-Freigabe zugelassen" in modell.err, modell.err
+    assert modell.args.build_cli is None
+    assert modell.rc == 2 and "beide angeben oder beide weglassen" in modell.err, modell.err
 
     # G4 ohne Quittungs-Wert: wie heute, kein Paar-Abbruch, Pfad-Test entfaellt.
     sw.mp.setattr(gs, "_LAUF_DIR", str(sw.t / "leer"))

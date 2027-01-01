@@ -78,7 +78,8 @@ def test_wfix2_gruener_nachbau_audit_go_erreicht_abschluss_und_exit0(monkeypatch
     assert gp._abschluss_bereit(state) is True
     # Landen ist eine externe Wirkung und wird nicht real gestartet.
     state["abschluss_ergebnis"] = "gelandet"
-    monkeypatch.setattr(gp, "run", lambda *a, **k: state)
+    eingang = []
+    monkeypatch.setattr(gp, "run", lambda start, **k: eingang.append(start) or state)
     plan = tmp_path / "plan.md"
     plan.write_text("# Plan\n", encoding="utf-8")
     assert gp.main([
@@ -87,8 +88,9 @@ def test_wfix2_gruener_nachbau_audit_go_erreicht_abschluss_und_exit0(monkeypatch
         "--build-task-file", "t.md", "--build-out-dir", "out",
         "--test-path", "tests/x.py", "--native", "claude",
         "--prompt-file", "p.md", "--konzept-doc", "keins",
-        "--hauptplan-doc", str(plan),
+        "--hauptplan-doc", str(plan), "--wahl-grund", "Grund der Starter-Wahl",
     ]) == 0
+    assert eingang[0]["wahl_grund"] == "Grund der Starter-Wahl"
     # Kein vergangenes Gruen darf einen spaeteren blockierten Bau freigeben.
     state["eskalation_log"].append({"quelle": "test", "situation": "BAU_MELDUNG",
                                     "ziel": "ende", "abbruch": True})
@@ -704,8 +706,9 @@ def test_successful_run_state_and_state_out_timing(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_nodes_call_expected_scripts_with_expected_argv(monkeypatch):
-    state = _base_state()
+@pytest.mark.parametrize("grund", [None, "Grund der Starter-Wahl"])
+def test_nodes_call_expected_scripts_with_expected_argv(monkeypatch, grund):
+    state = dict(_base_state(), wahl_grund=grund)
     monkeypatch.setattr(gp, "_current_head_sha", lambda cwd: "deadbeef")
 
     calls = []
@@ -720,6 +723,12 @@ def test_nodes_call_expected_scripts_with_expected_argv(monkeypatch):
     assert len(calls) == 3
     build_cmd, test_cmd, pruefen_cmd = calls
 
+    if grund is not None:
+        i = build_cmd.index("--wahl-grund")
+        assert build_cmd[i + 1] == grund
+        build_cmd = build_cmd[:i] + build_cmd[i + 2:]
+    else:
+        assert "--wahl-grund" not in build_cmd
     assert build_cmd == [
         sys.executable,
         str(gp.BUILD_SCRIPT),

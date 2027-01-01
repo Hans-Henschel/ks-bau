@@ -1905,6 +1905,16 @@ def _cmd_build_impl(args):
     if code is not None:
         return code
 
+    # Ein fester, vorgepruefter Wunsch nennt denselben Textvertrag wie die
+    # gemeinsame Wahl; kein weiterer Kontingent-Abruf und keine Rotation.
+    if not getattr(args, "wahl_grund", None):
+        from modellkarte import wahl_grund
+        from gegencheck import konto
+        args.wahl_grund = wahl_grund(
+            getattr(args, "lauf_rolle", "bauer"), args.cli, args.model,
+            konto(args.model, cli=args.cli), None,
+            freigabe="gepruefter Wunsch", platz=1, gesamt=1, ausgeschlossen=())
+
     # Weiterreichen der Identitaet an _cmd_build_inner (Kennung der Mitschrift
     # im Adapter; kein Absturz-Merker mehr, W-ABBAU-3 E5).
     welle_id = getattr(args, "welle_id", None)
@@ -2914,6 +2924,9 @@ def main(argv=None):
                         help="OPTIONAL (W1c-E1): Mitschrift-Etikett der Rolle, an "
                              "cli_adapter --lauf-rolle durchgereicht. Ohne Angabe "
                              "'bauer'; der Plan-Schreib-Knoten setzt 'planer'.")
+    parser.add_argument("--wahl-grund", default=None,
+                        help="Mitreisender Grund der gemeinsamen Wahl; ein fester "
+                             "Wunsch ohne Grund bekommt denselben Textvertrag.")
     parser.add_argument("--bau-versuch", type=int, default=None,
                         help="Bau-Versuch ab 1, nur Mitschrift.")
     parser.add_argument("--bau-weiterzug", type=int, default=None,

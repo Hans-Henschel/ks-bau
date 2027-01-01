@@ -1657,7 +1657,7 @@ def _fortsetz_angaben(args) -> list[str]:
     for flag in (
             "--konzept-doc", "--hauptplan-doc", "--plan-doc", "--plan-docs-from",
             "--build-model", "--build-task-file", "--prompt-file", "--build-out-dir",
-            "--test-path", "--state-out", "--workspace-root", "--build-cli",
+            "--test-path", "--state-out", "--workspace-root", "--build-cli", "--wahl-grund",
             "--pruefer-override", "--native", "--steuer-profil", "--pruef-stufe", "--plan-auftrag",
             "--plan-modell", "--plan-modell-grund",
             "--beispiel-auftrag", "--beispiel-test", "--beispiel-cli", "--beispiel-model",
@@ -1729,7 +1729,7 @@ def _angaben_aus_quittung(args, teil_stationen=None):
     erlaubt.update("--" + name.replace("_", "-") for name in (
         "konzept_doc", "hauptplan_doc", "plan_doc", "plan_docs_from", "build_model",
         "build_task_file", "prompt_file", "build_out_dir", "test_path", "state_out",
-        "workspace_root", "build_cli", "pruefer_override", "native", "steuer_profil",
+        "workspace_root", "build_cli", "wahl_grund", "pruefer_override", "native", "steuer_profil",
         "pruef_stufe", "plan_auftrag", "plan_modell", "plan_modell_grund",
         "beispiel_auftrag", "beispiel_test", "beispiel_cli", "beispiel_model",
         "checkpoint_db", "python"))
@@ -1749,7 +1749,7 @@ def _angaben_aus_quittung(args, teil_stationen=None):
         explizit = {f for f in erlaubt if getattr(args, aktionen[f].dest, None)}
     gruppen = (
         {"--plan-doc", "--plan-docs-from"}, {"--plan-modell", "--plan-modell-grund"},
-        {"--build-cli", "--build-model"}, {"--build-out-dir", "--test-path"},
+        {"--build-cli", "--build-model", "--wahl-grund"}, {"--build-out-dir", "--test-path"},
         {"--beispiel-auftrag", "--beispiel-test", "--beispiel-cli", "--beispiel-model"})
     gesperrt = set(explizit)
     for gruppe in gruppen:
@@ -1785,9 +1785,14 @@ def _angaben_aus_quittung(args, teil_stationen=None):
         print("[graph-starter] übernommen aus Lauf %s: %s" %
               (q.get("run_id"), ", ".join(uebernommen)))
     for flag in ("--build-model", "--build-out-dir", "--test-path"):
+        if flag == "--build-model" and not {"plan", "bau"}.intersection(stationen):
+            continue
         if (flag in gespeichert and flag in gesperrt and flag not in explizit
                 and not getattr(args, aktionen[flag].dest, None)):
-            return "Paar unvollständig: %s fehlt" % flag
+            text = "Paar unvollständig: %s fehlt" % flag
+            if flag == "--build-model":
+                text += "; --build-cli und --build-model beide angeben oder beide weglassen."
+            return text
     return None
 
 
@@ -1829,8 +1834,11 @@ def _graph_kommando(args) -> list:
         _GRAPH,
         "--welle-id", args.welle_id,
         "--set-id", args.set_id,
-        "--build-cli", args.build_cli,
     ]
+    if args.build_cli is not None:
+        cmd += ["--build-cli", args.build_cli]
+    if args.wahl_grund is not None:
+        cmd += ["--wahl-grund", args.wahl_grund]
     # Die Mitgaben, die der gewaehlte Teil nicht braucht, fehlen (Tafel
     # `graph_teile`); im Voll-Lauf sind alle da, die Reihenfolge bleibt.
     for flag, wert in (("--build-model", args.build_model),
@@ -1951,11 +1959,11 @@ def _graph_kommando(args) -> list:
 
 
 def _voll_lauf_pflicht(parser, args):
-    """Die fuenf Angaben des Voll-Laufs; fehlende meldet argparse wie bisher
+    """Die vier Auftrags-/Test-Angaben; das Bau-Paar klaert `starte`.
+    Fehlende meldet argparse wie bisher
     (Exit 2). Beim Fortsetzen ruft `starte` sie auf, wenn kein Teil im Faden
     steht (dann gilt der Voll-Lauf)."""
     fehlt = [flag for flag, wert in (
-        ("--build-model", args.build_model),
         ("--build-task-file", args.build_task_file),
         ("--prompt-file", args.prompt_file),
         ("--build-out-dir", args.build_out_dir),
@@ -2006,7 +2014,15 @@ def _teil_pruefen_vor_dem_lauf(args):
         "plan_modell_grund": getattr(args, "plan_modell_grund", None),
     }
     tafel = _tafel()
+    # Nur die noch ausstehende Bau-Wahl vertreten, niemals die Herkunft bei
+    # reiner Pruefung. Die echte Wahl folgt erst nach allen Vorfluegen.
     try:
+        if (args.fortsetzen is None and args.build_cli is None
+                and args.build_model is None):
+            auswahl = (tafel.teil_pruefen(von, bis)
+                       if not args.plan_auftrag else None)
+            if args.plan_auftrag or (auswahl is not None and "bau" in auswahl["laeuft"]):
+                angaben["build_cli"] = angaben["build_model"] = "ausstehende Bau-Wahl"
         if faden_teil is not None:
             return _teil_aufloesen(faden_teil, angaben), None
         return tafel.teil_pruefen(von, bis, angaben), None
@@ -2686,6 +2702,15 @@ def starte(args) -> int:
     if angaben_fehler:
         return _fail(angaben_fehler)
     _startnamen_setzen(args)  # nach der Quittung: auch geerbte Angaben
+    stationen = _stationen_des_laufs(args)
+    braucht_bauer = (stationen is None or "bau" in stationen
+                      or ("plan" in stationen and bool(args.plan_auftrag)))
+    if braucht_bauer and bool(args.build_cli) != bool(args.build_model):
+        return _fail("Bau-Paar unvollstaendig: --build-cli und --build-model "
+                     "beide angeben oder beide weglassen.")
+    if braucht_bauer and args.fortsetzen is not None and not args.build_model:
+        return _fail("Fortsetzen braucht das gespeicherte Bau-Paar "
+                     "--build-cli und --build-model; keine neue Wahl.")
     python = args.python or sys.executable
 
     # SYS-GRAPH-PFLEGE-01 E3: ein gewaehlter Teil verlangt nur, was seine
@@ -2736,7 +2761,7 @@ def starte(args) -> int:
         return _fail(f"Bau-CLI-Wahrheit (SCHREIBFAEHIGE_CLIS in build.py) nicht "
                      f"ladbar ({type(exc).__name__}: {exc}) — ohne sie ist die "
                      f"Schreibfaehigkeit nicht pruefbar, fail-closed.")
-    if (teil is None or "bau" in teil["laeuft"]) and args.build_cli not in schreibfaehig:
+    if braucht_bauer and args.build_cli is not None and args.build_cli not in schreibfaehig:
         return _fail(f"--build-cli {args.build_cli!r} ist kein schreibfaehiger "
                      f"Zweig (erlaubt: {', '.join(schreibfaehig)}; Quelle "
                      f"build.py:SCHREIBFAEHIGE_CLIS). Ein anderer Zweig braeche in "
@@ -2745,7 +2770,7 @@ def starte(args) -> int:
 
     # Dieselbe Zugangsliste wie beim Bau, aber vor dem Start. Ein Ausfall der
     # Liste ist fail-open und laut; keine eigene Zeitgrenze fuer den Abruf.
-    if teil is None or {"plan", "bau"}.intersection(teil["laeuft"]):
+    if braucht_bauer and args.build_model is not None:
         try:
             from model_registry import pruefe_modellname
             modell_ok, meldung = pruefe_modellname(args.build_cli, args.build_model)
@@ -2895,6 +2920,29 @@ def starte(args) -> int:
     fehler = _vorflug_regel_draft(args, teil)
     if fehler:
         return _fail(fehler)
+
+    # Erst hier darf die Rotation weiterdrehen: alle anderen Vorfluege sind
+    # bestanden. Fortsetzen und geerbte Paare bleiben unveraendert.
+    if braucht_bauer and args.build_cli is None and args.build_model is None:
+        from build import _waehle_bau_modell
+        wahl_info = {}
+        try:
+            paar = _waehle_bau_modell(wahl_info=wahl_info)
+        except Exception as exc:  # noqa: BLE001 — Wahl-/Karten-Systemgrenze
+            return _fail(f"Bau-Wahl nicht lesbar ({type(exc).__name__}: {exc}); "
+                         "kein Graph-Start, kein Ersatzmodell.")
+        if paar is None:
+            from eskalation import kontingent_rueckkehr_text
+            rueckkehr = ""
+            if "kontingent_bis" in wahl_info:
+                rueckkehr = " Kontingent-Rueckkehr: " + kontingent_rueckkehr_text(
+                    wahl_info["kontingent_bis"],
+                    wahl_info.get("kontingent_frueher_moeglich", False))
+            return _fail("kein_modell_frei: kein bau-faehiges Modell frei; "
+                         "kein Graph-Start." + rueckkehr)
+        args.build_cli, args.build_model = paar
+        args.wahl_grund = wahl_info["wahl_grund"]
+        print(f"[graph-starter] {args.build_cli}/{args.build_model}: {args.wahl_grund}")
 
     # --- Genau EIN Graph-Lauf. ---
     print("[graph-starter] Graph-Lauf (gekapselte Kommandozeile) — Kennung "
@@ -3780,8 +3828,11 @@ def build_parser() -> argparse.ArgumentParser:
                    help="OPTIONAL (W-FREMDKOPIE-2): Werkstueck-Baum, der gebaut "
                         "und geprueft wird; die Plan-Papiere bleiben im "
                         "Steuer-Ordner (setzt --plan-im-steuerordner mit).")
-    p.add_argument("--build-cli", default="pi",
-                   help="Bau-CLI (Default pi, OpenCode zweiter Laeufer); erlaubt sind die schreibfaehigen "
+    p.add_argument("--wahl-grund", default=None,
+                   help="Mitreisender Grund der Bau-Wahl (auch aus der Quittung).")
+    p.add_argument("--build-cli", default=None,
+                   help="Bau-CLI und --build-model gemeinsam angeben oder beide weglassen "
+                        "(dann einmalige gemeinsame Bau-Wahl); erlaubt sind die schreibfaehigen "
                         "Zweige aus build.py:SCHREIBFAEHIGE_CLIS.")
     p.add_argument("--pruefer-override", action="append", metavar="SLOT=CLI:MODEL",
                    help="65-t1124 / 65-t1136: ausdruecklicher Pruefer je Slot.")
@@ -3921,8 +3972,8 @@ def main(argv=None) -> int:
     ausdruecklich = vars(parser.parse_args(argv))
     args.ausdruecklich = {action.option_strings[0] for action in parser._actions
                          if action.option_strings and action.dest in ausdruecklich}
-    # Voll-Lauf (kein --von/--bis, kein `--vorfeld-tor aus`): die fuenf Angaben
-    # sind Pflicht wie bisher, die Meldung kommt von argparse. Im Teil prueft
+    # Voll-Lauf (kein --von/--bis, kein `--vorfeld-tor aus`): die vier
+    # Auftrags-/Test-Angaben sind Pflicht, die Meldung kommt von argparse. Im Teil prueft
     # `starte` nach der Tafel.
     if (args.von is None and args.bis is None and args.vorfeld_tor != "aus"
             and args.fortsetzen is None):
