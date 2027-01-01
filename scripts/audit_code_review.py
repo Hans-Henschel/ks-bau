@@ -900,6 +900,7 @@ class AuditLauf:
 
     #: abbruch_grund, wenn die Code-Durchsicht an einer Verteiler-Stoerung hing.
     stoerung = ""
+    ergaenzter_auftrag = None
     #: True, wenn die Code-Durchsicht am Geheimnis-Riegel des Verteilers endete.
     geheimnis = False
 

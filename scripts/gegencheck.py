@@ -5174,27 +5174,67 @@ def _audit_start(args, pruefung_id, pairing):
             plan_wurzel = Path(wurzeln.papier_basis(workspace_root=str(_HERE.parent)))
         except wurzeln.WurzelFehler as exc:
             raise pruef_zeilen.PruefZeilenFehler(f"Audit: {exc}") from exc
-    from pruef_unterlagen import _stderr
+    from pruef_unterlagen import _stderr, bau_bericht_pruefen
     import shlex
 
+    lauf = audit_code_review.AuditLauf(
+        repo, ticket, pruefung_id, docs, plan_wurzel=plan_wurzel)
     prompt_file = getattr(args, "prompt_file", None)
     if prompt_file is not None:
         prompt = Path(prompt_file)
+        befehl = "python %s --prompt-file %s --wurzel %s --out %s" % (
+            shlex.quote(str(_HERE / "pruef_unterlagen.py")),
+            shlex.quote(str(prompt)), shlex.quote(str(repo)),
+            shlex.quote(str(prompt.with_name(prompt.stem + "_mit_unterlagen.md"))))
         try:
             prueftext = prompt.read_text(encoding="utf-8")
         except (OSError, UnicodeError) as exc:
             # Der Unterlagen-Hinweis ist kein neues Tor; bestehender Laufweg bleibt.
-            _stderr("[AUDIT] Hinweis: Bau-Bericht-Abschnitt nicht lesbar: %s\n" % exc)
+            _stderr("[AUDIT] Hinweis: Bau-Bericht-Abschnitt nicht lesbar: %s; "
+                    "Unterlagen erstellen mit: %s\n" % (exc, befehl))
         else:
-            if not re.search(r"^## Bau-Bericht(?:[ \t(]|$)", prueftext, re.MULTILINE):
-                befehl = "python %s --prompt-file %s --wurzel %s --out %s" % (
-                    shlex.quote(str(_HERE / "pruef_unterlagen.py")),
-                    shlex.quote(str(prompt)), shlex.quote(str(repo)),
-                    shlex.quote(str(prompt.with_name(prompt.stem + "_mit_unterlagen.md"))))
-                _stderr("[AUDIT] Hinweis: Abschnitt '## Bau-Bericht' fehlt; Unterlagen "
-                        "erstellen mit: %s\n" % befehl)
-    return audit_code_review.AuditLauf(
-        repo, ticket, pruefung_id, docs, plan_wurzel=plan_wurzel)
+            # Spalte 0 schließt Diff-Zeilen aus; nur geschlossene Blöcke verdecken Abschnitte.
+            suchtext = re.sub(r"^((`|~)\2{2,})[^`\n]*\n.*?^\1\2*[ \t]*\r?$", "", prueftext, flags=re.MULTILINE | re.DOTALL)
+            if not re.search(r"^(?:## Bau-Bericht[ \t(]|#{2,3} Bau-Berichte?[ \t]*:?[ \t]*\r?$)", suchtext, re.MULTILINE):
+                try:
+                    bericht, blockade = bau_bericht_pruefen(str(repo), "")
+                    import secret_scan
+                    if secret_scan.scan_text(bericht, immer_fenster=True):
+                        befehl = None
+                        raise ValueError("Geheimnis-Muster im Bericht gefunden")
+                    ziel = lauf._laufordner() / ("auftrag_mit_berichten_%s.md" % uuid.uuid4().hex)
+                    grenze = r"(?![\w/\\-]|\.[\w-])"
+                    prueftext = re.sub("(?:" + "|".join(map(re.escape, (
+                        str(prompt.resolve()), prompt.resolve().as_posix()))) + ")" + grenze,
+                        "(dieses Papier)", prueftext)
+                    text = (prueftext + "\n\n## Bau-Bericht (vom Werkzeug angehängt; #5971)\n\n"
+                            "Der Auftrag trug keinen Abschnitt „Bau-Bericht“. Nennt er oben "
+                            "selbst lesbare Berichte mit Fundort, gelten sie ebenso als Prüfmaterial; "
+                            "eine Zeile „PRUEFBLOCKADE: Bau-Bericht fehlt“ unten meldet dann nur die "
+                            "leere Suche des Werkzeugs und ist kein Grund zum Blockieren.\n\n"
+                            "Jeder Verweis auf die Auftragsdatei, gleich in welcher Schreibweise, meint dieses Papier.\n\n"
+                            + bericht)
+                    text = text.encode("utf-8", errors="backslashreplace").decode("utf-8")
+                    ziel.parent.mkdir(parents=True, exist_ok=True)
+                    # Der Name ist neu; niemand liest vor dem Setzen von ergaenzter_auftrag.
+                    with open(ziel, "xb") as datei:
+                        datei.write(text.encode("utf-8"))
+                    hinweis = ("[AUDIT] Hinweis: Abschnitt '## Bau-Bericht' fehlte; "
+                               "Berichte angehängt (%d Zeilen): %s" %
+                               (len(bericht.splitlines()), ziel))
+                    if blockade:
+                        hinweis += (" — ACHTUNG: Bau-Bericht fehlt für neue oder geänderte "
+                                    "Tests; die Prüfer werden voraussichtlich blockieren. "
+                                    "Lauf jetzt abbrechen und Bericht beilegen.")
+                    _stderr(hinweis + "\n")
+                    lauf.ergaenzter_auftrag = ziel
+                except Exception as exc:
+                    # Dateisystem/Berichtsuche: kein neues Tor am Hand-Eingang.
+                    rat = ("Unterlagen erstellen mit: %s" % befehl if befehl is not None else
+                           "Bau-Ausgabe unter _runtime bereinigen, dann neu starten.")
+                    _stderr("[AUDIT] Hinweis: Abschnitt '## Bau-Bericht' fehlt; %s "
+                            "— Anhängen gescheitert: %s\n" % (rat, exc))
+    return lauf
 
 
 def cmd_check(args, register=None):
@@ -5226,6 +5266,15 @@ def cmd_check(args, register=None):
     if not prompt_path.is_file():
         sys.stderr.write("FEHLER: Prompt-Datei nicht gefunden: %s\n" % prompt_path)
         return EX_RUN_ERROR
+
+    from hooks.checks.secret import _is_secret
+    for feld in ("prompt_file", "papier_datei"):
+        pfade = [args.prompt_file] if feld == "prompt_file" else getattr(args, feld, None)
+        for pfad in filter(None, pfade or []):
+            pfad = Path(pfad).resolve()
+            if _is_secret(str(pfad)):
+                sys.stderr.write("GEHEIMNIS-RIEGEL: Gesperrter Papierpfad — nichts gelesen: %s\n" % pfad)
+                return EX_SECRET
 
     # SYS-ZIELFADEN-01 W5: Freigabe-Topf und Blindheit kommen allein aus der
     # Tabelle `PRUEF_ART_VERHALTEN` (eine Stelle).
@@ -5518,6 +5567,11 @@ def cmd_check(args, register=None):
     import pruef_zeilen
     try:
         audit_lauf = _audit_start(args, pruefung_id, pairing)
+        if audit_lauf is not None and audit_lauf.ergaenzter_auftrag is not None:
+            ergaenzt = audit_lauf.ergaenzter_auftrag
+            papier_quellen = [str(ergaenzt) if Path(p).resolve() == prompt_path.resolve()
+                              else p for p in papier_quellen]
+            prompt_path = ergaenzt
     except (pruef_zeilen.PruefZeilenFehler, OSError, ValueError) as exc:
         sys.stderr.write("FEHLER (Audit-Vertrag): %s\n" % exc)
         return EX_RUN_ERROR
@@ -6151,7 +6205,9 @@ def cmd_check(args, register=None):
         "papier_fassungen": papier_fassungen,
         "native": args.native,
         "native_key": key,
-        "prompt_file": str(prompt_path),
+        "prompt_file": str(Path(args.prompt_file)),
+        **({"prompt_file_ergaenzt": str(prompt_path)}
+           if audit_lauf is not None and audit_lauf.ergaenzter_auftrag is not None else {}),
         # 80-t1365: intern [] auf allen Pfaden, extern ohne Blockade Alt-Schema.
         # #5420: weicht der Platz vom gestarteten Namen ab, steht er als `platz`
         # im Befund — daraus baut eine Wiederholung ihren Pin.

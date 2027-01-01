@@ -115,6 +115,7 @@ def test_6053_audit_ticket_geht_vor(tmp_path, monkeypatch, explizit):
     monkeypatch.setattr(gc, "_merke_kontingent_sperren", lambda *a, **kw: [])
     class Audit:
         geheimnis, stoerung = False, ""  # wie AuditLauf: Durchsicht fand statt.
+        ergaenzter_auftrag = None  # wie AuditLauf: nichts angehängt.
 
         def __init__(self, repo, ticket, *a, **kw):
             self.daten = {"ticket": ticket}
