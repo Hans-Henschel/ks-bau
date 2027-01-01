@@ -388,7 +388,7 @@ def pruefe_fremdes_rot(arbeitsbaum, returncode, stdout, namen, set_id, *, stderr
         return ergebnis
     repo = Path(arbeitsbaum).resolve()
     try:
-        with startkoordination.einlass('graph_pytest', set_id):
+        with startkoordination.einlass('graph_pytest', set_id, oertlich=True):
             basis = _git(repo, 'merge-base', 'origin/main', 'HEAD')
             if (not all(_gleich(repo, basis, muster) for muster in ABHAENGIGKEITS_MUSTER)
                     or _git(repo, 'ls-files', '--others', '--exclude-standard', '--', *ABHAENGIGKEITS_MUSTER)
