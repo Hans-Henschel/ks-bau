@@ -38,10 +38,10 @@ Pflicht. M1 ist in `ks-bau` eingeschaltet; der Wecker aus `@@{WERKSTATT_NAME}` r
 erst nach #5849. Alte Probe-Projekt-Caches werden unter
 denselben Schutzregeln wie Messläufe geräumt. `geraeumt` nennt je Ticket und Einheit
 Dateizahl und belegte Bytes; die Einzel-Dateien stehen nur im Löschprotokoll.
-Die Routine läuft mit `--abgekoppelt`, `laufzeit_min: 45`, `lang: false`.
-Quelle: längster Trockenlauf 1813 s am 2026-12-26; erster scharfer Lauf am 2026-12-29
+Die Routine läuft mit `--abgekoppelt`, `laufzeit_min: 62`, `lang: false`:
+längster belegter Lauf, Wecker 2027-01-01; kein Zeitlimit. Erster scharfer Lauf am 2026-12-29
 (von Hand aus der installierten `ks-bau`-Kopie) 2271 s (38 Minuten), frische Zählung davor 1305 s.
-Das ist eine Anzeige, kein Abbruchlimit.
+Der Wert ist eine Anzeige, kein Abbruchlimit.
 
 Der Takt `30 5 * * *`, Europe/Berlin, ist ⚠ BAUCH (Plan #4220, Abschnitt 5.4); Quelle und
 Konsequenz stehen in `docs/worker/zeitplan.json`, Feld `quellen.orte_raeumen`. Die Routine
