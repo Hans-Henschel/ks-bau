@@ -107,7 +107,8 @@ def test_t6_wortpflicht(w, capsys, stellung):
 
 @pytest.mark.parametrize("args", [
     ["--alle-pruefen"], ["--sammel-wort", "ja"], ["--tickets", NR],
-    ["--rechner", "razer"], ["--pruefen"],
+    # V7 B'5.5 V2: --rechner ist erlaubt; neuer Mehrseiten-Ferntest prueft den Ziel-Kern.
+    ["--pruefen"],
 ])
 def test_t7_kombinationen(w, capsys, args):
     assert lauf(w, capsys, "--verworfen", "--hans-wort", "ja", *args)[0] == 2

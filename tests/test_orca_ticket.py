@@ -779,15 +779,20 @@ def test_worktrees_vereinigt_ks_bau_klon_nur_bei_schalter_an(tmp_path, monkeypat
 
 
 def test_ende_ks_bau_ordner_schreibend_gesperrt_lesend_nicht_geprueft(tmp_path, monkeypatch, capsys):
-    """B'2.4/25: Verwerfen bleibt gesperrt, alter Weg unveraendert.
+    """B'2.4/25: ks-bau erreicht seinen eigenen Kern, alter Weg unveraendert.
 
     B′5 hebt E8 auf; die Schutzabsicht (kein Steuer-Urteil gegen ROOT) prüft Test 29.
-    Teil (b) verwerfen gesperrt bleibt (Text B′5.5), Teil (d) Ziel ohne repo wie bisher bleibt.
+    V7: B'5.5 ersetzt die Sperre in (b) durch den geprueften Mehrseiten-Kern;
+    die Schutzabsicht (nie Alt-Verwerfen fuer ks-bau) bleibt geprueft. Teil (d) bleibt.
     """
     w = Fake(tmp_path, monkeypatch)
     ziel = ot.Ziel(w.target, w.zweig, repo=tmp_path / "klon")
+    def kern(naht, nr, wort, ziel, **kw):
+        assert naht is w and nr == ziel.nr and ziel.repo is not None
+        raise ot.Abbruch("KS-BAU-KERN ERREICHT")
+    monkeypatch.setattr(ot, "verwerfen_ks_bau", kern)
     for pfad in (w.target, tmp_path / "fehlt"):
-        with pytest.raises(ot.Abbruch, match="B′5.5"):
+        with pytest.raises(ot.Abbruch, match="KS-BAU-KERN ERREICHT"):
             ot.verwerfen(w, ot.Ziel(pfad, w.zweig, repo=ziel.repo), "ja", {})
     assert ot.pruefen(w, ot.Ziel(w.target, w.zweig), "", True, repo_wurzeln={}).urteil == "raeumbar"
     assert w.effects == []
