@@ -892,3 +892,15 @@ def test_w16_ende_hat_frist(welt, monkeypatch):
         finally:
             frei.set()
             n.thread.join(TEST_DECKEL_S)
+
+
+@pytest.mark.parametrize('einheit,wert', [('usd-je-eur', '1.0704'), ('eur-je-usd', '0.9342')])
+def test_w16_kurs_im_verlauf_lesbar(welt, einheit, wert):
+    # Nachbar: test_w16_altes_journal_sperrt_nicht nutzt nur den Kurs 1.2, den
+    # auch die Betragspruefung (hoechstens zwei Nachkommastellen) durchlaesst.
+    assert rk.ausfuehren(['kurs', wert, einheit, '2026-12-18'])[0] == 0
+    _, _, st = anfrage(welt)
+    zeile = st['verlauf'][0]
+    assert zeile['text'] == 'Wechselkurs geändert' and zeile['ruecknehmbar']
+    _, _, antwort = anfrage(welt, 'POST', '/eingabe', daten=dict(aktion='zuruecknehmen', zeit=zeile['zeit']))
+    assert antwort['art'] == 'gespeichert' and rk.lade_preisliste()['kurs'] is None

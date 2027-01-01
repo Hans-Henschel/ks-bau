@@ -1330,6 +1330,43 @@ Z5_ABO_KNOEPFE = frozenset(('sichern', 'zu', 'auf', 'doppelja', 'weiter',
                            'keine', 'neu', 'undo', 'verlauf'))
 
 
+# Code-Stueck bzw. Stueck im Vorlagen-Text (Rueckstriche). Ein „//“ oder ein
+# Anfuehrungszeichen darin ist Inhalt, kein Kommentar und kein Zeichenketten-Beginn.
+JS_CODE = re.compile(r'''(?P<kommentar>//[^\n]*|/\*[\s\S]*?\*/)'''
+                     r'''|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"'''
+                     # Regex-Literal nur dort, wo keine Division stehen kann.
+                     r'''|(?<=[(,=:!&|?;{}\[>])[ \t]*/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\[\n])+/'''
+                     r'''|[\s\S]''')
+JS_VORLAGE = re.compile(r'\\[\s\S]|\$\{|[\s\S]')
+
+
+def js_ohne_kommentare(js):
+    """Entfernt nur Kommentare; auch in verschachtelten ${…}-Ausdruecken."""
+    aus, ebenen, i = [], [0], 0  # None: Vorlagen-Text; Zahl: offene { im Code
+    while i < len(js):
+        tiefe = ebenen[-1]
+        m = (JS_VORLAGE if tiefe is None else JS_CODE).match(js, i)
+        stueck, i = m[0], m.end()
+        if tiefe is not None and m['kommentar']:
+            continue
+        if stueck == '`':
+            if tiefe is None:
+                ebenen.pop()
+            else:
+                ebenen.append(None)
+        elif tiefe is None and stueck == '${':
+            ebenen.append(0)
+        elif tiefe is not None and stueck == '{':
+            ebenen[-1] += 1
+        elif tiefe is not None and stueck == '}':
+            if tiefe:
+                ebenen[-1] -= 1
+            elif len(ebenen) > 1:
+                ebenen.pop()
+        aus.append(stueck)
+    return ''.join(aus)
+
+
 def z5_abo_ausnahme(root):
     """Einzige Z5-Ausnahme: feste Adresse, Aktionen, Knoepfe und ein fetch.
 
@@ -1358,8 +1395,10 @@ def z5_abo_ausnahme(root):
             and isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name)
             and n.func.value.id == 'rk' and n.func.attr == 'ausfuehren']
         # Nur Kommentare entfernen, Zeichenketten bleiben erhalten (auch URLs).
-        js = re.sub(r'''('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|//[^\n]*|/\*[\s\S]*?\*/)''',
-                    lambda m: '' if m[0].startswith(('//', '/*')) else m[0], js)
+        js = js_ohne_kommentare(js)
+        # Jede Schreibweise des Attributs: Gross/klein, Leerraum, ', " oder ohne.
+        knoepfe = {''.join(w) for w in re.findall(
+            r'''data-act\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>'"`]+))''', js, re.I)}
         kopf = '<script src="/assets/abo_eingabe.js?v=@@ABO_JS_V@@" data-dienst="http://127.0.0.1:@@ABO_PORT@@" defer></script>'
         # DIENST endet ohne Schraegstrich: nur feste Pfade, sonst waere ein
         # fremder Host moeglich („@…“). Neben der Definition keine andere Nutzung.
@@ -1384,7 +1423,7 @@ def z5_abo_ausnahme(root):
             and not re.search(r'\blocation(?:\s*\.\s*(?:href|host|hostname|protocol))?\s*=|\blocation\s*\.\s*(?:assign|replace)\s*\(', js)
             and not re.search(r'\.dataset\s*\.\s*act\s*=(?!=)', js)
             and not re.search(r'''\[\s*['"](?:createElement|setAttribute|fetch)['"]\s*\]''', js)
-            and set(re.findall(r'data-act="([a-z]+)"', js)) == Z5_ABO_KNOEPFE
+            and knoepfe == Z5_ABO_KNOEPFE
             and namen == Z5_ABO_AKTIONEN
             and yml.count(kopf) == 1 and yml.count('data-dienst=') == 1)
     except (OSError, ValueError, SyntaxError, StopIteration, AttributeError):

@@ -403,6 +403,8 @@ def test_w16_tastatur_und_schmal(welt):
     assert p.evaluate('document.documentElement.scrollWidth <= innerWidth')
     p.get_by_role('button', name='Command Code aufgeladen', exact=True).focus()
     p.keyboard.press('Enter')
+    # H2: gezeichnet wird eine Aufgabe nach dem Loslassen; erst mit Fokus tippen.
+    expect(p.get_by_label('Command Code aufgeladen mit', exact=True)).to_be_focused()
     p.keyboard.type('50')
     p.keyboard.press('Enter')
     summe(p, 770)
@@ -1007,3 +1009,111 @@ def test_w16_hinweis_dienst_aus_steht_oben(welt, breite):
     assert hinweis['y'] + hinweis['height'] <= 860
     assert p.evaluate('document.documentElement.scrollWidth <= innerWidth')
 
+
+@pytest.mark.parametrize('fall', ['aufladung', 'ende', 'erstpreis', 'enter_gehalten'])
+def test_w16_doppelklick_speichert_einmal(welt, monkeypatch, fall):
+    # Nachbar: test_w16_nachfrage_nein_bucht_nicht speichert zweimal nacheinander;
+    # hier kommt die Antwort, waehrend der zweite Druck noch anliegt.
+    welt.page.set_viewport_size({'width': 1500, 'height': 1600})
+    p = oeffne(welt)
+    posts = []
+    p.on('request', lambda r: posts.append(r.url) if r.method == 'POST' else None)
+    if fall == 'ende':
+        p.get_by_role('button', name='Claude C beenden', exact=True).click()
+        p.get_by_label('Nein, schon vorher beendet', exact=True).check()
+        b = p.get_by_role('button', name='Abo beenden', exact=True)
+    elif fall == 'erstpreis':
+        aufgabe = p.locator('.ae-fehlt li').filter(has_text='Viertes Konto')
+        aufgabe.locator('input').fill('90')
+        b = aufgabe.get_by_role('button', name='Speichern', exact=True)
+    else:
+        p.get_by_role('button', name='Command Code aufgeladen', exact=True).click()
+        p.get_by_label('Command Code aufgeladen mit', exact=True).fill('50')
+        p.get_by_label('Gestern', exact=True).check()
+        b = p.locator('.ae-form').get_by_role('button', name='Speichern', exact=True)
+    p.evaluate('document.fonts.ready')
+    erreicht, frei_ = antwort_halten(monkeypatch)
+    try:
+        if fall == 'enter_gehalten':
+            b.focus()
+            p.keyboard.down('Enter')
+        else:
+            b.click()
+        warte_bis(erreicht.is_set, DECKEL, 'Speichern hat Antwortgrenze nicht erreicht')
+        if fall != 'enter_gehalten':
+            b.hover()
+            p.mouse.down()
+    finally:
+        frei_.set()
+    gespeichert(p)
+    if fall == 'enter_gehalten':
+        p.keyboard.down('Enter')  # Tastenwiederholung auf demselben Knopf.
+        p.keyboard.up('Enter')
+    else:
+        p.mouse.up()
+    expect(p.locator('.ae[aria-busy]')).to_have_count(0)
+    assert len(posts) == 1, posts
+    if fall == 'ende':
+        assert [a['bis'] for a in welt.preise()['abos'] if a['bezeichnung'] == 'Claude C'] == ['2026-11-30']
+    elif fall == 'erstpreis':
+        expect(p.locator('.ae-fehlt li').filter(has_text='Viertes Konto')).to_have_count(0)
+    else:
+        assert [(a['betrag'], a['datum']) for a in welt.preise()['aufladungen']] == [(50, '2026-12-19')]
+
+
+@pytest.mark.parametrize('bedienung', ['maus', 'leertaste'])
+@pytest.mark.parametrize('ziel', ['gestern', 'haken'])
+def test_w16_auswahl_ueberlebt_neuzeichnen(welt, ziel, bedienung):
+    # Nachbar: test_w16_klick_ueberlebt_neuzeichnen prueft nur Knoepfe; bei
+    # Auswahlfeld und Haekchen kommt nach dem click noch change.
+    welt.page.set_viewport_size({'width': 1500, 'height': 1600})
+    p = oeffne(welt)
+    if ziel == 'gestern':
+        p.get_by_role('button', name='Command Code aufgeladen', exact=True).click()
+        p.get_by_label('Command Code aufgeladen mit', exact=True).fill('50')
+        # Das Radiofeld liegt unsichtbar ueber seinem Chip und nimmt den Druck an.
+        feld_ = flaeche = p.get_by_label('Gestern', exact=True)
+    else:
+        p.get_by_role('button', name='Neues Abo', exact=True).click()
+        p.get_by_label('Anbieter', exact=True).fill('Testdienst')
+        p.get_by_label('Preis im Monat', exact=True).fill('22')
+        feld_ = p.get_by_label('Dort lade ich auch Guthaben auf', exact=True)
+        flaeche = p.get_by_text('Dort lade ich auch Guthaben auf')
+    p.evaluate('document.fonts.ready')
+    if bedienung == 'maus':
+        flaeche.hover()
+        p.mouse.down()
+    else:
+        feld_.focus()
+        p.keyboard.down('Space')
+    try:
+        assert rk.ausfuehren(['preis', 'Agy', 'Abo', '30', 'ab', '2026-12-01'])[0] == 0
+        hintergrund_lesen(p)
+    finally:
+        if bedienung == 'maus':
+            p.mouse.up()
+        else:
+            p.keyboard.up('Space')
+    summe(p, 720)  # der aufgeschobene Stand ist gezeichnet
+    expect(feld_).to_be_checked()
+    p.locator('.ae-form').get_by_role('button', name='Speichern', exact=True).click()
+    gespeichert(p)
+    if ziel == 'gestern':
+        assert [(a['betrag'], a['datum']) for a in welt.preise()['aufladungen']] == [(50, '2026-12-19')]
+    else:
+        assert 'Testdienst' in welt.preise()['aufladbar']
+
+
+@pytest.mark.parametrize('ende', ['pointerup', 'contextmenu'])
+def test_w16_langer_druck_sperrt_nicht(welt, ende):
+    # Nachbar: test_w16_neuer_stand_kommt_nach_dem_klick_an; dort folgt immer
+    # ein click oder ein Abbruch. Edge erzeugt kopflos keinen echten Langdruck:
+    # dessen Folge (Finger ab, aber kein click) wird an der Pointer-Grenze gestellt.
+    p = oeffne(welt)
+    p.evaluate("""(ende) => {
+      const ziel = document.querySelector('.ae h2');
+      for (const art of ['pointerdown', ende]) ziel.dispatchEvent(new PointerEvent(art,
+        {pointerId: 77, pointerType: 'touch', button: 0, bubbles: true}));
+    }""", ende)
+    p.get_by_role('button', name='Command Code aufgeladen', exact=True).click()
+    expect(p.get_by_label('Command Code aufgeladen mit', exact=True)).to_be_visible()

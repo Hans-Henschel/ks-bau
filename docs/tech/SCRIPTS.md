@@ -91,6 +91,9 @@ Ideen-Eingang. **1.440 Startversuche pro Tag**, bei laufendem Dienst verworfen;
 die Last wird erst bei der echten Einrichtung gemessen. Keine Kopie von
 Zugangsdaten in Aufgabenargumente, Skript oder Protokoll.
 
+Ist die Aufgabe schon vorhanden, wird sie vor dem Neuanlegen gestoppt und ihr
+Ende abgewartet (**EndeFristSekunden = 20**, Probe alle **500 ms**, beides wie im
+Muster). Läuft sie dann noch: Exit **1**, nichts wird neu eingetragen.
 Nach Registrierung folgt `Start-ScheduledTask`, dann `GET /stand` mit dem
 passenden `Origin` für den konfigurierten Glance-Port. Nur HTTP 200 mit einem
 nichtleeren Dienstmerkmal gilt als Antwort; dessen Wert wird nie ausgegeben.

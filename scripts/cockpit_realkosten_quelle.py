@@ -886,8 +886,8 @@ def lesen(*, jetzt=None, ende=None):
                      if konten is None else '')
     neuer_preis = None
     if liste is not None and konten is not None:
-        preise_bis = len(rk._aktive_eintraege(liste, 'Claude', (bis, bis)))
-        preise_heute = len(rk._aktive_eintraege(liste, 'Claude', (heute, heute)))
+        preise_bis = rk.claude_preise(liste, bis)
+        preise_heute = rk.claude_preise(liste, heute)
         # Monats-Kachel wird ausschliesslich in preisteil berechnet.
         if konten > preise_bis:
             if konten <= preise_heute:

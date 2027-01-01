@@ -1483,9 +1483,20 @@ def test_w16_z5_regel_ohne_fingerabdruck(pruefer, tmp_path):
                    'new WebSocket("ws://fremd.invalid");',
                    'new EventSource("http://fremd.invalid");',
                    'eval("x");', 'new Function("x");', 'import("x");',
-                   'location.href = "http://fremd.invalid";'):
+                   'location.href = "http://fremd.invalid";',
+                   # Jede Schreibweise eines neuen Knopfs.
+                   "const a = `<button data-act='fremd'>`;", 'const a = `<button data-act=fremd>`;',
+                   'const a = `<button DATA-ACT = "Fremd-2">`;',
+                   # „//“ im Vorlagen-Text ist kein Kommentar und verdeckt nichts.
+                   'const u = `http://x`; fetch(u);',
+                   'const u = `a ${"b" + `c`} //`; fetch(u);'):
         js.write_text(original + '\n' + zusatz, encoding='utf-8')
         assert not pruefer.z5_abo_ausnahme(tmp_path), zusatz
+    # Kommentare nach Vorlagen-Text und Regex bleiben Kommentare.
+    for zusatz in ('const u = `x ${1 + 1}`; // fetch(u) data-act="fremd"',
+                   'const r = /["\'`]/g; /* fetch(u) */'):
+        js.write_text(original + '\n' + zusatz, encoding='utf-8')
+        assert pruefer.z5_abo_ausnahme(tmp_path), zusatz
 
 
 def test_w16_z5_ausnahme_nur_dieses_feld(pruefer, tmp_path):

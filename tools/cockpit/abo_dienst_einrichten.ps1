@@ -10,6 +10,11 @@ $script:Aufgabe = 'KS_cockpit_abo'
 $script:AntwortFristSekunden = 20
 # 100 ms: BAUCH, begrenzt nur erneute HTTP-Proben; nie blind Erfolg annehmen.
 $script:ProbeTaktMillisekunden = 100
+# Wert/Quelle/Folge: 20 s und 500 ms wie tools/ideen_eingang/einrichten.ps1.
+# Laeuft die alte Aufgabe dann noch, wird nichts neu eingetragen: ein neuer
+# Start liefe sonst ins Leere (IgnoreNew) und der alte Prozess bliebe.
+$script:EndeFristSekunden = 20
+$script:EndeTaktMillisekunden = 500
 
 # Einzige Aufgabenplaner-Grenze; Tests ersetzen sie, nicht den Kontrollfluss.
 function Invoke-AufgabenBefehl {
@@ -81,6 +86,23 @@ function Test-AboAntwort {
     return $false
 }
 
+function Stop-AlteAufgabe {
+    param([hashtable]$ZielAufgabe)
+    # Eine laufende Aufgabe behielte Arbeitsordner, Umgebung und Code.
+    $suche = $ZielAufgabe + @{ErrorAction='SilentlyContinue'}
+    if (-not (Invoke-AufgabenBefehl 'Get-ScheduledTask' $suche)) { return $true }
+    Invoke-AufgabenBefehl 'Stop-ScheduledTask' $ZielAufgabe | Out-Null
+    $uhr = [Diagnostics.Stopwatch]::StartNew()
+    while ((Invoke-AufgabenBefehl 'Get-ScheduledTask' $ZielAufgabe).State -eq 'Running') {
+        if ($uhr.Elapsed.TotalSeconds -ge $script:EndeFristSekunden) {
+            Write-Host "$script:Aufgabe laeuft nach $script:EndeFristSekunden s noch. Nicht neu eingetragen; bitte erneut einrichten."
+            return $false
+        }
+        Start-Sleep -Milliseconds $script:EndeTaktMillisekunden
+    }
+    return $true
+}
+
 function Invoke-AboEinrichtung {
     param([switch]$NurZeigen, [switch]$Entfernen, [switch]$Pruefen)
     try {
@@ -103,7 +125,8 @@ function Invoke-AboEinrichtung {
         if ($Pruefen) {
             Invoke-AufgabenBefehl 'Get-ScheduledTask' $zielAufgabe | Out-Null
         } else {
-            $wer = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+            if (-not (Stop-AlteAufgabe $zielAufgabe)) { return 1 }
+            $wer =[Security.Principal.WindowsIdentity]::GetCurrent().Name
             $aktion = Invoke-AufgabenBefehl 'New-ScheduledTaskAction' @{
                 Execute=$k.pythonw; Argument="`"$dienst`""; WorkingDirectory=$script:Kopie
             }

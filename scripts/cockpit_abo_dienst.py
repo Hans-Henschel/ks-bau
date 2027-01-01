@@ -153,8 +153,8 @@ def satz(argv, heute, journal=()):
             return f'{p} im {MONATE[int(m[5:]) - 1]} nicht aufgeladen'
         case ['zuruecknehmen', zeit]:
             return ruecknahme_satz(zeit, heute, journal)
-        case ['kurs', b, 'usd-je-eur', d]:
-            rk._eingabe_betrag(b)
+        case ['kurs', b, 'usd-je-eur' | 'eur-je-usd', d]:
+            rk._zahl(b)  # Kurspruefung: vier Nachkommastellen sind normal.
             rk._datum(d)
             return 'Wechselkurs geändert'
     return 'Eingabe im Cockpit'

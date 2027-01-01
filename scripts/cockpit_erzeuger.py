@@ -893,11 +893,18 @@ def _sammeln_quelle(quelle, befehl, ziel, *, zeitgrenze=ZEITGRENZE_S, uhr=jetzt_
             json_schreiben(messpfad, modus)
             fehler = ("ungueltig", f"Ticket-Merkzettel: {exc}; Merkzettel neu angelegt (Reißleine aktiv)")
     with _quell_dateisperre(quelle, ziel):
+        ueberholt = False
         if quelle == 'realkosten':
             # Ein Dienst kann waehrend der Quelle bereits neu geschrieben haben.
             # Auch im Fehlerweg zaehlt nur die JETZT gueltige letzte gute Huelle.
             alt, _ = _alte_huelle(pfad, quelle)
-        if fehler is None:
+            # E8c: Takt und Dienst laufen nebeneinander. Das Ergebnis eines spaeter
+            # begonnenen Versuchs bleibt; dieser Lauf erneuert nur den Preisteil.
+            ueberholt = alt is not None and (datetime.fromisoformat(alt['versuch_um'])
+                                             > datetime.fromisoformat(versuch))
+        if ueberholt:
+            huelle = dict(alt)
+        elif fehler is None:
             huelle = {"schema": 1, "quelle": quelle,
                       "erzeugt_um": versuch if quelle in ("system", "leistung") else uhr(), "versuch_um": versuch,
                       "zustand": "ok", "fehler": None, "dauer_s": time.monotonic() - start, "daten": daten}
@@ -914,7 +921,8 @@ def _sammeln_quelle(quelle, befehl, ziel, *, zeitgrenze=ZEITGRENZE_S, uhr=jetzt_
             d = deepcopy(huelle['daten'])
             try:
                 p = preisteil(konten=d.get('konten_orca'))
-                if fehler is not None:
+                if fehler is not None or ueberholt:
+                    # Die Daten stammen nicht aus diesem Lauf: ihr Stand entscheidet.
                     nachrechnen = (preisstand(p) != preisstand(d['preisliste']) or
                         PREIS_WARNUNG in d['kacheln']['rk_bringt']['pillen'])
                 else:

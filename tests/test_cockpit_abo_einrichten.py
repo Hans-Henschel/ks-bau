@@ -23,13 +23,18 @@ def lauf(tmp_path, monkeypatch):
     env["KS_COCKPIT_ORDNER"] = str(tmp_path / "cockpit")
     protokoll = tmp_path / "aufrufe.json"
 
-    def starten(schalter="", antwort=True, status="nicht gesetzt"):
+    def starten(schalter="", antwort=True, status="nicht gesetzt", aufgabe=""):
         code = r"""
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()
 . $env:KS_TEST_SKRIPT
 $script:AntwortFristSekunden = 0.01 # V3: keine echte 20-s-Fehlerfrist abwarten.
 $script:aufrufe = [System.Collections.Generic.List[object]]::new()
+$script:gestoppt = $false
+$script:nachStopp = 0
+$script:EndeTaktMillisekunden = 1
+# V3: haengende Aufgabe ohne echte 20-s-Frist; die endende braucht zwei Proben.
+$script:EndeFristSekunden = if ($env:KS_TEST_AUFGABE -eq 'haengt') { 0.05 } else { 10 }
 function Invoke-AufgabenBefehl($Name, $Argumente) {
     $script:aufrufe.Add(@{name=$Name; args=$Argumente})
     switch ($Name) {
@@ -41,9 +46,15 @@ function Invoke-AufgabenBefehl($Name, $Argumente) {
             return [pscustomobject]$Argumente
         }
         'Register-ScheduledTask' { return }
-        'Get-ScheduledTask' { return }
+        'Get-ScheduledTask' {
+            if (-not $env:KS_TEST_AUFGABE) { return }
+            if ($script:gestoppt) { $script:nachStopp++ }
+            # Nach dem Stopp laeuft sie noch eine Probe lang: Warten ist noetig.
+            $laeuft = $env:KS_TEST_AUFGABE -eq 'haengt' -or $script:nachStopp -le 1
+            return [pscustomobject]@{State=$(if ($laeuft) { 'Running' } else { 'Ready' })}
+        }
         'Start-ScheduledTask' { return }
-        'Stop-ScheduledTask' { return }
+        'Stop-ScheduledTask' { $script:gestoppt = $true; return }
         'Unregister-ScheduledTask' { return }
         default { throw "Unerlaubter Aufgabenbefehl: $Name" }
     }
@@ -67,7 +78,8 @@ exit $rc
 """.replace("SCHALTER", schalter)
         e = dict(env, KS_TEST_SKRIPT=str(SKRIPT), KS_TEST_ORT=str(tmp_path),
                  KS_TEST_LOG=str(protokoll), KS_TEST_LANGFUSE=status,
-                 KS_TEST_ANTWORT="ja" if antwort is True else str(antwort))
+                 KS_TEST_ANTWORT="ja" if antwort is True else str(antwort),
+                 KS_TEST_AUFGABE=aufgabe)
         # H6: 30 s nur Haengerschutz fuer den kurzen PS-Testprozess, keine Produktfrist.
         p = subprocess.run([shutil.which("pwsh") or "powershell", "-NoProfile",
                             "-NonInteractive", "-Command", code], env=e,
@@ -143,3 +155,22 @@ def test_w16_entfernen_nimmt_nur_diese_aufgabe(lauf):
         assert c["args"]["TaskPath"] == "\\"
     assert calls[-1]["args"]["Confirm"] is False
     assert "entfernt" in p.stdout
+
+
+@pytest.mark.parametrize("aufgabe", ["endet", "haengt"])
+def test_w16_erneut_einrichten_beendet_alten_dienst(lauf, aufgabe):
+    # Nachbar: test_w16_aufgabe_richtig_beschrieben richtet ohne vorhandene Aufgabe ein.
+    p, calls = lauf(aufgabe=aufgabe)
+    namen = [c["name"] for c in calls]
+    assert "Stop-ScheduledTask" in namen, namen
+    stopp = namen.index("Stop-ScheduledTask")
+    assert calls[stopp]["args"] == {"TaskName": "KS_cockpit_abo", "TaskPath": "\\"}
+    if aufgabe == "haengt":
+        assert p.returncode != 0
+        assert "Register-ScheduledTask" not in namen and "Start-ScheduledTask" not in namen
+        assert "laeuft nach" in p.stdout
+        return
+    assert p.returncode == 0, p.stdout + p.stderr
+    register = namen.index("Register-ScheduledTask")
+    assert namen[stopp + 1:register].count("Get-ScheduledTask") == 2
+    assert namen.index("Start-ScheduledTask") > register

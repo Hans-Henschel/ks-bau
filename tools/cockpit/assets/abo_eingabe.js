@@ -7,43 +7,27 @@
   let st = null, host = null, uhr = 0, altSumme = null, verlaufAuf = false, laeuft = false, folge = 0;
   let gebremst = null, letztesZiel = [];
   const e = new Map(), altBalken = {};
-  const zeiger = new Set(), tasten = new Map();
-  let malenOffen = false, zielOffen, leertasteLos = false, rechenwegVeraltet = false;
-  function nachzeichnen() {
-    if (!malenOffen || zeiger.size || tasten.size) return;
-    const ziel = zielOffen;
-    malenOffen = false; zielOffen = undefined;
-    male(ziel);
+  // Eine Regel: Solange im Eingabefeld etwas gedrueckt ist, wird nicht gezeichnet.
+  // Nie auf einen folgenden click warten (ein langer Druck erzeugt keinen). Das
+  // Nachholen ist eine neue Aufgabe: nach click und change, die Maus und Tasten
+  // noch in derselben Aufgabe wie das Loslassen ausloesen.
+  const gedrueckt = new Set();
+  let malenOffen = false, zielOffen, rechenwegVeraltet = false;
+  function los(was) {
+    if (was === undefined) gedrueckt.clear(); else gedrueckt.delete(was);
+    if (malenOffen && !gedrueckt.size) setTimeout(() => { if (malenOffen) male(); }, 0);
   }
   // Capture vor Fokus/blur/change: auch diese Wege koennen male() ausloesen.
   d.addEventListener('pointerdown', ev => {
-    if (ev.button === 0 && host?.contains(ev.target)) zeiger.add(ev.pointerId);
+    if (ev.button === 0 && host?.contains(ev.target)) gedrueckt.add(ev.pointerId);
   }, true);
-  d.addEventListener('pointerup', ev => {
-    // Innen folgt der native click erst NACH pointerup. Den Zielknoten bis
-    // dahin behalten; ausserhalb kann kein Eingabe-Knopf aktiviert werden.
-    if (!host?.contains(ev.target)) { zeiger.delete(ev.pointerId); nachzeichnen(); }
-  });
-  d.addEventListener('pointercancel', ev => { zeiger.delete(ev.pointerId); nachzeichnen(); });
-  d.addEventListener('click', ev => {
-    zeiger.delete(ev.pointerId);
-    if (leertasteLos && ev.detail === 0) { tasten.delete('Space'); leertasteLos = false; }
-    nachzeichnen(); // nach dem delegierten Klick-Handler am host
-  });
   d.addEventListener('keydown', ev => {
-    if (host?.contains(ev.target) && !tasten.has(ev.code)) tasten.set(ev.code, ev.target);
+    if ((ev.key === ' ' || ev.key === 'Enter') && host?.contains(ev.target)) gedrueckt.add(ev.code);
   }, true);
-  window.addEventListener('keyup', ev => {
-    // Auch ein Microtask laeuft in Edge VOR der Standardaktion von keyup.
-    // Bei Leertaste auf einem Knopf deshalb bis zum nativen click schuetzen.
-    if (ev.code === 'Space' && tasten.get(ev.code) === ev.target && !ev.defaultPrevented && ev.target.matches('button')) {
-      leertasteLos = true;
-      return;
-    }
-    tasten.delete(ev.code);
-    nachzeichnen();
-  });
-  window.addEventListener('blur', () => { zeiger.clear(); tasten.clear(); leertasteLos = false; nachzeichnen(); });
+  for (const art of ['pointerup', 'pointercancel']) d.addEventListener(art, ev => los(ev.pointerId), true);
+  d.addEventListener('contextmenu', () => los(), true);
+  d.addEventListener('keyup', ev => los(ev.code), true);
+  window.addEventListener('blur', () => los());
   let verbunden = false;
   function schutz() {
     if (verbunden || e.size || laeuft) wurzel.dataset.aboEingabe = 'geschuetzt';
@@ -91,7 +75,7 @@
   }
   function rechenwegAlt() {
     rechenwegVeraltet = true;
-    if (zeiger.size || tasten.size) return;
+    if (gedrueckt.size) return;
     const s = d.querySelector('.ae-alt > summary');
     if (s) s.textContent = 'Alle Einträge und Rechenweg – Stand vor Deiner letzten Eingabe';
   }
@@ -148,11 +132,9 @@
   }
   function kennung(n) { return n?.dataset ? K(n.dataset.k || '', n.dataset.f || n.dataset.act || '', n.type === 'radio' ? n.value : '', n.dataset.zeit || '') : ''; }
   function male(ziel) {
-    if (zeiger.size || tasten.size) {
-      malenOffen = true;
-      if (ziel !== undefined) zielOffen = ziel;
-      return;
-    }
+    if (ziel !== undefined) zielOffen = ziel;
+    if (gedrueckt.size) { malenOffen = true; return; }
+    ziel = zielOffen; malenOffen = false; zielOffen = undefined;
     const war = kennung(d.activeElement), pos = d.activeElement?.type === 'text' ? [d.activeElement.selectionStart, d.activeElement.selectionEnd] : null;
     // Wer seit dem Absenden in ein anderes Feld gewechselt ist, behaelt es.
     if (ziel?.von !== undefined && ziel.von !== war && d.activeElement?.matches('input')) ziel = undefined;
@@ -200,7 +182,7 @@
     st = neu; aufbauen(); if (!host) return;
     if (geaendert) rechenwegAlt();
     // Ohne Neues nicht zeichnen; mit Neuem schuetzt male() den laufenden Druck.
-    // st wird trotzdem sofort uebernommen: der Nachlauf zeichnet den neuesten Stand.
+    // st wird trotzdem sofort uebernommen: das Nachholen zeichnet den neuesten Stand.
     if (gleich) host.querySelector('[data-uebersicht]').textContent = lageText(); else male(ziel); schutz();
   }
   function aufbauen() {
@@ -250,11 +232,18 @@
   function schliesse(k) { e.delete(k); const [art, p] = JSON.parse(k); male([knopf(k, 'auf'), feld(k, 'betrag'), ...(art === 'laden' ? [knopf(K('laden', p, 'liste'), 'auf')] : [])]); }
   function taste(ev) {
     const n = ev.target, k = n.closest('[data-panel]')?.dataset.panel || n.dataset.k;
-    if (ev.key === 'Enter' && n.matches('input') && k) { ev.preventDefault(); if (e.has(k) || JSON.parse(k)[0] === 'erstpreis') sichern(k); }
+    if (ev.key === 'Enter' && n.matches('input') && k) { ev.preventDefault(); sichern(k); }
     if (ev.key === 'Escape' && k && e.has(k)) { ev.preventDefault(); schliesse(k); }
   }
   function sichern(k, ja) {
-    if (!e.has(k)) e.set(k, start(k)); const x = e.get(k), [art, p, n, ab] = JSON.parse(k), {y, m} = H();
+    if (!e.has(k)) {
+      // Nur die offene Erstpreis-Aufgabe hat ein Feld ohne Formular. Jeder andere
+      // Druck kommt von einem schon geschlossenen (Doppelklick vor dem Neuzeichnen)
+      // und darf nichts mit Vorgabewerten buchen.
+      if (!st.aufgaben.some(a => a.art === 'erstpreis' && erstKey(a) === k)) return;
+      e.set(k, start(k));
+    }
+    const x = e.get(k), [art, p, n, ab] = JSON.parse(k), {y, m} = H();
     // Ein „Ja“ gilt nur fuer die laufende Rueckfrage-Folge, nie fuer ein spaeteres Enter.
     if (!ja) { delete x.doppelJa; delete x.hochJa; } else if (x.doppel) x.doppelJa = true; else if (x.hoch) x.hochJa = true;
     const falsch = (was, text) => { x.err = {feld: was, text}; male([feld(k, was)]); }; x.err = null;
@@ -346,6 +335,6 @@
   let begonnen = false;
   const versuch = () => { if (!begonnen && d.querySelector('.rk-seite')) { begonnen = true; laden(); } };
   new MutationObserver(versuch).observe(wurzel, {childList: true, subtree: true}); versuch();
-  d.addEventListener('visibilitychange', () => { if (!d.hidden && begonnen && !laeuft) laden(); });
+  d.addEventListener('visibilitychange', () => { if (d.hidden) los(); else if (begonnen && !laeuft) laden(); });
   setInterval(() => { if (!d.hidden && begonnen && !laeuft) laden(); }, 60000);
 })();

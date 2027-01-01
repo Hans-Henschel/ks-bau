@@ -1376,3 +1376,41 @@ def test_graph_lauf_kennung_im_schema_optional():
     for falsch in (5, None, ["abc"]):
         with pytest.raises(ValueError):
             ce.schema_pruefen("graph", dict(daten, laeufe=[dict(lauf, lauf_id=falsch)]))
+
+
+@pytest.mark.parametrize('aelterer', ['zeitgrenze', 'erfolg'])
+def test_w16_aelterer_lauf_ueberschreibt_neueren_nicht(w16_welt, monkeypatch, aelterer):
+    # Nachbar: test_w16_alter_lauf_schreibt_neuen_preisteil; dort endet kein
+    # spaeter begonnener Quellenlauf vor dem alten.
+    from concurrent.futures import ThreadPoolExecutor
+    import cockpit_realkosten as rk
+    import cockpit_realkosten_quelle as rq
+    from test_cockpit_claude_verbrauch import JETZT
+    gelesen, frei = threading.Event(), threading.Event()
+    def prozess(befehl, **kw):
+        d = rq.lesen(jetzt=JETZT)
+        d['indiz']['hinweis'] = befehl[0]
+        if befehl == ['alter Lauf']:
+            gelesen.set()
+            assert frei.wait(10), 'Quelle nicht freigegeben'
+            if aelterer == 'zeitgrenze':
+                raise subprocess.TimeoutExpired(befehl, ce.ZEITGRENZE_S)
+        kw['stdout'].write(json.dumps(d).encode('utf-8'))
+        return subprocess.CompletedProcess(befehl, 0)
+    monkeypatch.setattr(ce, 'quellprozess', prozess)
+    frueh, spaet = '2026-12-21T12:00:00+01:00', '2026-12-21T12:00:30+01:00'
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        job = pool.submit(ce.sammeln_quelle, 'realkosten', ['alter Lauf'], w16_welt.ziel, uhr=lambda: frueh)
+        try:
+            assert gelesen.wait(10)
+            ce.sammeln_quelle('realkosten', ['neuer Lauf'], w16_welt.ziel, uhr=lambda: spaet)
+            assert rk.ausfuehren(['aufladung', 'Command Code', JETZT.date().isoformat(), '25'])[0] == 0
+        finally:
+            frei.set()
+        aus = job.result(10)
+    h = json.loads(w16_welt.pfad.read_text(encoding='utf-8'))
+    assert aus == h
+    assert (h['versuch_um'], h['zustand'], h['fehler']) == (spaet, 'ok', None)
+    assert h['daten']['indiz']['hinweis'] == 'neuer Lauf'
+    assert h['daten']['preisliste']['kosten']['bekannt_eur'] == 45
+    assert rq.PREIS_WARNUNG in h['daten']['kacheln']['rk_bringt']['pillen']
