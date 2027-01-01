@@ -3971,7 +3971,7 @@ def _test_infrastruktur(commit_sha, exc):
     sys.stderr.write(grund + '\n')
     return {'test_returncode': 3, 'rot_tor_exit': 3, 'test_commit_sha': commit_sha,
             'test_output_tail': [grund], 'test_rot_block': [grund],
-            'test_rot_namen': [], 'test_gelaufen_anzahl': None,
+            'test_rot_namen': [], 'test_fremd_rot': [], 'test_gelaufen_anzahl': None,
             'test_uebersprungen_anzahl': None, 'test_beleg_art': None,
             'letzte_quelle': 'test'}
 
@@ -4027,6 +4027,7 @@ def _test_node_projekt(state, arbeitsbaum, commit_sha) -> dict:
             sys.stderr.write("\n".join(block) + "\n")
         return {
             "test_returncode": returncode,
+            "rot_tor_exit": None,
             "test_commit_sha": commit_sha,
             "test_output_tail": zeilen[-TEST_TAIL_ZEILEN:],
             "test_rot_block": block,
@@ -4383,7 +4384,7 @@ def test_node(state: GraphState) -> dict:
         sys.stderr.write(grund + '\n')
         return {'test_returncode': 3, 'rot_tor_exit': 3, 'test_commit_sha': commit_sha,
                 'test_output_tail': [grund], 'test_rot_block': [grund],
-                'test_rot_namen': [], 'test_gelaufen_anzahl': anzahl,
+                'test_rot_namen': [], 'test_fremd_rot': [], 'test_gelaufen_anzahl': anzahl,
                 'test_uebersprungen_anzahl': uebersprungen,
                 'test_beleg_art': None, 'letzte_quelle': 'test'}
 

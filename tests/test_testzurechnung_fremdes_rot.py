@@ -88,6 +88,27 @@ def _vergleich(p, ausgabe=None, namen=None, rc=None):
     return modul.pruefe_fremdes_rot(p, rc, ausgabe, namen, "test-962")
 
 
+def test_oertlicher_rotvergleich_holt_platz_bei_aktivem_verteiler(tmp_path, monkeypatch, _projekt):
+    # Audit e: echter Vergleich und echter Einlass; nur die Lasttafel ist Attrappe.
+    # Nachbar test_fremdes_rot_zaehlt_nicht prueft nicht die Platzvergabe.
+    sk = importlib.import_module('startkoordination')
+    kanon = importlib.import_module('verteiler')
+    monkeypatch.setattr(kanon, 'aktiv', lambda: True)
+    anfragen, freigaben = [], []
+    platz = object()
+    monkeypatch.setattr(sk, 'ordner', lambda: tmp_path/'lasttafel')
+    def anfragen_platz(stelle, set_id, **kwargs):
+        anfragen.append((stelle, set_id))
+        return platz
+    monkeypatch.setattr(sk, 'anfragen', anfragen_platz)
+    monkeypatch.setattr(sk, 'freigeben', lambda ticket, verz: freigaben.append((ticket, verz)))
+    p = _projekt(tmp_path)
+    result = _vergleich(p)
+    assert result['fremd'] == [ID] and result['eigen'] == []
+    assert anfragen == [('graph_pytest', 'test-962')]
+    assert freigaben == [(platz, tmp_path/'lasttafel')]
+
+
 @pytest.mark.parametrize("variante", ["gleich", "nummer", "umgebung", "setup", "klasse", "lang"])
 def test_fremdes_rot_zaehlt_nicht(tmp_path, monkeypatch, capsys, variante, _projekt):
     test, name, basis, kopf = TEST, "projekt", ROT, ROT + "\n# Bau\n"

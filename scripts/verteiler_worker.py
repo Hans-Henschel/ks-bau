@@ -623,7 +623,7 @@ def _projekt_kopie(projekt, a, kopie, pause):
             finally:
                 if tmp.exists():
                     _raeumen(tmp)
-        if textgit(klon, 'remote', 'get-url', 'origin') != projekt['origin']:
+        if textgit(klon, 'config', '--get', 'remote.origin.url') != projekt['origin']:
             raise TransportFehler('Projekt-Klon passt nicht: origin abweichend')
         if textgit(klon, 'rev-parse', '--is-shallow-repository') != 'false':
             raise TransportFehler('Projekt-Klon passt nicht: flacher Klon')

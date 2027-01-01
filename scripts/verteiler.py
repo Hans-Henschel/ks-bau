@@ -1541,7 +1541,8 @@ def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetze
                 _genannte_eingaben(basis, voll, projekt_daten['dateien'], geheim,
                                   nur_ignoriert=True, beiwerk_auslassen=True)
             elif rel not in lauf['ergebnisse']:
-                pruef_extra.update(_genannte_eingaben(basis, voll, daten, geheim, nur_ignoriert=True))
+                pruef_extra.update(_genannte_eingaben(basis, voll, daten, geheim,
+                                                      nur_ignoriert=True, beiwerk_auslassen=True))
                 genannte_ziele.add(rel)
             continue
         if basis == projekt_root:
