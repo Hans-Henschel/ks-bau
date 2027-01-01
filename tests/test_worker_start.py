@@ -149,6 +149,35 @@ def lauf(ort, fake, trocken=False, heute=HEUTE, root=None):
     return rc, "\n".join(ausgabe)
 
 
+# Nachbesserung 2: Beispiel 1 nutzt einen ks-bau-Klon; hier faellt _werkzeug auf die Werkstatt zurueck.
+def test_text_ort_holt_genau_die_gelesene_wurzel(ort, tmp_path, monkeypatch):
+    from test_worker_werte import text_orte
+    import worker_werte
+    text_orte(tmp_path, monkeypatch)
+    monkeypatch.delenv('KS_AUFTRAG_ORT')
+    monkeypatch.setenv('REPO_ROOT', str(ort))
+    code = tmp_path / 'eigenes-programm'
+    (code / 'docs/worker').mkdir(parents=True)
+    monkeypatch.setattr(worker_werte, '__file__', str(code / 'scripts/worker_werte.py'))
+    monkeypatch.setattr(ws, '_HERE', code / 'scripts')
+    assert ws._werkzeug(ort) == ort  # kein erkannter Werkzeug-Klon
+    ereignisse = []
+
+    class OrtFake(Fake):
+        def git(self, *args):
+            ereignisse.append((self.root, args))
+            return super().git(*args)
+
+    monkeypatch.setattr(ws, 'Aussen', OrtFake)
+    rc, aus = lauf(ort, OrtFake(ort, modell='nein'))
+    assert rc == 0, aus
+    fetch = (code, ('fetch', 'origin'))
+    show = (code, ('show', 'origin/main:docs/worker/aufraeumen.md'))
+    assert ereignisse.count(fetch) == 1, ereignisse
+    assert ereignisse.count((ort, ('fetch', 'origin'))) == 1
+    assert ereignisse.index(fetch) < ereignisse.index(show)
+
+
 def bericht_kommentar(datum, faelle):
     return {"body": "aufraeumen · Lauf %s · vorheriger Lauf keiner · Modell x/m1 · geräumt 0 · "
                     "übersprungen 0 · melden %d · Warnungen 0 · Skriptstand a (origin/main a)\n\nText\n\n"

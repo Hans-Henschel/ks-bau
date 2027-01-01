@@ -681,7 +681,12 @@ def soul_angleichen(bot, *, schreiben=False, repo=None, bots_dir=None, jetzt=Non
     if not BOT_NAME.fullmatch(bot):
         raise WorkerFehler("Bot-Name ungültig: %r" % bot)
     repo = Path(repo) if repo else worker_tafel.werkstatt_pruefen(_REPO)
-    quelle = Path(worker_werte.text_wurzel(repo)) / "docs" / "worker" / "bots" / ("%s.SOUL.md" % bot)
+    text_root = Path(worker_werte.text_wurzel(repo))
+    if schreiben and worker_werte.text_ort() == 'werkzeug':
+        from worker_start import _ist_ticket_ordner
+        if _ist_ticket_ordner(text_root):
+            raise WorkerFehler("Text-Ort ist ein Ticket-Ordner (%s); nichts geschrieben" % text_root)
+    quelle = text_root / "docs" / "worker" / "bots" / ("%s.SOUL.md" % bot)
     ordner = Path(bots_dir or Path.home() / ".orca" / "bots") / bot
     ziel = ordner / "SOUL.md"
     if not quelle.is_file():

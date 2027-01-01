@@ -2259,11 +2259,16 @@ def starten(routine, trocken=False, *, root=None, main_root=None, aussen=None, h
         import worker_werte
         text_aus_werkzeug = worker_werte.text_ort() == 'werkzeug'
         kopie = aussen if _norm(root) == _norm(werkzeug) else Aussen(werkzeug)
-        if text_aus_werkzeug and kopie is not aussen and not trocken:
-            kopie.git("fetch", "origin")  # vor git show der Anleitung, nicht ein zweites Mal
-        auftrag = auftrag_lesen(kopie if text_aus_werkzeug else aussen, root, routine, trocken)
-        if not text_aus_werkzeug and kopie is not aussen and not trocken:
-            kopie.git("fetch", "origin")  # alte Reihenfolge bei werkstatt
+        text_kopie = aussen
+        if text_aus_werkzeug:
+            text_root = worker_werte.text_wurzel(root)
+            text_kopie = (aussen if _norm(text_root) == _norm(root) else
+                          kopie if _norm(text_root) == _norm(werkzeug) else Aussen(text_root))
+            if text_kopie is not aussen and not trocken:
+                text_kopie.git("fetch", "origin")  # genau den danach gelesenen Text-Ort holen
+        auftrag = auftrag_lesen(text_kopie, root, routine, trocken)
+        if kopie is not aussen and kopie is not text_kopie and not trocken:
+            kopie.git("fetch", "origin")  # werkstatt: alte Reihenfolge; nie doppelt holen
         stand = skriptstand(kopie)
         skript = Path(werkzeug) / auftrag["skript"]
         if not skript.is_file():

@@ -13,6 +13,7 @@ liest der Betrieb weiterhin die Werkstatt. Die bloße Installation schaltet nich
 ## Text-Ort je Rechner: vorbereiten, prüfen, zurückschalten
 
 `text_ort` steht **neben** `werte` in `worker_werte_rechner.json`, nicht darin.
+Die Datei gilt je Windows-Konto, nicht fuer alle Konten desselben Rechners.
 Ablage: `%LOCALAPPDATA%\ks-bau`, bei gesetztem `KS_ABLAGE_ORDNER` dort
 (`ablage_zustand.pfad('worker_werte_rechner.json')`). Fehlende Datei, fehlendes
 Feld oder `"text_ort": "werkstatt"` bedeuten wie bisher. `"werkzeug"` wählt das
@@ -42,6 +43,10 @@ Zeitplan und die drei eigenen Listen (`routinen_ausserhalb.json`, `newsfeed.repo
 Anleitungen, Beobachtungsliste, Newsfeed-Prosa, Rollen-Quellen, Aufgaben-Vorlagen und
 `programm_quellen.json` folgen dem Text-Ort. Installierte Bot-Rollen und Rechte
 ändern sich dadurch nicht von selbst. Bot-Prompts im Wecker-Text bleiben unverändert.
+Liegt der Text-Ort bei `werkzeug` in einem Ticket-Ordner, verweigern
+`soul-angleichen --schreiben` und `einrichten_freigabe.ps1` das Einspielen vor dem
+Schreiben; nur Anzeigen (`soul-angleichen` ohne `--schreiben`, Einrichtung mit
+`-Trockenlauf`) bleibt erlaubt. Die Einrichtung gibt den benutzten Text-Ort aus.
 
 ## Zweck und Schnittstellen
 

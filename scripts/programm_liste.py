@@ -871,10 +871,10 @@ def sammeln(root, befehle=None, register=None, werkstatt=None):
     weitere = [o for o in _orte(root, [auftrag]) if o != root]
     inv = inventar(root, befehle, weitere)
     # Explizite Test-/Aufrufer-Orte bleiben verbindlich; nur die Vorgabe schaltet um.
-    from worker_werte import text_wurzel
+    from worker_werte import text_ort, text_wurzel
     quellenort = Path(werkstatt).resolve() if werkstatt is not None else Path(text_wurzel(auftrag)).resolve()
     p = quellenort / "docs/worker/programm_quellen.json"
-    if quellenort != root and not p.is_file():
+    if (quellenort != root or text_ort() == 'werkzeug') and not p.is_file():
         raise FileNotFoundError("Quellen-Zuordnung fehlt in Werkstatt bzw. Auftrags-Ort: %s" % p)
     raw = repo_text(quellenort, p, inv["warnungen"])
     zuordnung = json.loads(raw) if raw else {}

@@ -184,6 +184,11 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Rollen-Quelle nicht bestimmbar' }
         $RollenWurzel = $rootJson | ConvertFrom-Json
     }
+    Write-Output ('Text-Ort: ' + $RollenWurzel)
+    if (-not $Trockenlauf) {
+        & $Python -P -c 'import sys; sys.path.insert(0,sys.argv[1]); from worker_werte import text_ort; sys.exit(''Text-Ort ist ein Ticket-Ordner (%s); nichts eingerichtet'' % sys.argv[2] if text_ort() == ''werkzeug'' and __import__(''worker_start'')._ist_ticket_ordner(sys.argv[2]) else 0)' (Split-Path $PSScriptRoot -Parent) $RollenWurzel
+        if ($LASTEXITCODE -ne 0) { throw 'Rollen-Text darf nicht eingespielt werden; nichts eingerichtet' }
+    }
     $RollenQuelle = Join-Path $RollenWurzel 'docs/worker/bots/ks-review.SOUL.md'
     if (-not [IO.File]::Exists($RollenQuelle)) { throw ('Quelle fehlt: ' + $RollenQuelle + ' - B3 (#4980) noch nicht gelandet?') }
     $rollenTemp = Join-Path ([IO.Path]::GetTempPath()) ('ks-rolle-' + [Guid]::NewGuid().ToString('N') + '.tmp')

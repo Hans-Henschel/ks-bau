@@ -747,6 +747,22 @@ def test_r3_temp_ordner_im_repo_endet_vor_dem_kopieren(monkeypatch, tmp_path):
     assert rc == 1 and out == "" and "liegt im Repo" in err and fake.audit_aufrufe == []
 
 
+# Nachbesserung 1: der bisherige Temp-Test prueft nur aussen.root, nicht die Werkstatt.
+def test_text_ort_temp_in_werkstatt_bricht_ab(tmp_path, monkeypatch):
+    from test_worker_werte import text_orte
+    w = text_orte(tmp_path, monkeypatch)
+    monkeypatch.setattr(wp, '_REPO', w.werkstatt)
+    fake = Fake(npm=False)
+    fake.root = w.werkzeug
+    assert fake.auftrag_root == w.werkzeug
+    temp = w.werkstatt / 'tmp/worker_x'
+    temp.mkdir(parents=True)
+    monkeypatch.setattr(wp.tempfile, 'mkdtemp', lambda prefix='': str(temp))
+    rc, out, err = starten(fake, '--json')
+    assert rc == 1 and out == '' and 'liegt im Repo' in err
+    assert fake.audit_aufrufe == []
+
+
 def test_r2_npm_eine_version_bleibt_wie_gemessen():
     melden, *_ = wp.npm_funde(npm_audit_mit(nodes=["node_modules/x"]), MEHR_SPERRE)
     assert [m["detail"] for m in melden] == ["npm:x@2.0.0:GHSA-aaaa"]

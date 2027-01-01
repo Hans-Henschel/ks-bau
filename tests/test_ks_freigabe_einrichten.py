@@ -51,6 +51,40 @@ def test_text_ort_rolle_aus_werkzeug(tmp_path, monkeypatch):
     assert _einrichtung(w, tmp_path) == 'Rolle NEBEN'
 
 
+# Nachbesserung 3/5: der normale Rollen-Orts-Test prueft weder Ticket-Sperre noch Ausgabe beim Schreiben.
+# V1: PowerShell/Python-Prozessgrenze ist hier Gegenstand der Pruefung.
+def test_text_ort_ticket_rolle_nur_anzeigen(tmp_path, monkeypatch):
+    import os
+    from test_worker_werte import text_orte
+    from test_worker_werte_beispiele import _einrichtung
+    from _ks_freigabe_hilfe import powershell
+    w = text_orte(tmp_path, monkeypatch)
+    assert _einrichtung(w, tmp_path) == 'Rolle NEBEN'
+    monkeypatch.setenv('PYTHONPATH', os.pathsep.join((str(REPO / 'scripts'), str(REPO))))
+    neben = tmp_path / 'quelle'
+    normal = powershell(['-File', str(neben / 'scripts/freigabe/einrichten_freigabe.ps1'),
+                         '-Wurzel', str(tmp_path / 'normal-ziel'),
+                         '-PruefElement', str(tmp_path / 'pruefung.ps1'), '-Python', sys.executable])
+    assert normal.returncode == 0, normal.stderr
+    assert ('Text-Ort: ' + str(neben)) in normal.stdout.decode(errors='replace')
+    ticket = tmp_path / 'ks-bau/7'
+    ticket.parent.mkdir()
+    shutil.move(str(tmp_path / 'quelle'), ticket)
+    monkeypatch.setenv('PYTHONPATH', os.pathsep.join((str(REPO / 'scripts'), str(REPO))))
+    ziel = tmp_path / 'ticket-ziel'
+    args = ['-File', str(ticket / 'scripts/freigabe/einrichten_freigabe.ps1'),
+            '-Wurzel', str(ziel), '-PruefElement', str(tmp_path / 'pruefung.ps1'),
+            '-Python', sys.executable]
+    r = powershell([*args, '-Trockenlauf'])
+    assert r.returncode == 0, r.stderr
+    assert str(ticket) in r.stdout.decode(errors='replace')
+    assert not ziel.exists()
+    r = powershell(args)
+    assert r.returncode != 0, r.stdout
+    assert b'Ticket-Ordner' in r.stderr
+    assert not ziel.exists()
+
+
 def test_ohne_quelle_kommt_die_rolle_vom_auftragsort(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from test_worker_werte_beispiele import _einrichtung

@@ -46,6 +46,30 @@ def test_text_ort_quellen_aus_werkzeug(tmp_path, monkeypatch):
     assert gesehen == [{'probe': {'grund': 'NEBEN'}}]
 
 
+# Nachbesserung 4: Quellen-Orts-Test legt beide Dateien an; fehlende Werkzeug-Datei bleibt dort unsichtbar.
+@pytest.mark.parametrize('einstieg', ['programm', 'neuerungen'])
+def test_text_ort_fehlende_quellen_brechen_ab(tmp_path, monkeypatch, capsys, einstieg):
+    from test_worker_werte import text_orte
+    w = text_orte(tmp_path, monkeypatch)
+    (w.werkstatt / 'docs/worker/programm_quellen.json').write_text('{}', encoding='utf-8')
+    monkeypatch.setattr(pl, '__file__', str(w.werkzeug / 'scripts/programm_liste.py'))
+    monkeypatch.setattr(wn, '__file__', str(w.werkzeug / 'scripts/worker_neuerungen.py'))
+    monkeypatch.setattr(pl, 'Befehle', lambda root: None)
+    monkeypatch.setattr(pl, 'Register', lambda: None)
+    monkeypatch.setattr(pl, 'inventar', lambda *a, **kw: {'programme': [{}], 'warnungen': []})
+    monkeypatch.setattr(pl, 'quellen_aufloesen', lambda *a: None)
+    monkeypatch.setattr(pl, 'installiert_lesen', lambda *a: None)
+    monkeypatch.setattr(pl, 'werkzeugnamen_zuordnen', lambda *a: None)
+    monkeypatch.setattr(wn, 'Quellen', lambda *a, **kw: None)
+    monkeypatch.setattr(wn, 'verarbeite', lambda *a, **kw: {})
+    rc = pl.main(['--json']) if einstieg == 'programm' else wn.main(['--nur-pruefen'])
+    aus = capsys.readouterr()
+    assert rc == 1, aus
+    assert 'Quellen-Zuordnung fehlt' in aus.err
+    assert str(w.werkzeug / 'docs/worker/programm_quellen.json') in aus.err
+    assert aus.out == ''
+
+
 def test_inventar_alle_fundwege(tmp_path):
     (tmp_path / "scripts").mkdir()
     (tmp_path / "scripts/cli_adapter.py").write_text('CLIS = {"claude": {}, "codex": {}, "opencode": {}, "pi": {}, "agy": {}}\n')
