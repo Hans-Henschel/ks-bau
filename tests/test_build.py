@@ -1840,7 +1840,7 @@ def test_ba1_a_art_modell_nimmt_alle_zugaenge_desselben_basismodells_raus():
     assert "Basismodell ausgeschlossen: 2" in mitschnitt["stderr"]
 
 
-def test_ba1_b_art_konto_nimmt_nur_den_einen_abrufnamen_raus():
+def test_ba1_b_art_konto_nimmt_nur_den_einen_abrufnamen_raus(monkeypatch, tmp_path):
     pool, karte = _pool_karte(("opencode", "opencode/x-1", "X"),
                               ("claude", "claude/x-2", "X"))
     mitschnitt = {}
@@ -1856,6 +1856,21 @@ def test_ba1_b_art_konto_nimmt_nur_den_einen_abrufnamen_raus():
         pool, _frischer_store("ba1b2_"), karte=karte,
         felder={"bau_ausschluss": "modell=opencode:opencode/x-1"})
     assert code2 == build.EX_RUN_ERROR and chosen2 is None, (code2, chosen2)
+    # Starter-intern: CLI-ungebundener Name nach demselben Massstab wie
+    # _beispiel_start_fehler(), nicht das ganze Basismodell ausschliessen.
+    monkeypatch.setattr(build, "_parse_bau_ausschluss",
+                        lambda text: ("konto", None, "OPENCODE/X-1"))
+    pool, karte = _pool_karte(("claude", "opencode/x-1", "X"),
+                              ("opencode", "opencode/x-1", "X"),
+                              ("claude", "claude/x-2", "X"))
+    code3, chosen3 = _run_modellwahl_build(
+        pool, str(tmp_path / "rotation.json"), karte=karte,
+        felder={"bau_ausschluss": "interner Ausschluss"})
+    assert code3 == 0 and chosen3 == ("claude", "claude/x-2")
+    code4, chosen4 = _run_modellwahl_build(
+        pool[:2], str(tmp_path / "rotation_leer.json"), karte=karte,
+        felder={"bau_ausschluss": "interner Ausschluss"})
+    assert code4 == build.EX_RUN_ERROR and chosen4 is None
 
 
 def test_ba1_c_gegenfall_erstbauer_ausgefallen_leerer_vermerk_modell_wechselt():
