@@ -232,12 +232,11 @@ def test_sperr_meldung_bleibt_laut(monkeypatch, welt, rolle, grund):
         "konto-opencode": dict(bis=bis.timestamp(), grund=grund)})
     meldungen = []
     # Nachpruefer starten nur pi/opencode, nicht den freien claude-Zugang.
-    erwartet = "test-a" if rolle in ("go_nachpruefung", "go_sichtung") else "test-c"
-    assert es.waehle(rolle, melder=meldungen.append).model == erwartet
+    assert es.waehle(rolle, melder=meldungen.append).model == "test-a"
     text = "\n".join(meldungen)
     assert "gebremst" in text
     assert ("Guthaben leer" if grund == pr.GRUND_GUTHABEN else "Kontingent-Sperre") in text
-    ausgeschlossen = rolle == "bauer" or grund == pr.GRUND_GUTHABEN
+    ausgeschlossen = grund == pr.GRUND_GUTHABEN
     assert (f"{1 if ausgeschlossen else 2} Konto/Route(n) stehen HINTEN" in text)
     assert (f"{1 if ausgeschlossen else 0} Konto/Route(n) ausgeschlossen" in text)
 

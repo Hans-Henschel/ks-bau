@@ -693,8 +693,10 @@ def _erster_kandidat(slot, ausschluss_familien):
         kontingent=kontingent_stand.lies())
     if wahl.model is None:
         if wahl.kontingent_bis is not None:
-            raise RuntimeError("kein %s-Kandidat: Kontingent leer; frueheste Rueckkehr %s"
-                               % (slot, kontingent_stand.bis_kurz(wahl.kontingent_bis)))
+            raise RuntimeError("kein %s-Kandidat: Kontingent leer. " % slot
+                               + eskalation.kontingent_rueckkehr_text(
+                                   kontingent_stand.bis_kurz(wahl.kontingent_bis),
+                                   wahl.kontingent_frueher_moeglich))
         raise RuntimeError("kein %s-Kandidat nach Familien-Ausschluss %s"
                            % (slot, list(ausschluss_familien or ())))
     return dict(cli=wahl.cli, model=wahl.startname, konto=wahl.konto,
@@ -811,8 +813,10 @@ def _echter_bestaetiger(arbeit, native):
             except ValueError:
                 report = None
             if isinstance(report, dict) and report.get("nicht_pruefbar") == "kontingent":
-                grund += "; Kontingent: passende Pruefer-Konten leer; frueheste Rueckkehr %s" % (
-                    report.get("kontingent_bis") or "unbekannt")
+                import eskalation  # noqa: PLC0415
+                grund += ("; Kontingent: passende Pruefer-Konten leer. "
+                          + eskalation.kontingent_rueckkehr_text(
+                              report.get("kontingent_bis") or "unbekannt"))
             urteile = [{"modell": "unbekannt", "verdikt": "AUSFALL", "grund": grund}]
         return {"urteile": urteile, "dauer_s": round(time.monotonic() - start, 1)}
     return bestaetiger

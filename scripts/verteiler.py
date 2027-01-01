@@ -56,6 +56,7 @@ _ABGELEHNT = 'abgelehnt'
 DATEI_ARGUMENTE = ('--prompt-file', '--papier-datei', '--stand-ordner')
 WURZEL_ARGUMENTE = ('--workspace-root', '--control-root')
 WEGLASSEN = ('--main-root', '--puls-datei')
+MITSCHRIFT_ARGUMENTE = ('--pruefung-id', '--wahl-grund')
 
 
 class VerteilerFehler(RuntimeError):
@@ -267,7 +268,7 @@ def _blind_workspace(argv, ticket_ordner):
 def _argumente(argv):
     werte = {}
     i = 0
-    bekannte = DATEI_ARGUMENTE + WURZEL_ARGUMENTE + WEGLASSEN + ('--pruefung-id', '--pruef-art')
+    bekannte = DATEI_ARGUMENTE + WURZEL_ARGUMENTE + WEGLASSEN + MITSCHRIFT_ARGUMENTE + ('--pruef-art',)
     while i < len(argv):
         arg, gleich, wert = argv[i].partition('=')
         if arg in bekannte:
@@ -1207,7 +1208,9 @@ def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetze
                 norm += [arg, 'beigabe:' + str(index)]
             i += 1
             continue
-        if lauf is None and arg == '--pruefung-id':
+        # Reist mit, zaehlt aber nicht zu Identitaet und Fingerabdruck: der
+        # Wahl-Grund aendert sich mit dem Kontostand, der Auftrag nicht.
+        if lauf is None and arg in MITSCHRIFT_ARGUMENTE:
             befehl += [arg, wert if gleich else argv[i + 1]]
             i += 1 if gleich else 2
             continue

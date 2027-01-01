@@ -407,7 +407,7 @@ def merke(pfad, *befunde, jetzt=1000):
 
 @pytest.mark.parametrize("lage", ["benutzt", "ausschluss", "stand_und_bremse"])
 def test_bau_rechnet_bremse_nicht_als_leeres_kontingent(welt, monkeypatch, lage):
-    """Bremse darf weder alle_kontingent noch die Rueckkehrzeit liefern."""
+    """Bremse darf weder die Leer-Konto-Aussage noch die Rueckkehrzeit liefern."""
     # Feste Uhr: der echte Leer-Stand kehrt nach 10 Minuten zurueck,
     # die davon unabhaengige Bremse nach 30 Minuten (V3).
     jetzt = 2000000000
