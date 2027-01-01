@@ -90,6 +90,19 @@ def _einsetzen(text, herkunft, werte, datei):
             raise WorkerFehler('Wert %s in %s: erwartet %s mit Schraegstrichen, ohne '
                                'abschliessenden Schraegstrich (Quelle %s)' %
                                (n, datei, erwartet, herkunft))
+        if n == 'BOT_ORT_BASH' and re.search(r'\s', werte[n]):
+            raise WorkerFehler('Wert %s in %s: BOT_ORT_BASH steht unzitiert in Bash-Regeln, '
+                               'erwartet X:/Ordner ohne Leerzeichen (Quelle %s)' %
+                               (n, datei, herkunft))
+        if form is not None:
+            teile = [t for t in re.split(r'[/\\]', werte[n]) if t]
+            ungueltig = [t for t in teile if t in ('.', '..') or t != t.strip()]
+            if ungueltig:
+                erwartet = ('X:/Ordner ohne Leerzeichen' if n == 'BOT_ORT_BASH'
+                            else '//x/Ordner, Leerzeichen mitten im Teilstueck erlaubt')
+                raise WorkerFehler('Wert %s in %s: kein Teilstueck . oder .. und kein '
+                                   'Rand-Leerzeichen, erwartet %s (Quelle %s)' %
+                                   (n, datei, erwartet, herkunft))
     suffix = Path(herkunft).suffix.lower()
     if suffix == '.xml':
         ungueltig = sorted(n for n in namen if '--' in werte[n])

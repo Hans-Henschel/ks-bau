@@ -509,7 +509,7 @@ def test_listen_kommen_aus_dem_repo_des_skripts(monkeypatch, tmp_path):
 def test_auftrag_bekommt_werte_oder_bricht_ab(monkeypatch, tmp_path, aus_baum):
     import worker_werte as ww
 
-    monkeypatch.setenv('KS_ABLAGE_ORDNER', str(tmp_path / 'ablage'))
+    monkeypatch.setenv('KS_ABLAGE_ORDNER', str(tmp_path / 'ablage_zustand'))
     vorgabe = tmp_path / 'namen.json'
     vorgabe.write_text(json.dumps({'version': 1, 'werte': {
         'PROBE': {'zweck': 'Kunstwert', 'vorgabe': None}}}), encoding='utf-8')
@@ -524,7 +524,7 @@ def test_auftrag_bekommt_werte_oder_bricht_ab(monkeypatch, tmp_path, aus_baum):
     with pytest.raises(wp.Abbruch) as fehler:
         aussen.lesen(wp.AUFTRAG_REL, aus_baum)
     assert all(t in str(fehler.value) for t in ('PROBE', wp.AUFTRAG_REL, 'worker_werte_rechner.json'))
-    ablage = tmp_path / 'ablage'
+    ablage = tmp_path / 'ablage_zustand'
     ablage.mkdir(exist_ok=True)
     (ablage / 'worker_werte_rechner.json').write_text(
         json.dumps({'version': 1, 'werte': {'PROBE': 'Kunsttext'}}), encoding='utf-8')

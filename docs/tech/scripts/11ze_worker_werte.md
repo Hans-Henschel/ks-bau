@@ -101,6 +101,22 @@ Die Aufträge benutzen außerdem `FIXDIENST_TICKET`, `MANAGER_TICKET`,
 Herkunfts-Nummern und Produktnamen bleiben Text. Feste Ticket-/Repo-Werte der
 Skripte werden erst ab U6 gelesen; diese Muster schalten den Betrieb nicht um.
 
+## Aufträge der Berichte
+
+Sieben Bericht-Anleitungen liegen ebenfalls als Muster vor: `deadcode.md`,
+`systemzustand.md`, `pakete.md`, `pr-tag.md`, `regeln.md`, `regeln-paare.md`
+und `vorschlaege.md`. Sie benutzen nur `EIGENTUEMER_NAME` (neutraler Name)
+und `BERICHT_TICKET` (ohne Vorgabe, Ticketnummer der Berichte-Kommentare).
+Leser: `auftrag_lesen()` in `scripts/worker_start.py` (deadcode, systemzustand,
+pakete, pr-tag, regeln, vorschlaege), `Aussen.lesen()` in
+`scripts/worker_pakete.py` (nur `pakete.md`, beide Lesewege; Paketlisten werden
+nie eingesetzt) und der gemeinsame Auftrag-Leser in `scripts/worker_regeln.py`
+(`regeln-urteil.md`, `regeln-paare.md`). Fehlender Wert: lauter Abbruch mit
+Name und Ort zum Eintragen, bei `worker_regeln` vor dem ersten Modell-Aufruf.
+Herkunfts-Nummern, der Runner-Pfad `C:\ks-runner-py\Scripts\python.exe`
+(ausgelieferte Vorgabe `RUNNER_PYTHON`) und die festen Format-Texte
+`Wartet auf Hans`/`wartet-auf-hans` sowie die zitierten Ticket-Sätze bleiben Text.
+
 ## Aufgaben-Vorlagen für einen anderen Rechner
 
 Alle `*.task.xml` unter `docs/worker/` (ohne `fixdienst`) werden als Muster
@@ -154,8 +170,10 @@ mitgeliefert; der Review-Bot hat keine solche Rechte-Datei. Zusätzlich ohne Vor
 und ohne Anführungszeichen eintragen; die übrigen Pfadteile stehen im Muster.
 `einsetzen()` prüft jeden benutzten Namen mit Endung `_RECHTE`: genau ein
 kleiner Laufwerksbuchstabe in `//x/Ordner`, nur Schrägstriche, nicht am Ende,
-keine leeren Pfadteile. `BOT_ORT_BASH` verlangt entsprechend `X:/Ordner`
-mit großem Laufwerksbuchstaben. Leerzeichen in Ordnernamen sind erlaubt.
+keine leeren Pfadteile, kein Teilstück `.` oder `..` und kein Leerzeichen am
+Teilstück-Rand; ein Leerzeichen mitten in einem Teilstück bleibt erlaubt.
+`BOT_ORT_BASH` verlangt entsprechend `X:/Ordner` mit großem Laufwerksbuchstaben
+und **ohne jedes Leerzeichen**, weil der Pfad unzitiert in Bash-Regeln steht.
 Falsche Form: lauter `WorkerFehler` mit Name und erwarteter Form, vor Ausgabe.
 Die Formprüfung gilt nur für die Namen im jeweiligen Text; ein unbenutzter
 falsch geformter Pfad blockiert keinen anderen Auftrag. Sie prüft nicht,
