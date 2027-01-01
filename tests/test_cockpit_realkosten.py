@@ -1950,3 +1950,38 @@ def test_w16_ruecknahme_mit_ungueltiger_gesperrter_ruecknahme(ablage):
     assert az.aendere(rk.ABLAGE_NAME, defekt, lambda t: pytest.fail(t))
     d, _ = _w16_tu('zuruecknehmen', zeit)
     assert [a['bezeichnung'] for a in d['abos']] == ['A']
+
+
+# Rueckverfolgung: W13 Beispiel 45 („dann läuft es ohne Ende weiter“) und E8c-7 A.
+# Nachbar: test_fund_ab1f_1_ende_vor_kuenftigem_preiswechsel (Ende mit Abstand zum
+# Beginn bleibt abgewiesen); hier der Vortag, der die ganze geplante Reihe absagt.
+def test_w16_geplantes_abo_faellt_ganz_weg(ablage, monkeypatch):
+    uhr = ['2026-12-20T10:00:00+00:00']
+    monkeypatch.setattr(rk, '_jetzt', lambda: uhr[0])
+    _w16_tu('abo', 'Agy', 'Abo', '17')
+    frueher = rk.lade_preisliste()['journal'][-1]['zeit']
+    _w16_tu('abo', 'Claude', 'C', '137', 'ab', '2027-01-01')
+    _w16_tu('preis', 'Claude', 'C', '83', 'ab', '2027-01-01')
+    vor, _ = _w16_tu('abo', 'Claude', 'C', '29', 'ab', '2027-03-01')
+    # Jedes andere Ende vor dem Beginn bleibt abgewiesen.
+    roh = ablage.read_bytes()
+    for datum in ('2026-12-30', '2026-12-20'):
+        assert rk.ausfuehren(['ende', 'Claude', 'C', datum])[0] == ABGEWIESEN
+        assert ablage.read_bytes() == roh
+    verworfen = []
+    code, _, fehler = rk.ausfuehren(['ende', 'Claude', 'C', '2026-12-31'], verworfene_abos=verworfen)
+    assert (code, fehler) == (0, [])
+    weg = rk.lade_preisliste()
+    assert [a['anbieter'] for a in weg['abos']] == ['Agy']
+    assert sorted(a['betrag'] for a in verworfen) == [29, 83]
+    assert len(weg['journal']) == len(vor['journal']) + 1
+    absage = weg['journal'][-1]['zeit']
+    # Ein Eintrag, ruecknehmbar und wiederherstellbar.
+    d, _ = _w16_tu('zuruecknehmen', absage)
+    assert d['abos'] == vor['abos']
+    d, _ = _w16_tu('zuruecknehmen', d['journal'][-1]['zeit'])
+    assert d['abos'] == weg['abos']
+    # Neu abgespielt gilt der Tag der Eingabe, nicht der heutige.
+    uhr[0] = '2027-05-01T10:00:00+00:00'
+    d, _ = _w16_tu('zuruecknehmen', frueher)
+    assert d['abos'] == []

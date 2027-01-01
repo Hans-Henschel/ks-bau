@@ -1100,3 +1100,21 @@ def test_w16_ohne_laufendes_abo_null_euro(welt):
     assert (st['summe'], st['abos_jetzt'], st['abos_naechst']) == (17, 17, 0)
     st = setzen(None, None)  # Laeuft ohne Preis: wirklich noch offen.
     assert st['abos_naechst'] is None
+
+
+def test_w16_preis_korrektur_klingt_nicht_nach_verlust(welt):
+    # Nachbar: test_w16_beenden_nennt_weggefallene_preise (echter Verlust ohne
+    # Ersatz); hier ersetzt der neue Preis genau den alten. W13 Beispiel 41.
+    def preis(betrag, ab):
+        code, _, aus = anfrage(welt, 'POST', '/eingabe', daten=dict(
+            aktion='preis', anbieter='Claude', name='A', betrag=betrag, ab=ab))
+        assert code == 200, aus
+        return aus['gespeichert']['text']
+    preis('200', '2026-12-01')
+    text = preis('190', '2026-12-01')
+    assert text.endswith('(vorher 200 €)'), text
+    assert 'weggefallen' not in text
+    # Anderer Zeitraum: Der Dezember-Preis faellt weg, ohne genau ersetzt zu sein.
+    text = preis('150', '2026-11-01')
+    assert 'Dabei weggefallen: Claude A 190 € ab 1. Dezember' in text
+    assert 'vorher' not in text

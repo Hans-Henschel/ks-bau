@@ -9,7 +9,9 @@ JSON-Vertrag mit der Seite (Texte nur maskiert einsetzen, dort esc()):
 GET /stand -> {merkmal, heute: ISO-Tag, monat, naechster, summe: Zahl|null,
  abos_jetzt, abos_naechst, anbieter: [{name,summe,anteil,aufladbar,
  abos: [{name,titel,preis: Text|null,endet,notiz,ab,bis,geplant: [Abo],
-         doch_nicht: Zeit-Kennung|null}],
+         ende: ISO-Tag|null (Ende der ganzen Reihe),
+         absage_bis: ISO-Tag|null (gesetzt, solange die Reihe erst geplant ist;
+         `ende` mit diesem Tag sagt sie ab)}],
  aufladungen: {zahl,summe,zuletzt,keine,eintraege: [Zahlung],letzter_betrag}}],
  aufgaben: [{art,anbieter,name,text,ab?,bis?}], verlauf: [{zeit,anzeigezeit: ISO-Zeit|null,text,ruecknehmbar,zurueckgenommen}],
  erstpreis traegt ab als Text (leer = Abschnitt ohne Beginn); die Aufgabe
@@ -135,15 +137,33 @@ def journal_satz(bilden, neutral, *args):
         return neutral
 
 
+def abgesagt(z):
+    """Name des Abos, wenn dieser Journal-Eintrag es abgesagt hat, sonst None."""
+    argv = z['eingabe']
+    if len(argv) != 4 or argv[0] != 'ende':
+        return None
+    try:
+        damals = datetime.fromisoformat(z['zeit']).astimezone(rk.ANZEIGE_ZONE).date()
+        ganz = rk.absage(z['vorher']['abos'], *argv[1:], damals)
+    except (ValueError, OverflowError):
+        return None  # Alte Text-Kennung: eine Absage schreibt immer eine ISO-Zeit.
+    return abo_name(*argv[1:3]) if ganz else None
+
+
 def ruecknahme_satz(zeit, heute, journal):
     """Eine Ruecknahme einer Ruecknahme stellt wieder her; das Ziel wird genannt."""
-    eingaben = {z['zeit']: z['eingabe'] for z in journal}
-    wort, argv, gesehen = 'Zurückgenommen', eingaben.get(zeit, []), {zeit}
-    while len(argv) == 2 and argv[0] == 'zuruecknehmen' and argv[1] not in gesehen:
-        gesehen.add(argv[1])
-        argv = eingaben.get(argv[1], [])
+    eintraege = {z['zeit']: z for z in journal}
+    def eingabe(k):
+        return eintraege[k]['eingabe'] if k in eintraege else []
+    wort, ziel, gesehen = 'Zurückgenommen', zeit, {zeit}
+    while len(eingabe(ziel)) == 2 and eingabe(ziel)[0] == 'zuruecknehmen' and eingabe(ziel)[1] not in gesehen:
+        ziel = eingabe(ziel)[1]
+        gesehen.add(ziel)
         wort = 'Wiederhergestellt' if wort == 'Zurückgenommen' else 'Zurückgenommen'
-    return wort + ': ' + journal_satz(gegenstand, 'eine ältere Eingabe', argv, heute)
+    name = abgesagt(eintraege[ziel]) if ziel in eintraege else None
+    if name:
+        return wort + ': Absage von ' + name
+    return wort + ': ' + journal_satz(gegenstand, 'eine ältere Eingabe', eingabe(ziel), heute)
 
 
 def satz(argv, heute, journal=()):
@@ -232,7 +252,10 @@ def abo_zeile(reihe, p, n, heute):
             x['betrag'] != im_monat[0][0]['betrag'] for x, _, _ in im_monat):
         notiz.append(f"Preiswechsel im Monat: für {MONATE[heute.month - 1]} zählt {rk._geld(im_monat[0][0]['betrag'])} €")
     return dict(name=n, titel=abo_name(p, n), preis=None if a['betrag'] is None else rk._geld(a['betrag']).replace('.', ''),
-                endet=bool(reihe[-1]['bis']), notiz=', '.join(notiz), ab=a['ab'], bis=a['bis'], geplant=geplant)
+                endet=bool(reihe[-1]['bis']), notiz=', '.join(notiz), ab=a['ab'], bis=a['bis'], geplant=geplant,
+                ende=reihe[-1]['bis'],
+                absage_bis=(rk._datum(reihe[0]['ab']) - rk.VORTAG).isoformat()
+                           if reihe[0]['ab'] and reihe[0]['ab'] > iso else None)
 
 
 def wirksamer_tag(abos, e, heute):
@@ -257,20 +280,6 @@ def wirksamer_tag(abos, e, heute):
     return ab
 
 
-def doch_nicht(journal, p, n):
-    """Kennung der einzigen wirksamen Eingabe, die dieses Abo angelegt hat.
-
-    Nur dann nimmt `zuruecknehmen` den geplanten Beginn ohne Rest zurueck; sonst
-    None (ohne Journal oder mit spaeteren Aenderungen gibt es keinen Befehl dafuer).
-    """
-    try:
-        wirksam = rk._wirksame_eingaben(journal)
-    except rk.EingabeAbgewiesen:
-        return None
-    stellen = [journal[i] for i in sorted(wirksam) if rk._preisstelle(journal[i]['eingabe']) == ('abo', p, n)]
-    return stellen[0]['zeit'] if len(stellen) == 1 and stellen[0]['eingabe'][0] == 'abo' else None
-
-
 def verlauf_lesen(journal, heute):
     """Alte, laut Listenvertrag gueltige Eintraege blockieren die Seite nicht."""
     start = max(0, len(journal) - LETZTE_EINGABEN)
@@ -283,7 +292,8 @@ def verlauf_lesen(journal, heute):
         wirksam = set()  # Doppelte Kennungen / alte Ruecknahmen sind nicht gezielt adressierbar.
     verlauf = []
     for i, z in reversed(letzte):
-        text = journal_satz(satz, 'Eingabe im Cockpit', z['eingabe'], heute, journal)
+        name = abgesagt(z)
+        text = name + ' abgesagt' if name else journal_satz(satz, 'Eingabe im Cockpit', z['eingabe'], heute, journal)
         try:
             zeit = datetime.fromisoformat(z['zeit'])
             anzeigezeit = zeit.isoformat() if zeit.utcoffset() is not None else None
@@ -326,8 +336,6 @@ def stand(ziel, nachzug, *, jetzt=None):
         for n in namen:
             reihe = sorted((a for a in liste['abos'] if (a['anbieter'], a['bezeichnung']) == (p, n)), key=lambda a: a['ab'] or '')
             zeile = abo_zeile(reihe, p, n, h)
-            kuenftig = bool(reihe[0]['ab'] and reihe[0]['ab'] > h.isoformat())
-            zeile['doch_nicht'] = doch_nicht(liste['journal'], p, n) if kuenftig else None
             abos.append(zeile)
             for a in reihe:
                 if a['betrag'] is None:
@@ -708,6 +716,7 @@ class Anfrage(BaseHTTPRequestHandler):
             return self.fehler(503, 'nicht_gespeichert', 'Nicht gespeichert. Die Eingabe konnte nicht vorbereitet werden.')
         frage, ruecknahme, bestaetigung, verworfen, abweisung_details = [], [], [], [], []
         hoch, direkt = [], []  # Rueckfrage zum Betrag; eigene, schon fertige Meldung.
+        absagen = []  # Name des Abos, wenn dieses `ende` ein geplantes Abo absagt.
         def vorher(d):
             if 'anbieter' in e:
                 bekannte = dict.fromkeys([*rk.BEKANNTE_ANBIETER, *d['aufladbar'],
@@ -739,7 +748,9 @@ class Anfrage(BaseHTTPRequestHandler):
                 bis = rk._datum(e['bis']).isoformat()
                 beginne = [a['ab'] for a in d['abos']
                            if (a['anbieter'], a['bezeichnung']) == (e['anbieter'], e['name'])]
-                if beginne and all(b and b > bis for b in beginne):
+                if rk.absage(d['abos'], e['anbieter'], e['name'], bis, heute):
+                    absagen.append(abo_name(e['anbieter'], e['name']))
+                elif beginne and all(b and b > bis for b in beginne):
                     direkt.append(True)
                     raise rk.EingabeAbgewiesen(f'Das Abo beginnt erst am {tag(min(beginne), heute)}. '
                                                'Ein Ende davor lässt sich nicht eintragen.')
@@ -786,13 +797,23 @@ class Anfrage(BaseHTTPRequestHandler):
         try:
             # Bestaetigung stammt aus dem Schreib-Schloss, nicht aus einem evtl.
             # schon neueren Stand einer parallel beantworteten zweiten Eingabe.
+            eingabe = bestaetigung[0]['eingabe']
             gespeichert = dict(zeit=bestaetigung[0]['zeit'],
-                text=ruecknahme[0] if ruecknahme else satz(bestaetigung[0]['eingabe'], heute))
-            if verworfen:
-                gespeichert['text'] += '. Dabei weggefallen: ' + '; '.join(
-                    abo_name(a['anbieter'], a['bezeichnung']) + ' ' +
-                    ('Preis offen' if a['betrag'] is None else rk._geld(a['betrag']) + ' €') +
-                    (' ab ' + tag(a['ab'], heute) if a['ab'] else '') for a in verworfen)
+                text=ruecknahme[0] if ruecknahme else 'Abgesagt: ' + absagen[0] if absagen
+                else satz(eingabe, heute))
+            if verworfen and not absagen:  # Die Absage nennt das Ganze schon.
+                def geld(a):
+                    return 'Preis offen' if a['betrag'] is None else rk._geld(a['betrag']) + ' €'
+                # Genau ersetzt ist nur der Preis desselben Abos mit demselben Beginn.
+                genau = [a for a in verworfen if eingabe[0] == 'preis' and
+                         (a['anbieter'], a['bezeichnung'], a['ab']) == (eingabe[1], eingabe[2], eingabe[-1])]
+                rest = [a for a in verworfen if a not in genau]
+                if genau:
+                    gespeichert['text'] += ' (vorher ' + ', '.join(map(geld, genau)) + ')'
+                if rest:
+                    gespeichert['text'] += '. Dabei weggefallen: ' + '; '.join(
+                        abo_name(a['anbieter'], a['bezeichnung']) + ' ' + geld(a) +
+                        (' ab ' + tag(a['ab'], heute) if a['ab'] else '') for a in rest)
         except Exception:  # Bestaetigt gespeichert, unabhaengige Schritte weiter versuchen.
             anzeigefehler = True
         try:

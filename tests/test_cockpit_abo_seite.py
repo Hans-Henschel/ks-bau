@@ -891,7 +891,8 @@ def test_w16_geplantes_abo_beenden(welt):
     nicht = p.get_by_role('button', name='Testdienst doch nicht', exact=True)
     expect(nicht).to_have_text('Doch nicht')
     nicht.click()
-    expect(p.locator('#ae-meldung')).to_contain_text('Zurückgenommen: ')
+    # E8c-7: „Doch nicht“ sagt ueber `ende` ab, statt die Eingabe zurueckzunehmen.
+    expect(p.locator('#ae-meldung')).to_contain_text('Abgesagt: Testdienst')
     expect(nicht).to_have_count(0)
     assert abos(welt, 'Testdienst') == []
     # Gerade begonnen: ein Ende vor dem Beginn hat seine eigene, wahre Meldung.
@@ -1560,3 +1561,71 @@ def test_w16_ansicht_zurueck_endet_bei_geschlossener_liste(welt):
     p.evaluate("document.querySelector('.ae-alt').open = true")
     p.clock.run_for(1000)
     assert p.evaluate('scrollY') == 0
+
+
+def test_w16_doch_nicht_nach_preisaenderung(welt):
+    # Nachbar: test_w16_geplantes_abo_beenden sagt ohne zweite Eingabe ab. W13 Beispiel 45.
+    p = oeffne(welt)
+    p.get_by_role('button', name='Neues Abo', exact=True).click()
+    p.get_by_label('Anbieter', exact=True).fill('Testdienst')
+    p.get_by_label('Preis im Monat', exact=True).fill('29')
+    p.get_by_label('Ab Januar', exact=True).check()
+    p.get_by_label('Preis im Monat', exact=True).press('Enter')
+    gespeichert(p)
+    preis(p, 'Testdienst', '83')
+    expect(p.locator('#ae-meldung')).to_contain_text('(vorher 29 €)')
+    expect(p.get_by_role('button', name='Testdienst beenden', exact=True)).to_have_count(0)
+    p.get_by_role('button', name='Testdienst doch nicht', exact=True).click()
+    meldung = p.locator('#ae-meldung > span')
+    expect(meldung).to_have_text('Abgesagt: Testdienst')
+    expect(p.get_by_label('Testdienst, Preis im Monat', exact=True)).to_have_count(0)
+    assert abos(welt, 'Testdienst') == []
+    p.locator('.ae-verlauf summary').click()
+    expect(p.locator('.ae-verlauf li span').first).to_have_text('Testdienst abgesagt')
+    p.locator('#ae-meldung button').click()
+    expect(p.get_by_label('Testdienst, Preis im Monat', exact=True)).to_have_value('83')
+    assert abos(welt, 'Testdienst') == [(83, '2027-01-01', None)]
+
+
+def test_w16_preis_eines_beendeten_abos(welt):
+    # Nachbar: test_w16_preis_in_einer_luecke (laufende Reihe); hier ist sie vorbei:
+    # ohne Beginn, mit Beginn und mit Monatserstem in einer Luecke. W13 Beispiel 40.
+    def beendet(d):
+        def abo(n, ab, bis):
+            return dict(anbieter='Claude', bezeichnung=n, betrag=137, ab=ab, bis=bis)
+        d['abos'] = [a for a in d['abos'] if a['anbieter'] != 'Claude'] + [
+            abo('Claude A', None, '2026-11-30'),
+            abo('Claude B', '2026-10-15', '2026-11-30'),
+            abo('Claude C', None, '2026-10-31'), abo('Claude C', '2026-11-10', '2026-11-30')]
+        return d
+    assert az.aendere(rk.ABLAGE_NAME, beendet, lambda t: pytest.fail(t))
+    p = welt.page
+    p.goto(welt.url + '/rk_zahlt-detail')
+    for name, wahl, erwartet in [
+            ('Claude A', 'Ab November', [(137, None, '2026-10-31'), (83, '2026-11-01', '2026-11-30')]),
+            ('Claude B', 'Ab November', [(137, '2026-10-15', '2026-10-31'), (83, '2026-11-01', '2026-11-30')]),
+            ('Claude C', 'Ab Beginn (10. November)', [(137, None, '2026-10-31'), (83, '2026-11-10', '2026-11-30')])]:
+        f = p.get_by_label(name + ', Preis im Monat', exact=True)
+        f.fill('83')
+        expect(p.get_by_label(wahl, exact=True)).to_be_checked()
+        expect(p.get_by_label('Ab Dezember', exact=True)).to_have_count(0)
+        expect(p.get_by_label('Ab Januar', exact=True)).to_have_count(0)
+        f.press('Enter')
+        expect(p.locator('#ae-meldung')).to_contain_text('Gespeichert: ' + name)
+        expect(p.locator('.ae[aria-busy]')).to_have_count(0)
+        assert sorted(abos(welt, 'Claude', name), key=lambda a: a[1] or '') == erwartet
+
+
+def test_w16_dienst_aus_sagt_was_zu_tun_ist(welt):
+    # Nachbar: test_w16_hinweis_dienst_aus_steht_oben prueft nur die Lage; hier der
+    # Wortlaut und dass die Seite danach wirklich nachlaedt. W13 Beispiel 49.
+    welt.stopp()
+    p = oeffne(welt, eingabe=False)
+    hinweis = p.locator('.ae-aus')
+    expect(hinweis).to_contain_text('startet von selbst binnen etwa einer Minute, die Seite lädt dann nach')
+    expect(hinweis).to_contain_text('Rechner neu anmelden')
+    expect(hinweis).not_to_contain_text('Durchlauf')
+    with dienst_wieder(welt):
+        p.clock.run_for(60000)  # der Lesetakt
+        summe(p, 547)
+        expect(hinweis).to_have_count(0)

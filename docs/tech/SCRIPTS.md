@@ -71,7 +71,8 @@ keine Änderung am Takt-Python. Echter Doppelklick und Bedienprobe bleiben E8b-5
 aus dem Skriptort, nicht aus dem Arbeitsordner. `pythonw.exe` muss im PATH liegen;
 sein benachbartes `python.exe` löst Ausgabeort und Ports über den bestehenden
 Sammler-Vertrag auf. Stehen mehrere `pythonw.exe` im PATH, gilt der erste
-Treffer, neben dem ein `python.exe` liegt. Kein Dienststart während dieser Auflösung, kein Zugriff
+Treffer, neben dem ein `python.exe` liegt, das auch startet (`python.exe -c ""`,
+Rückgabe 0); sonst der nächste. Kein Dienststart während dieser Auflösung, kein Zugriff
 auf die Preisliste. Vor der echten Einrichtung die Preisliste sichern.
 
 ```powershell
@@ -186,10 +187,14 @@ HTTP-Grenze; kein Test legt Aufgaben an oder startet den Dienst dauerhaft.
   Ein Betrag über **2.000 €** (`RUECKFRAGE_AB_EUR`, BAUCH, Tippfehler-Schutz)
   wird mit 409 `art=hoch` einmal nachgefragt; bestätigt wird mit dem wahlfreien
   Feld `betrag_bestaetigt=ja`. Ein Ende vor dem Beginn eines Abos hat eine eigene
-  Meldung. Ein erst geplantes Abo trägt `doch_nicht` (Kennung der einzigen Eingabe,
-  die es angelegt hat; die Seite nimmt sie über `zuruecknehmen` zurück), sonst
-  `null`: nach späteren Änderungen oder ohne Journal-Eintrag gibt es dafür keinen
-  Befehl. Rücknahmen nennen im Verlauf ihr Ziel („Zurückgenommen: …“,
+  Meldung. Ein erst geplantes Abo trägt `absage_bis` (Tag vor dem Beginn der
+  Reihe, sonst `null`): „Doch nicht“ sendet damit die Aktion `ende`, auch nach
+  späteren Preisänderungen; Meldung „Abgesagt: <Abo>“, im Verlauf „<Abo>
+  abgesagt“. `ende` trägt je Zeile das Ende der ganzen Reihe (sonst `null`).
+  Bei `preis` steht ein Preis desselben Abos mit demselben Beginn als
+  „(vorher 29 €)“ hinter der Bestätigung; „Dabei weggefallen“ nennt nur Preise,
+  die der neue nicht genau ersetzt (anderer Zeitraum oder anderes Abo).
+  Rücknahmen nennen im Verlauf ihr Ziel („Zurückgenommen: …“,
   „Wiederhergestellt: …“). Die Seite liest unmittelbar vor jedem Senden den Stand:
   kommt keine Verbindung zustande, ist nichts gesendet („Nicht gespeichert“).
   Fehler davor: „Nicht gespeichert“; Abbruch während Schreiben: „Unklar, ob
@@ -271,7 +276,12 @@ HTTP-Grenze; kein Test legt Aufgaben an oder startet den Dienst dauerhaft.
   `glance.yml::document.head` bindet Skript, `data-dienst` und eigenen Stil ein;
   Erzeuger ersetzt Port und Asset-Hashes wie bei den übrigen Assets.
 - Betrag anklicken, tippen, Enter; Esc verwirft und gibt den Fokus zurück.
-  Vier Anliegen: Aufladen, Preis, Beenden/Doch behalten, neues Abo. Aufgaben
+  Vier Anliegen: Aufladen, Preis, Beenden/Doch behalten (geplant: Doch nicht),
+  neues Abo. Bei einem beendeten Abo ist der Erste des Endmonats vorgewählt, nie
+  vor dem Beginn des gezeigten Abschnitts; Monate nach dem Ende der Reihe werden
+  nicht angeboten. Ist der Dienst beim Öffnen aus, sagt der Hinweis, dass er
+  binnen etwa einer Minute von selbst startet und die Seite dann nachlädt, sonst
+  den Rechner neu anmelden. Aufgaben
   kommen vollständig aus `/stand`, Erstpreis mit seinem Abschnittsbeginn.
   Summen und neue Preise kommen ausschließlich aus der Dienstantwort.
   Fehlender Preis, Doppelzahlung, Monatsmeldung „Es gab keine“, letzte Zahlung
@@ -385,7 +395,12 @@ HTTP-Grenze; kein Test legt Aufgaben an oder startet den Dienst dauerhaft.
 `vorpruefung(daten)` ist wahlfrei und läuft unter dem Schreibschloss auf dem
 frischen Stand vor der Änderung. Sie kann mit `EingabeAbgewiesen` abbrechen
 (Code 2, nichts geschrieben), etwa für eine Doppelzahlungs-Nachfrage im Dienst.
-Ohne Vorprüfung bleibt der Set-Befehl ohne Nachfrage. `abo`, `ende`, `zurueck`
+Ohne Vorprüfung bleibt der Set-Befehl ohne Nachfrage.
+
+Beginnt die ganze Reihe eines Abos erst nach heute, sagt
+`ende <Anbieter> <Name> <Tag vor dem Beginn>` sie ab: Alle geplanten Abschnitte
+fallen als ein Journal-Eintrag weg (`Verworfen:`), rücknehmbar und neu
+abspielbar. Jedes andere Ende vor dem Beginn wird abgewiesen. `abo`, `zurueck`
 und der Vergleich `erwartete_zeit` bleiben bestehen. Das alte Fenster zeigt
 neue Journal-Aktionen neutral als „Eingabe im Cockpit“.
 

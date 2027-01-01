@@ -873,6 +873,19 @@ def _zuruecknehmen(daten, zeit):
     return []
 
 
+def absage(abos, anbieter, bezeichnung, datum, heute):
+    """Abschnitte, die `ende` mit `datum` ganz absagt, sonst [].
+
+    Nur wenn die ganze Reihe erst nach heute beginnt und `datum` der Tag vor
+    ihrem Beginn ist. Jedes andere Ende vor dem Beginn bleibt abgewiesen.
+    """
+    reihe = [a for a in abos if (a['anbieter'], a['bezeichnung']) == (anbieter, bezeichnung)]
+    if not reihe or not all(a['ab'] is not None and a['ab'] > heute.isoformat() for a in reihe):
+        return []
+    vortag = (_datum(min(a['ab'] for a in reihe)) - VORTAG).isoformat()
+    return reihe if datum == vortag else []
+
+
 def _anwenden(daten, argv, *, heute=None, journalisieren=True, zeitpunkt=None):
     if argv == ["zurueck"]:
         if not daten["journal"]:
@@ -936,13 +949,15 @@ def _anwenden(daten, argv, *, heute=None, journalisieren=True, zeitpunkt=None):
             _datum(datum)
             passend = [a for a in daten["abos"]
                        if (a["anbieter"], a["bezeichnung"]) == (anbieter, bezeichnung)]
-            ziele = [a for a in passend if a["ab"] is None or a["ab"] <= datum]
-            if not ziele:
-                raise EingabeAbgewiesen("Abo nicht gefunden")
-            ziel = max(ziele, key=lambda a: a["ab"] or "")
-            entfernt = [a for a in passend if a["ab"] is not None and a["ab"] > datum]
-            if not (entfernt and ziel["bis"] is not None and ziel["bis"] < datum):
-                ziel["bis"] = datum
+            entfernt = absage(daten["abos"], anbieter, bezeichnung, datum, heute)
+            if not entfernt:
+                ziele = [a for a in passend if a["ab"] is None or a["ab"] <= datum]
+                if not ziele:
+                    raise EingabeAbgewiesen("Abo nicht gefunden")
+                ziel = max(ziele, key=lambda a: a["ab"] or "")
+                entfernt = [a for a in passend if a["ab"] is not None and a["ab"] > datum]
+                if not (entfernt and ziel["bis"] is not None and ziel["bis"] < datum):
+                    ziel["bis"] = datum
             daten["abos"] = [a for a in daten["abos"] if a not in entfernt]
         case ["aufladung", anbieter, datum, betrag]:
             if anbieter not in daten["aufladbar"]:

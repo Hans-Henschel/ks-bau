@@ -63,7 +63,7 @@ def test_e8a5_aeltere_claude_modelle_mit_listenpreis(lesen):
             assert aus["lesbar"] and aus["modelle_ohne_preis"] == []
             assert aus["tage"][gestern][modell] == {"usd": pytest.approx(preis), "tokens": MIO}
             assert aus["heute"]["modelle"][modell]["usd"] == pytest.approx(preis)
-            liste = {"abos": [{"anbieter": "Claude", "bezeichnung": "A", "betrag": 180,
+            liste = {"abos": [{"anbieter": "Claude", "bezeichnung": "A", "betrag": 137,
                                "ab": None, "bis": None}],
                      "aufladbar": [], "aufladungen": [], "kurs": None}
             wert = rk.verhaeltnis(liste, "Claude", abgeschlossen(aus), rk.fenster(JETZT.date()),
@@ -84,7 +84,7 @@ def test_e8a5_unbelegtes_modell_sperrt_weiter(lesen):
     assert aus["tage"][gestern][UNBELEGT]["usd"] is None
     assert aus["heute"]["modelle_ohne_preis"] == [UNBELEGT]
     assert aus["heute"]["modelle"][UNBELEGT]["usd"] is None
-    liste = {"abos": [{"anbieter": "Claude", "bezeichnung": "A", "betrag": 180,
+    liste = {"abos": [{"anbieter": "Claude", "bezeichnung": "A", "betrag": 137,
                        "ab": None, "bis": None}],
              "aufladbar": [], "aufladungen": [], "kurs": None}
     wert = rk.verhaeltnis(liste, "Claude", abgeschlossen(aus), rk.fenster(JETZT.date()),
@@ -243,7 +243,7 @@ def test_beispiel09_claude_tag_fehlt(lesen):
     # Hans' Entscheid 29.12., #5171 Kommentar 8202593692: fehlerfrei gezaehlt = Nulltag.
     assert aus["fehlende_tage"] == []
     assert aus['tage'][fehlt] == {}
-    preise = {"abos": [{"anbieter": "Claude", "bezeichnung": "A", "betrag": 180,
+    preise = {"abos": [{"anbieter": "Claude", "bezeichnung": "A", "betrag": 137,
                         "ab": None, "bis": None}], "aufladbar": [], "aufladungen": [], "kurs": None}
     wert = rk.verhaeltnis(preise, "Claude", abgeschlossen(aus), rk.fenster(JETZT.date()),
                           fehlende_orca_tage=aus["fehlende_tage"])
