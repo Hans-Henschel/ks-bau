@@ -907,10 +907,11 @@ def stand_commit(repo, sekunde, name):
     return git(repo, "rev-parse", "HEAD").strip()
 
 
-def gelandetes_werk(repo):
+def gelandetes_werk(repo, aktualisiert=False):
     """Zweig mit A, B, C (=Kopf), per Rebase und --no-ff gelandet (Merge bei 100).
 
     X entsteht zwischen Kopf und Merge und ist nicht gelandet, D danach.
+    aktualisiert: der Antrag holt main bei 80 per Merge, dieser ist sein Kopf.
     """
     git(repo, "checkout", "-b", _ZWEIG, "origin/main")
     staende = {name: stand_commit(repo, sekunde, name)
@@ -922,6 +923,11 @@ def gelandetes_werk(repo):
     for name in "ABC":
         git_zu(repo, 90, "cherry-pick", staende[name])
     assert git(repo, "rev-parse", "HEAD").strip() != staende["C"]
+    if aktualisiert:
+        git(repo, "checkout", "haupt")
+        stand_commit(repo, 70, "N")
+        git(repo, "checkout", "landung")
+        git_zu(repo, 80, "merge", "--no-ff", "haupt", "-m", "Merge branch 'main'")
     git(repo, "checkout", "haupt")
     git_zu(repo, 100, "merge", "--no-ff", "landung", "-m",
            f"Merge pull request #1 from beispiel/{_ZWEIG}")
@@ -1013,3 +1019,49 @@ def test_runde_zwischen_gelandetem_kopf_und_merge_bleibt_im_volltext(werk, tmp_p
     text = auftrag(werk, tmp_path, chronik(
         (s["B"], "VOR-DEM-KOPF"), (s["C"], "ZWISCHEN-KOPF-UND-MERGE"), (s["X"], "SPAETER")))
     assert "ZWISCHEN-KOPF-UND-MERGE" in text and "SPAETER" in text
+
+
+@pytest.mark.parametrize("fall", [
+    "cherry_pick", "aktualisierungs_merge", "alter_stand_nach_landung"])
+def test_nicht_gelandete_arbeit_mit_altem_datum_bleibt_im_volltext(werk, tmp_path, fall):
+    s = gelandetes_werk(werk, aktualisiert=fall == "aktualisierungs_merge")
+    fraglich = (s["A"], "FRAGLICH")
+    if fall == "cherry_pick":
+        # Nicht gelandete Arbeit von vor dem Kopf kommt nach der Landung wieder.
+        git(werk, "checkout", "-b", "seite", s["B"])
+        y = stand_commit(werk, 25, "Y")
+        git(werk, "checkout", _ZWEIG)
+        git_zu(werk, 300, "cherry-pick", y)
+        runden, nummer = [fraglich, (y, "SPAETER")], 1
+    elif fall == "aktualisierungs_merge":
+        runden, nummer = [(s["A"], "ALT"), (s["B"], "ZWEI"), (s["C"], "FRAGLICH"),
+                          (s["X"], "SPAETER")], 3
+    else:
+        runden, nummer = [(s["D"], "NEU"), fraglich, (s["B"], "SPAETER")], 2
+    bericht = chronik(*runden)
+    text = auftrag(werk, tmp_path, bericht)
+    assert "FRAGLICH" in text and f"## Bau-Runde {nummer} " in text
+    dateien = ausgelagert(werk)
+    if fall == "aktualisierungs_merge":
+        # Die wirklich gelandeten Runden davor werden weiter ausgelagert.
+        assert "ALT" not in text and dateien[0].name in text
+        wortlaut = bericht[:bericht.index("## Bau-Runde 3 ")]
+        assert dateien[0].read_bytes().decode("utf-8") == wortlaut
+    else:
+        assert bericht in text and dateien == []
+
+
+def test_schreibfehler_beim_auslagern_laesst_alles_im_volltext(werk, tmp_path, monkeypatch):
+    s = gelandetes_werk(werk)
+    bericht = chronik((s["A"], "EINS"), (s["B"], "ZWEI"), (s["C"], "DREI"), (s["D"], "VIER"))
+    echt = Path.write_bytes
+
+    def kaputt(pfad, daten):
+        if pfad.name.startswith("gelandet_"):
+            raise OSError("SCHREIBFEHLER-PROBE")
+        return echt(pfad, daten)
+
+    monkeypatch.setattr(Path, "write_bytes", kaputt)
+    text = auftrag(werk, tmp_path, bericht)
+    assert bericht in text
+    assert "SCHREIBFEHLER-PROBE" in text.partition("### Hinweise zu Bau-Berichten")[2]

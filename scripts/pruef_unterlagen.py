@@ -286,12 +286,17 @@ def _gelandete_auslagern(wurzel, runtime, bericht, koepfe, hinweise) -> str:
     basis = _git(wurzel, "merge-base", "origin/main", "HEAD").strip()
     log = _git(wurzel, "log", "--first-parent", "--merges", "--format=%P%x00%s",
                basis, errors="replace").split("\n") if zweig else []
-    kopf = next((eltern.split()[1] for eltern, _, betreff in (z.partition("\0") for z in log)
-                 if len(eltern.split()) == 2 and betreff.startswith("Merge pull request #")
-                 and betreff.endswith("/" + zweig)), "")
-    grenze = _stand_zeit(wurzel, kopf)
-    if not grenze:
+    eltern = next((e.split() for e, _, betreff in (z.partition("\0") for z in log)
+                   if len(e.split()) == 2 and betreff.startswith("Merge pull request #")
+                   and betreff.endswith("/" + zweig)), [])
+    # Ohne Merge-Commits: ein Aktualisierungs-Merge traegt ein spaeteres Datum.
+    daten = eltern and _git(wurzel, "log", "--no-merges", "--format=%at",
+                            f"{eltern[0]}..{eltern[1]}").split()
+    if not daten:
         return bericht
+    grenze = max(map(int, daten))
+    # Cherry-pick und Rebase behalten das Datum nicht gelandeter Arbeit.
+    offen = set(map(int, _git(wurzel, "log", "--format=%at", f"{basis}..HEAD").split()))
     namen = [k["stand"] or k["nachlauf_stand"] for k in koepfe]
     zeiten = {n: _stand_zeit(wurzel, n) for n in set(namen)}
     enden = [k.start() for k in koepfe[1:]] + [len(bericht)]
@@ -299,11 +304,13 @@ def _gelandete_auslagern(wurzel, runtime, bericht, koepfe, hinweise) -> str:
     texte = [bericht[k.start():ende] for k, ende in zip(koepfe, enden)]
     gelandet = set()
     for i, eigen in enumerate(zeiten[n] for n in namen):
-        if eigen and eigen[1] < grenze[1]:
+        if eigen and eigen[1] >= grenze:
+            break  # Die Chronik waechst nur hinten an: ab hier alles offen.
+        if eigen:
             # Ergebnis der Runde ist der naechste ANDERE Stand der Chronik.
             ziel = next((zeiten[n] for n in namen[i + 1:]
                          if not zeiten[n] or zeiten[n][0] != eigen[0]), None)
-            if ziel and ziel[1] <= grenze[1]:
+            if ziel and ziel[1] <= grenze and ziel[1] not in offen:
                 gelandet.add(i)
     for i, k in enumerate(koepfe):
         verweis = re.fullmatch(r"Ausgabe wortgleich mit Runde (\d+)", bericht[k.end():enden[i]].strip())
@@ -319,7 +326,7 @@ def _gelandete_auslagern(wurzel, runtime, bericht, koepfe, hinweise) -> str:
     except OSError as exc:
         hinweise.append(f"Gelandete Runden nicht ausgelagert, alle bleiben im Volltext: {exc}")
         return bericht
-    liste = ["### Gelandete Bau-Runden (nur als Liste)\n", f"Gelandeter Kopf: {grenze[0]}", f"Wortlaut: {ziel}"]
+    liste = ["### Gelandete Bau-Runden (nur als Liste)\n", f"Gelandeter Kopf: {eltern[1]}", f"Wortlaut: {ziel}"]
     for i in sorted(gelandet):
         exit_code = koepfe[i]["exit"] or koepfe[i]["nachlauf_exit"]
         liste += [f"- Runde {nummern[i]} (Exit {exit_code}; Stand {namen[i]})",
