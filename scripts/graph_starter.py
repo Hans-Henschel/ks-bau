@@ -2751,7 +2751,8 @@ def starte(args) -> int:
                          "keine neue Wahl. " + str(stand.get("fehler") or "Kein gespeicherter Zustand."))
         werte = stand["werte"]
         faden_paar = (werte.get("build_cli"), werte.get("build_model"))
-        wirksames_paar = _gp().wirksames_bau_paar(werte)
+        wirksame_cli, wirksames_modell, wirksamer_grund = _gp().wirksames_bau_paar(werte)
+        wirksames_paar = (wirksame_cli, wirksames_modell)
         if braucht_bauer and not all(faden_paar):
             return _fail("Fortsetzen: vollstaendiges Bau-Paar im Faden nicht lesbar; "
                          "keine neue Wahl.")
@@ -2760,17 +2761,16 @@ def starte(args) -> int:
             print("[graph-starter] Fortsetzen: Aufrufer-/Quittungs-Paar wird nicht "
                   "angewendet; massgeblich ist das Paar im Faden.")
         args.build_cli, args.build_model = faden_paar
-        args.wahl_grund = (werte.get("wahl_grund")
-                           if all(faden_paar) and faden_paar == wirksames_paar else None)
+        args.wahl_grund = werte.get("wahl_grund") if all(faden_paar) else None
         if all(faden_paar):
             if wirksames_paar != faden_paar:
                 print("[graph-starter] Fortsetzen: baut weiter mit %s/%s, gestartet mit %s/%s%s" % (
                     *wirksames_paar, *faden_paar,
-                    ": " + werte["wahl_grund"] if werte.get("wahl_grund") is not None else ""))
+                    ": " + wirksamer_grund if wirksamer_grund is not None else ""))
             else:
                 print("[graph-starter] Fortsetzen mit Bau-Paar aus dem Faden: %s/%s%s" % (
-                    args.build_cli, args.build_model,
-                    ": " + args.wahl_grund if args.wahl_grund is not None else ""))
+                    *wirksames_paar,
+                    ": " + wirksamer_grund if wirksamer_grund is not None else ""))
     python = args.python or sys.executable
 
     # SYS-GRAPH-PFLEGE-01 E3: ein gewaehlter Teil verlangt nur, was seine
