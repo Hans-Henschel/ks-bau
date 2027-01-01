@@ -26,6 +26,7 @@
       "Bash(python \"@@{BOT_ORT_BASH}/Bau_System/scripts/halte_tafel.py\" zeigen:*)",
       "Bash(python \"@@{BOT_ORT_BASH}/Bau_System/scripts/halte_tafel.py\" protokoll:*)",
       "Bash(python \"@@{BOT_ORT_BASH}/Bau_System/scripts/worker_tafel.py\" lage --kurz)",
+      "Bash(python \"@@{BOT_ORT_BASH}/Bau_System/scripts/worker_tafel.py\" lage)",
       "Edit(~/.orca/bots/ks-chef/MEMORY.md)",
       "Edit(~/.orca/bots/ks-chef/memory/**)",
       "Bash(python \"@@{BOT_ORT_BASH}/Bau_System/scripts/worker_start.py\" vorschlaege --abgekoppelt)",
