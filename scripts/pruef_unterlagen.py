@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import argparse
 import codecs
+import contextlib
 from contextvars import ContextVar
 from dataclasses import dataclass
+import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -269,6 +271,63 @@ def _ist_testdatei(pfad: str) -> bool:
         or any(p.match(muster) for muster in TEST_DATEI_MUSTER))
 
 
+def _stand_zeit(wurzel, stand) -> tuple[str, int] | None:
+    """(Commit, Autor-Datum) eines Stands; None heisst unklar."""
+    if re.fullmatch(r"[0-9a-fA-F]{4,64}", stand):
+        with contextlib.suppress(RuntimeError, ValueError):
+            commit, zeit = _git(wurzel, "show", "-s", "--format=%H %at", stand + "^{commit}").split()
+            return commit, int(zeit)
+    return None
+
+
+def _gelandete_auslagern(wurzel, runtime, bericht, koepfe, hinweise) -> str:
+    """Gelandete Runden in eine Datei legen, im Text nur auflisten; Zweifel bleibt."""
+    zweig = _git(wurzel, "branch", "--show-current").strip()
+    basis = _git(wurzel, "merge-base", "origin/main", "HEAD").strip()
+    log = _git(wurzel, "log", "--first-parent", "--merges", "--format=%P%x00%s",
+               basis, errors="replace").split("\n") if zweig else []
+    kopf = next((eltern.split()[1] for eltern, _, betreff in (z.partition("\0") for z in log)
+                 if len(eltern.split()) == 2 and betreff.startswith("Merge pull request #")
+                 and betreff.endswith("/" + zweig)), "")
+    grenze = _stand_zeit(wurzel, kopf)
+    if not grenze:
+        return bericht
+    namen = [k["stand"] or k["nachlauf_stand"] for k in koepfe]
+    zeiten = {n: _stand_zeit(wurzel, n) for n in set(namen)}
+    enden = [k.start() for k in koepfe[1:]] + [len(bericht)]
+    nummern = [int(k["runde"] or k["nachlauf_runde"]) for k in koepfe]
+    texte = [bericht[k.start():ende] for k, ende in zip(koepfe, enden)]
+    gelandet = set()
+    for i, eigen in enumerate(zeiten[n] for n in namen):
+        if eigen and eigen[1] < grenze[1]:
+            # Ergebnis der Runde ist der naechste ANDERE Stand der Chronik.
+            ziel = next((zeiten[n] for n in namen[i + 1:]
+                         if not zeiten[n] or zeiten[n][0] != eigen[0]), None)
+            if ziel and ziel[1] <= grenze[1]:
+                gelandet.add(i)
+    for i, k in enumerate(koepfe):
+        verweis = re.fullmatch(r"Ausgabe wortgleich mit Runde (\d+)", bericht[k.end():enden[i]].strip())
+        if verweis and i not in gelandet:
+            gelandet -= {j for j, n in enumerate(nummern) if n == int(verweis[1])}
+    if not gelandet:
+        return bericht
+    roh = "".join(texte[i] for i in sorted(gelandet)).encode("utf-8", errors="backslashreplace")
+    ziel = runtime / "bau_berichte" / f"gelandet_{hashlib.sha256(roh).hexdigest()[:12]}.md"
+    try:
+        ziel.parent.mkdir(parents=True, exist_ok=True)
+        ziel.write_bytes(roh)
+    except OSError as exc:
+        hinweise.append(f"Gelandete Runden nicht ausgelagert, alle bleiben im Volltext: {exc}")
+        return bericht
+    liste = ["### Gelandete Bau-Runden (nur als Liste)\n", f"Gelandeter Kopf: {grenze[0]}", f"Wortlaut: {ziel}"]
+    for i in sorted(gelandet):
+        exit_code = koepfe[i]["exit"] or koepfe[i]["nachlauf_exit"]
+        liste += [f"- Runde {nummern[i]} (Exit {exit_code}; Stand {namen[i]})",
+                  *(f"  Volltext: {p}" for p in VOLLTEXT_PFAD_MUSTER.findall(texte[i]))]
+    rest = "".join(text for i, text in enumerate(texte) if i not in gelandet)
+    return bericht[:koepfe[0].start()] + "\n".join(liste) + "\n\n" + rest
+
+
 def bau_bericht_pruefen(wurzel, bau_bericht, inventar=None, *,
                         graph_einlass=False) -> tuple[str, str | None]:
     """Bericht-Block und strukturierter Blockade-Grund fuer Graph und Hand-Audit.
@@ -289,9 +348,14 @@ def bau_bericht_pruefen(wurzel, bau_bericht, inventar=None, *,
     else:
         dateien, hinweise = _bau_ausgaben(runtime, git_wurzel, erlaubte_ordner)
     teile = []
-    if bau_bericht.strip():
-        teile.append(bau_bericht)
     koepfe = list(_BERICHT_KOPF.finditer(bau_bericht))
+    # Nur die Ausgabe wird kuerzer; alle Urteile unten lesen die volle Chronik.
+    anzeige = bau_bericht
+    if koepfe and not graph_einlass:
+        anzeige = _gelandete_auslagern(git_wurzel, runtime, bau_bericht, koepfe, hinweise)
+    offene_volltexte = set(VOLLTEXT_PFAD_MUSTER.findall(anzeige))
+    if anzeige.strip():
+        teile.append(anzeige)
     runden_mit_bericht = {}
     if koepfe and bau_bericht[:koepfe[0].start()].strip():
         runden_mit_bericht[1] = ist_bau_bericht(bau_bericht[:koepfe[0].start()], zustand=True)
@@ -311,7 +375,7 @@ def bau_bericht_pruefen(wurzel, bau_bericht, inventar=None, *,
     if hinweise:
         teile.append("### Hinweise zu Bau-Berichten\n\n" + "\n".join(hinweise))
     hat_bericht = ist_bau_bericht(bau_bericht, zustand=True)
-    volltexte = set()
+    volltexte, ausgelagert = set(), set()
     volltext_hat_bericht = False
     for match in VOLLTEXT_PFAD_MUSTER.finditer(bau_bericht):
         p = match.group(1)
@@ -320,17 +384,20 @@ def bau_bericht_pruefen(wurzel, bau_bericht, inventar=None, *,
         except (OSError, ValueError) as exc:
             teile.append(f"Volltext-Pfad nicht zugelassen: {p}: {exc}")
             continue
+        nur_liste = match.group(1) not in offene_volltexte
         try:
-            if p in volltexte:
+            if p in volltexte or (nur_liste and p in ausgelagert):
                 continue
-            volltexte.add(p)
+            (ausgelagert if nur_liste else volltexte).add(p)
             text = _lese_bau_ausgabe(p)
         except (OSError, ValueError) as exc:
             teile.append(f"Bau-Volltext nicht lesbar: {p}: {exc}")
             continue
         volltext_hat_bericht = volltext_hat_bericht or ist_bau_bericht(
             text, lauf_rolle=dateien.get(p, "bauer"))
-        teile.append(f"### {p.name}\n\nFundort: {p}\n\n" + text)
+        if not nur_liste:
+            teile.append(f"### {p.name}\n\nFundort: {p}\n\n" + text)
+    volltexte |= ausgelagert  # auch nicht als lose Bau-Ausgabe erneut einbetten
     if hat_bericht:
         uebrige = [p for p in dateien if p not in volltexte]
         if uebrige:
@@ -452,9 +519,9 @@ def auftrag_mit_diff(prompt_file: str, wurzel: str, beispiele_text: str = "",
 
 
 _BERICHT_KOPF = re.compile(
-    r"^## (?:Bau-Runde (?P<runde>\d+) \(Exit (?P<exit>-?\d+); Stand [^\n]+\)|"
+    r"^## (?:Bau-Runde (?P<runde>\d+) \(Exit (?P<exit>-?\d+); Stand (?P<stand>[^\n]+)\)|"
     r"Bau-Nachlauf \(Exit (?P<nachlauf_exit>-?\d+)\) · Runde "
-    r"(?P<nachlauf_runde>\d+) · Stand [^\n]+)\n\n", re.MULTILINE)
+    r"(?P<nachlauf_runde>\d+) · Stand (?P<nachlauf_stand>[^\n]+))\n\n", re.MULTILINE)
 
 
 def bau_bericht_anhaengen(alt: str, neu: str, exit_code: int, stand: str) -> str:

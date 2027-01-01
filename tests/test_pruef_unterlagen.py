@@ -5,6 +5,7 @@ entsteht durch die gleichzeitig gestarteten Nachbarmodule, ohne xdist.
 Git-Zeitgrenze 15 s: vorhandene Git-Testgrenze; ein haengendes Git wird rot.
 """
 import json
+import os
 from pathlib import Path, PureWindowsPath
 import shlex
 import shutil
@@ -883,3 +884,132 @@ def test_audit_ohne_bericht_block_meldet_hinweis_und_laeuft(werk, tmp_path, monk
     prompt.write_text("## Bau-Bericht\nVOLLSTAENDIG", encoding="utf-8")
     gc._audit_start(args, "lauf", [("opencode", "openai/gpt-6.1-sol")])
     assert "pruef_unterlagen.py" not in capsys.readouterr().err
+
+
+# #6426: gelandete Bau-Runden. Feste Autor-Daten statt Warten (Sekunden ab hier).
+_ZEIT_NULL = 1_700_000_000
+_ZWEIG = "ticket/1-probe"
+
+
+def git_zu(repo, sekunde, *args):
+    datum = f"@{_ZEIT_NULL + sekunde} +0000"
+    subprocess.run(
+        ["git", "-C", str(repo), *args], check=True, capture_output=True,
+        stdin=subprocess.DEVNULL, timeout=15,
+        env=dict(os.environ, GIT_AUTHOR_DATE=datum, GIT_COMMITTER_DATE=datum),
+        **verborgen_kwargs())
+
+
+def stand_commit(repo, sekunde, name):
+    (repo / f"{name}.txt").write_text(name, encoding="utf-8")
+    git(repo, "add", ".")
+    git_zu(repo, sekunde, "commit", "-m", name)
+    return git(repo, "rev-parse", "HEAD").strip()
+
+
+def gelandetes_werk(repo):
+    """Zweig mit A, B, C (=Kopf), per Rebase und --no-ff gelandet (Merge bei 100).
+
+    X entsteht zwischen Kopf und Merge und ist nicht gelandet, D danach.
+    """
+    git(repo, "checkout", "-b", _ZWEIG, "origin/main")
+    staende = {name: stand_commit(repo, sekunde, name)
+               for name, sekunde in (("A", 10), ("B", 20), ("C", 30))}
+    staende["X"] = stand_commit(repo, 50, "X")
+    git(repo, "checkout", "-b", "haupt", "origin/main")
+    stand_commit(repo, 60, "M")
+    git(repo, "checkout", "-b", "landung")
+    for name in "ABC":
+        git_zu(repo, 90, "cherry-pick", staende[name])
+    assert git(repo, "rev-parse", "HEAD").strip() != staende["C"]
+    git(repo, "checkout", "haupt")
+    git_zu(repo, 100, "merge", "--no-ff", "landung", "-m",
+           f"Merge pull request #1 from beispiel/{_ZWEIG}")
+    git(repo, "branch", "-f", "origin/main", "HEAD")
+    git(repo, "checkout", "-B", _ZWEIG, "origin/main")
+    staende["D"] = stand_commit(repo, 200, "D")
+    return staende
+
+
+def chronik(*runden):
+    """Runden als (Stand, Text), erzeugt vom echten Chronik-Schreiber."""
+    from pruef_unterlagen import bau_bericht_anhaengen
+    bericht = ""
+    for stand, text in runden:
+        bericht = bau_bericht_anhaengen(
+            bericht, "--- Modell-Bericht (fixture) ---\n  | " + text, 0, stand)
+    return bericht
+
+
+def ausgelagert(repo):
+    return list((repo / "_runtime" / "bau_berichte").glob("gelandet_*.md"))
+
+
+def test_gelandete_runde_steht_nur_als_liste_im_auftrag(werk, tmp_path):
+    import pruef_unterlagen as pu
+    s = gelandetes_werk(werk)
+    runtime = werk / "_runtime"
+    runtime.mkdir()
+    volltexte = []
+    for nummer, inhalt in ((1, "VOLLTEXT-ALT"), (2, "VOLLTEXT-OFFEN")):
+        p = runtime.resolve() / f"build_0{nummer}_out.txt"
+        p.write_text("# Grund: Bericht-Volltext (fixture)\n" + inhalt, encoding="utf-8")
+        volltexte.append(p)
+    alt, offen = (f"\n  …[Anzeige gekappt bei 1 von 2 Zeichen — Volltext: {p}]"
+                  for p in volltexte)
+    bericht = chronik((s["A"], "ALT-EINS ü" + alt), (s["B"], "ALT-ZWEI"),
+                      (s["C"], "OFFEN-DREI" + offen), (s["D"], "OFFEN-VIER"))
+    # Der Graph-Einlass urteilt nur und schreibt nichts ins Werkstueck.
+    pu.bau_bericht_pruefen(str(werk), bericht, graph_einlass=True)
+    assert ausgelagert(werk) == []
+    text = auftrag(werk, tmp_path, bericht)
+    for weg in ("ALT-EINS", "ALT-ZWEI", "VOLLTEXT-ALT"):
+        assert weg not in text
+    for bleibt in ("OFFEN-DREI", "OFFEN-VIER", "VOLLTEXT-OFFEN"):
+        assert bleibt in text
+    dateien = ausgelagert(werk)
+    assert len(dateien) == 1
+    assert dateien[0].name in text and str(volltexte[0]) in text
+    assert f"Runde 1 (Exit 0; Stand {s['A']})" in text
+    assert f"Runde 2 (Exit 0; Stand {s['B']})" in text
+    wortlaut = bericht[:bericht.index("## Bau-Runde 3 ")]
+    assert dateien[0].read_bytes().decode("utf-8") == wortlaut
+    auftrag(werk, tmp_path, bericht)
+    assert ausgelagert(werk) == dateien  # gleicher Inhalt = gleiche Datei
+
+
+@pytest.mark.parametrize("fall", [
+    "unbekannt", "commit_fehlt", "kein_spaeterer_stand", "gleicher_stand",
+    "wortgleich", "keine_landung"])
+def test_unklare_runde_bleibt_im_volltext(werk, tmp_path, fall):
+    s = gelandetes_werk(werk)
+    fragt = "FRAGLICH-EINS"
+    rest = [(s["B"], "ZWEI"), (s["C"], "DREI")]
+    runden = {
+        "unbekannt": [("unbekannt", fragt), *rest],
+        "commit_fehlt": [("0" * 40, fragt), *rest],
+        "kein_spaeterer_stand": [(s["A"], fragt)],
+        "gleicher_stand": [(s["B"], fragt), (s["B"], "FRAGLICH-ZWEI"), (s["D"], "DREI")],
+        # Runde 3 ist offen und verweist auf die sonst gelandete Runde 1.
+        "wortgleich": [(s["A"], fragt), (s["B"], "GELANDET-ZWEI"), (s["C"], fragt)],
+        "keine_landung": [(s["A"], fragt), *rest],
+    }[fall]
+    if fall == "keine_landung":
+        git(werk, "branch", "-m", "ticket/9-anders")
+    bericht = chronik(*runden)
+    text = auftrag(werk, tmp_path, bericht)
+    assert fragt in text
+    if fall == "gleicher_stand":
+        assert "FRAGLICH-ZWEI" in text
+    if fall == "wortgleich":
+        assert "Ausgabe wortgleich mit Runde 1" in text
+    if fall == "keine_landung":
+        assert bericht in text and ausgelagert(werk) == []
+
+
+def test_runde_zwischen_gelandetem_kopf_und_merge_bleibt_im_volltext(werk, tmp_path):
+    # Kopf bei 30, Runde ab dem Kopf mit Ergebnis bei 50, Merge erst bei 100.
+    s = gelandetes_werk(werk)
+    text = auftrag(werk, tmp_path, chronik(
+        (s["B"], "VOR-DEM-KOPF"), (s["C"], "ZWISCHEN-KOPF-UND-MERGE"), (s["X"], "SPAETER")))
+    assert "ZWISCHEN-KOPF-UND-MERGE" in text and "SPAETER" in text
