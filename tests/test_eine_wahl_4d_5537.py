@@ -20,9 +20,10 @@ __all__ = ["_zugangsliste_isoliert", "_steuer_ordner_mit_testpapieren",
            "_lauf_dir_isoliert", "_ticket_kennung_fest"]
 
 
-@pytest.mark.parametrize("bereich", [[], ["--von", "bau", "--bis", "bau"], ["--von", "plan", "--bis", "plan"]])
-@pytest.mark.parametrize("lage", ["frei", "leer", "vorflug", "doppelstart", "plan_modell", "lauf_ordner", "quittung", "interpreter", "startfehler", "erbe_cli", "erbe_modell", "fortsetzen_halbpaar", "fortsetzen_ohne_faden", "fortsetzen_faden_halb", "fortsetzen_plan_modell", "antwort_halt", "kern_form", "regel_form", "beispiel_form", "state_ordner"])
-def test_start_ohne_angabe_zieht_bauer_mit_grund(tmp_path, monkeypatch, capsys, bereich, lage):
+BEREICHE = [[], ["--von", "bau", "--bis", "bau"], ["--von", "plan", "--bis", "plan"]]
+
+
+def _startfall(tmp_path, monkeypatch, capsys, bereich, lage):
     argv = _ohne_schalter(_ohne_schalter(_basis_args(tmp_path), "--build-cli"), "--build-model") + bereich
     if bereich and bereich[1] == "plan":
         auftrag = tmp_path / "plan_auftrag.md"
@@ -67,8 +68,8 @@ def test_start_ohne_angabe_zieht_bauer_mit_grund(tmp_path, monkeypatch, capsys, 
     zuege = []
     grund = "Wahl bauer: pi/probe · Konto probe · Denkstufe Vorgabe · weil bau, Platz 1 von 1, 0 übersprungen (keine)"
 
-    def wahl(*, wahl_info):
-        zuege.append(True)
+    def wahl(*, wahl_info, ausschluss=None):
+        zuege.append(ausschluss)
         if lage == "leer":
             wahl_info["kontingent_bis"] = "morgen 12:00"
             return None
@@ -76,6 +77,24 @@ def test_start_ohne_angabe_zieht_bauer_mit_grund(tmp_path, monkeypatch, capsys, 
         return "pi", "probe"
 
     monkeypatch.setattr(build, "_waehle_bau_modell", wahl)
+    if lage in {"beispiel_wahl", "beispiel_leer"}:
+        if lage == "beispiel_wahl":
+            grund = grund.replace("pi/probe", "opencode/opencode-go/deepseek-v4.1-flash")
+        auftrag = tmp_path / "beispiele.md"
+        auftrag.write_text("Schreibe Tests", encoding="utf-8")
+        argv += ["--beispiel-auftrag", str(auftrag), "--beispiel-test", "tests/test_probe.py",
+                 "--beispiel-cli", "pi", "--beispiel-model", "probe"]
+        def beispielwahl(*, wahl_info, ausschluss=None):
+            zuege.append(ausschluss)
+            if ausschluss is None:
+                wahl_info["wahl_grund"] = grund
+                return "pi", "probe"
+            if lage == "beispiel_leer":
+                wahl_info["kontingent_bis"] = "morgen 12:00"
+                return None
+            wahl_info["wahl_grund"] = grund
+            return "opencode", "opencode-go/deepseek-v4.1-flash"
+        monkeypatch.setattr(build, "_waehle_bau_modell", beispielwahl)
     if lage == "antwort_halt":
         import types
         gp = gs._gp()
@@ -117,42 +136,74 @@ def test_start_ohne_angabe_zieht_bauer_mit_grund(tmp_path, monkeypatch, capsys, 
             raise gs.StartFehler("Prozessstart fehlgeschlagen", aufraeumen=True)
     rc, rec = _run(monkeypatch, argv, recorder=startfehler if lage == "startfehler" else None)
     ausgabe = capsys.readouterr()
+    if lage == "antwort_halt":
+        assert grund_halt in ausgabe.err
+    return rc, rec, zuege, ausgabe, grund
+
+
+@pytest.mark.parametrize("bereich", BEREICHE)
+@pytest.mark.parametrize("lage", ["frei", "leer", "startfehler", "beispiel_wahl", "beispiel_leer"])
+def test_start_wahl_und_leerer_pool(tmp_path, monkeypatch, capsys, bereich, lage):
+    rc, rec, zuege, ausgabe, grund = _startfall(tmp_path, monkeypatch, capsys, bereich, lage)
+    assert len(zuege) == 1
+    if lage.startswith("beispiel_"):
+        assert zuege[0] == ("konto", None, "probe")
+    if lage in {"leer", "beispiel_leer"}:
+        assert rc == 2 and not rec.calls
+        assert "kein_modell_frei" in ausgabe.err and "morgen 12:00" in ausgabe.err
+    elif lage == "startfehler":
+        assert rc == 2
+    else:
+        assert rc == 0
+        cmd = rec.call_for("graph")
+        erwartet = (("opencode", "opencode-go/deepseek-v4.1-flash")
+                    if lage == "beispiel_wahl" else ("pi", "probe"))
+        assert (_wert(cmd, "--build-cli"), _wert(cmd, "--build-model")) == erwartet
+        assert _wert(cmd, "--wahl-grund") == grund and grund in ausgabe.out
+        quittung = gs._lade_quittung("ticket-42", "ticket-42", None)
+        assert quittung["wahl_grund"] == grund
+        assert "--wahl-grund" not in quittung["start_angaben"]
+
+
+@pytest.mark.parametrize("bereich", BEREICHE)
+@pytest.mark.parametrize("lage", ["vorflug", "doppelstart", "plan_modell", "lauf_ordner", "quittung",
+                                  "interpreter", "antwort_halt", "kern_form", "regel_form",
+                                  "beispiel_form", "state_ordner"])
+def test_start_vorflug_vor_wahl(tmp_path, monkeypatch, capsys, bereich, lage):
+    rc, rec, zuege, ausgabe, _ = _startfall(tmp_path, monkeypatch, capsys, bereich, lage)
+    assert rc == 2 and not rec.calls and not zuege
     if lage == "plan_modell":
-        assert rc == 2 and not rec.calls and zuege == []
-        assert "erst nach der Wahl" in ausgabe.err
-        assert "--plan-modell weglassen" in ausgabe.err
+        if bereich and bereich[1] == "bau":
+            assert "erst nach der Wahl" not in ausgabe.err
+            assert "Plan-Schreib-Knoten" in ausgabe.err
+        else:
+            assert "erst nach der Wahl" in ausgabe.err
+            assert "--plan-modell weglassen" in ausgabe.err
         assert "widerspricht" not in ausgabe.err
         assert "ausstehende Bau-Wahl" not in ausgabe.err
-    elif lage in {"fortsetzen_halbpaar", "fortsetzen_plan_modell"}:
-        assert rc == 0 and not zuege
-        cmd = rec.call_for("graph")
+
+
+@pytest.mark.parametrize("bereich", BEREICHE)
+@pytest.mark.parametrize("lage", ["erbe_cli", "erbe_modell", "fortsetzen_halbpaar",
+                                  "fortsetzen_ohne_faden", "fortsetzen_faden_halb", "fortsetzen_plan_modell"])
+def test_start_erbe_und_fortsetzen(tmp_path, monkeypatch, capsys, bereich, lage):
+    rc, rec, zuege, ausgabe, grund = _startfall(tmp_path, monkeypatch, capsys, bereich, lage)
+    if lage in {"fortsetzen_ohne_faden", "fortsetzen_faden_halb"}:
+        assert rc == 2 and not rec.calls and not zuege
+        assert "Faden" in ausgabe.err and "keine neue Wahl" in ausgabe.err
+        return
+    assert rc == 0
+    cmd = rec.call_for("graph")
+    if lage.startswith("fortsetzen_"):
+        assert not zuege
         assert (_wert(cmd, "--build-cli"), _wert(cmd, "--build-model")) == ("opencode", "opencode-go/deepseek-v4.1-flash")
         assert _wert(cmd, "--wahl-grund") == "Fadengrund"
         assert "einmalige Bau-Wahl" not in ausgabe.out
-    elif lage in {"fortsetzen_ohne_faden", "fortsetzen_faden_halb"}:
-        assert rc == 2 and not rec.calls and not zuege
-        assert "Faden" in ausgabe.err and "keine neue Wahl" in ausgabe.err
-    elif lage == "antwort_halt":
-        assert rc == 2 and not rec.calls and not zuege
-        assert grund_halt in ausgabe.err
-    elif lage in {"vorflug", "doppelstart", "lauf_ordner", "quittung", "interpreter", "kern_form", "regel_form", "beispiel_form", "state_ordner"}:
-        assert rc == 2 and not rec.calls and zuege == []
-    elif lage == "startfehler":
-        assert rc == 2 and len(zuege) == 1
-    elif lage == "leer":
-        assert rc == 2 and not rec.calls and len(zuege) == 1
-        assert "kein_modell_frei" in ausgabe.err and "morgen 12:00" in ausgabe.err
     else:
-        assert rc == 0 and len(zuege) == 1
-        cmd = rec.call_for("graph")
+        assert len(zuege) == 1
         assert (_wert(cmd, "--build-cli"), _wert(cmd, "--build-model")) == ("pi", "probe")
         assert _wert(cmd, "--wahl-grund") == grund and grund in ausgabe.out
-        if lage.startswith("erbe_") or lage == "fortsetzen_halbpaar":
-            assert "quelle" in ausgabe.out and "unvollstaendig" in ausgabe.out
-        else:
-            quittung = gs._lade_quittung("ticket-42", "ticket-42", None)
-            assert quittung["wahl_grund"] == grund
-            assert "--wahl-grund" not in quittung["start_angaben"]
+        assert "quelle" in ausgabe.out and "unvollstaendig" in ausgabe.out
 
 
 @pytest.mark.parametrize("station,herkunft", [("fortsetzen", None), ("fortsetzen", "aufrufer"), ("test_plan", None), ("test", None), ("pruefung", "autor"), ("pruefung", "gespeichert"), ("pruefung", "anderer"), ("pruefung", None), ("landung", None), ("gegencheck", None), ("gegencheck", "halbes_paar")])
