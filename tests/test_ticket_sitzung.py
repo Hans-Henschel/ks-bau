@@ -643,7 +643,8 @@ def test_u6c_landen_nicht_pruefbar_haelt_nicht(u6c_landen, monkeypatch, fehler):
         echt = w.ts.git
 
         def kaputt(*a, **kw):
-            if a[0] == fehler and (fehler == "ls-tree" or "--diff-filter=ACMRT" in a):
+            # Nur die Abfragen des Hinweises: die Lande-Sperre kontra (#5625) haelt bei eigenem Git-Fehler an.
+            if a[0] == fehler and ("origin/main" in a if fehler == "ls-tree" else "--diff-filter=ACMRT" in a):
                 return SimpleNamespace(returncode=1, stdout="", stderr="U6c-Gitfehler")
             return echt(*a, **kw)
 
