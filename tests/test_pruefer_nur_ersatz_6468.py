@@ -126,9 +126,9 @@ def test_ersatz_springt_mit_grund_ein(monkeypatch, tmp_path, modus):
     pool = (SOL, DEEP, OPUS)
     extra = {}
     if modus == "erstwahl":
-        echte = karte(pool)
-        echte[OPUS]["freigabe"] = frozenset({"bau"})
-        monkeypatch.setitem(globals(), "karte", lambda paare=pool: echte)
+        # V7: echter Mangel statt fehlender Freigabe; Zusicherung bleibt streng.
+        monkeypatch.setattr(pr, "lies_sperren", lambda *a, **k: {
+            gc.konto(OPUS[1], cli=OPUS[0]): {"grund": "kontingent_erschoepft"}})
     elif modus == "override":
         extra["pruefer_override"] = ["0=%s:%s" % SOL, "1=%s:%s" % DEEP]
     else:
@@ -147,7 +147,7 @@ def test_ersatz_springt_mit_grund_ein(monkeypatch, tmp_path, modus):
         assert e["grund"] == "ausdrücklich gesetzt"
     else:
         assert OPUS[1] in e["grund"]
-        assert ("Freigabe" if modus == "erstwahl" else "Zugang ausgefallen") in e["grund"]
+        assert ("Konto laut Merker leer" if modus == "erstwahl" else "Zugang ausgefallen") in e["grund"]
     assert "nur als Ersatz" in next(g for c, m, g in starts if (c, m) == DEEP)
     assert "familien_gelockert" not in report
     assert "nur als Ersatz" in gc.ersatz_zeile(report["ersatz_pruefer"])
@@ -190,7 +190,8 @@ def test_leere_menge_stellt_alte_reihenfolge_her(monkeypatch):
     assert paare(aus) == [DEEP, GLM, SOL, OPUS]
 
 
-def test_smoke_bleibt_unveraendert(monkeypatch, tmp_path):
+@pytest.mark.parametrize("ersatz,ausfall", [(DEEP, GLM), (GLM, DEEP)])
+def test_smoke_bleibt_unveraendert(monkeypatch, tmp_path, ersatz, ausfall):
     # Fehler: Smoke-Override, Bericht und Ausfall-Kette behaupten Ersatz-Nachrang.
     code, report, starts, err = lauf(monkeypatch, tmp_path, (SOL, DEEP),
         pruef_art="smoke", pruefer_override=["0=%s:%s" % SOL, "1=%s:%s" % DEEP])
@@ -199,20 +200,20 @@ def test_smoke_bleibt_unveraendert(monkeypatch, tmp_path):
     assert all("nur als Ersatz" not in grund for _, _, grund in starts)
     assert "Pruefer nur als Ersatz" not in err
     findings = [dict(cli=c, model=m, adapter_exit=0, returncode=0,
-                     raw_output="VERDIKT: GO", error="") for c, m in (SOL, GLM)]
+                     raw_output="VERDIKT: GO", error="") for c, m in (SOL, ausfall)]
     findings[1].update(adapter_exit=1, returncode=1, abbruch_grund="kontingent_erschoepft")
     reserve = [dict(k, familie=gc.familie(k["model"]),
-                    konto=gc.konto(k["model"], cli=k["cli"])) for k in roh((DEEP, OPUS))]
+                    konto=gc.konto(k["model"], cli=k["cli"])) for k in roh((ersatz, OPUS))]
     gezogen = []
 
-    def runde(pairing, efforts, **kw):
+    def runde(pairing, efforts, runde_nr, parallel, **kw):
         gezogen.extend(pairing)
         return [dict(cli=c, model=m, adapter_exit=0, returncode=0,
                      raw_output="VERDIKT: GO", error="") for c, m in pairing]
 
-    gc._ersatz_kette("claude", [SOL, GLM], [None, None], findings, reserve,
+    gc._ersatz_kette("claude", [SOL, ausfall], [None, None], findings, reserve,
                      runde, SimpleNamespace(pruef_art="smoke"))
-    assert gezogen == [DEEP]
+    assert gezogen == [ersatz]
 
 
 @pytest.mark.parametrize("quelle,vermerk,bleibt", [
