@@ -1087,7 +1087,7 @@ PRUEFWEG_AUSNAHMEN = {
     "scripts/papier_umzug.py", "scripts/park_wiedervorlage.py", "scripts/programm_liste.py",
     "scripts/projekt_einrichten.py", "scripts/pruef_freigabe.py", "scripts/pruefer_rotation.py",
     "scripts/session_label.py", "scripts/tempo_ableitung.py", "scripts/ticket_sitzung.py",
-    "scripts/worker_start.py", "scripts/worker_tafel.py",
+    "scripts/worker_start.py", "scripts/worker_tafel.py", "scripts/worker_werte.py",
 }
 _SKRIPT = re.compile(r"(?<![\w./\\-])(?:scripts[/\\][\w/\\.-]*?\.py|integrity_check\.py)\b")
 _STARTER = ("scripts/vortest_hook.py", "integrity_check.py")

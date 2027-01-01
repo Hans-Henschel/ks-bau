@@ -995,7 +995,8 @@ def w8_g1_zeilen_soll(widget, huellen, *, budget=5):
 def routine_namen():
     from worker_werte import WorkerFehler, lesen
     try:
-        return {r['routine'] for r in json.loads(lesen('zeitplan.json'))['routinen']}
+        from worker_tafel import werkstatt_wurzel
+        return {r['routine'] for r in json.loads(lesen('zeitplan.json', wurzel=werkstatt_wurzel()))['routinen']}
     except WorkerFehler as exc:
         raise ValueError('Vollstaendigkeit nicht messbar: ' + str(exc)) from exc
 
@@ -4092,7 +4093,8 @@ raise SystemExit(cq.main([sys.argv[1], *sys.argv[3:]]))
         from worker_werte import lesen
         try:
             wecker = wecker_lesen(orca_lauf)
-            inventar = json.loads(lesen('routinen_ausserhalb.json'))
+            from worker_tafel import werkstatt_wurzel
+            inventar = json.loads(lesen('routinen_ausserhalb.json', wurzel=werkstatt_wurzel()))
         except (WorkerFehler, ValueError) as exc:
             raise ValueError('Vollstaendigkeit nicht messbar: ' + str(exc)) from exc
         if not isinstance(inventar, list) or not all(isinstance(r, dict) and isinstance(r.get('id'), str) for r in inventar):

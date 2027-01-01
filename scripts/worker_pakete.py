@@ -6,9 +6,9 @@ Liest die sechs Python-Listen (`requirements-ci-hosted.txt`, `requirements-stack
 `requirements-stack.lock.txt`, `requirements-adapter.txt`, `requirements-worker.txt`,
 `requirements-eingabe.txt`) und die npm-Sperrdatei `package-lock.json`.
 Listen, npm-Dateien und Import-Belege kommen aus dem Repo, in dem dieses Skript liegt; nur der Auftrag
-`docs/worker/pakete.md` kommt vom Auftrags-Ort (Werkstatt). Fehlt eine Datei an ihrem Ort, bricht der Lauf ab.
+`docs/worker/pakete.md` kommt vom Rechner-Text-Ort (ohne Schalter: Werkstatt). Fehlt eine Datei an ihrem Ort, bricht der Lauf ab.
 Die Listen kommen aus `origin/main` (`git show`), nicht aus dem Arbeitsbaum, und werden in einen Temp-Ordner
-ausserhalb beider Repos kopiert; dort laufen `pip-audit` und `npm audit`. Mit `--nur-pruefen` (Probelauf
+ausserhalb von Werkzeug-Repo, Text-Ort und Werkstatt kopiert; dort laufen `pip-audit` und `npm audit`. Mit `--nur-pruefen` (Probelauf
 des Starters) kommen Listen und Auftrag aus dem jeweiligen Arbeitsbaum. Das Skript liest nur: keine Liste wird
 geaendert, nichts installiert, nichts auf GitHub geschrieben.
 
@@ -149,7 +149,8 @@ def json_objekt(rc, out, err, was, schluessel):
 class Aussen:
     def __init__(self, root=None):
         self.root = Path(root) if root else _WERKZEUG
-        self.auftrag_root = _REPO
+        from worker_werte import text_wurzel
+        self.auftrag_root = text_wurzel(_REPO)
 
     def lesen(self, rel, aus_arbeitsbaum):
         """Dateitext: normal `git show origin/main:<rel>`, mit `aus_arbeitsbaum` aus dem Arbeitsbaum.
@@ -742,7 +743,7 @@ def lauf(aussen, nur_pruefen=False, listen=None, heute=None):
                 "importe": import_inventar(aussen.import_fundstellen(aus_baum))}
     temp = Path(tempfile.mkdtemp(prefix="worker_pakete_"))    # ausserhalb des Arbeitsbaums
     ziel = (temp.resolve(), *temp.resolve().parents)
-    repo = next((r for r in (aussen.root, aussen.auftrag_root) if r.resolve() in ziel), None)
+    repo = next((r for r in (aussen.root, aussen.auftrag_root, _REPO) if r.resolve() in ziel), None)
     if repo is not None:
         rest = ""
         try:
