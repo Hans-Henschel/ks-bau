@@ -3,6 +3,7 @@
 V1: main im Prozess; Git-Testbefehle mit H6-Deckel 120 s (Testschutz,
 nicht Zieher-Limit; Überschreitung macht den Test rot).
 """
+import argparse
 import ast
 from datetime import timedelta
 import hashlib
@@ -1386,3 +1387,14 @@ def test_quell_zieher_ueber_l1_exit1(repo, capsys, monkeypatch, backend, tmp_pat
 def test_sequenz_beschriftung_ohne_semikolon_und_html():
     assert cb.slabel("a;b<c>#1") == "a#59;b#60;c#62;#35;1"
     assert cb.slabel("Lücke · C:/x_y (z)") == "Lücke · C:/x_y (z)"
+
+
+def test_ab1_code_bild_ohne_bilanz(tmp_path, monkeypatch):
+    import wartet_marke
+
+    kopf = "## Stand 2027-01-01 (ticket-7) — fertig gemeldet\nQuelle: FERTIG-Meldung (nachzug)\ngeparkt: Feld"
+    text = wartet_marke.bilanz_anhaengen(kopf, 7, "verworfen: nur erzaehlt")
+    quelle = dict(datei="gh:issue/7", praefix="", zeit="2027-01-01T10:00:00Z", text=text, art="issue")
+    monkeypatch.setattr(cb, "marken_quellen", lambda root, args, luecken: [quelle])
+    d = cb.marken_ziehen(tmp_path, argparse.Namespace(nr=7, plan=None))
+    assert [m["marke"] for m in d["marken"]] == ["geparkt"]

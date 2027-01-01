@@ -3,6 +3,7 @@ import json
 
 import pytest
 import ereignis as e
+import wartet_marke
 from test_ereignis_form import Github, kommentar
 
 
@@ -604,7 +605,6 @@ def test_blosse_zustimmung_ist_abnehmbar(gh, capsys, fall):
     assert ev['abnahme'] == ('E2' if fall == 'passend' else None)
     assert any(x['id'] == 'E1' for x in stand['ungeprueft']) == (fall != 'passend')
 def test_ab1_ereignis_kandidat_ohne_bilanz():
-    wartet_marke = pytest.importorskip("wartet_marke")
     kopf = ("## Stand 2027-01-01 (ticket-7) — fertig gemeldet\nQuelle: FERTIG-Meldung (nachzug)\n"
             "Wartet auf Hans: Nichts")
     zitat = "Gebaut. · Hans (wörtlich): ja · Fingerabdruck: sha:abc"
