@@ -42,7 +42,9 @@ TAFEL_BELEG = "Halte-Tafel abschluss="
 NEU, OFFEN, ABGENOMMEN, GEPARKT = "neu", "offen", "abgenommen", "geparkt"
 ZUSTAENDE = (NEU, OFFEN, ABGENOMMEN, GEPARKT)   # zugleich die Ordnung je Bereich
 MIT_BILANZ = (NEU, ABGENOMMEN)
-OHNE_ZIEL = "—"
+OHNE_ZIEL = "–"
+# Eigener Absatz zwischen den Bereichen und vor den Bilanzen (freigegebenes Muster).
+ABSTAND = "&nbsp;"
 LEGENDE = ("Zustand: `neu` = fertig, wartet auf Abnahme · `offen` = in Arbeit · `abgenommen` · `geparkt`. "
            "Bei `offen` und `geparkt` sagt die Zeit, wann die Zeile zuletzt eingetragen wurde, nicht, wann sich "
            "das Ticket zuletzt bewegt hat.")
@@ -73,6 +75,7 @@ class Zeile:
     satz: str          # schon fuer die Tabellen-Zelle maskiert
     ziel: str          # dito
     zeit: datetime
+    titel: str = ""    # Ticket-Titel, mit `name_bereinigen` fuer die Zelle tauglich
 
 
 @dataclass
@@ -88,6 +91,7 @@ class Bilanz:
     url: str           # Kommentar am Ticket, aus dem der Text stammt
     text: str          # Wortlaut, zeichengleich
     wort: str = ""     # ganze Zeile mit Hans' Wort, leer bis zur Abnahme
+    zeit: str = ""     # Zeit des Kommentars, "TT.MM.JJJJ, HH:MM Uhr" (Europe/Berlin)
 
 
 @dataclass
@@ -127,7 +131,7 @@ def zelle(text):
 def absatz(text):
     """Ein Absatz, der nicht als Ueberschrift, Tabelle oder Zitat gelesen wird."""
     t = einzeilig(text).replace("<", "&lt;")
-    return "\\" + t if t.startswith(("#", "|", ">")) else t
+    return "\\" + t if t.startswith(("#", "|", ">")) or t == ABSTAND else t
 
 
 def name_bereinigen(text):
@@ -166,8 +170,10 @@ def zeit_kurz(zeit):
 
 def _tabellen_zeile(z):
     ticket = "[#%d](%s)" % (z.nr, ticket_url(z.nr))
+    if z.titel:
+        ticket += " " + z.titel
     if z.zustand in MIT_BILANZ:
-        ticket += " · **[Bilanz ↓](#bilanz-%d)**" % z.nr
+        ticket += " **[Bilanz ↓](#bilanz-%d)**" % z.nr
     return "| %s | %s | %s | %s | %s <!-- ks-zeile %d %s %s --> |" % (
         z.zustand, ticket, z.satz, z.ziel, zeit_kurz(z.zeit), z.nr, z.zustand, z.zeit.isoformat())
 
@@ -179,30 +185,40 @@ def ausgeben(seite):
     bloecke.append(LEGENDE)
     marken = _anker_je_bereich(seite)
     folge = []
-    for b in seite.bereiche:
+    for i, b in enumerate(seite.bereiche):
+        if i:
+            bloecke.append(ABSTAND)
         bloecke.append("## " + b.name)
         if b.text:
             bloecke.append(b.text)
         zeilen = _ordnen(b.zeilen)
         bloecke.append("\n".join([KOPFZEILE, TRENNZEILE] + [_tabellen_zeile(z) for z in zeilen]))
         folge += [(z, b) for z in zeilen if z.zustand in MIT_BILANZ]
+    if seite.bereiche:
+        bloecke.append(ABSTAND)
     bloecke.append("## Bilanzen")
     for z, b in folge:
         bilanz = seite.bilanzen[z.nr]
+        zurueck = "[↑ zurück zur Tabelle](#%s)" % marken[b.name]
+        # Die Ueberschrift traegt die Sprungmarke `#bilanz-<nr>` der Tabellen-Zeile.
         bloecke.append("### Bilanz #%d" % z.nr)
-        bloecke.append("**%s**" % bilanz.titel)
-        bloecke.append("Herkunft: [Abschluss-Stand am Ticket #%d](%s)" % (z.nr, bilanz.url))
+        bloecke.append("**[#%d](%s) %s**" % (z.nr, ticket_url(z.nr), bilanz.titel))
+        bloecke.append("Bilanz aus dem Ticket, %s · %s · Herkunft: [Abschluss-Stand am Ticket #%d](%s)"
+                       % (bilanz.zeit, zurueck, z.nr, bilanz.url))
         if bilanz.wort:
             bloecke.append(bilanz.wort)
         bloecke.append("\n".join(als_zitat(bilanz.text)))
-        bloecke.append("[↑ zurück zur Tabelle](#%s)" % marken[b.name])
+        bloecke.append(zurueck)
     return "\n\n".join(bloecke) + "\n"
 
 
 _KOPF = re.compile(r"^# (.*) \(\[#(\d+)\]\(\S+\)\)$")
-_ZEILE = re.compile(r"^\| (%s) \| \[#(\d+)\]\([^)]*\)(?: · \*\*\[Bilanz ↓\]\(#bilanz-\d+\)\*\*)? \| (.*?) \| (.*?) \| "
-                    r"\d\d\.\d\d\. \d\d:\d\d <!-- ks-zeile (\d+) \1 (\S+) --> \|$" % "|".join(ZUSTAENDE))
-_HERKUNFT = re.compile(r"^Herkunft: \[Abschluss-Stand am Ticket #\d+\]\((\S*)\)$")
+_ZEILE = re.compile(r"^\| (%s) \| \[#(\d+)\]\([^)]*\)([^|]*?)(?: \*\*\[Bilanz ↓\]\(#bilanz-\d+\)\*\*)? "
+                    r"\| (.*?) \| (.*?) \| \d\d\.\d\d\. \d\d:\d\d <!-- ks-zeile (\d+) \1 (\S+) --> \|$"
+                    % "|".join(ZUSTAENDE))
+_BILANZ_TITEL = re.compile(r"^\*\*\[#\d+\]\([^)]*\) (.*)\*\*$")
+_HERKUNFT = re.compile(r"^Bilanz aus dem Ticket, (.*?) · \[↑ zurück zur Tabelle\]\(#[^)]*\) · "
+                       r"Herkunft: \[Abschluss-Stand am Ticket #\d+\]\((\S*)\)$")
 
 
 def _treffer(muster, zeile, was):
@@ -250,6 +266,8 @@ def _zerlegen(text):
                 vor_legende = False
             elif vor_legende:
                 seite.kopf = z
+            elif z == ABSTAND:
+                continue
             elif z == "## Bilanzen":
                 in_bilanzen = True
             elif z.startswith("## "):
@@ -259,18 +277,20 @@ def _zerlegen(text):
                 continue
             elif z.startswith("|"):
                 m = _ZEILE.match(z)
-                if m is None or m[2] != m[5]:
+                if m is None or m[2] != m[6]:
                     raise ValueError("Tabellen-Zeile unlesbar: " + z[:80])
-                bereich.zeilen.append(Zeile(int(m[2]), m[1], m[3], m[4], datetime.fromisoformat(m[6])))
+                bereich.zeilen.append(Zeile(int(m[2]), m[1], m[4], m[5], datetime.fromisoformat(m[7]),
+                                            m[3].removeprefix(" ")))
             else:
                 bereich.text = z
         elif z.startswith("### Bilanz #"):
             nr = int(z[len("### Bilanz #"):])
             seite.bilanzen[nr] = Bilanz(None, "", "")
         elif seite.bilanzen[nr].titel is None:
-            seite.bilanzen[nr].titel = z[2:-2]
-        elif z.startswith("Herkunft: "):
-            seite.bilanzen[nr].url = _treffer(_HERKUNFT, z, "Herkunft-Zeile")[1]
+            seite.bilanzen[nr].titel = _treffer(_BILANZ_TITEL, z, "Bilanz-Kopf")[1]
+        elif z.startswith("Bilanz aus dem Ticket, "):
+            m = _treffer(_HERKUNFT, z, "Herkunft-Zeile")
+            seite.bilanzen[nr].zeit, seite.bilanzen[nr].url = m[1], m[2]
         elif z.startswith("**Abgenommen am "):
             seite.bilanzen[nr].wort = z
     zitat_sichern()
@@ -314,11 +334,12 @@ def uebersicht_setzen(alt, seite, jetzt):
 
 
 def juengster_stand(kommentare):
-    """(url, Bilanz oder None) des juengsten Abschluss-Stands; None ohne Abschluss-Stand. `kommentare` alt -> neu."""
+    """(url, Bilanz oder None, createdAt) des juengsten Abschluss-Stands; None ohne Abschluss-Stand.
+    `kommentare` alt -> neu."""
     for k in reversed(kommentare):
         body = k.get("body") or ""
         if ist_auto_stand(body):
-            return k.get("url") or "", bilanz_abtrennen(body)[1]
+            return k.get("url") or "", bilanz_abtrennen(body)[1], k.get("createdAt") or ""
     return None
 
 
@@ -328,15 +349,24 @@ def kommentar_nr(url):
     return int(m[1]) if m else 0
 
 
-def bilanz_lesen(nr):
-    """Bilanz aus dem juengsten Abschluss-Stand am Ticket; ohne sie `Fehler`."""
-    ticket = ticket_lesen(nr)
+def kommentar_zeit(wann):
+    """`createdAt` eines Kommentars als "TT.MM.JJJJ, HH:MM Uhr" in Europe/Berlin."""
+    try:
+        zeit = datetime.fromisoformat(wann.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise Fehler("Zeit des Kommentars unlesbar (%s). Nichts geschrieben. Nächster Schritt: Befehl "
+                     "wiederholen." % (wann or "leer")) from exc
+    return zeit.astimezone(berlin()).strftime("%d.%m.%Y, %H:%M Uhr")
+
+
+def bilanz_lesen(nr, ticket):
+    """Bilanz aus dem juengsten Abschluss-Stand in `ticket` (Daten von `ticket_lesen`); ohne sie `Fehler`."""
     stand = juengster_stand(ticket["comments"])
     if stand is None or stand[1] is None:
         raise Fehler("#%d: %s. Nichts geschrieben. Nächster Schritt: die Sitzung meldet FERTIG noch einmal."
                      % (nr, "kein Abschluss-Stand am Ticket" if stand is None
                         else "der jüngste Abschluss-Stand trägt keine Bilanz"))
-    return Bilanz(name_bereinigen(ticket["title"]), stand[0], stand[1])
+    return Bilanz(name_bereinigen(ticket["title"]), stand[0], stand[1], zeit=kommentar_zeit(stand[2]))
 
 
 def ohne_einzelwort(ticket):
@@ -580,7 +610,8 @@ def befehl_eintragen(a):
         alt = seite.zeile(a.nr)
         abnahme.clear()
         # Erst NACH der Seite und je Schreibversuch: ein Stand von vorher ersetzt sonst eine neuere Bilanz.
-        bilanz = bilanz_lesen(a.nr) if zustand == NEU else None
+        ticket = ticket_lesen(a.nr)
+        bilanz = bilanz_lesen(a.nr, ticket) if zustand == NEU else None
         bisher = seite.bilanzen.get(a.nr)
         if bilanz is not None and bisher is not None and kommentar_nr(bisher.url) > kommentar_nr(bilanz.url):
             raise Fehler("#%d: Seite %d.md zeigt schon einen neueren Kommentar als der gelesene Abschluss-Stand. "
@@ -596,7 +627,8 @@ def befehl_eintragen(a):
         if not wohin or not was:
             raise Aufruffehler("#%d steht noch nicht auf der Seite: --bereich und --satz angeben." % a.nr)
         seite.entfernen(a.nr)
-        seite.bereich(wohin).zeilen.append(Zeile(a.nr, zustand, was, ziel or OHNE_ZIEL, zeit))
+        seite.bereich(wohin).zeilen.append(Zeile(a.nr, zustand, was, ziel or OHNE_ZIEL, zeit,
+                                                 name_bereinigen(ticket["title"])))
         if bilanz is not None:
             seite.bilanzen[a.nr] = bilanz
         return seite

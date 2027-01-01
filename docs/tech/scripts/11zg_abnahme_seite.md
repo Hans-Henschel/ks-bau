@@ -22,13 +22,14 @@
 
 ## Form der Seite (Vertrag mit #6288)
 
-- Kopf `# <Name> ([#<nr>](…))`, optional ein Absatz, die Legenden-Zeile, je Bereich `## <Bereich>`, Beschreibung, Tabelle; zuletzt `## Bilanzen`.
+- Kopf `# <Name> ([#<nr>](…))`, optional ein Absatz, die Legenden-Zeile, je Bereich `## <Bereich>`, Beschreibung, Tabelle; zuletzt `## Bilanzen`. Zwischen zwei Bereichen und vor `## Bilanzen` steht ein eigener Absatz `&nbsp;`.
 - Spalten: `Zustand` · `Ticket` · `Was jetzt anders ist / woran es hängt` · `Ziel getroffen` · `Datum, Uhrzeit`.
 - Zustände `neu` · `offen` · `abgenommen` · `geparkt`, in dieser Ordnung, darin das Jüngste oben.
 - Am Ende der Datums-Zelle: `<!-- ks-zeile <nr> <zustand> <ISO-Zeit mit Zeitzone> -->`. Zeiten sind `Europe/Berlin`.
 - In Zellen sind `|` als `\|`, `\` als `\\`, `<` als `&lt;` geschrieben; Zeilenumbrüche werden Leerzeichen.
-- Die Ticket-Zelle einer `neu`- oder `abgenommen`-Zeile trägt `**[Bilanz ↓](#bilanz-<nr>)**`.
-- Bilanz unter `### Bilanz #<nr>` (Anker `#bilanz-<nr>`): Titel, Herkunft mit Link auf den Kommentar, ggf. Hans' Wort, Bilanz in `> `-Zeilen (gemeinsame Form: `wartet_marke.als_zitat` / `aus_zitat`), Rücksprung `↑ zurück zur Tabelle` auf den Bereich.
+- Die Ticket-Zelle trägt Link und Ticket-Titel (Stand beim Eintragen; `[ ]` werden `( )`, `|` und `\` werden `/`), bei `neu` und `abgenommen` dahinter `**[Bilanz ↓](#bilanz-<nr>)**`. Ein später geänderter Titel ist keine Lücke.
+- `Ziel getroffen` ist bei Zeilen ohne Ergebnis `–`.
+- Bilanz unter `### Bilanz #<nr>` (Anker `#bilanz-<nr>`): `**[#<nr>](…) <Titel>**`, eine Zeile `Bilanz aus dem Ticket, TT.MM.JJJJ, HH:MM Uhr · [↑ zurück zur Tabelle](#<bereich>) · Herkunft: [Abschluss-Stand am Ticket #<nr>](…)` (Zeit des Kommentars, `Europe/Berlin`), ggf. Hans' Wort, Bilanz in `> `-Zeilen (gemeinsame Form: `wartet_marke.als_zitat` / `aus_zitat`), am Ende noch einmal der Rücksprung.
 - `README.md`: je Seite Link, Zahl `neu`, Zahl `offen`, letzte Änderung; Marke `<!-- ks-uebersicht -->`. Ohne diese Marke wird die Datei nur ersetzt, wenn sie genau der Platzhalter des Zweigs ist (`# Abnahme-Seiten` und „Noch keine Seite angelegt (Ticket #6418).“); mit Marke muss sie zeichengleich die eigene Form haben. Sonst Exit 1, nichts überschrieben.
 - Lesen: `repos/Hans-Henschel/kalter-stern/contents/<nr>.md?ref=abnahme`.
 

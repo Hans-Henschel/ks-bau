@@ -442,3 +442,31 @@ def test_ab2_eintragen_ersetzt_nie_eine_neuere_bilanz(gh, fall, capsys):
         assert "neueren Kommentar" in capsys.readouterr().err
     if fall == "ohne_409":
         assert gh.schreibaufrufe == []
+
+
+def test_ab2_aussehen_wie_im_freigegebenen_muster(gh):
+    """Auszuege des freigegebenen Musters mit erfundenen Inhalten: Titel in der Zeile, Abstand, Bilanz-Kopf."""
+    titel = "Plan: Lampen [A|B] der Wahl (A\u2013D)"
+    gh.ticket(8, titel, eltern=10, bilanz="FERTIG: Plan steht")
+    gh.tickets[8]["comments"][-1]["createdAt"] = "2026-12-31T16:19:00Z"      # 17:19 in Berlin
+    gh.ticket(9, "Regal bauen", eltern=10)
+    assert eintragen(8, bereich="Grundbau der Wahl") == 0
+    assert ab.main(["eintragen", "9", "--seite", "10", "--zustand", "offen", "--bereich", "Rest",
+                    "--satz", "in Arbeit"]) == 0
+    text = gh.dateien["10.md"]
+    url = "https://github.com/%s/issues/8" % ab.REPO
+    sauber = "Plan: Lampen (A/B) der Wahl (A\u2013D)"
+    assert "| neu | [#8](%s) %s **[Bilanz \u2193](#bilanz-8)** | Neu gebaut | ja | " % (url, sauber) in text
+    assert "/issues/9) Regal bauen | in Arbeit | \u2013 | " in text
+    assert "\n\n&nbsp;\n\n## Rest\n" in text and "\n\n&nbsp;\n\n## Bilanzen\n" in text
+    assert text.count("&nbsp;") == 2
+    zurueck = "[\u2191 zur\u00fcck zur Tabelle](#grundbau-der-wahl)"
+    assert ("\n**[#8](%s) %s**\n\nBilanz aus dem Ticket, 31.12.2026, 17:19 Uhr \u00b7 %s \u00b7 "
+            % (url, sauber, zurueck)) in text
+    kopfzeile = next(z for z in text.split("\n") if z.startswith("Bilanz aus dem Ticket"))
+    assert "(https://example.test/8#issuecomment-1)" in kopfzeile       # Herkunft in derselben Zeile
+    assert "> FERTIG: Plan steht  \n\n%s\n" % zurueck in text
+    assert ab.ausgeben(ab.einlesen(text)) == text
+    # Ein umbenanntes Ticket ist keine Luecke.
+    gh.tickets[8].update(title="Anders benannt", state="CLOSED", closedAt="2027-01-02T00:00:00Z")
+    assert ab.main(["pruefen", "10"]) == 0
