@@ -5174,9 +5174,12 @@ def _audit_start(args, pruefung_id, pairing):
             plan_wurzel = Path(wurzeln.papier_basis(workspace_root=str(_HERE.parent)))
         except wurzeln.WurzelFehler as exc:
             raise pruef_zeilen.PruefZeilenFehler(f"Audit: {exc}") from exc
-    from pruef_unterlagen import _stderr
+    from pruef_unterlagen import _stderr, bau_bericht_pruefen
+    from utils import atomic_write_text
     import shlex
 
+    lauf = audit_code_review.AuditLauf(
+        repo, ticket, pruefung_id, docs, plan_wurzel=plan_wurzel)
     prompt_file = getattr(args, "prompt_file", None)
     if prompt_file is not None:
         prompt = Path(prompt_file)
@@ -5191,10 +5194,31 @@ def _audit_start(args, pruefung_id, pairing):
                     shlex.quote(str(_HERE / "pruef_unterlagen.py")),
                     shlex.quote(str(prompt)), shlex.quote(str(repo)),
                     shlex.quote(str(prompt.with_name(prompt.stem + "_mit_unterlagen.md"))))
-                _stderr("[AUDIT] Hinweis: Abschnitt '## Bau-Bericht' fehlt; Unterlagen "
-                        "erstellen mit: %s\n" % befehl)
-    return audit_code_review.AuditLauf(
-        repo, ticket, pruefung_id, docs, plan_wurzel=plan_wurzel)
+                try:
+                    bericht, blockade = bau_bericht_pruefen(str(repo), "")
+                    text = (prueftext + "\n\n## Bau-Bericht (vom Werkzeug angehängt; #5971)\n\n"
+                            "Der Auftrag trug keinen Abschnitt „Bau-Bericht“. Nennt er oben "
+                            "selbst Berichte mit Fundort, gelten sie ebenso als Prüfmaterial.\n\n"
+                            + bericht)
+                    text = text.encode("utf-8", errors="backslashreplace").decode("utf-8")
+                    ziel = lauf._laufordner() / "auftrag_mit_berichten.md"
+                    ziel.parent.mkdir(parents=True, exist_ok=True)
+                    with contextlib.redirect_stdout(sys.stderr):
+                        atomic_write_text(ziel, text, caller_hint="audit-bau-berichte")
+                    hinweis = ("[AUDIT] Hinweis: Abschnitt '## Bau-Bericht' fehlte; "
+                               "Berichte angehängt (%d Zeilen): %s" %
+                               (len(bericht.splitlines()), ziel))
+                    if blockade:
+                        hinweis += (" — ACHTUNG: Bau-Bericht fehlt für neue oder geänderte "
+                                    "Tests; die Prüfer werden voraussichtlich blockieren. "
+                                    "Lauf jetzt abbrechen und Bericht beilegen.")
+                    _stderr(hinweis + "\n")
+                    lauf.ergaenzter_auftrag = ziel
+                except Exception as exc:
+                    # Dateisystem/Berichtsuche: kein neues Tor am Hand-Eingang.
+                    _stderr("[AUDIT] Hinweis: Abschnitt '## Bau-Bericht' fehlt; Unterlagen "
+                            "erstellen mit: %s — Anhängen gescheitert: %s\n" % (befehl, exc))
+    return lauf
 
 
 def cmd_check(args, register=None):
@@ -5518,6 +5542,11 @@ def cmd_check(args, register=None):
     import pruef_zeilen
     try:
         audit_lauf = _audit_start(args, pruefung_id, pairing)
+        if audit_lauf is not None and audit_lauf.ergaenzter_auftrag is not None:
+            ergaenzt = audit_lauf.ergaenzter_auftrag
+            papier_quellen = [str(ergaenzt) if Path(p).resolve() == prompt_path.resolve()
+                              else p for p in papier_quellen]
+            prompt_path = ergaenzt
     except (pruef_zeilen.PruefZeilenFehler, OSError, ValueError) as exc:
         sys.stderr.write("FEHLER (Audit-Vertrag): %s\n" % exc)
         return EX_RUN_ERROR
@@ -6151,7 +6180,9 @@ def cmd_check(args, register=None):
         "papier_fassungen": papier_fassungen,
         "native": args.native,
         "native_key": key,
-        "prompt_file": str(prompt_path),
+        "prompt_file": str(Path(args.prompt_file)),
+        **({"prompt_file_ergaenzt": str(prompt_path)}
+           if audit_lauf is not None and audit_lauf.ergaenzter_auftrag is not None else {}),
         # 80-t1365: intern [] auf allen Pfaden, extern ohne Blockade Alt-Schema.
         # #5420: weicht der Platz vom gestarteten Namen ab, steht er als `platz`
         # im Befund — daraus baut eine Wiederholung ihren Pin.

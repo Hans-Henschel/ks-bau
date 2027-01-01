@@ -1946,6 +1946,111 @@ def _war8_lauf(repo, lauf_id, roh, *, monkeypatch, antwort, stufe="leicht",
     return lauf, finding
 
 
+def _5971_handlauf(werk, issue, monkeypatch, capsys, *, abschnitt=False,
+                  fehlt=False, schreibfehler=False):
+    """Echter Handweg bis zu den gemeinsamen, an Modelle gesendeten Papieren."""
+    repo, _ = werk
+    _gc_grenzen(monkeypatch, issue, "GO", "erfolgreich")
+    monkeypatch.setattr(gc, "waehle_pairing", lambda *a, **kw: (
+        [("opencode", "openai/gpt-6.1-sol"),
+         ("opencode", "opencode-go/deepseek-v4.1-flash")], "probe", []))
+    prompt = repo / "plan.md"
+    prompt.write_bytes(b"# Handauftrag\r\n" + (
+        b"\r\n## Bau-Bericht\r\nVorhandener Bericht\r\n" if abschnitt else b""))
+    vorher = prompt.read_bytes()
+    (repo / ".git/info/exclude").write_text("_runtime/\n", encoding="utf-8")
+    runtime = repo / "_runtime"
+    runtime.mkdir(exist_ok=True)
+    if fehlt:
+        test = repo / "tests" / "test_neu.py"
+        test.parent.mkdir()
+        test.write_text("def test_neu():\n    assert True\n", encoding="utf-8")
+        _git(repo, "add", "tests/test_neu.py")
+        _git(repo, "commit", "-m", "neuer Test ohne Bericht")
+    else:
+        (runtime / "build_probe_out.txt").write_text(
+            "# Grund: Bericht-Volltext (fixture)\nBERICHT-5971\n" + "voll\n" * 500,
+            encoding="utf-8")
+    if schreibfehler:
+        from utils import atomic_write_text as echt_schreiben
+
+        def schreiben(pfad, *a, **kw):
+            if Path(pfad).name == "auftrag_mit_berichten.md":
+                raise OSError("5971 Schreibprobe")
+            return echt_schreiben(pfad, *a, **kw)
+
+        monkeypatch.setattr("utils.atomic_write_text", schreiben)
+    gesendet = []
+
+    def adapter(cli, model, prompt_file, *a, **kw):
+        gesendet.append((Path(prompt_file).read_bytes(),
+                         [Path(p).read_bytes() for p in kw["papier_datei"]]))
+        return dict(cli=cli, model=model, adapter_exit=0, returncode=0,
+                    raw_output="VERDIKT: GO\n", error="")
+
+    monkeypatch.setattr(gc, "run_adapter", adapter)
+    args = _war8_args(repo)
+    args.audit_lauf = "probe5971"
+    args.prompt_file = prompt.as_posix()
+    zusatz = repo / "zusatz.md"
+    zusatz.write_bytes(b"Weiteres Papier\n")
+    args.papier_datei = [str(prompt), str(zusatz)]
+    code = gc.cmd_check(args)
+    ausgabe = capsys.readouterr()
+    assert code == 0, ausgabe.err + ausgabe.out
+    report = json.loads(ausgabe.out)
+    assert prompt.read_bytes() == vorher
+    assert report["prompt_file"] == str(prompt)
+    assert len(gesendet) == 2
+    assert gesendet[0] == gesendet[1]
+    assert all(papiere[1] == zusatz.read_bytes() for _, papiere in gesendet)
+    return repo, vorher, gesendet[0], report, ausgabe.err
+
+
+def test_5971_auftrag_ohne_abschnitt_bekommt_berichte(werk, issue, monkeypatch, capsys):
+    repo, vorher, (prompt, papiere), report, err = _5971_handlauf(
+        werk, issue, monkeypatch, capsys)
+    ergaenzt = repo / "_runtime/audit/3392/probe5971/auftrag_mit_berichten.md"
+    assert report["prompt_file_ergaenzt"] == str(ergaenzt)
+    assert papiere[0] == ergaenzt.read_bytes()
+    assert b"BERICHT-5971" in papiere[0] and papiere[0].count(b"voll\n") == 500
+    assert "## Bau-Bericht (vom Werkzeug angehängt; #5971)" in papiere[0].decode()
+    assert b"BERICHT-5971" in prompt
+    assert str(ergaenzt) in err and "Berichte angehängt (" in err and " Zeilen)" in err
+    assert vorher == b"# Handauftrag\r\n"
+
+
+def test_5971_auftrag_mit_abschnitt_bleibt(werk, issue, monkeypatch, capsys):
+    repo, vorher, (prompt, papiere), report, err = _5971_handlauf(
+        werk, issue, monkeypatch, capsys, abschnitt=True)
+    assert papiere[0] == vorher
+    assert b"Vorhandener Bericht" in prompt
+    assert "prompt_file_ergaenzt" not in report
+    assert not list((repo / "_runtime/audit").rglob("auftrag_mit_berichten.md"))
+    assert "[AUDIT] Hinweis:" not in err
+
+
+def test_5971_fehlender_bericht_blockiert_weiter_und_ist_laut(
+        werk, issue, monkeypatch, capsys):
+    _, _, (prompt, papiere), report, err = _5971_handlauf(
+        werk, issue, monkeypatch, capsys, fehlt=True)
+    assert b"PRUEFBLOCKADE: Bau-Bericht fehlt" in papiere[0]
+    assert b"PRUEFBLOCKADE: Bau-Bericht fehlt" in prompt
+    assert "prompt_file_ergaenzt" in report
+    assert " — ACHTUNG: Bau-Bericht fehlt für neue oder geänderte Tests; " in err
+    assert "Lauf jetzt abbrechen und Bericht beilegen." in err
+
+
+def test_5971_anhaengen_scheitert_audit_laeuft_weiter(werk, issue, monkeypatch, capsys):
+    _, vorher, (prompt, papiere), report, err = _5971_handlauf(
+        werk, issue, monkeypatch, capsys, schreibfehler=True)
+    assert papiere[0] == vorher
+    assert b"Handauftrag" in prompt
+    assert "prompt_file_ergaenzt" not in report
+    assert "Unterlagen erstellen mit: python " in err
+    assert "5971 Schreibprobe" in err
+
+
 def _war8_args(repo):
     return SimpleNamespace(
         native="claude", prompt_file=str(repo / "plan.md"), effort=None, timeout=0,
