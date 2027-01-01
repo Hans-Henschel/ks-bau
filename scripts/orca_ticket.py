@@ -2677,7 +2677,7 @@ def ende_naht(naht, nr, *, lesend=False):
     alte = [z for z in ziele if z.repo is None]
     if not alte:
         return naht
-    if any(z.repo is not None for z in ziele) and not any(os.path.lexists(z.pfad) for z in alte):
+    if not any(os.path.lexists(z.pfad) for z in alte):
         print(f"HINWEIS: Ticket #{nr}: alte Registrierung ohne Ordner; ks-bau-Weg unveraendert",
               file=sys.stderr)
         return naht
@@ -8105,6 +8105,18 @@ def _beenden(naht, b, wort, *, raeumwirkungen, hinweise_ausgegeben, sammel=False
             # GL-39 N1: `rm` ist gescheitert (Exit 0 mit Ordner noch da ODER Exit!=0 als OrcaAusfall, dann ist die
             # "noch da"-Pruefung uebersprungen) und der Ordner steht noch: nur lesend, wer ihn haelt.
             text += " · " + halter_nach_fehler(naht, nr, pfad, text)
+        elif rm_angefordert and not os.path.lexists(pfad) and isinstance(naht, _AltEndeNaht):
+            # #6466: nach Ordner-Verlust keinen neuen Raeum-Entscheid treffen;
+            # nur einen belegten Rest im richtigen Repo als ausfuehrbaren Handgriff nennen.
+            from ticket_sitzung import PAPIER_PROJEKT
+            try:
+                haupt = Path(naht.grundkopie_pfad(PAPIER_PROJEKT))
+                rest = naht.git("branch", "--list", b.ziel.zweig, cwd=haupt)
+                if rest.returncode == 0 and not lesung_vollstaendig(rest) and rest.stdout.strip():
+                    text += " · Rest-Befehl: " + subprocess.list2cmdline(
+                        ["git", "-C", str(haupt), "branch", "-d", b.ziel.zweig])
+            except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit, subprocess.SubprocessError):
+                pass  # Fehler-Nachlese an der Git-Grenze darf den urspruenglichen Abbruch nicht ersetzen.
         raise Abbruch(ergebnis(nr, zustand, ordner, zweig, orca, len(b.ignoriert), text)) from exc
     grund = "; ".join(filter(None, (grund, "Papier: schon weg" if b.papier_schon_weg else "",
                                    abschluss_nachziehen(naht, nr))))
