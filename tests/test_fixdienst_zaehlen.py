@@ -838,3 +838,12 @@ def test_stand_nur_rev_parse(welt, monkeypatch):
         assert Path(kwargs["cwd"]).resolve() == repo.resolve()
         assert kwargs["env"]["GIT_OPTIONAL_LOCKS"] == "0"
         assert "fetch" not in cmd and "checkout" not in cmd
+
+
+def test_ab1_triage_zaehlung_ohne_bilanz(welt):
+    wartet_marke = importlib.import_module("wartet_marke")
+    kopf = ("## Stand 2027-01-01 (ticket-4565) — fertig gemeldet\nQuelle: FERTIG-Meldung (nachzug)\n"
+            "Wartet auf Hans: Nichts")
+    stand = wartet_marke.bilanz_anhaengen(kopf, 4565, "Triage 182: sofort")
+    erg = welt.fz.triage_lesen([{"id": 1, "body": stand}, {"id": 2, "body": "Triage 183: sofort"}])
+    assert erg["zeilen"] == 1 and erg["ungueltig"] == [] and erg["abgezogen"] == ["183"]
