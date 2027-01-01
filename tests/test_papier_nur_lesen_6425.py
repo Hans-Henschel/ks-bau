@@ -1,9 +1,9 @@
 """#6425: Papier bleibt fuer Helfer lesbar, ist aber kein Schreibziel.
 
-Vorab RED: cmd_run gibt Claude heute keine Read-Regel fuer Ticket-Papier.
-Betroffen: cli_adapter, mainfolder-Kern/Huelle, build; Abhaengigkeiten:
-Wurzel-Aufloeser, ShellWriteScan und die fuenf unveraenderten Hook-Adapter.
-Anfangsstand dieser Dateien: sauber; neue Testdatei: leer.
+Runde 5, vorab RED: Move-Ziele umgehen den OpenCode-Riegel; deutsche
+Anfuehrungszeichen und URLs werden als lokale Plan-Pfade fehlgedeutet.
+Betroffen: opencode_gate_adapter, brief_preflight, dessen Referenz und diese Tests.
+Abhaengigkeiten: _v4a_patch, mainfolder, JS-Plugin; unveraendert. Anfangsstand sauber.
 """
 import json
 import os
@@ -180,7 +180,8 @@ def test_waechter_sperrt_nur_im_ordner(tmp_path, monkeypatch, windows):
     assert mf.pruefe_edit("papier/plan.md", str(tmp_path)).blockiert
     assert mf.pruefe_edit("papier/teil/../plan.md", str(tmp_path)).blockiert
     assert not mf.pruefe_shell("git log 2>&1", str(tmp_path / "papier")).blockiert
-    assert mf.pruefe_shell('echo neu > "' + pfad + '"', str(tmp_path)).blockiert
+    shell_pfad = pfad if tmp_path.drive else (tmp_path / "PAPIER" / "plan.md").as_posix()
+    assert mf.pruefe_shell('echo neu > "' + shell_pfad + '"', str(tmp_path)).blockiert
     assert not mf.pruefe_shell('echo neu > "' + str(tmp_path / "papier2" / "plan.md") + '"', str(tmp_path)).blockiert
     assert not mf.pruefe_edit(str(tmp_path / "papier2" / "plan.md"), str(tmp_path)).blockiert
     assert not mf.pruefe_shell('python eigenes_skript.py', str(tmp_path)).blockiert
@@ -250,7 +251,7 @@ def _punkt25(tmp_path, monkeypatch, text="", **kw):
     return next(row for row in rows if row[0] == 25)
 
 
-@pytest.mark.parametrize("fall", ["fehlt", "relativ", "systemexit", "unlesbar", "plan_papier", "fett", "link"])
+@pytest.mark.parametrize("fall", ["fehlt", "relativ", "systemexit", "unlesbar", "plan_papier", "fett", "link", "anfuehrung"])
 def test_self_check_hinweis(tmp_path, monkeypatch, fall):
     """Nachbar test_self_check_good_brief_exit0_with_urteil prueft keine Plan-Lesbarkeit."""
     import brief_preflight as bp
@@ -278,12 +279,15 @@ def test_self_check_hinweis(tmp_path, monkeypatch, fall):
         text = "**docs/MEMO_fehlt.md**"
     elif fall == "link":
         text = "[docs/MEMO_fehlt.md](ziel)"
+    elif fall == "anfuehrung":
+        text = "„docs/MEMO_probe.md“"
     _, rows = bp.self_check(text, "probe", "ticket-1", str(tmp_path), str(tmp_path),
                             None, None, None, lese_lauf=True, **kw)
     row = next(row for row in rows if row[0] == 25)
     assert row[1] == bp._SC_BEDINGT
-    if fall == "relativ":
+    if fall in ("relativ", "anfuehrung"):
         assert str(plan) in row[3]
+        assert "nicht lesbar" not in row[3]
 
 
 @pytest.mark.parametrize("fall", ["absolut", "lokal", "parameter_relativ", "leer"])
@@ -301,7 +305,8 @@ def test_self_check_ohne_hinweis(tmp_path, monkeypatch, fall):
 
 
 @pytest.mark.parametrize("text", ["docs/x/BAUPLAN_*.md", "MEMO_x.md",
-                                "docs/KONZEPT_?.md", "docs/MEMO_[ab].md"])
+                                "docs/KONZEPT_?.md", "docs/MEMO_[ab].md",
+                                "https://example.invalid/docs/MEMO_probe.md"])
 def test_self_check_keine_pfadangabe(tmp_path, monkeypatch, text):
     """Nachbar test_self_check_ohne_hinweis prueft keine Muster/blossen Namen."""
     import brief_preflight as bp
@@ -326,8 +331,9 @@ def test_starter_zeigt_hinweis(tmp_path, monkeypatch, capsys, rc):
     assert ("self-check OK." if rc == 0 else "self-check Exit 2") in ausgabe
 
 
+@pytest.mark.parametrize("aktion", ["add", "move"])
 @pytest.mark.parametrize("tool", ["patch", "apply_patch"])
-def test_opencode_patch_prozess(tmp_path, monkeypatch, tool):
+def test_opencode_patch_prozess(tmp_path, monkeypatch, tool, aktion):
     """Nachbar test_opencode prueft edit/write, nicht patchText (Plan Vertrag 5).
 
     V1: Echter Prozess belegt fuer beide Namen den Adapter-Einstieg und Exit-Code.
@@ -338,7 +344,11 @@ def test_opencode_patch_prozess(tmp_path, monkeypatch, tool):
     for ziel, rc, grund in [(papier / "plan.md", 2, mf.NUR_LESEN_GRUND),
                             (tmp_path / "Bau_System" / "plan.md", 2, mf.HAUPTORDNER_GRUND),
                             (tmp_path / "werk" / "plan.md", 0, None)]:
-        patch = "*** Begin Patch\n*** Add File: " + ziel.as_posix() + "\n+Plan\n*** End Patch\n"
+        if aktion == "move":
+            patch = ("*** Begin Patch\n*** Update File: quelle.md\n*** Move to: "
+                     + ziel.as_posix() + "\n@@\n-alt\n+Plan\n*** End Patch\n")
+        else:
+            patch = "*** Begin Patch\n*** Add File: " + ziel.as_posix() + "\n+Plan\n*** End Patch\n"
         result = subprocess.run([sys.executable, str(adapter)], input=json.dumps({
             "tool": tool, "args": {"patchText": patch}, "cwd": str(tmp_path)}),
             text=True, capture_output=True, encoding="utf-8", timeout=30)

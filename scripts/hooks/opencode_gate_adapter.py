@@ -76,9 +76,10 @@ except Exception:
 # denselben V4A-Text wie Codex' apply_patch (WebFetch-verifiziert gegen packages/core/src/patch.ts
 # im echten OpenCode-Quellcode). EIN Parser statt zweier fast identischer Kopien.
 try:
-    from _v4a_patch import split_patch_sections as _split_patch_sections
+    from _v4a_patch import split_patch_sections as _split_patch_sections, split_move_targets as _split_move_targets
 except Exception:
     _split_patch_sections = None
+    _split_move_targets = None
 
 _EDIT_TOOLS = {"edit"}     # opencode 'edit' = In-Place-Aenderung (old/newString), Vertrag wie "Edit"
 _WRITE_TOOLS = {"write"}   # opencode 'write' = Voll-Inhalt-Schreiben, Vertrag wie "Write"
@@ -135,7 +136,7 @@ def _patch_sections(args):
     """Datei-Sektionen eines opencode apply_patch-Aufrufs (args.patchText) ueber denselben
     V4A-Parser wie Codex (scripts/hooks/_v4a_patch.py). Returns (sections, reason) - reason
     (str) = fail-closed-Block, dann sections None."""
-    if _split_patch_sections is None:
+    if _split_patch_sections is None or _split_move_targets is None:
         return None, ("V4A-Patch-Parser (_v4a_patch) nicht ladbar -> apply_patch im Zweifel "
                       "blockiert (fail-closed).")
     patch_text = args.get("patchText") if isinstance(args, dict) else None
@@ -147,7 +148,7 @@ def _patch_sections(args):
         # apply_patch-Aufruf auf eine Hauptordner-Datei lautlos durchlassen -> fail-closed.
         return None, ("apply_patch: Patch-Inhalt nicht extrahierbar, Ziel koennte Hauptordner-"
                       "Datei sein -> fail-closed.")
-    return _split_patch_sections(patch_text), None
+    return _split_patch_sections(patch_text) + [("move", t, "") for _, t in _split_move_targets(patch_text)], None
 
 
 def _check_apply_patch_mainfolder(sections, cwd):
