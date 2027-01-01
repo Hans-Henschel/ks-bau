@@ -799,6 +799,7 @@ def _ohne_nebenwege(monkeypatch):
     monkeypatch.setattr(ts, "_beispiele_pruefen", lambda *a, **k: (0, ""))
     monkeypatch.setattr(ts, "_werkzeug_in_kalter_stern", lambda *a, **k: ("", "", ""))
     monkeypatch.setattr(ts, "_papiere_form", lambda *a, **k: iter(()))
+    monkeypatch.setattr(ts, "_karten_freigabe", lambda *a: iter(()))     # eigene Faelle: test_landen_zielkarte.py
     monkeypatch.setattr(ts, "_landen_park_hinweis", lambda *a, **k: [])
     monkeypatch.setattr(ts, "_audit_kommentare_lesen", lambda *a, **k: [])
     monkeypatch.setattr(ts, "_audit_funde_maengel", lambda *a, **k: [])
