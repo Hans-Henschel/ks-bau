@@ -23,7 +23,7 @@ Schwere-/Bindungs-Skala für KS-Regeln: *wie verbindlich* ist die Regel, nicht w
 **P2 — Beispiele:** Pläne kompakt · parallele Tool-Calls · Prüfer-Familie nach Prüf-Stufe wählen (`regeln/bei-modell-runner-und-pruefer-wahl/feedback_pruefer_familie_router_egal_2026-10-02.md`) · Bericht-Hygiene.
 **P3 — Beispiele:** inkrementelle Varianten-Anzeige.
 
-**Einordnungstest P1 vs P2** (häufigster Streitfall): **P1** = konkreter Auslöser + Pflicht-Gate, dessen Auslassung den Prozess *ungültig* macht. **P2** = Default-Arbeitsweise, Abweichung mit genanntem Grund erlaubt. Ob eine Regel P0/P1 oder P2 trägt, entscheidet die Prüffrage in `regel_hinweis_statt_grenze`: Eine neue Regel trägt P0/P1 nur mit fester Klasse.
+**Einordnungstest P1 vs P2** (häufigster Streitfall): **P1** = konkreter Auslöser + Pflicht-Gate, dessen Auslassung den Prozess *ungültig* macht. **P2** = Default-Arbeitsweise, Abweichung mit genanntem Grund erlaubt. Ob eine Regel P0/P1 oder P2 trägt, entscheidet die Prüffrage in `regel_hinweis_statt_grenze`: Eine neue Regel trägt P0/P1 nur mit fester Klasse; eindeutig Prüfbares mit durchsetzendem Programm zählt als feste Klasse (Bindung P1).
 
 ## Rangfolge bei Widerspruch
 

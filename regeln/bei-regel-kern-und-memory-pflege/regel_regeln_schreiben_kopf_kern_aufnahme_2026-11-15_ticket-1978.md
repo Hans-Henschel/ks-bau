@@ -15,7 +15,7 @@ Für alle Sitzungen und jedes Werkzeug gilt diese Schreibweise im Kern, in `rege
 
 Eine Regel nennt den heutigen Geltungsbereich und Auslöser, die gebotene Handlung sowie nötige Ausnahmen und Stopps. Ein knapper kausaler Grund bleibt, wenn er die Anwendung erklärt.
 
-Vor der Bindung stellt der Schreiber die Prüffrage aus `regel_hinweis_statt_grenze`: Eine neue Regel trägt harte Wörter und P0 oder P1 nur in einer festen Klasse (Unrückholbares, Zugangsdaten, Halt, Ziel-Hoheit, stehendes Prozess-Tor); jede andere trägt P2 und die Hinweis-Form (Zweck, Anlass).
+Vor der Bindung stellt der Schreiber die Prüffrage aus `regel_hinweis_statt_grenze`: Eine neue Regel trägt harte Wörter und P0 oder P1 nur in einer festen Klasse (Unrückholbares, Zugangsdaten, Halt, Ziel-Hoheit, stehendes Prozess-Tor, eindeutig Prüfbares); jede andere trägt P2 und die Hinweis-Form (Zweck, Anlass). Die Klasse „eindeutig Prüfbares“ braucht ein durchsetzendes Programm, das den Ausweg nennt.
 
 Bevor eine bestehende Regel angewendet, geändert oder gestrichen wird, gilt der Konflikt-Weg in `regeln/bei-regel-kern-und-memory-pflege/regel_regelhaltung_hinterfragen_halt4_2026-11-15_ticket-1978.md`: Sinn · Profi-Weg · Ausnahme · streichen — bei Konflikt und bei Skepsis.
 
