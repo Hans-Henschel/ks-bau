@@ -1056,7 +1056,9 @@ def akten_ordner(cwd=None, *, argv=()):
             steuer = inhalt if gleich else argv[i + 1]
         if wert == '--':
             break
-    wurzel = ticket_ordner_hier(cwd if steuer is None else steuer)
+    wurzel = None if steuer is None else ticket_ordner_hier(steuer)
+    if wurzel is None or not (wurzel / 'config/verteiler.json').is_file():
+        wurzel = ticket_ordner_hier(cwd)
     return [] if wurzel is None else [wurzel]
 
 
@@ -1129,7 +1131,9 @@ def main(argv=None):
             except (OSError, ValueError, KeyError):
                 pass  # abbrechen_ticket meldet die unlesbare Akte, niemals stiller Erfolg.
     fremd = not zugeordnet or steuer is None or not (steuer / 'config/verteiler.json').is_file()
-    ergebnisse = abbrechen_ticket(nummer, ordner, melden=print)
+    # Projekt dient nur zur Ticket-Zuordnung. Akten und Marken gehoeren
+    # ausschliesslich in den Steuerbaum, auch vor der ersten gepackten Akte.
+    ergebnisse = abbrechen_ticket(nummer, [] if steuer is None else [steuer], melden=print)
     for zeile in abbruch_zeilen(ergebnisse):
         print(zeile)
     if not ergebnisse:
@@ -1171,7 +1175,11 @@ def _lauf_pfadwert(wert):
     schalter, gleich, inhalt = wert.partition('=')
     kandidat = inhalt if gleich and schalter.startswith('-') else wert
     try:
-        return _pfadwert(kandidat.split('::', 1)[0])
+        pfad = kandidat.split('::', 1)[0]
+        voll = _pfadwert(pfad)
+        if '/' not in pfad and '\\' not in pfad and voll.is_dir():
+            return None  # npm run build: ein Wort ist keine Ordner-Nennung.
+        return voll
     except (OSError, ValueError):
         return None  # Betriebssystem-Grenze: freier Befehlstext, kein Pfad.
 
@@ -1196,6 +1204,8 @@ def _beigabe(pfad, blind, geheim):
 
 def _genannte_eingaben(root, pfad, daten, geheim, *, nur_ignoriert):
     """Genannte Eingaben: nur ignoriertes Extra lesen, nie sauberen Bestand."""
+    if not nur_ignoriert and not pfad.exists():
+        raise VerteilerFehler('Genannter Pfad fehlt: ' + str(pfad))
     rel = pfad.relative_to(root).as_posix()
     if rel == '.':
         return set()  # Wurzel ist Arbeitsort, niemals ein genannter Eingabebaum.
@@ -1608,6 +1618,8 @@ def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetze
         identitaet['lauf_umgebung'] = lauf['umgebung']
     if projekt is not None:
         identitaet['projekt'] = {k: projekt[k] for k in ('ticket_ordner', 'head', 'origin')}
+        identitaet['projekt']['cwd'] = (arbeitsort.relative_to(projekt_root).as_posix()
+                                          if arbeitsort.is_relative_to(projekt_root) else None)
     identitaet = w.summe(json.dumps(identitaet, sort_keys=True).encode())
     text_summen = [text_summe(daten[p]) for p in texte]
     fp = w.summe(json.dumps({'identitaet': identitaet, 'dateien': fingerprint_daten,
@@ -1842,7 +1854,7 @@ def _datei_uebernahme(a, stand, p, ziel, daten, rueckkarte, meldungen, ergebnis_
     voll = w.sicherer_pfad(root, ziel)
     if daten is None and voll.is_dir() and ziel not in ergebnis_ordner:
         raise VerteilerFehler('verteiler_konflikt: Ordner am Loeschziel: ' + ziel +
-                             '; Auftrag: ' + a['auftrag'])
+                             '; Auftrag: ' + a['auftrag'] + '; Ergebnis-Ref: ' + a['ergebnis_ref'])
     if daten is not None and text:
         daten = _papier_inhalt(daten, rueckkarte)
     aktuell_daten = voll.read_bytes() if voll.is_file() else None
@@ -1879,7 +1891,7 @@ def _datei_uebernahme(a, stand, p, ziel, daten, rueckkarte, meldungen, ergebnis_
     if aktuell != neu and not passend:
         art = 'Projekt' if root != Path(a['ticket_ordner']) else 'Konflikt'
         raise VerteilerFehler('verteiler_konflikt: ' + art + ', nichts uebernommen: ' + p +
-                             '; Auftrag: ' + a['auftrag'])
+                             '; Auftrag: ' + a['auftrag'] + '; Ergebnis-Ref: ' + a['ergebnis_ref'])
     return (voll, daten, aktuell == neu), neu, umgeleitet
 
 
@@ -1899,6 +1911,7 @@ def _projekt_uebernahme(a, ergebnis, ref, rueckkarte, meldungen):
         if not umgeleitet:
             summen[p] = neu
         schreiben.append(plan)
+        rueckkarte[(Path(ergebnis['projekt']['kopie']) / p).as_posix()] = plan[0].as_posix()
     return schreiben, summen
 
 
@@ -2085,22 +2098,32 @@ def _oertliche_commits_pruefen(a, puls_datei=None, *, nur_klon_refs=False):
     with _ablage_sperre(ticket, puls_datei):
         # Server-Tips koennen oertlich fehlen oder Tags statt Commits sein.
         # Batch-Aufloesung und stdin vermeiden O(Refs) Prozesse / Windows-argv-Limit.
-        bekannt = set()
-        if tips:
-            antwort = w.textgit(ticket, 'cat-file', '--batch-check',
-                               eingabe=('\n'.join(sorted(tips)) + '\n').encode())
-            for zeile in antwort.splitlines():
-                felder = zeile.split()
-                if len(felder) == 3 and felder[1] == 'commit':
-                    bekannt.add(felder[0])
-        # Tracking-Refs sind kein Nachweis. Fehlende veroeffentlichte origin-
-        # Spitzen nachholen, auch ohne HEAD-Zeile; Transport-Geschichte nie holen.
-        for sha, name in origin_refs:
-            if sha not in bekannt and (name == 'HEAD' or name.startswith(('refs/heads/', 'refs/tags/'))):
-                w.git(ticket, 'fetch', '-q', '--no-tags', '--no-write-fetch-head',
-                      '--refmap=', origin, sha)
-                commit = w.textgit(ticket, 'rev-parse', sha + '^{commit}')
-                bekannt.add(commit)
+        def objekte(kennungen, *, aufloesen=False):
+            if not kennungen:
+                return []
+            endung = '^{}' if aufloesen else ''
+            return w.textgit(ticket, 'cat-file', '--batch-check',
+                             eingabe=('\n'.join(sha + endung for sha in sorted(kennungen)) + '\n').encode()).splitlines()
+
+        arten = {z.split()[0]: z.split()[1] for z in objekte(tips) if len(z.split()) == 3}
+        # Vorhandene Tag-Objekte sind kein fehlender Commit. Nur wirklich
+        # fehlende origin-Objekte zusammen holen, niemals fremde Transport-
+        # Geschichte. Ist origin zugleich Transport, gilt wie bisher dessen
+        # HEAD als veroeffentlichte Basis, nicht jeder fremde Transport-Ref.
+        fehlend = {sha for sha, name in origin_refs
+                   if (nur_klon_refs or origin != a['server'] or name == 'HEAD') and sha not in arten and
+                   (name == 'HEAD' or name.startswith(('refs/heads/', 'refs/tags/')))}
+        if fehlend:
+            w.git(ticket, 'fetch', '-q', '--no-tags', '--no-write-fetch-head',
+                  '--refmap=', '--stdin', origin,
+                  eingabe=('\n'.join(sorted(fehlend)) + '\n').encode())
+            arten = {z.split()[0]: z.split()[1] for z in objekte(tips) if len(z.split()) == 3}
+        # ^{} schaelt auch verschachtelte annotierte Tags. Baeume/Blobs sind
+        # keine Ausschluss-Revisionen; fehlende Transportobjekte bleiben fehlend.
+        bekannt = {sha for sha, art in arten.items() if art == 'commit'}
+        tags = {sha for sha, art in arten.items() if art == 'tag'}
+        bekannt.update(z.split()[0] for z in objekte(tags, aufloesen=True)
+                       if len(z.split()) == 3 and z.split()[1] == 'commit')
         startpunkte = [a['head']]
         if a['origin_main'] is not None:
             startpunkte.append(a['origin_main'])

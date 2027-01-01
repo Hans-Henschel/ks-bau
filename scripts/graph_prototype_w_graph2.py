@@ -3966,6 +3966,16 @@ def e4_testbericht_zaehlen(bericht_pfad) -> tuple:
     return (len(faelle) - uebersprungen, uebersprungen)
 
 
+def _test_infrastruktur(commit_sha, exc):
+    grund = '[TEST] Infrastruktur: Verteiler-Stoerung: ' + str(exc)
+    sys.stderr.write(grund + '\n')
+    return {'test_returncode': 3, 'rot_tor_exit': 3, 'test_commit_sha': commit_sha,
+            'test_output_tail': [grund], 'test_rot_block': [grund],
+            'test_rot_namen': [], 'test_gelaufen_anzahl': None,
+            'test_uebersprungen_anzahl': None, 'test_beleg_art': None,
+            'letzte_quelle': 'test'}
+
+
 def _test_node_projekt(state, arbeitsbaum, commit_sha) -> dict:
     """Fremd-Zweig des `test_node` (SYS-FREMD-REPARATUR-01 W1 E3, Plan B).
 
@@ -4038,7 +4048,10 @@ def _test_node_projekt(state, arbeitsbaum, commit_sha) -> dict:
         return rueck(2, zeilen, mangel=mangel)
     import verteiler
     oertlicher_befehl = befehl
-    befehl = verteiler.lauf_befehl(befehl, arbeitsbaum, steuer_ordner=REPO_ROOT)
+    try:
+        befehl = verteiler.lauf_befehl(befehl, arbeitsbaum, steuer_ordner=REPO_ROOT)
+    except (OSError, ValueError) as exc:
+        return _test_infrastruktur(commit_sha, exc)
     verteilt = befehl is not oertlicher_befehl
     # Der Beleg ist output-only; keine lokalen Reports/Pakete fuer die Zaehlung.
     with tempfile.TemporaryDirectory(prefix='ks-projekt-test-') as tmp:
@@ -4053,13 +4066,16 @@ def _test_node_projekt(state, arbeitsbaum, commit_sha) -> dict:
                 'if test[0]=="@python": test[0]=sys.executable\n'
                 'if zaehlen[0]=="@python": zaehlen[0]=sys.executable\n'
                 'vw.prozess_ende(vw.projekt_testlauf(test,zaehlen,Path(sys.argv[4])))\n')
-            befehl = verteiler.lauf_befehl(
-                [sys.executable, '-c', code, str(Path(REPO_ROOT) / 'scripts'),
-                 json.dumps(['@python' if oertlicher_befehl[0] == sys.executable else oertlicher_befehl[0],
-                             *oertlicher_befehl[1:]]),
-                 json.dumps(['@python' if zaehlbefehl[0] == sys.executable else zaehlbefehl[0],
-                             *zaehlbefehl[1:]]), str(beleg)],
-                arbeitsbaum, steuer_ordner=REPO_ROOT, ergebnisse=[beleg])
+            try:
+                befehl = verteiler.lauf_befehl(
+                    [sys.executable, '-c', code, str(Path(REPO_ROOT) / 'scripts'),
+                     json.dumps(['@python' if oertlicher_befehl[0] == sys.executable else oertlicher_befehl[0],
+                                 *oertlicher_befehl[1:]]),
+                     json.dumps(['@python' if zaehlbefehl[0] == sys.executable else zaehlbefehl[0],
+                                 *zaehlbefehl[1:]]), str(beleg)],
+                    arbeitsbaum, steuer_ordner=REPO_ROOT, ergebnisse=[beleg])
+            except (OSError, ValueError) as exc:
+                return _test_infrastruktur(commit_sha, exc)
         try:
             # Oertliche Projekt-Tests behalten Einlass und Ausschalter unveraendert.
             with startkoordination.einlass("graph_pytest", state.get("set_id"), oertlich=not verteilt):
@@ -4075,7 +4091,8 @@ def _test_node_projekt(state, arbeitsbaum, commit_sha) -> dict:
             grund = '[TEST] Infrastruktur: Verteiler-Stoerung: ' + stoerung
             return {**rueck(3, [grund], mangel=grund), 'rot_tor_exit': 3}
         roh = "%s\n%s" % (ergebnis.stdout or "", ergebnis.stderr or "")
-        zeilen = [z.strip() for z in roh.splitlines() if z.strip()]
+        zeilen = [z.strip() for z in roh.splitlines()
+                  if z.strip() and not z.strip().startswith('[verteiler]')]
         if verteilt and zaehlbefehl is not None:
             try:
                 anzahl, mangel = json.loads(beleg.read_text(encoding='utf-8'))
@@ -4334,10 +4351,13 @@ def test_node(state: GraphState) -> dict:
         zusatz["cwd"] = arbeitsbaum
     import verteiler
     oertlicher_cmd = cmd
-    cmd = verteiler.lauf_befehl(cmd, arbeitsbaum, ergebnisse=[bericht] if bericht else [])
-    if cmd is not oertlicher_cmd:
-        zusatz['cwd'] = arbeitsbaum
     try:
+        try:
+            cmd = verteiler.lauf_befehl(cmd, arbeitsbaum, ergebnisse=[bericht] if bericht else [])
+        except (OSError, ValueError) as exc:
+            return _test_infrastruktur(commit_sha, exc)
+        if cmd is not oertlicher_cmd:
+            zusatz['cwd'] = arbeitsbaum
         # Der Vertreter wartet ohne Lastplatz, nur der Worker haelt graph_pytest.
         with startkoordination.einlass("graph_pytest", state.get("set_id"),
                                       oertlich=cmd is oertlicher_cmd):
@@ -4397,7 +4417,8 @@ def test_node(state: GraphState) -> dict:
     # W-GRAPH-5: die letzten nicht-leeren Ausgabezeilen sind eine Zutat des
     # Fehler-Fingerabdrucks bei TEST_ROT (eskalation.fingerprint). Ohne sie
     # saehen zwei verschiedene Testfehler auf demselben Commit gleich aus.
-    zeilen = [ln.strip() for ln in (result.stdout or "").splitlines() if ln.strip()]
+    zeilen = [ln.strip() for ln in (result.stdout or "").splitlines()
+              if ln.strip() and not ln.strip().startswith('[verteiler]')]
     # #3236: rejected proof is TEST_ROT; unavailable infrastructure stops.
     ergebnis = rot_tor_graph(arbeitsbaum, commit_sha, {
         "test_returncode": test_returncode,
@@ -8155,7 +8176,10 @@ def beispiel_node(state: GraphState) -> dict:
         junit = datei("", "_beispiel_junit_", ".xml")
         import verteiler
         oertlicher_cmd = [sys.executable, "-m", "pytest", *tests, "-q", "--junitxml=" + junit]
-        cmd = verteiler.lauf_befehl(oertlicher_cmd, wurzel, ergebnisse=[junit])
+        try:
+            cmd = verteiler.lauf_befehl(oertlicher_cmd, wurzel, ergebnisse=[junit])
+        except (OSError, ValueError) as exc:
+            return block('Infrastruktur: Verteiler-Stoerung: ' + str(exc))
         with startkoordination.einlass("graph_pytest", state.get("set_id"),
                                       oertlich=cmd is oertlicher_cmd):
             ausfuehren = subprocess.run if cmd is oertlicher_cmd else verteiler.lauf_vertreter

@@ -62,7 +62,8 @@ def test_genannte_wurzel_nimmt_keine_ignorierten_eingaben(projekt, monkeypatch, 
 @pytest.mark.parametrize('stand', ['steuer', 'projekt'])
 @pytest.mark.parametrize('ausgabe', ['.', 'dist'])
 def test_nebenprodukte_nur_aus_genanntem_unterordner(projekt, monkeypatch, stand, ausgabe):
-    # Regel b / Funde 2,4: Wurzel ist keine Erlaubnis fuer ignorierte Bauprodukte.
+    # Audit a korrigiert Regel b: Steuer-Ergebnisse bleiben vollstaendig;
+    # nur im Projekt braucht ignorierter Inhalt einen genannten Unterordner.
     root, t = (projekt['ticket'] if stand == 'steuer' else projekt['projekt']), projekt['ticket']
     schreiben(root/'.gitignore', (root/'.gitignore').read_bytes() + b'dist/\n')
     schreiben(t/'produkt.py', b'from pathlib import Path\nimport sys\np=Path(sys.argv[2]); (p/"dist").mkdir(); (p/"dist/neu.txt").write_bytes(b"Neu\\n"); (p/"quelle.txt").write_bytes(b"Quelle\\n")\n')
@@ -72,7 +73,7 @@ def test_nebenprodukte_nur_aus_genanntem_unterordner(projekt, monkeypatch, stand
     code, _, stderr = v.uebernehmen(a)
     assert code == 0, stderr
     assert (root/'quelle.txt').read_bytes() == b'Quelle\n'
-    assert (root/'dist/neu.txt').exists() == (ausgabe != '.')
+    assert (root/'dist/neu.txt').exists() == (stand == 'steuer' or ausgabe != '.')
     if ausgabe == '.' and stand == 'projekt':
         assert 'dist' in stderr
 
@@ -80,7 +81,7 @@ def test_nebenprodukte_nur_aus_genanntem_unterordner(projekt, monkeypatch, stand
 @pytest.mark.parametrize('stand', ['steuer', 'projekt'])
 @pytest.mark.parametrize('art', ['gross', 'symlink', 'geheimnis'])
 def test_grosse_genannte_nebenprodukte_bleiben_auf_worker(projekt, monkeypatch, stand, art):
-    # Regel b / Fund 4: auch ausdruecklich benanntes ignoriertes Produkt darf nicht den Bau verlieren.
+    # Audit a/6: genanntes ungeeignetes Ziel scheitert laut in beiden Staenden.
     root, t = (projekt['ticket'] if stand == 'steuer' else projekt['projekt']), projekt['ticket']
     schreiben(root/'.gitignore', (root/'.gitignore').read_bytes() + b'dist/\n')
     zusatz = b' + b"\\nghp_" + b"A"*36' if art == 'geheimnis' else b''
@@ -96,16 +97,15 @@ def test_grosse_genannte_nebenprodukte_bleiben_auf_worker(projekt, monkeypatch, 
         monkeypatch.setattr(v.w.os, 'readlink', lambda p: 'nicht-mitnehmen' if Path(p).name == 'gross.bin'
                             else original_readlink(p))
     s = vt.ergebnis(projekt, a, monkeypatch)
-    assert v.uebernehmen(a)[0] == (3 if art == 'geheimnis' else 0)
-    if art == 'geheimnis':
-        assert not (root/'quelle.txt').exists()
-    else:
-        assert (root/'quelle.txt').read_bytes() == b'Quelle\n'
+    assert v.uebernehmen(a)[0] == 1
+    assert not (root/'quelle.txt').exists()
     assert not (root/'dist/gross.bin').exists()
     kopie = Path(s['kopie'])
     if stand == 'projekt':
-        ergebnis = json.loads(v.w.lesen(t, v.w.holen(t, a['server'], a['ergebnis_ref']), v.w.META+'/ergebnis.json'))
-        kopie = Path(ergebnis['projekt']['kopie'])
+        # Fehler nach Start hat kein Nutz-Ergebnis; erhaltene Projektkopie neben w-*.
+        kandidaten = [p for p in kopie.parent.glob('p-*') if (p/'dist/gross.bin').exists()]
+        assert len(kandidaten) == 1
+        kopie = kandidaten[0]
     assert (kopie/'dist/gross.bin').stat().st_size == 4097 + (41 if art == 'geheimnis' else 0)
 
 
@@ -226,7 +226,8 @@ def test_ticket_abbruch_markiert_projekt_und_steuerordner(projekt, monkeypatch):
     monkeypatch.setattr(v, 'auftraege', lambda nr: [])
     assert v.main(['abbrechen', '--ticket', '222']) == 0
     assert '222' in v._marken_lesen(t)
-    assert '222' in v._marken_lesen(p)
+    assert v._marken_lesen(p) == {}
+    assert not (p/'_runtime/verteiler').exists()
 
 
 @pytest.mark.parametrize('zaehlen', [False, True])
@@ -284,7 +285,7 @@ def test_direkter_projekt_lauf_verlangt_steuer_root(projekt, monkeypatch, capsys
     assert not (projekt['projekt']/'_runtime/verteiler').exists()
 
 
-@pytest.mark.parametrize('aufrufer', ['gegencheck', 'register', 'praxis', 'gegenprobe'])
+@pytest.mark.parametrize('aufrufer', ['gegencheck', 'register', 'praxis', 'gegenprobe', 'build'])
 def test_abbruch_aufrufer_sucht_akten_im_befehls_steuerbaum(projekt, monkeypatch, aufrufer):
     # Regel e / Fund 8: keine Kopie der Steuerwahl in den Abbruch-Aufrufern.
     import subprocess
@@ -301,7 +302,10 @@ def test_abbruch_aufrufer_sucht_akten_im_befehls_steuerbaum(projekt, monkeypatch
         gesehen.extend(ordner())
     monkeypatch.setattr(kanon, 'kennung_falls_aktiv', strg_c)
     monkeypatch.setattr(kanon, 'oertlich_dann_fern', ende)
-    echt = subprocess.Popen
+    echt_popen = subprocess.Popen
+    def echt(args, **kw):
+        kw['stdin'] = subprocess.DEVNULL
+        return echt_popen(args, **kw)
     try:
         with pytest.raises(KeyboardInterrupt):
             if aufrufer in ('gegencheck', 'register'):
@@ -314,6 +318,15 @@ def test_abbruch_aufrufer_sucht_akten_im_befehls_steuerbaum(projekt, monkeypatch
                     schreiben(prompt, b'Pruefung')
                     gc.run_adapter('claude', 'testmodell', prompt, None,
                         werkstueck_ordner=p, popen_fn=lambda _argv, **kw: echt(argv, **kw))
+            elif aufrufer == 'build':
+                b = importlib.import_module('build')
+                monkeypatch.setattr(b, '_bau_job', lambda: None)
+                monkeypatch.setattr(b.subprocess, 'Popen', echt)
+                def beobachten(args, puls, *, popen_fn, **kw):
+                    return popen_fn(argv, stdin=subprocess.DEVNULL)
+                monkeypatch.setattr(b.adapter_puls, 'warte_beobachtet', beobachten)
+                b.run_adapter('claude', 'testmodell', t/'prompt.md', None,
+                              workspace_root=str(p), control_root=str(t))
             elif aufrufer == 'praxis':
                 from scripts import praxis_lauf as pl
                 pl.fuehre_schritt(pl.Schritt('test', argv, cwd=str(p)))
@@ -434,12 +447,15 @@ def test_projekt_test_verteilt_mit_offenen_aenderungen(projekt, monkeypatch):
     result = g._test_node_projekt({'set_id': 'projekt-test'}, p, git(p, 'rev-parse', 'HEAD'))
     assert result['test_returncode'] == 0, result
     assert result['test_gelaufen_anzahl'] == 1
-    assert 'Ignorierte Projekt-Ordner kommen nicht zurueck: node_modules' in '\n'.join(result['test_output_tail'])
+    # Audit h/13: Transportdiagnose erhalten, aber nicht im Fehlerfingerabdruck.
+    assert not any(z.startswith('[verteiler]') for z in result['test_output_tail'])
     assert not (p/'node_modules').exists()
     akten = list((t/'_runtime/verteiler').glob('*.json'))
     assert len(akten) == 1
     a = json.loads(akten[0].read_text(encoding='utf-8'))
     assert a['zustand'] == 'abgeholt' and a['projekt']['ticket_ordner'] == p.as_posix()
+    roh = json.loads(v.w.lesen(t, v.w.holen(t, a['server'], a['ergebnis_ref']), v.w.META+'/ergebnis.json'))
+    assert 'Ignorierte Projekt-Ordner kommen nicht zurueck: node_modules' in roh['stderr']
 
 
 def test_konflikt_im_projekt_schreibt_in_keinen_ordner(projekt, monkeypatch):
@@ -728,7 +744,7 @@ def test_neues_eingebettetes_projekt_repo_verliert_keine_ergebnisse(projekt, mon
     schreiben(t/'sub.py', (
         'from pathlib import Path\nimport subprocess,sys\n'
         'p=Path(sys.argv[2]); sub=p/"sub"; sub.mkdir()\n'
-        'subprocess.run(["git","init","-q",str(sub)], check=True,stdin=subprocess.DEVNULL)\n'
+        'subprocess.run(["git","init","-q",str(sub)], check=True,stdin=subprocess.DEVNULL,timeout=60)\n'
         '(sub/"nutz.txt").write_bytes(b"Nutzdatei\\n")\n'
         '(p/"neu.txt").write_bytes(b"Projekt\\n")\n').encode())
     a = v.packen([sys.executable, str(t/'sub.py'), '--workspace-root', str(p)], ticket_ordner=t)
