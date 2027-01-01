@@ -603,8 +603,12 @@ def test_genannte_projekt_eingaben_ohne_beiwerk(projekt, monkeypatch, modus):
     assert v.uebernehmen(a)[0] == 0
 
 
-def test_lauf_ordner_liest_keinen_sauberen_bestand_oder_beiwerk(welt, monkeypatch):
-    t = welt['ticket']
+@pytest.mark.parametrize('stand', ['steuer', 'projekt'])
+def test_lauf_ordner_liest_keinen_sauberen_bestand_oder_beiwerk(projekt, monkeypatch, stand):
+    # Audit d8d3a46ef190 a/b: echter Ordnerpfad in beiden Staenden, kein blosses Wort.
+    steuer = projekt['ticket']
+    t = steuer if stand == 'steuer' else projekt['projekt']
+    monkeypatch.chdir(t)
     schreiben(t/'tests/sauber.py', b'ghp_'+b'A'*36)
     git(t, 'add', '.')
     git(t, '-c', 'core.hooksPath=NUL', 'commit', '-qm', 'Bestand')
@@ -612,14 +616,21 @@ def test_lauf_ordner_liest_keinen_sauberen_bestand_oder_beiwerk(welt, monkeypatc
     schreiben(t/'.gitignore', b'_runtime/\n__pycache__/\n.pytest_cache/\nnode_modules/\n')
     schreiben(t/'tests/__pycache__/a.pyc', b'ghp_'+b'A'*36)
     schreiben(t/'tests/node_modules/a', b'ghp_'+b'A'*36)
+    schreiben(t/'.gitignore', (t/'.gitignore').read_bytes() + b'tests/nutzdatei.txt\n')
+    schreiben(t/'tests/nutzdatei.txt', b'Muss mitreisen\n')
     echt = Path.read_bytes
     def lesen(p):
         assert p != t/'tests/sauber.py', 'Sauberer Bestand wird gelesen'
         assert '__pycache__' not in p.parts and 'node_modules' not in p.parts
         return echt(p)
     monkeypatch.setattr(Path, 'read_bytes', lesen)
-    a = v.packen(v.LaufBefehl([sys.executable, '-c', 'pass', 'tests'], [], t), ticket_ordner=t)
-    assert 'tests/__pycache__/a.pyc' not in a['summen']
+    a = v.packen(v.LaufBefehl([sys.executable, '-c', 'pass', str(t/'tests')], [], steuer),
+                 ticket_ordner=steuer)
+    summen = a['summen'] if stand == 'steuer' else a['projekt']['summen']
+    assert 'tests/__pycache__/a.pyc' not in summen
+    assert 'tests/node_modules/a' not in summen
+    assert 'tests/sauber.py' not in summen
+    assert 'tests/nutzdatei.txt' in summen
 
 
 def test_projekt_ticketnummer_hat_vorrang(projekt, monkeypatch):
@@ -1006,6 +1017,43 @@ def test_graph_verwendet_vertreter_lifecycle(tmp_path, monkeypatch, art):
                 return stubs(cmd, **kw)
             bk._lauf(monkeypatch, tmp_path, run)
     assert len(gesehen) == 1 and 'lauf' in gesehen[0]
+
+
+@pytest.mark.parametrize('art', ['projekt', 'pytest', 'packen'])
+def test_stoerung_danach_gruen_raeumt_testzustand(tmp_path, monkeypatch, art):
+    # Audit c: Nachbar test_knoten_meldet_stoerung_als_infrastruktur endet bei Rot.
+    # Nur dieser Fall fuehrt dessen Zustand in einen gruenen Projekt-Test weiter.
+    from tests import test_verteiler_lauf as tl
+    import subprocess
+    kanon = importlib.import_module('verteiler')
+    monkeypatch.setattr(kanon, 'verteiler_ticket', lambda *a: tmp_path)
+    g, _ = tl._graph_test(monkeypatch, tmp_path, (78, '', v.LAUF_STOERUNG+'Netz getrennt'))
+    monkeypatch.setattr(g, 'REPO_ROOT', tmp_path)
+    ts = importlib.import_module('ticket_sitzung')
+    monkeypatch.setattr(ts, '_fremd_testbefehl', lambda *a: ([sys.executable, 'test.py'], None))
+    monkeypatch.setattr(ts, '_fremd_zaehlbefehl', lambda *a: (None, None))
+    monkeypatch.setattr(ts, '_fremd_pruefe_testlauf', lambda *a: (1, None))
+    state = {'welle_id': 'TEST-E4', 'set_id': 'test', 'test_path': 'tests',
+             'test_fremd_rot': ['voriger Lauf'], 'rot_tor_exit': 3}
+    if art == 'pytest':
+        stoerung = g.test_node(state)
+    elif art == 'packen':
+        with monkeypatch.context() as m:
+            def kaputt(*a, **kw):
+                raise ValueError('Packen gestoert')
+            m.setattr(kanon, 'lauf_befehl', kaputt)
+            stoerung = g._test_node_projekt(state, tmp_path, 'head')
+    else:
+        stoerung = g._test_node_projekt(state, tmp_path, 'head')
+    state.update(stoerung)
+    assert state['test_returncode'] == state['rot_tor_exit'] == 3
+    assert state['test_fremd_rot'] == []
+    monkeypatch.setattr(kanon, 'lauf_vertreter',
+                        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, '1 passed', ''))
+    state.update(g._test_node_projekt(state, tmp_path, 'head'))
+    assert state['test_returncode'] == 0
+    assert state['rot_tor_exit'] is None
+    assert state['test_fremd_rot'] == state['test_rot_block'] == state['test_rot_namen'] == []
 
 
 def test_rot_vergleich_stoerung_und_vertreter_lifecycle(tmp_path, monkeypatch, tor):
