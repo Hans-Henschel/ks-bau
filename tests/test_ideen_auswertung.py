@@ -164,18 +164,6 @@ def test_namen_nur_aus_dem_beitrag(aw):
         assert wort in ausschluss, eintrag
 
 
-def test_namen_nicht_aus_der_umgebung(aw):
-    prompt = aw.baue_prompt("", "", ["Sonstiges"], [])
-    # nur der Eintrag zu "namen" samt eingerueckten Folgezeilen
-    eintrag = " ".join(prompt.split('\n- "namen":')[1].split('\n- "')[0].split())
-    _, trenner, umgebung = eintrag.partition("Programm, in dem Du selbst laeufst")
-    assert trenner, eintrag
-    ausschluss, trenner, bedingung = umgebung.partition('"Claude Code"')
-    assert trenner and "zaehlt nicht" in ausschluss, eintrag
-    for wort in ("nur", "woertlich", "Beitrag"):
-        assert wort in bedingung, eintrag
-
-
 # Ueberlaenge (Titel 71, Text 601, 31 Namen) steht hier nicht mehr: seit der Nachbesserung W3b wird
 # gekuerzt statt abgelehnt, das prueft test_zu_lange_felder_werden_gekuerzt.
 @pytest.mark.parametrize("roh", [

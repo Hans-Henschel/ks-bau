@@ -149,8 +149,7 @@ Antworte mit genau einem JSON-Objekt, ohne Text davor oder danach, mit genau die
 - "vorschlag": genau einer dieser Werte: {json.dumps(VORSCHLAEGE)}
 - "namen": Liste genannter Werkzeuge und Produkte, hoechstens {NAMEN_MAX}; nur Namen, die im
   Beitrag selbst vorkommen (Text, Ton, Bilder), nicht aus dem genannten Zweck oder der
-  Themen-Liste. Auch das Programm, in dem Du selbst laeufst,
-  zaehlt nicht: "Claude Code" nur, wenn es woertlich im Beitrag steht
+  Themen-Liste
 - "bild": der Name des aussagekraeftigsten Bildes aus der Liste unten ("" ohne Bilder)
 - "unsicher": was Du am Beitrag nicht sicher erkennen konntest, hoechstens zwei Saetze, sonst ""
 Die Texte stehen auf einer kleinen Karte.
