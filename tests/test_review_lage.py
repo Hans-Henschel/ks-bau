@@ -887,6 +887,215 @@ def _ausfall(welt_):
 
 
 AUS = rl.ModellFehler("claude Exit 1: Status 500")
+AUSFALL_LEER = {"zaehler": 0, "beginn": "", "ticket": 0, "meldung": "", "offen": []}
+
+
+def _drei_fehllaeufe(welt_, monkeypatch, ab=0):
+    for nr in range(ab, ab + 3):
+        _lauf(welt_, monkeypatch, AUS, nr * 15)
+
+
+def _aus_bei_leerer_abfrage(welt_, monkeypatch):
+    """Der Schalter geht während der letzten offene_antraege()-Abfrage aus."""
+    echt = ra.offene_antraege
+
+    def abfrage():
+        offen = echt()
+        if not offen:
+            schalter(welt_.w, "aus")
+        return offen
+    monkeypatch.setattr(ra, "offene_antraege", abfrage)
+    return lambda: (monkeypatch.setattr(ra, "offene_antraege", echt), schalter(welt_.w))
+
+
+def test_r2_schalter_aus_waehrend_letzter_abfrage_kein_erledigt(welt, monkeypatch):
+    schalter(welt.w)
+    _karten(welt, "a")
+    _drei_fehllaeufe(welt, monkeypatch)
+    wieder_an = _aus_bei_leerer_abfrage(welt, monkeypatch)
+    assert _lauf(welt, monkeypatch, frei(), 45) == 0
+    assert _kommentare(welt, "Erledigt: ") == []
+    assert _ausfall(welt)["zaehler"] == 0 and len(_ausfall(welt)["offen"]) == 1
+    wieder_an()
+    assert _lauf(welt, monkeypatch, frei(), 60) == 0
+    assert len(_kommentare(welt, "Erledigt: ")) == 1 and _ausfall(welt) == AUSFALL_LEER
+
+
+def _antwort_geht_verloren(welt_, monkeypatch, anfang):
+    einmal = [True]
+
+    def gh(args, eingabe=None):
+        antwort = welt_.gh(args, eingabe)
+        if einmal[0] and args[:2] == ["issue", "comment"] and eingabe.startswith(anfang):
+            einmal[0] = False
+            raise ra.GhFehler("Antwort verloren")
+        return antwort
+    monkeypatch.setattr(ra, "gh_lauf", gh)
+
+
+@pytest.mark.parametrize("anfang", ["## Bot-Ausfall", "Erledigt: "])
+def test_r2_antwort_nach_dem_posten_verloren_kein_doppelter_kommentar(welt, monkeypatch, anfang):
+    schalter(welt.w)
+    _karten(welt, "a")
+    _antwort_geht_verloren(welt, monkeypatch, anfang)
+    _drei_fehllaeufe(welt, monkeypatch)
+    _lauf(welt, monkeypatch, AUS, 45)
+    for minute in (60, 75):
+        _lauf(welt, monkeypatch, frei(), minute)
+    assert len(_kommentare(welt, "## Bot-Ausfall")) == 1 and len(_kommentare(welt, "Erledigt: ")) == 1
+    assert _ausfall(welt) == AUSFALL_LEER
+
+
+def _ausfall_schreiben_stoert(monkeypatch, nr, fehler):
+    """Der `nr`-te Schreibvorgang auf ausfall.json ab jetzt endet mit `fehler`."""
+    echt, zahl = rl._atomar, [0]
+
+    def schreiben(pfad, text):
+        if pfad.name == "ausfall.json":
+            zahl[0] += 1
+            if zahl[0] == nr:
+                raise fehler
+        echt(pfad, text)
+    monkeypatch.setattr(rl, "_atomar", schreiben)
+    return lambda: monkeypatch.setattr(rl, "_atomar", echt)
+
+
+@pytest.mark.parametrize("stoerung", [OSError("voll"), RuntimeError("Prozess endet")], ids=["schreibfehler", "abbruch"])
+@pytest.mark.parametrize("phase, nr", [(p, n) for p in ("meldung", "erledigt") for n in (1, 2, 3)])
+def test_r2_stoerung_an_jedem_schreibvorgang_genau_ein_paar(welt, monkeypatch, phase, nr, stoerung):
+    schalter(welt.w)
+    _karten(welt, "a")
+    for lauf in range(2):
+        _lauf(welt, monkeypatch, AUS, lauf * 15)
+    if phase == "erledigt":
+        _lauf(welt, monkeypatch, AUS, 30)
+    heil = _ausfall_schreiben_stoert(monkeypatch, nr, stoerung)
+    try:
+        _lauf(welt, monkeypatch, AUS if phase == "meldung" else frei(), 45)
+    except RuntimeError:
+        pass
+    heil()
+    if phase == "meldung":
+        _lauf(welt, monkeypatch, AUS, 60)
+    for minute in (75, 90):
+        _lauf(welt, monkeypatch, frei(), minute)
+    meldungen, erledigt = _kommentare(welt, "## Bot-Ausfall"), _kommentare(welt, "Erledigt: ")
+    assert len(meldungen) == 1 and len(erledigt) == 1
+    assert erledigt[0].split()[1] == wartet_marke.grund_kennungen(meldungen[0])[0]
+    assert _ausfall(welt) == AUSFALL_LEER
+
+
+def test_r2_erledigt_offen_neuer_ausfall_meldet_eigenstaendig(welt, monkeypatch):
+    schalter(welt.w)
+    _karten(welt, "a")
+    _drei_fehllaeufe(welt, monkeypatch)
+    kaputt = [True]
+
+    def gh(args, eingabe=None):
+        if kaputt[0] and args[:2] == ["issue", "comment"] and eingabe.startswith("Erledigt: "):
+            raise ra.GhFehler("kein Netz")
+        return welt.gh(args, eingabe)
+    monkeypatch.setattr(ra, "gh_lauf", gh)
+    assert _lauf(welt, monkeypatch, frei(), 45) == 0
+    _karten(welt, "b")
+    _drei_fehllaeufe(welt, monkeypatch, ab=4)
+    kennungen = [wartet_marke.grund_kennungen(m)[0] for m in _kommentare(welt, "## Bot-Ausfall")]
+    assert len(set(kennungen)) == 2 and _kommentare(welt, "Erledigt: ") == []
+    kaputt[0] = False
+    _lauf(welt, monkeypatch, AUS, 120)  # nachgeholt beim Start, auch wenn der Lauf scheitert
+    assert [c.split()[1] for c in _kommentare(welt, "Erledigt: ")] == kennungen[:1]
+
+
+def test_r2_fremde_kommentare_zaehlen_nicht_als_gemeldet(welt, monkeypatch):
+    schalter(welt.w)
+    _karten(welt, "a")
+    kennung = "bot-ausfall-20261219-123000"
+    welt.gh.antrag(4980, f"## Bot-Ausfall\nWartet auf Hans: [{kennung}] ohne Marke")
+    welt.gh.antrag(4980, f"Zitat\n## Bot-Ausfall\n[{kennung}]\n\n<!-- ks-sitzung bot-review-20261219-1230 -->")
+    _drei_fehllaeufe(welt, monkeypatch)
+    assert len([m for m in _kommentare(welt, "## Bot-Ausfall") if "ks-sitzung bot-review-" in m]) == 1
+
+
+def test_r2_suche_scheitert_nichts_gepostet_naechster_lauf_holt_nach(welt, monkeypatch):
+    schalter(welt.w)
+    _karten(welt, "a")
+    kaputt = [True]
+
+    def gh(args, eingabe=None):
+        if kaputt[0] and args[:2] == ["issue", "view"] and "comments" in args:
+            raise ra.GhFehler("kein Netz")
+        return welt.gh(args, eingabe)
+    monkeypatch.setattr(ra, "gh_lauf", gh)
+    _drei_fehllaeufe(welt, monkeypatch)
+    assert _kommentare(welt, "## Bot-Ausfall") == []
+    kaputt[0] = False
+    _lauf(welt, monkeypatch, AUS, 45)
+    assert len(_kommentare(welt, "## Bot-Ausfall")) == 1
+
+
+def test_r2_zwei_ausfaelle_in_derselben_minute_verschiedene_kennung():
+    a, b = ({"beginn": f"2026-12-19T12:30:{s}Z"} for s in ("05", "40"))
+    assert rl._ausfall_kennung(a) != rl._ausfall_kennung(b)
+
+
+@pytest.mark.parametrize("offen, abfrage_ok, erwartet", [
+    (("neu", "haengt"), True, "4980-haengt"), (("neu",), True, "4980-neu"), ((), True, None), (("neu",), False, None)])
+def test_r2_start_meldung_nur_zu_offenem_antrag(welt, monkeypatch, offen, abfrage_ok, erwartet):
+    schalter(welt.w)
+    (welt.w / "stempel").mkdir()
+    (welt.w / "stempel" / "ausfall.json").write_text(
+        json.dumps({**AUSFALL_LEER, "zaehler": 3, "beginn": iso(JETZT)}), encoding="utf-8")
+    (welt.w / "stempel" / "lebenszeichen.json").write_text(json.dumps({"antrag_id": "4980-haengt"}), encoding="utf-8")
+    welt.gh.tickets[4980] = {"labels": {ra.LABEL}, "comments": []}
+    _karten(welt, *offen)
+    echt, vor_dem_antrag = ra.offene_antraege, []
+
+    def abfrage():
+        if not vor_dem_antrag:
+            vor_dem_antrag.append(True)
+            if not abfrage_ok:
+                raise ra.GhFehler("kein Netz")
+        return echt()
+    monkeypatch.setattr(ra, "offene_antraege", abfrage)
+    gemeldet = []
+
+    def modell(prompt, soul, schema):
+        gemeldet.append(_kommentare(welt, "## Bot-Ausfall"))
+        return json.dumps({"is_error": False, "structured_output": frei()})
+    monkeypatch.setattr(rl, "claude_lauf", modell)
+    rl.arbeiter(welt.w, jetzt=JETZT)
+    meldungen = _kommentare(welt, "## Bot-Ausfall")
+    if erwartet is None:
+        assert meldungen == []
+    else:
+        assert len(meldungen) == 1 and f"Offener Antrag: {erwartet}\n" in meldungen[0]
+        assert gemeldet[0] == meldungen  # vor der ersten Frage an das Modell
+
+
+@pytest.mark.parametrize("zaehler, abfragen", [(0, 2), (3, 3)])
+def test_r2_start_abfrage_nur_wenn_meldung_ansteht(welt, monkeypatch, zaehler, abfragen):
+    schalter(welt.w)
+    (welt.w / "stempel").mkdir()
+    (welt.w / "stempel" / "ausfall.json").write_text(
+        json.dumps({**AUSFALL_LEER, "zaehler": zaehler, "beginn": iso(JETZT) if zaehler else ""}), encoding="utf-8")
+    _karten(welt, "a")
+    modell_stub(monkeypatch, welt, frei())
+    assert rl.arbeiter(welt.w, jetzt=JETZT) == 0
+    assert len(welt.gh.aufrufe_mit("issue", "list")) == abfragen
+
+
+@pytest.mark.parametrize("text, geheim", [
+    ("Bearer token-AbC123", "AbC123"), ("Bearer token AbC123def", "AbC123def"), ("bearer xyz.987", "xyz.987"),
+    ("Authorization: Bearer token abcdefghijklmnopqrst", "abcdefghijklmnopqrst")])
+def test_r2_bearer_werte_ersetzt(text, geheim):
+    aus = rl._entschaerfen(text)
+    assert geheim not in aus and "<geheim>" in aus
+
+
+@pytest.mark.parametrize("text", ["Invalid bearer token", "Invalid bearer token.", "Invalid bearer token · stderr: x",
+                                  "Invalid bearer token expired"])
+def test_r2_bearer_satz_bleibt_lesbar(text):
+    assert rl._entschaerfen(text) == text
 
 
 def test_r2_drei_fehllaeufe_genau_eine_meldung_mit_allen_kennungen(welt, monkeypatch):
@@ -900,7 +1109,7 @@ def test_r2_drei_fehllaeufe_genau_eine_meldung_mit_allen_kennungen(welt, monkeyp
     meldungen = _kommentare(welt, "## Bot-Ausfall")
     assert len(meldungen) == 1
     assert all(f"4980-{k}" in meldungen[0] for k in "abcde")
-    assert wartet_marke.grund_kennungen(meldungen[0]) == ["bot-ausfall-20261219-1230"]
+    assert wartet_marke.grund_kennungen(meldungen[0]) == ["bot-ausfall-20261219-123000"]
     assert "500" not in meldungen[0]  # der Fehlertext bleibt im örtlichen Protokoll
     assert len(ra.offene_antraege()) == 5  # die Meldung ist kein Antrag
     assert _ausfall(welt)["zaehler"] == 6 and _ausfall(welt)["meldung"].startswith("https://github.com/")
@@ -913,13 +1122,13 @@ def test_r2_fehlerfreier_lauf_erledigt_und_neuer_ausfall_meldet_wieder(welt, mon
         _lauf(welt, monkeypatch, AUS, nr * 15)
     assert _lauf(welt, monkeypatch, frei(), 45) == 0
     erledigt = _kommentare(welt, "Erledigt: ")
-    assert len(erledigt) == 1 and erledigt[0].splitlines()[0] == "Erledigt: bot-ausfall-20261219-1230"
-    assert _ausfall(welt) == {"zaehler": 0, "beginn": "", "meldung": ""}
+    assert len(erledigt) == 1 and erledigt[0].splitlines()[0] == "Erledigt: bot-ausfall-20261219-123000"
+    assert _ausfall(welt) == AUSFALL_LEER
     _karten(welt, "b")
     for nr in range(4, 7):
         _lauf(welt, monkeypatch, AUS, nr * 15)
     meldungen = _kommentare(welt, "## Bot-Ausfall")
-    assert len(meldungen) == 2 and "[bot-ausfall-20261219-1330]" in meldungen[1]
+    assert len(meldungen) == 2 and "[bot-ausfall-20261219-133000]" in meldungen[1]
 
 
 def test_r2_abgebrochene_laeufe_zaehlen_und_melden_beim_start(welt, monkeypatch):
@@ -1005,13 +1214,13 @@ def test_r2_kommentar_scheitert_naechster_lauf_holt_nach(welt, monkeypatch):
     monkeypatch.setattr(ra, "gh_lauf", gh)
     for nr in range(3):
         _lauf(welt, monkeypatch, AUS, nr * 15)
-    assert _ausfall(welt) == {"zaehler": 3, "beginn": iso(JETZT), "meldung": ""}
+    assert _ausfall(welt) == {**AUSFALL_LEER, "zaehler": 3, "beginn": iso(JETZT), "ticket": 4980}
     kaputt[0] = False
     _lauf(welt, monkeypatch, AUS, 45)
     assert len(_kommentare(welt, "## Bot-Ausfall")) == 1
     kaputt[0] = True  # auch „Erledigt“ bleibt stehen, bis es gepostet ist
     assert _lauf(welt, monkeypatch, frei(), 60) == 0
-    assert _ausfall(welt)["meldung"] != ""
+    assert [e[1] for e in _ausfall(welt)["offen"]] == [4980]
     kaputt[0] = False
     assert _lauf(welt, monkeypatch, frei(), 75) == 0
     assert len(_kommentare(welt, "Erledigt: ")) == 1 and _ausfall(welt)["zaehler"] == 0

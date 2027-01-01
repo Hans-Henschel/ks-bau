@@ -319,7 +319,9 @@ def _entschaerfen(text):
     """Fehlertexte von außen: Adressen und Zugangsschlüssel ersetzen, danach kürzen."""
     text = re.sub(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", "<mail>", str(text))
     text = re.sub(r"sk-ant-[A-Za-z0-9_-]+", "<geheim>", text)
-    text = re.sub(r"(?i)\bBearer\s+(?!token\b)[A-Za-z0-9._~+/=-]+", "Bearer <geheim>", text)
+    # „Invalid bearer token“ bleibt lesbar; nach „token “ gilt nur als Wert, was nicht wie ein Wort aussieht.
+    text = re.sub(r"(?i)\bBearer\s+(?:token\s+(?=[\w.~+/=-]*[\d_~+/=-]|[A-Za-z]{16})|(?!token(?![\w~+/=-]|\.\w)))"
+                  r"[A-Za-z0-9._~+/=-]+", "Bearer <geheim>", text)
     return text.strip()[:FEHLERTEXT_GRENZE]
 
 
@@ -763,26 +765,32 @@ def _bearbeiten(w, a, jetzt):
 
 
 # ---------------------------------------------------------------- Ausfall-Meldung
-# stempel\ausfall.json schreibt nur der Halter der Arbeiter-Sperre. Entscheidungen über Anträge hängen nie daran.
+# stempel\\ausfall.json schreibt nur der Halter der Arbeiter-Sperre. Entscheidungen über Anträge hängen nie daran.
 
 def _ausfall_leer():
-    return {"zaehler": 0, "beginn": "", "meldung": ""}
+    """Zustand: Läufe ohne fehlerfreies Ende und deren Beginn; Ziel-Ticket und Link der laufenden Meldung;
+    offene Abschlüsse als [Kennung, Ticket].
+
+    Abfolge: Zähler +1 beim Start; vor der Meldung wird ihr Ticket gespeichert, danach ihr Link. Ein fehlerfreier
+    Lauf setzt in einem Schreibvorgang den Zähler zurück und legt den Abschluss ab, postet „Erledigt“ und streicht
+    ihn. Vor jedem Kommentar wird das Ticket durchsucht, darum führt ein Abbruch dazwischen nie zu einem zweiten.
+    """
+    return {"zaehler": 0, "beginn": "", "ticket": 0, "meldung": "", "offen": []}
 
 
 def _ausfall_lesen(w, jetzt):
     try:
         d = json.loads((w / "stempel" / "ausfall.json").read_text(encoding="utf-8"))
-        zaehler, beginn, meldung = int(d["zaehler"]), str(d["beginn"]), str(d["meldung"])
-        if beginn or zaehler or meldung:
-            _parse_iso(beginn)
-        if meldung and not KOMMENTAR_URL_RE.fullmatch(meldung):
-            raise ValueError("meldung ist kein Kommentar-Link")
+        stand = {"zaehler": int(d["zaehler"]), "beginn": str(d["beginn"]), "ticket": int(d["ticket"]),
+                 "meldung": str(d["meldung"]), "offen": [[str(k), int(nr)] for k, nr in d["offen"]]}
+        if stand["beginn"] or stand["zaehler"] or stand["ticket"]:
+            _parse_iso(stand["beginn"])
     except FileNotFoundError:
         return _ausfall_leer()
     except (OSError, ValueError, KeyError, TypeError) as e:
         tor_log(w, "Ausfall-Stand unlesbar", f"Zählung beginnt neu: {e}", jetzt)
         return _ausfall_leer()
-    return {"zaehler": zaehler, "beginn": beginn, "meldung": meldung}
+    return stand
 
 
 def _ausfall_schreiben(w, stand, jetzt):
@@ -790,37 +798,98 @@ def _ausfall_schreiben(w, stand, jetzt):
         _atomar(w / "stempel" / "ausfall.json", json.dumps(stand))
     except OSError as e:
         tor_log(w, "Ausfall-Stand nicht geschrieben", e, jetzt)
+        return False
+    return True
 
 
 def _ausfall_kennung(stand):
-    # Immer aus dem gespeicherten Beginn, damit Meldung und „Erledigt“ zusammenpassen.
-    return f"bot-ausfall-{_parse_iso(stand['beginn']).astimezone(UTC):%Y%m%d-%H%M}"
+    # Immer aus dem gespeicherten Beginn, damit Meldung und „Erledigt“ zusammenpassen; mit Sekunden, damit zwei
+    # Ausfälle derselben Minute verschiedene Kennungen haben.
+    return f"bot-ausfall-{_parse_iso(stand['beginn']).astimezone(UTC):%Y%m%d-%H%M%S}"
 
 
-def _ausfall_posten(w, ticket, text, jetzt):
-    """Kommentar-Link oder leer; ein Fehlschlag bleibt stehen und wird im nächsten Lauf wiederholt."""
+def _ausfall_suchen(ticket, art, kennung):
+    """Link des schon geposteten Bot-Kommentars (`art`: "Meldung" oder "Erledigt") oder leer."""
+    roh = ra.gh_lauf(["issue", "view", str(ticket), "--repo", ra.REPO, "--json", "comments"])
+    abtrennen = importlib.import_module("absender_vormerkung").marke_abtrennen
     try:
+        for kommentar in json.loads(roh)["comments"]:
+            text, sitzung = abtrennen(kommentar["body"].replace("\r\n", "\n"))
+            if not (sitzung or "").startswith("bot-review-"):
+                continue
+            kopf = text.split("\n")[0].strip()
+            if (kopf == "## Bot-Ausfall" and f"[{kennung}]" in text if art == "Meldung"
+                    else kopf == f"Erledigt: {kennung}"):
+                return kommentar["url"]
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        raise ra.GhFehler(f"Antwort von gh unlesbar: {e}") from e
+    return ""
+
+
+def _ausfall_posten(w, ticket, art, kennung, text, jetzt):
+    """Link des vorhandenen oder neu geposteten Kommentars; leer, wenn nichts gepostet wurde (nächster Lauf)."""
+    try:
+        vorhanden = _ausfall_suchen(ticket, art, kennung)
+        if vorhanden:
+            return vorhanden
         marke = importlib.import_module("absender_vormerkung").sitzungsmarke(
             f"bot-review-{(jetzt or _jetzt()).astimezone(UTC).strftime('%Y%m%d-%H%M')}")
+        if schalter_lesen(w, jetzt) != "an":  # unmittelbar vor dem Posten
+            return ""
         return _kommentar_posten(ticket, text + marke)
-    except ra.GhFehler as e:
+    except (ra.GhFehler, OSError) as e:
         tor_log(w, "Ausfall-Kommentar nicht gepostet", e, jetzt)
         return ""
 
 
-def _ausfall_melden(w, stand, antraege, jetzt):
-    """Eine Meldung je Ausfall am Ticket des ersten Antrags; `antraege` = [(ticket, antrag_id), …]."""
-    if stand["meldung"] or stand["zaehler"] < AUSFALL_SCHWELLE or not antraege or schalter_lesen(w, jetzt) != "an":
+def _ausfall_melden(w, stand, ticket, zeile, jetzt):
+    """Eine Meldung je Ausfall; `ticket` gilt nur, solange noch keines gespeichert ist."""
+    if stand["meldung"] or stand["zaehler"] < AUSFALL_SCHWELLE or schalter_lesen(w, jetzt) != "an":
         return
+    if not stand["ticket"]:
+        stand["ticket"] = ticket
+        if not _ausfall_schreiben(w, stand, jetzt):
+            stand["ticket"] = 0
+            return
+    kennung = _ausfall_kennung(stand)
     text = "\n".join([
         "## Bot-Ausfall",
         f"Seit {stand['beginn']} enden Arbeiter-Läufe mit Fehler.",
-        f"Zuletzt gescheiterte Anträge: {', '.join(aid for _, aid in antraege)}",
-        (f"Wartet auf Hans: [{_ausfall_kennung(stand)}] Arbeiter-Läufe des Review-Bots enden mit Fehler; "
+        zeile,
+        (f"Wartet auf Hans: [{kennung}] Arbeiter-Läufe des Review-Bots enden mit Fehler; "
          "der Grund steht in stempel\\tor.log im Freigabe-Ordner.")])
-    stand["meldung"] = _ausfall_posten(w, antraege[0][0], text, jetzt)
+    stand["meldung"] = _ausfall_posten(w, stand["ticket"], "Meldung", kennung, text, jetzt)
     if stand["meldung"]:
         _ausfall_schreiben(w, stand, jetzt)
+
+
+def _ausfall_erledigen(w, stand, jetzt):
+    """Offene Abschlüsse nachholen; ohne gepostete Meldung gibt es nichts zu erledigen."""
+    for eintrag in list(stand["offen"]):
+        kennung, ticket = eintrag
+        try:
+            gemeldet = _ausfall_suchen(ticket, "Meldung", kennung)
+        except (ra.GhFehler, OSError) as e:
+            tor_log(w, "Ausfall-Kommentar nicht gepostet", e, jetzt)
+            continue
+        if gemeldet and not _ausfall_posten(w, ticket, "Erledigt", kennung, f"Erledigt: {kennung}", jetzt):
+            continue
+        stand["offen"].remove(eintrag)
+        _ausfall_schreiben(w, stand, jetzt)
+
+
+def _ausfall_start_melden(w, stand, letzter, jetzt):
+    """Meldung gleich beim Start (nach abgebrochenen Läufen): nur zu einem noch offenen Antrag."""
+    if stand["meldung"] or schalter_lesen(w, jetzt) != "an":
+        return
+    try:
+        offen = ra.offene_antraege()
+    except (ra.GhFehler, OSError) as e:
+        tor_log(w, "Ausfall-Meldung beim Start entfällt", e, jetzt)
+        return
+    if offen:
+        a = next((a for a in offen if a["antrag_id"] == letzter), offen[0])
+        _ausfall_melden(w, stand, a["ticket"], f"Offener Antrag: {a['antrag_id']}", jetzt)
 
 
 def _letzter_antrag(w):
@@ -834,16 +903,17 @@ def _letzter_antrag(w):
 
 def _ausfall_abschliessen(w, stand, vorher, gescheitert, fehler, aus, jetzt):
     if fehler:
-        _ausfall_melden(w, stand, gescheitert, jetzt)
-        return
-    if aus:  # vom Schalter beendet, ohne Fehler: zählt nicht; nichts mehr posten
-        _ausfall_schreiben(w, {**vorher, "meldung": stand["meldung"]}, jetzt)
-        return
-    if stand["meldung"]:
-        ticket = int(KOMMENTAR_URL_RE.fullmatch(stand["meldung"]).group(1))
-        if not _ausfall_posten(w, ticket, f"Erledigt: {_ausfall_kennung(stand)}", jetzt):
-            return
-    _ausfall_schreiben(w, _ausfall_leer(), jetzt)
+        if gescheitert:
+            _ausfall_melden(w, stand, gescheitert[0][0],
+                            f"Zuletzt gescheiterte Anträge: {', '.join(aid for _, aid in gescheitert)}", jetzt)
+    elif aus:  # vom Schalter beendet, ohne Fehler: zählt nicht
+        _ausfall_schreiben(w, {**stand, "zaehler": vorher["zaehler"], "beginn": vorher["beginn"]}, jetzt)
+    else:
+        abschluss = [[_ausfall_kennung(stand), stand["ticket"]]] if stand["ticket"] else []
+        neu = {**_ausfall_leer(), "offen": stand["offen"] + abschluss}
+        # Erst speichern, dann posten: scheitert das Speichern, bleibt der alte Stand und nichts wird vergessen.
+        if _ausfall_schreiben(w, neu, jetzt) and abschluss:
+            _ausfall_erledigen(w, neu, jetzt)
 
 
 def arbeiter(w, *, jetzt=None):
@@ -868,10 +938,9 @@ def arbeiter(w, *, jetzt=None):
         stand = {**vorher, "zaehler": vorher["zaehler"] + 1,
                  "beginn": vorher["beginn"] or _iso(jetzt or _jetzt())}
         _ausfall_schreiben(w, stand, jetzt)
-        m = ra.ID_RE.fullmatch(letzter or "")
-        # Nur ein noch nicht entschiedener Antrag; sonst meldet erst das Lauf-Ende mit den gescheiterten.
-        if vorher["zaehler"] >= AUSFALL_SCHWELLE and m and not ra.erledigt(letzter):
-            _ausfall_melden(w, stand, [(int(m.group(1)), letzter)], jetzt)
+        _ausfall_erledigen(w, stand, jetzt)  # unabhängig vom Ergebnis dieses Laufs
+        if vorher["zaehler"] >= AUSFALL_SCHWELLE:
+            _ausfall_start_melden(w, stand, letzter, jetzt)
         try:
             while True:
                 if schalter_lesen(w, jetzt) != "an":
