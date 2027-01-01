@@ -6,6 +6,10 @@
   const d = document, wurzel = d.documentElement, FRIST_MS = 8000;
   let st = null, host = null, uhr = 0, altSumme = null, verlaufAuf = false, laeuft = false, folge = 0;
   let gebremst = null, letztesZiel = [];
+  // Gezeigter Monat JJJJ-MM, null = laufender. `gesucht` ist nur waehrend eines
+  // Wechsels gesetzt: erst die Antwort entscheidet, was gezeigt wird.
+  let gezeigt = null, gesucht, rueckfall = '';
+  const WECHSELT = 'Der Monat wechselt gerade. Bitte danach nochmals versuchen.';
   const e = new Map(), altBalken = {};
   let rechenwegVeraltet = false;
   // Nach „unklar“, Merkmal oder Monatswechsel: kein Schreiben ohne neu gelesenen Stand.
@@ -68,7 +72,9 @@
   const tun = (k, t = 'Speichern') => e.get(k)?.gespeichert ? GESPEICHERT : e.get(k)?.hoch ? rueckfrage(k, e.get(k)) : `${offen(e.get(k))}<span class="ae-tun"><button type="button" class="ae-knopf ae-haupt" ${aid('sichern', k)} data-act="sichern" data-k="${esc(k)}">${t}</button><button type="button" class="ae-leise" ${aid('zu', k)} data-act="zu" data-k="${esc(k)}">Verwerfen</button></span>`;
   const auf = (k, text, klasse, label) => `<button type="button" class="${klasse}" ${aid('auf', k)} data-act="auf" data-k="${esc(k)}" ${label ? `aria-label="${esc(label)}"` : ''} aria-expanded="${e.has(k)}">${text}</button>`;
   const panel = (k, inhalt) => `<div class="ae-form" role="group" data-panel="${esc(k)}">${inhalt}</div>`;
-  const ladenPanel = (k, p) => { const x = e.get(k); return panel(k, x.doppel || x.hoch ? rueckfrage(k, x) : `<label class="ae-f">Aufgeladen mit${geldfeld(k, x, p + ' aufgeladen mit', x.betrag)}</label>${auswahl(k, x, 'Wann?', wahlLaden)}${tun(k)}${fehlertext(k, x)}`); };
+  const letzterTag = monat => { const [y, m] = monat.split('-').map(Number); return tage(y, m, 0); };
+  const tagImMonat = (k, x) => `<label class="ae-f">Wann?<input class="ae-text${fehl(x, 'tag') ? ' ae-falsch' : ''}" type="date" ${f(k, 'tag')} aria-label="Tag" min="${gezeigt}-01" max="${letzterTag(gezeigt)}" value="${esc(x.tag || '')}"></label>`;
+  const ladenPanel = (k, p) => { const x = e.get(k); return panel(k, x.doppel || x.hoch ? rueckfrage(k, x) : `<label class="ae-f">Aufgeladen mit${geldfeld(k, x, p + ' aufgeladen mit', x.betrag)}</label>${gezeigt ? tagImMonat(k, x) : auswahl(k, x, 'Wann?', wahlLaden)}${tun(k)}${fehlertext(k, x)}`); };
   const kontoname = a => `${a.name} ${a.abos.length + 1}`;
   const bekannt = n => st.anbieter.find(a => a.abos.length && a.name.toLowerCase() === n.trim().toLowerCase());
   const formstand = x => { if (!x) return null; const {err, doppel, hoch, ...werte} = x; return JSON.stringify(werte); };
@@ -79,16 +85,33 @@
     const tag = berlinTag(z), gestern = iso(new Date(new Date(heute() + 'T12:00:00').getTime() - 86400000));
     return (tag === heute() ? 'heute' : tag === gestern ? 'gestern' : z.toLocaleDateString('de-DE', {timeZone: 'Europe/Berlin', day: 'numeric', month: 'long'})) + ' um ' + z.toLocaleTimeString('de-DE', {timeZone: 'Europe/Berlin', hour: '2-digit', minute: '2-digit'}) + ' Uhr';
   }
-  function rechenwegAlt() {
-    rechenwegVeraltet = true;
+  // Rechenweg und Uebersicht bleiben beim laufenden Monat; die Zeile sagt es.
+  function beschrifte() {
     const s = d.querySelector('.ae-alt > summary');
-    if (s) s.textContent = 'Alle Einträge und Rechenweg – Stand vor Deiner letzten Eingabe';
+    if (s) s.textContent = 'Alle Einträge und Rechenweg' + (gezeigt ? ' – zeigt den laufenden Monat' : '') + (rechenwegVeraltet ? ' – Stand vor Deiner letzten Eingabe' : '');
+  }
+  function rechenwegAlt() { rechenwegVeraltet = true; beschrifte(); }
+  // Entwurf A: der direkt folgende Januar braucht keine Jahreszahl.
+  function ohneJahr(text) {
+    const jahr = Number(st.heute.slice(0, 4));
+    return st.heute.slice(5, 7) === '12' ? text.replace(new RegExp('(ab \\d+\\. Januar) ' + (jahr + 1) + ' ', 'g'), '$1 ') : text;
+  }
+  // Anderer Monat: Abos und Preise nur als Text, geaendert wird im laufenden.
+  function leseZeile(p, a, kopf, balken) {
+    const notiz = ohneJahr(a.notiz);
+    const preis = a.preis === null ? '<span class="ae-fehlpreis">Preis fehlt</span>' : esc(a.preis) + '\u00a0€';
+    return `<div><div class="ae-zeile${kopf ? '' : ' ae-unter'}">${kopf ? `<h3>${esc(p.name)}</h3>${balken}` : `<span class="ae-name">${esc(a.name)}</span><span class="ae-notiz">${esc(notiz)}</span>`}<span class="ae-aktion"></span><span class="ae-gesamt">${preis}</span></div>${kopf && notiz ? `<p class="ae-notiz" style="padding-bottom:8px">${esc(notiz)}</p>` : ''}</div>`;
+  }
+  // Am Rand bleibt der Pfeil stehen (aria-disabled) und behaelt so den Fokus.
+  const pfeil = (rolle, zeichen, text, ziel, name) => `<button type="button" class="ae-pfeil" ${aid('monat', rolle)} data-act="monat" data-k="${esc(K('monat', rolle))}" data-ziel="${esc(ziel ?? '')}" aria-label="${esc(ziel ? text + ': ' + name : text)}" ${ziel ? '' : 'aria-disabled="true"'}>${zeichen}</button>`;
+  function kopfzeile() {
+    const titel = {laufend: 'Du zahlst im ' + st.monat, vergangen: 'Deine Kosten im ' + st.gezeigt_name, kommend: 'Voraussichtlich im ' + st.gezeigt_name}[st.lage];
+    const zurHeute = st.lage === 'laufend' ? '' : `<button type="button" class="ae-leise" ${aid('monat', 'heute')} data-act="monat" data-k="${esc(K('monat', 'heute'))}" data-ziel="heute">Heute</button>`;
+    return `<div class="ae-monat">${pfeil('zurueck', '‹', 'Monat zurück', st.zurueck, st.zurueck_name)}<h2 tabindex="-1" data-titel>${esc(titel)}</h2>${pfeil('vor', '›', 'Monat vor', st.vor, st.vor_name)}${zurHeute}</div>`;
   }
 
   function aboZeile(p, a, kopf, balken) {
-    // Entwurf A: der direkt folgende Januar braucht keine Jahreszahl.
-    const jahr = Number(st.heute.slice(0, 4));
-    const notiz = st.heute.slice(5, 7) === '12' ? a.notiz.replace(new RegExp('(ab \\d+\\. Januar) ' + (jahr + 1) + ' ', 'g'), '$1 ') : a.notiz;
+    const notiz = ohneJahr(a.notiz);
     const k = K('preis', p.name, a.name), x = e.get(k), ke = K('ende', p.name, a.name), n = a.preis;
     const akt = a.absage_bis ? `<button type="button" class="ae-leise" ${aid('absagen', ke)} data-act="absagen" data-k="${esc(ke)}" data-bis="${esc(a.absage_bis)}" aria-label="${esc(a.titel)} doch nicht">Doch nicht</button>` : n === null ? '' : a.endet ? `<button type="button" class="ae-leise" ${aid('weiter', ke)} data-act="weiter" data-k="${esc(ke)}">Doch behalten</button>` : auf(ke, 'Beenden', 'ae-leise', a.titel + ' beenden');
     return `<div><div class="ae-zeile${kopf ? '' : ' ae-unter'}">${kopf ? `<h3>${esc(p.name)}</h3>${balken}` : `<span class="ae-name">${esc(a.name)}</span><span class="ae-notiz">${esc(notiz)}</span>`}<span class="ae-aktion">${akt}</span>${geldfeld(k, x, a.titel + ', Preis im Monat', x?.betrag ?? n ?? '', n === null ? 'offen' : '')}</div>${kopf && notiz ? `<p class="ae-notiz" style="padding-bottom:8px">${esc(notiz)}</p>` : ''}${x ? panel(k, (n === null ? '' : auswahl(k, x, 'Ab wann gilt der neue Preis?', wahlAb(a))) + tun(k) + fehlertext(k, x)) : ''}${e.has(ke) ? panel(ke, auswahl(ke, e.get(ke), `${esc(a.titel)}: Hast Du ${esc(st.monat)} noch bezahlt?`, wahlEnde()) + tun(ke, 'Abo beenden') + fehlertext(ke, e.get(ke))) : ''}</div>`;
@@ -140,18 +163,24 @@
         aufg.push(`<li><span class="ae-frage">${esc(a.text)}</span><button type="button" class="ae-knopf" ${aid('neu', a.anbieter)} data-act="neu" data-anbieter="${esc(a.anbieter)}">Jetzt eintragen</button></li>`);
       }
     }
+    const zeile = st.lage === 'laufend' ? aboZeile : leseZeile;
     const liste = sichtbar.map(p => {
       const balken = `<span class="ae-balken"><u><i data-balken="${esc(p.name)}" data-w="${p.anteil}"></i></u><span>${Math.round(p.anteil)} %</span></span>`;
-      if (p.abos.length === 1 && !p.aufladbar) return `<section class="ae-anb">${aboZeile(p, p.abos[0], true, balken)}</section>`;
+      if (p.abos.length === 1 && !p.aufladbar) return `<section class="ae-anb">${zeile(p, p.abos[0], true, balken)}</section>`;
       const l = p.aufladungen, k = K('laden', p.name, 'liste'), off = !l.zahl && !l.keine;
-      return `<section class="ae-anb"><div class="ae-zeile"><h3>${esc(p.name)}</h3>${balken}<span class="ae-aktion"></span><span class="ae-gesamt">${esc(p.summe)}</span></div>${p.aufladbar ? `<div class="ae-zeile ae-unter"><span class="ae-name">Aufladungen</span><span class="ae-notiz${off ? ' ae-offen' : ''}">${l.zahl ? (l.zahl > 1 ? `${l.zahl} im ${esc(st.monat)}, zuletzt ` : '') + (['heute', 'gestern'].includes(l.zuletzt) ? '' : 'am ') + esc(l.zuletzt) : off ? 'noch offen' : 'keine im ' + esc(st.monat)}</span><span class="ae-aktion">${auf(k, 'Aufgeladen', 'ae-knopf', p.name + ' aufgeladen')}</span><span class="ae-gesamt">${off ? '' : esc(l.summe)}</span></div>${e.has(k) ? ladenPanel(k, p.name) : ''}` : ''}${p.abos.map(a => aboZeile(p, a, false)).join('')}</section>`;
+      return `<section class="ae-anb"><div class="ae-zeile"><h3>${esc(p.name)}</h3>${balken}<span class="ae-aktion"></span><span class="ae-gesamt">${esc(p.summe)}</span></div>${p.aufladbar && st.lage !== 'kommend' ? `<div class="ae-zeile ae-unter"><span class="ae-name">Aufladungen</span><span class="ae-notiz${off ? ' ae-offen' : ''}">${l.zahl ? (l.zahl > 1 ? `${l.zahl} im ${esc(st.gezeigt_name)}, zuletzt ` : '') + (['heute', 'gestern'].includes(l.zuletzt) ? '' : 'am ') + esc(l.zuletzt) : off ? 'noch offen' : 'keine im ' + esc(st.gezeigt_name)}</span><span class="ae-aktion">${auf(k, 'Aufgeladen', 'ae-knopf', p.name + ' aufgeladen')}</span><span class="ae-gesamt">${off ? '' : esc(l.summe)}</span></div>${e.has(k) ? ladenPanel(k, p.name) : ''}` : ''}${p.abos.map(a => zeile(p, a, false)).join('')}</section>`;
     }).join('');
     const kn = K('neu'), xn = e.get(kn), bp = xn && bekannt(xn.name), off = aufg.length;
-    const ausblick = st.abos_jetzt !== st.abos_naechst ? ` Abos ab ${esc(st.naechster)}: ${geld(st.abos_naechst)} statt ${geld(st.abos_jetzt)}.` : '';
-    return `<div class="ae-a-oben${off ? '' : ' ae-voll'}"><div><h2 tabindex="-1" data-titel>Du zahlst im ${esc(st.monat)}</h2><div class="ae-summe"><b data-summe>${geld(st.summe)}</b><span data-delta></span></div><p class="ae-stand">${nachher ? `${esc(nachher.satz)}. Summe und übrige Zahlen sind noch der letzte Stand.` : (off ? 'Mindestens, bis alles eingetragen ist.' : 'Alles eingetragen.') + ausblick}</p></div>${off ? `<section class="ae-tafel ae-fehlt" aria-label="Das fehlt noch"><ul>${aufg.join('')}</ul></section>` : ''}</div>
-      <div class="ae-a-listenkopf"><h2>Anbieter und Abos</h2>${auf(kn, 'Neues Abo', 'ae-knopf')}</div>
+    const laufend = st.lage === 'laufend';
+    const ausblick = laufend && st.abos_jetzt !== st.abos_naechst ? ` Abos ab ${esc(st.naechster)}: ${geld(st.abos_naechst)} statt ${geld(st.abos_jetzt)}.` : '';
+    // Im anderen Monat gibt es keine Preis-Frage: fehlende Preise zeigt die Zeile.
+    const fehlt = off || (!laufend && (st.summe === null || st.anbieter.some(p => p.abos.some(a => a.preis === null))));
+    const mindestens = 'Mindestens, bis alles eingetragen ist.';
+    const standsatz = st.lage === 'kommend' ? 'Nur Abos, noch ohne Aufladungen.' + (fehlt ? ' ' + mindestens : '') : (fehlt ? mindestens : 'Alles eingetragen.') + ausblick;
+    return `<div class="ae-a-oben${off ? '' : ' ae-voll'}"><div>${kopfzeile()}<div class="ae-summe"><b data-summe>${geld(st.summe)}</b><span data-delta></span></div><p class="ae-stand">${nachher ? `${esc(nachher.satz)}. Summe und übrige Zahlen sind noch der letzte Stand.` : standsatz}</p></div>${off ? `<section class="ae-tafel ae-fehlt" aria-label="Das fehlt noch"><ul>${aufg.join('')}</ul></section>` : ''}</div>
+      <div class="ae-a-listenkopf"><h2>Anbieter und Abos</h2>${laufend ? auf(kn, 'Neues Abo', 'ae-knopf') : ''}</div>
       ${xn ? panel(kn, `<label class="ae-f">Anbieter<input class="ae-text${fehl(xn, 'name') ? ' ae-falsch' : ''}" ${f(kn, 'name')} ${fehl(xn, 'name') ? `aria-invalid="true" aria-describedby="${fid(kn)}"` : ''} maxlength="80" autocomplete="off" value="${esc(xn.name)}"></label>${bp ? `<label class="ae-f">Name des Kontos<input class="ae-text${fehl(xn, 'konto') ? ' ae-falsch' : ''}" ${f(kn, 'konto')} ${fehl(xn, 'konto') ? `aria-invalid="true" aria-describedby="${fid(kn)}"` : ''} maxlength="80" autocomplete="off" value="${esc(xn.konto ?? kontoname(bp))}"></label>` : ''}<label class="ae-f">Preis im Monat${geldfeld(kn, xn, 'Preis im Monat', xn.betrag)}</label>${auswahl(kn, xn, 'Seit wann?', wahlAb())}<label class="ae-haken"><input type="checkbox" ${f(kn, 'auflad')} ${xn.auflad ? 'checked' : ''}>Dort lade ich auch Guthaben auf</label>${tun(kn)}${fehlertext(kn, xn)}`) : ''}
-      ${waisen ? `<div class="ae-tafel ae-anb">${waisen}</div>` : ''}<div class="ae-tafel">${liste}</div><div class="ae-a-fuss"><p class="ae-stand" data-uebersicht>${esc(lageText())}</p><details class="ae-verlauf" ${verlaufAuf ? 'open' : ''}><summary ${aid('verlauf')} data-act="verlauf">Letzte Eingaben</summary><p class="ae-stand">Die letzten acht Eingaben.</p>${st.verlauf.length ? `<ol>${st.verlauf.map(v => { return `<li><time>${esc(verlaufZeit(v))}</time><span>${esc(v.text)}</span>${v.ruecknehmbar ? `<button type="button" class="ae-leise" ${aid('undo', '', v.zeit)} data-act="undo" data-zeit="${esc(v.zeit)}">Rückgängig</button>` : v.zurueckgenommen ? '<span>zurückgenommen</span>' : ''}</li>`; }).join('')}</ol>` : '<p class="ae-stand">Noch nichts eingetragen.</p>'}</details></div>`;
+      ${waisen ? `<div class="ae-tafel ae-anb">${waisen}</div>` : ''}<div class="ae-tafel">${liste}</div>${laufend ? '' : '<p class="ae-stand ae-nurlesen">Abos und Preise änderst Du im laufenden Monat.</p>'}<div class="ae-a-fuss"><p class="ae-stand" data-uebersicht>${esc(lageText())}</p><details class="ae-verlauf" ${verlaufAuf ? 'open' : ''}><summary ${aid('verlauf')} data-act="verlauf">Letzte Eingaben</summary><p class="ae-stand">Die letzten acht Eingaben.</p>${st.verlauf.length ? `<ol>${st.verlauf.map(v => { return `<li><time>${esc(verlaufZeit(v))}</time><span>${esc(v.text)}</span>${v.ruecknehmbar ? `<button type="button" class="ae-leise" ${aid('undo', '', v.zeit)} data-act="undo" data-zeit="${esc(v.zeit)}">Rückgängig</button>` : v.zurueckgenommen ? '<span>zurückgenommen</span>' : ''}</li>`; }).join('')}</ol>` : '<p class="ae-stand">Noch nichts eingetragen.</p>'}</details></div>`;
   }
   function kennung(n) { return n?.dataset ? K(n.dataset.k || '', n.dataset.f || n.dataset.act || '', n.type === 'radio' ? n.value : '', n.dataset.zeit || '') : ''; }
   function male(ziel) {
@@ -178,10 +207,31 @@
     host.querySelectorAll('[data-balken]').forEach(b => { const p = b.dataset.balken, neu = b.dataset.w + '%'; b.style.width = altBalken[p] ?? neu; void b.offsetWidth; b.style.width = neu; altBalken[p] = neu; });
     if (altSumme !== null && st.summe !== null && altSumme !== st.summe) { const x = host.querySelector('[data-delta]'); x.className = 'ae-delta' + (st.summe < altSumme ? ' ae-runter' : ''); x.textContent = (st.summe > altSumme ? '+' : '−') + geld(Math.abs(st.summe - altSumme)); }
     altSumme = st.summe;
-    if (rechenwegVeraltet) rechenwegAlt();
+    beschrifte();
   }
   const feld = (k, n) => a => a.dataset.k === k && a.dataset.f === n;
   const knopf = (k, n) => a => a.dataset.k === k && a.dataset.act === n;
+  // Angefangen: getippt, gewaehlt oder mit offener Rueckfrage.
+  const angefangen = x => x.geaendert || x.gewaehlt || x.doppel || x.hoch;
+  // Mit angefangener Eingabe wechselt der Monat nicht; der Fokus geht dorthin.
+  function bleibtOffen() {
+    const k = [...e.keys()].find(k => angefangen(e.get(k)));
+    if (k === undefined) return false;
+    melde('Bitte erst speichern oder verwerfen, dann den Monat wechseln.');
+    male([feld(k, 'betrag'), feld(k, 'name'), feld(k, 'tag'), a => a.dataset.k === k && a.dataset.f === 'wahl', knopf(k, 'sichern')]);
+    return true;
+  }
+  async function wechsle(ziel, von) {
+    if (gesucht !== undefined) return;
+    if (laeuft) { melde('Speichern läuft noch. Bitte danach den Monat wechseln.'); return; }
+    if (nachher || ohneStand) { melde(SPERRSATZ); return; }
+    if (bleibtOffen()) return;
+    const fokus = [knopf(K('monat', von), 'monat')];
+    fokus.von = kennung(d.activeElement);
+    gesucht = ziel === 'heute' || ziel === st.heute.slice(0, 7) ? null : ziel;
+    // Ohne Antwort bleibt `gezeigt`, also der alte Monat, samt Hinweis stehen.
+    try { await laden(fokus); } finally { gesucht = undefined; }
+  }
   function melde(text, zeit) {
     const m = d.getElementById('ae-meldung'); m.firstElementChild.textContent = text; m.lastElementChild.hidden = !zeit; m.lastElementChild.dataset.zeit = zeit || ''; m.hidden = false;
     d.getElementById('ae-ansage').textContent = text; clearTimeout(uhr);
@@ -190,8 +240,10 @@
   async function ruf(pfad, koerper) {
     // Plan: nach 8 s unbekannter Ausgang, niemals automatisch nochmals schreiben.
     const controller = new AbortController(), timer = setTimeout(() => controller.abort(), FRIST_MS);
+    // Nur ein anderer als der laufende Monat geht mit: sonst keine Vorabfrage beim Lesen.
+    const monat = gesucht === undefined ? gezeigt : gesucht, kopf = monat ? {'X-KS-Monat': monat} : {};
     try {
-      const antwort = await fetch(DIENST + pfad, {cache: 'no-store', credentials: 'omit', signal: controller.signal, ...(koerper ? {method: 'POST', headers: {'Content-Type': 'application/json', 'X-KS-Merkmal': st.merkmal}, body: JSON.stringify(koerper)} : {})});
+      const antwort = await fetch(DIENST + pfad, {cache: 'no-store', credentials: 'omit', signal: controller.signal, headers: kopf, ...(koerper ? {method: 'POST', headers: {...kopf, 'Content-Type': 'application/json', 'X-KS-Merkmal': st.merkmal}, body: JSON.stringify(koerper)} : {})});
       return {code: antwort.status, daten: await antwort.json()};
     } finally { clearTimeout(timer); }
   }
@@ -200,16 +252,21 @@
     let n = d.querySelector('.ae-aus'); if (!n) { n = d.createElement('p'); n.className = 'ae-aus'; n.setAttribute('role', 'status'); d.querySelector('.dk-navigation').after(n); }
     n.textContent = text;
   }
-  async function laden() {
+  async function laden(fokus) {
     const nr = ++folge;
     const aus = text => getrennt(ohneStand ? text + ' ' + SPERRSATZ : text);
     let r; try { r = await ruf('/stand'); } catch (x) { if (nr === folge) aus('Eintragen geht gerade nicht, das Eingabe-Programm antwortet nicht. ' + (st ? 'Was Du siehst, ist der letzte Stand.' : 'Es startet von selbst binnen etwa einer Minute, die Seite lädt dann nach. Wenn nicht: den Rechner neu anmelden.')); return; }
     if (nr !== folge) return;
     if (r.code !== 200) { aus('Eintragen geht gerade nicht: ' + r.daten.meldung); return; }
+    if (gesucht !== undefined) {
+      // Waehrend der Abfrage Angefangenes bleibt beim alten Monat.
+      if (bleibtOffen()) return;
+      e.clear();
+    }
     const war = nachher; nachher = null;
     if (war) for (const [k, x] of e) if (x.gespeichert) e.delete(k);
     verbunden = true; ohneStand = false; schutz(); d.querySelector('.ae-aus')?.remove();
-    const gezeichnet = uebernehmen(r.daten);
+    const gezeichnet = uebernehmen(r.daten, fokus);
     // Die gefallene Sperre muss auch ohne neuen Inhalt sichtbar werden. Ein
     // zweites Zeichnen nähme die eben gezeigte Summen-Änderung wieder weg.
     if (war && host && !gezeichnet) male();
@@ -217,11 +274,17 @@
   const ohne = s => s && JSON.stringify({...s, uebersicht: 0, merkmal: 0});
   function uebernehmen(neu, ziel) {
     const gleich = !ziel && host?.isConnected && ohne(st) === ohne(neu);
-    const geaendert = st && (st.liste_stand !== neu.liste_stand || JSON.stringify(st.kosten) !== JSON.stringify(neu.kosten));
-    st = neu; aufbauen(); if (!host) return;
+    const verlangt = gesucht === undefined ? gezeigt : gesucht;
+    const anderer = !!st && st.gezeigt !== neu.gezeigt;
+    const geaendert = st && (st.liste_stand !== neu.liste_stand || (!anderer && JSON.stringify(st.kosten) !== JSON.stringify(neu.kosten)));
+    if (anderer) altSumme = null; // Zwei Monate sind keine Aenderung der Summe.
+    st = neu; gezeigt = neu.lage === 'laufend' ? null : neu.gezeigt;
+    aufbauen(); if (!host) return;
     if (geaendert) rechenwegAlt();
     // Ohne Neues nicht zeichnen. Rückgabe: wurde gezeichnet?
     if (gleich) host.querySelector('[data-uebersicht]').textContent = lageText(); else male(ziel); schutz();
+    // Der verlangte Monat ist aus der Reichweite gefallen.
+    if (verlangt && verlangt !== neu.gezeigt) { rueckfall = 'Du siehst wieder ' + neu.gezeigt_name + '.'; melde(rueckfall); }
     return !gleich;
   }
   function aufbauen() {
@@ -240,7 +303,7 @@
     });
     host.addEventListener('toggle', ev => { if (ev.target.matches('.ae-verlauf')) verlaufAuf = ev.target.open; }, true);
   }
-  const start = k => ({preis: () => ({wahl: 'monat'}), erstpreis: () => ({}), laden: () => ({wahl: 'heute', betrag: st.anbieter.find(a => a.name === JSON.parse(k)[1]).aufladungen.letzter_betrag ?? ''}), ende: () => ({wahl: 'ja'}), neu: () => ({wahl: 'monat', name: '', betrag: ''})})[JSON.parse(k)[0]]();
+  const start = k => ({preis: () => ({wahl: 'monat'}), erstpreis: () => ({}), laden: () => ({...(gezeigt ? {wahl: 'anders', tag: ''} : {wahl: 'heute'}), betrag: st.anbieter.find(a => a.name === JSON.parse(k)[1]).aufladungen.letzter_betrag ?? ''}), ende: () => ({wahl: 'ja'}), neu: () => ({wahl: 'monat', name: '', betrag: ''})})[JSON.parse(k)[0]]();
   const abschnitt = (p, n) => st.anbieter.find(a => a.name === p)?.abos.find(a => a.name === n);
   const wertAlt = k => { const [, p, n] = JSON.parse(k); return abschnitt(p, n)?.preis ?? ''; };
   function eingabe(ev) {
@@ -254,17 +317,18 @@
     // Ein Datumsfeld wird beim Tippen nicht ersetzt, sonst verliert es seine Teilfelder.
     if (vor !== e.has(k) || hatte || (erstmals && n.type !== 'date') || (art === 'neu' && war !== bekannt(x.name))) male();
   }
-  function wechsel(ev) { const n = ev.target, x = e.get(n.dataset.k); if (!x) return; if (n.type === 'radio') { x.wahl = n.value; x.err = null; male(); } if (n.type === 'checkbox') x.auflad = n.checked; }
+  function wechsel(ev) { const n = ev.target, x = e.get(n.dataset.k); if (!x) return; if (n.type === 'radio') { x.wahl = n.value; x.gewaehlt = true; x.err = null; male(); } if (n.type === 'checkbox') { x.auflad = n.checked; x.gewaehlt = true; } }
   function klick(ev) {
     // Ein Klick auf schon markierten Betrag hebt die Markierung erst nach dem Klick auf; Tippen ergäbe 190200.
     const n = ev.target; if (n.dataset.f === 'betrag' && !e.has(n.dataset.k)) n.select();
     const b = ev.target.closest('button'); if (!b) return; const {act, k, zeit} = b.dataset;
     if (e.get(act === 'neu' ? K('neu') : k)?.gespeichert) { melde(SPERRSATZ); return; }
-    if (act === 'neu') { const kn = K('neu'); if (!e.has(kn)) e.set(kn, {...start(kn), name: b.dataset.anbieter}); else melde(bleibt('neu')); male([feld(kn, 'betrag')]); }
+    if (act === 'monat') { if (b.dataset.ziel) wechsle(b.dataset.ziel, JSON.parse(k)[1]); }
+    else if (act === 'neu') { const kn = K('neu'); if (!e.has(kn)) e.set(kn, {...start(kn), name: b.dataset.anbieter}); else melde(bleibt('neu')); male([feld(kn, 'betrag')]); }
     else if (act === 'auf') { if (!e.has(k)) e.set(k, start(k)); else if (e.get(k).geaendert) melde(bleibt(JSON.parse(k)[0])); else e.delete(k); const art = JSON.parse(k)[0]; male([a => a.dataset.k === k && (art === 'ende' ? a.dataset.f === 'wahl' : a.dataset.f === (art === 'neu' ? 'name' : 'betrag')), knopf(k, 'auf')]); }
     else if (act === 'zu') { if (b.dataset.nurFrage === undefined) schliesse(k); else frageZu(k); }
     else if (act === 'sichern') sichern(k); else if (act === 'doppelja') sichern(k, true);
-    else if (act === 'keine') { const [, p] = JSON.parse(k); senden({aktion: 'keine', anbieter: p, monat: st.heute.slice(0, 7)}, null, [knopf(K('laden', p, 'liste'), 'auf')]); }
+    else if (act === 'keine') { const [, p] = JSON.parse(k); senden({aktion: 'keine', anbieter: p, monat: st.gezeigt}, null, [knopf(K('laden', p, 'liste'), 'auf')]); }
     else if (act === 'weiter') { const [, p, n] = JSON.parse(k); senden({aktion: 'weiter', anbieter: p, name: n}, null, [knopf(k, 'auf')]); }
     else if (act === 'absagen') { const [, p, n] = JSON.parse(k); senden({aktion: 'absagen', anbieter: p, name: n, bis: b.dataset.bis}, null, [knopf(K('neu'), 'auf'), a => a.dataset.act === 'verlauf']); }
     else if (act === 'undo') {
@@ -308,6 +372,7 @@
     }
     if (x.wahl === 'anders' && !x.tag) return falsch('tag', 'Welcher Tag war es?');
     if (art === 'laden' && x.wahl === 'anders' && x.tag > heute()) return falsch('tag', 'Dieser Tag kommt erst noch.');
+    if (art === 'laden' && gezeigt && x.tag.slice(0, 7) !== gezeigt) return falsch('tag', 'Bitte einen Tag im ' + st.gezeigt_name + '.');
     const tag = {heute: heute(), gestern: iso(new Date(new Date(heute() + 'T12:00:00').getTime() - 86400000)), monat: monatTag(art === 'preis' ? abschnitt(p, n) : undefined), naechster: tage(y, m + 1, 1), ja: tage(y, m + 1, 0), nein: tage(y, m, 0), anders: x.tag}[x.wahl];
     const koerper = {laden: () => ({aktion: 'aufladung', anbieter: p, betrag: b, datum: tag, bestaetigt: x.doppelJa ? 'ja' : 'nein'}), ende: () => ({aktion: 'ende', anbieter: p, name: n, bis: tag}), erstpreis: () => ({aktion: 'erstpreis', anbieter: p, name: n, betrag: b, ab: ab ?? ''}),
       preis: () => wertAlt(k) === '' ? {aktion: 'erstpreis', anbieter: p, name: n, betrag: b, ab: st.anbieter.find(a => a.name === p).abos.find(a => a.name === n).ab ?? ''} : {aktion: 'preis', anbieter: p, name: n, betrag: b, ab: tag},
@@ -329,6 +394,8 @@
   async function senden(koerper, k, ziel = [], nochmal = true, ruecktext = null) {
     if (laeuft) { gebremst = k ?? ''; melde('Speichern läuft noch. Deine neue Eingabe bleibt stehen; bitte danach nochmals speichern.'); return; }
     if (ohneStand) { melde(SPERRSATZ); return; }
+    if (gesucht !== undefined) { melde(WECHSELT); return; }
+    rueckfall = '';
     const gesendet = k ? e.get(k) : null, vor = formstand(gesendet);
     const ort = [...ziel]; ort.von = kennung(d.activeElement);
     if (gesendet) { delete gesendet.doppel; delete gesendet.hoch; gesendet.err = null; }
@@ -346,6 +413,7 @@
     // Ein waehrend des Speicherns abgewiesenes Enter bleibt in der Ergebnis-Meldung sichtbar.
     const sag = (text, zeit) => {
       const liegt = gebremst !== null && (gebremst === '' || e.has(gebremst)); gebremst = null;
+      if (rueckfall) { text = text.replace(/\.$/, '') + '. ' + rueckfall; rueckfall = ''; }
       melde(liegt ? text.replace(/\.$/, '') + '. Deine zweite Eingabe ist noch nicht gespeichert.' : text, zeit);
     };
     const feldfehler = text => { const y = k ? e.get(k) : null; if (y) { delete y.doppel; y.err = {feld: fehlerfeld, text}; } };
@@ -406,6 +474,8 @@
   let begonnen = false;
   const versuch = () => { if (!begonnen && d.querySelector('.rk-seite')) { begonnen = true; laden(); } };
   new MutationObserver(versuch).observe(wurzel, {childList: true, subtree: true}); versuch();
-  d.addEventListener('visibilitychange', () => { if (!d.hidden && begonnen && !laeuft) laden(); });
-  setInterval(() => { if (!d.hidden && begonnen && !laeuft) laden(); }, 60000);
+  // Takt und Sichtbarwerden brechen weder Speichern noch Monatswechsel ab.
+  const takt = () => { if (!d.hidden && begonnen && !laeuft && gesucht === undefined) laden(); };
+  d.addEventListener('visibilitychange', takt);
+  setInterval(takt, 60000);
 })();

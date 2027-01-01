@@ -1328,7 +1328,7 @@ def unabhaengige_werte(daten):
 Z5_ABO_AKTIONEN = frozenset(('preis', 'erstpreis', 'ende', 'absagen', 'weiter', 'neu',
                             'aufladung', 'keine', 'zuruecknehmen'))
 Z5_ABO_KNOEPFE = frozenset(('sichern', 'zu', 'auf', 'doppelja', 'weiter',
-                           'keine', 'neu', 'absagen', 'undo', 'verlauf'))
+                           'keine', 'neu', 'absagen', 'undo', 'verlauf', 'monat'))
 
 
 # Code-Stueck bzw. Stueck im Vorlagen-Text (Rueckstriche). Ein „//“ oder ein

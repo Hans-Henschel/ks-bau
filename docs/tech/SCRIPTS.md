@@ -172,8 +172,9 @@ HTTP-Grenze; kein Test legt Aufgaben an oder startet den Dienst dauerhaft.
   genau dort noch der Preis fehlt. Neues Abo mit gleichem Namen wird nur bei
   überschneidender Laufzeit abgewiesen. Aufladungs-Aufgaben und Monatsrechnung
   verwenden gemeinsam `aufladungen_erwartet()`. `keine` sendet den angezeigten
-  Monat als `monat` (JJJJ-MM); ein inzwischen gewechselter Monat wird unter dem
-  Schloss abgewiesen (`art=monat`), die Seite liest dann neu. Anbieter-Schreibweisen
+  Monat als `monat` (JJJJ-MM); der laufende und vergangene Monate werden
+  gespeichert, ein kommender wird unter dem Schloss abgewiesen (`art=monat`),
+  die Seite liest dann neu. Anbieter-Schreibweisen
   werden im Dienst unter demselben Schloss gegen alle bekannten Anbieter abgeglichen.
   Ein vorhandenes Konto ohne Preis erzeugt nur die Erstpreis-, keine Neu-Aufgabe.
   Verlauf: `ruecknehmbar` und `zurueckgenommen` sind unabhängige Felder; nur sicher
@@ -273,6 +274,19 @@ HTTP-Grenze; kein Test legt Aufgaben an oder startet den Dienst dauerhaft.
   unabhängige Dateien mit höchstens drei Prozessen. Browser und Windows-Betrieb
   sind damit ausdrücklich nicht abgenommen.
 
+- Gezeigter Monat (E8c-8): `GET /stand` und `POST /eingabe` nehmen die
+  Kopfzeile `X-KS-Monat: JJJJ-MM`, die `OPTIONS`-Vorabfrage erlaubt sie. Sie
+  wählt nur die Anzeige, nie das Geschriebene; falsche Form oder doppelt ergibt
+  400 vor jedem Schreiben. Fehlt sie oder liegt der Monat außerhalb der
+  Reichweite, kommt der laufende. Reichweite: Vormonat oder der frühere erste
+  Monat mit Eintrag (Abo-Beginn, Aufladung, „Es gab keine“) bis Folgemonat; Abos
+  ohne Beginn verschieben sie nicht. Die Felder `gezeigt`, `lage`, `zurueck`,
+  `vor` samt Namen stehen im Modul-Kopf. Die Summe eines Monats kommt aus
+  `monatskosten()`; die Abo-Zeilen anderer Monate (`monats_zeile()`) zeigen den
+  Abschnitt, den diese zählt. Gemessen am Dienst mit Wegwerf-Liste (40 Läufe,
+  Median): Vorabfrage **1,3 ms**, Leseabfrage **3 ms**; im laufenden Monat
+  entsteht keine Vorabfrage fürs Lesen. Kein Lauf im Hintergrund.
+
 ### Abo-Eingabe im Cockpit (E8c-3)
 
 - Auf `/rk_zahlt-detail` zeichnet `assets/abo_eingabe.js` Entwurf A innerhalb
@@ -329,6 +343,15 @@ HTTP-Grenze; kein Test legt Aufgaben an oder startet den Dienst dauerhaft.
   Hover/Fokus hält die Meldung sichtbar (erneute Prüfung **2 s**, Entwurf A).
   Verlauf: die letzten **acht**, ältere bleiben im Journal. Eingabefelder
   höchstens **80 Zeichen**, identisch mit dem Dienstvertrag.
+- Monat wechseln (E8c-8): Pfeile neben der Überschrift (am Rand
+  `aria-disabled`, Fokus bleibt), außerhalb des laufenden Monats „Heute“.
+  Abos, Preise, Beenden und neues Abo gibt es nur im laufenden Monat; ein
+  vergangener erlaubt Aufladung (Tag dieses Monats, ohne Vorgabe) und „Es gab
+  keine“, der kommende ist reine Vorschau. Angefangene Eingaben, laufendes
+  Speichern und fehlender Stand verhindern den Wechsel; unveränderte Formulare
+  schließen sich. Ohne Antwort bleibt der alte Monat. Fällt er aus der
+  Reichweite, zeigt die Seite den laufenden und sagt es; Neuladen auch.
+  „Alle Einträge und Rechenweg“ bleibt beim laufenden Monat und nennt das.
 - `cockpit.js::erneuern()` schützt diese Seite am gemeinsamen Einstieg vor
   Takt, Sichtbarwerden und Fenster-Schließen: kein Neuladen bei Verbindung
   **oder** offenen/veränderten Feldern, auch während eines Ausfalls.
