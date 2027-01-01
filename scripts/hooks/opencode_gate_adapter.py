@@ -232,7 +232,7 @@ def _patch_sections(args):
     return sections
 
 
-def _check_apply_patch_mainfolder(sections, cwd):
+def _check_apply_patch_mainfolder(sections, cwd, ausfaelle):
     if _mainfolder is None:
         raise ImportError("Hauptordner-Kern")
     treffer = None
@@ -246,6 +246,11 @@ def _check_apply_patch_mainfolder(sections, cwd):
             if grund and treffer is None:
                 treffer = f"{grund} ({path})"
     if treffer:
+        if ausfall is not None:
+            # The healthy hit already denies; retain the separate failure notice.
+            ausfallgrund = ausfaelle.fehler("Hauptordner", "", (), ausfall)
+            if ausfallgrund:
+                return f"{treffer} {ausfallgrund}"
         return treffer
     if ausfall is not None:
         raise ausfall
@@ -439,7 +444,7 @@ def main():
         loeschmarke = "*** Delete File:" if loescht else ""
         if sections is not None:
             reason = ausfaelle.pruefe("Hauptordner", loeschmarke, ("loeschen",),
-                                     lambda: _check_apply_patch_mainfolder(sections, cwd))
+                                     lambda: _check_apply_patch_mainfolder(sections, cwd, ausfaelle))
         elif _mainfolder is None:
             reason = ausfaelle.fehler("Hauptordner", loeschmarke, ("loeschen",))
     else:

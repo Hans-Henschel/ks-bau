@@ -312,6 +312,35 @@ def test_kernfehler_im_echten_hauptordner_kern(adapter, monkeypatch, capsys, tmp
         assert seen == list(paths)
 
 
+def test_patch_treffer_nennt_auch_den_ausfall(adapter, monkeypatch, capsys, tmp_path):
+    # Fehler: gesunder Treffer sperrt, verschweigt aber den Ausfall einer anderen Sektion.
+    original = adapter._mainfolder.is_main_target
+
+    def ziel(path, base=None):
+        if path == "PRIVATE_COMMAND_PATH_CONTENT":
+            return kaputt()
+        return original(path, base)
+
+    monkeypatch.setattr(adapter._mainfolder, "is_main_target", ziel)
+    for tool in ("patch", "apply_patch"):
+        for kind in ("Add File", "Delete File"):
+            for ausfall_zuerst in (True, False):
+                sections = ["*** " + kind + ": PRIVATE_COMMAND_PATH_CONTENT",
+                            "*** Add File: Bau_System/fixture\n+fixture"]
+                if not ausfall_zuerst:
+                    sections.reverse()
+                code, obj, err = aufruf(adapter, monkeypatch, capsys, tmp_path,
+                                       tool, {"patchText": "\n".join(sections)})
+                assert code == 2 and obj["decision"] == "block"
+                reason = obj["reason"]
+                assert adapter._mainfolder.HAUPTORDNER_GRUND in reason
+                assert "Hauptordner" in reason and "Waechter reparieren" in reason
+                assert "ausgefallen" in reason or "fehlgeschlagen" in reason
+                assert "PRIVATE_COMMAND_PATH_CONTENT" not in reason + err
+                assert str(tmp_path) not in reason + err
+                assert reason in err
+
+
 def test_jeder_sperrgrund_des_kerns_sperrt(adapter, monkeypatch, capsys, tmp_path):
     # Fehler: neue/unbekannte Sperr-Gruende werden als Ausfall erlaubt.
     # V4: Kern-Urteil an der Adapter-Grenze setzen, nicht den Adapter-Schutz ersetzen.

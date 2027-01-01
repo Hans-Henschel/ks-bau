@@ -223,6 +223,35 @@ def test_audit_rolle_uebernimmt_verbot_aus_steuer_konfig(tmp_path, fall):
     assert agent["permission"] == erwartet
 
 
+@pytest.mark.parametrize("tool", ["edit", "write", "patch"])
+@pytest.mark.parametrize("konfig_eintrag", [False, True])
+@pytest.mark.parametrize("maschinen_default", [False, True])
+def test_audit_rolle_behaelt_tools_verbote_ohne_permission_block(
+        tmp_path, tool, konfig_eintrag, maschinen_default):
+    # Fehler: tools:false geht verloren, wenn nur die Steuer-Konfig permission liefert.
+    rollen = tmp_path / ".opencode" / "agent"
+    rollen.mkdir(parents=True)
+    (rollen / "probe.md").write_text(
+        "---\ndescription: Probe\nmode: all\ntools:\n  read: true\n  "
+        + tool + ": false\n---\nNur lesen.\n", encoding="utf-8")
+    (tmp_path / "AGENTS.md").write_text("Kern.\n", encoding="utf-8")
+    config = {"permission": {"edit": "allow"}}
+    if konfig_eintrag:
+        config["agent"] = {"probe": {"permission": {"edit": "allow", tool: "allow"}}}
+    (tmp_path / "opencode.json").write_text(json.dumps(config), encoding="utf-8")
+    if not konfig_eintrag and not maschinen_default:
+        with pytest.raises(ValueError, match="permission.*fehlt"):
+            ca._audit_opencode_rolle(tmp_path, "probe", maschinen_default=maschinen_default)
+        return
+    _, agent, _ = ca._audit_opencode_rolle(
+        tmp_path, "probe", maschinen_default=maschinen_default)
+    if konfig_eintrag:
+        assert agent["permission"][tool] == "deny"
+        assert agent["permission"]["edit"] == "deny"
+    else:
+        assert "permission" not in agent
+
+
 @pytest.mark.parametrize("standard", [False, True])
 @pytest.mark.parametrize("block", ["permission", "tools"])
 def test_6053_rolle_ohne_rechte_klare_meldung(tmp_path, prompt, monkeypatch, capsys, block, standard):

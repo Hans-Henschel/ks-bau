@@ -2698,11 +2698,11 @@ def _audit_opencode_rolle(control_root, rolle, *, maschinen_default=False):
     # Ein vorhandener permission-Block gilt auch, wenn der tools-Block fehlt
     # (#6301: ks-maschine sperrt die Websuche ohne tools-Block, damit Pi die
     # Rolle weiter laut abweist).
+    tools = dict(bloecke.get("tools") or {})
     if "permission" in bloecke:
         rechte = dict(bloecke["permission"])
-        tools = dict(bloecke.get("tools") or {})
     else:
-        rechte, tools = {}, {}
+        rechte = {}
     if not kopf["description"] or kopf["mode"] not in ("all", "primary", "subagent"):
         raise ValueError("Audit-Rolle ohne Beschreibung/gueltigen mode")
     if any(w not in ("allow", "ask", "deny") for w in rechte.values()):
