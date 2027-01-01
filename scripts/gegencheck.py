@@ -299,7 +299,7 @@ def _lese_cli_grund(cli, pruef_art, wahl=False):
     verhalten = pruef_verhalten(pruef_art)
     if verhalten["lese_menge"] == "papiere_und_stand" and not (wahl and cli not in TREUE_CLIS):
         return "go_nachpruefung erlaubt nur opencode/pi, nicht %s" % cli
-    return "Treue-Leseprofil für CLI %s unsupported" % cli
+    return "Programm %s nicht zugelassen: kein Treue-Leseprofil" % cli
 
 
 #: Blinde Rollen-Kopie fuer den Treue-Lauf — Wortlaut aus dem

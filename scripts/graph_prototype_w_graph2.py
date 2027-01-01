@@ -7598,10 +7598,11 @@ def treue_node(state: GraphState) -> dict:
             grund = "Treue-Station: undokumentierter Exit %s, Ende ohne Halt/Bau." % rc
         elif (rc == 1 and isinstance(report, dict) and report.get("verb") == "treue"
               and report.get("geprueft_von") == "0 von 2" and report.get("pruefer") == []
-              and _kontingent_ausfall_text(report)):
-            # Kein Pruefer gestartet: bekannter Kontingent-Halt, kein defektes
-            # JSON und kein aussichtsloser zweiter Aufruf.
-            grund = "Treue-Station: " + _kontingent_ausfall_text(report)
+              and (_kontingent_ausfall_text(report) or report.get("keine_zweite_familie"))):
+            # Kein Pruefer gestartet: bekannter Halt (Kontingent oder benannte
+            # Ausschluesse), kein defektes JSON und kein aussichtsloser zweiter Aufruf.
+            grund = "Treue-Station: " + (_kontingent_ausfall_text(report)
+                or gegencheck.zweite_familie_text(report["keine_zweite_familie"]))
             extra = {}
             if versuche:
                 vorher = versuche[-1]["report"]
@@ -9155,8 +9156,11 @@ def route_nach_plandoc(state) -> str:
 def _kontingent_ausfall_text(report):
     """Kontingent-Abbruch ohne findings bleibt ein benannter Ausfall."""
     if isinstance(report, dict) and report.get("nicht_pruefbar") == "kontingent":
-        return "Kontingent: passende Pruefer-Konten leer; frueheste Rueckkehr %s" % (
+        text = "Kontingent: passende Pruefer-Konten leer; frueheste Rueckkehr %s" % (
             report.get("kontingent_bis") or "unbekannt")
+        if report.get("keine_zweite_familie"):
+            text += "; " + gegencheck.zweite_familie_text(report["keine_zweite_familie"])
+        return text
     return None
 
 
