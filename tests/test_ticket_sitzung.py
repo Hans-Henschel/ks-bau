@@ -545,6 +545,105 @@ def test_b76_leerer_grund_exit_2_vor_jedem_schreiben(b76_landen):
     assert not w.eingereiht and not w.kommentare and not w.git
 
 
+@pytest.fixture
+def u6c_landen(b76_landen, tmp_path, monkeypatch):
+    """Echter Landeweg und zwei lokale Repos; kein Netz, keine fremden Tore."""
+    w = b76_landen
+    namen = ["docs/worker/u6c-a.md", "docs/worker/u6c-neu.md",
+             "docs/worker/u6c-fehlt.md", "docs/worker/u6c-loesch.md",
+             "docs/worker/u6c-zeitplan.md"]
+    regel_pfad = "config/ks_bau_sortierung.json"
+    regeln = json.loads((w.repo / regel_pfad).read_text(encoding="utf-8"))
+    regeln["einzeln"].extend(
+        {"pfad": n, "seite": "papier", "art": "umzug_offen" if i < 4 else "werkstatt",
+         "grund": "U6c-Testwelt"} for i, n in enumerate(namen))
+    w.commit({regel_pfad: json.dumps(regeln), **dict.fromkeys(namen, "alt\n")})
+    _b76_git(w.repo, "push", "origin", "HEAD:main")
+    werkzeug = tmp_path / "werkzeug"
+    _b76_git(tmp_path, "clone", str(w.repo), str(werkzeug))
+    # Gegenprobe: Arbeitsbaumdatei allein zaehlt nicht als origin/main-Bestand.
+    (werkzeug / namen[2]).unlink()
+    _b76_git(werkzeug, "add", "-A")
+    _b76_git(werkzeug, "commit", "-qm", "Werkzeug ohne fehlt")
+    _b76_git(werkzeug, "update-ref", "refs/remotes/origin/main", "HEAD")
+    (werkzeug / namen[2]).write_text("nur Arbeitsbaum\n", encoding="utf-8")
+    # Die neue Datei existiert in ks-bau, nicht in der Antragsbasis.
+    (w.repo / namen[1]).unlink()
+    _b76_git(w.repo, "add", "-A")
+    _b76_git(w.repo, "commit", "-qm", "Antragsbasis ohne neu")
+    _b76_git(w.repo, "push", "origin", "HEAD:main")
+    monkeypatch.setattr(w.ts, "SKRIPTE", werkzeug / "scripts")
+    return w, namen
+
+
+@pytest.mark.parametrize("nur,papier", [(False, False), (True, False), (True, True)])
+def test_u6c_landen_umzug_hinweis_ohne_halt(u6c_landen, monkeypatch, capsys, nur, papier):
+    # Verhalten 1/2/4: fehlender Hinweis und versehentlicher Landungs-Halt.
+    w, namen = u6c_landen
+    w.commit(dict.fromkeys(namen[:2], "neu\n"))
+    if papier:
+        monkeypatch.setattr(w.ts, "_ist_ks_bau_ordner", lambda *a: True)
+        monkeypatch.setattr(w.ts, "papier_ordner_von", lambda *a: w.repo)
+        monkeypatch.setattr(w.ts, "_seitenstand", lambda *a, **k: "OFFEN")
+        rc = w.ts.cmd_landen(SimpleNamespace(nr="42", beispiele_hans_go=None,
+                                             nur_pruefen=nur, tests=None, papier=True,
+                                             worktrees_dir=str(w.repo.parent / "steuer-ordner")))
+        aus = capsys.readouterr()
+        text = aus.out + aus.err
+    else:
+        rc, text = w.laufen(nur=nur)
+    assert rc == 0, text
+    assert "Die Datei gibt es auch in `ks-bau`" in text
+    assert all("- " + n in text.splitlines() for n in namen[:2])
+    assert "text_ort: werkzeug" in text and "wirkt nur die Fassung dort" in text
+    assert "auch dort landen" in text and "@@{NAME}" in text
+    ordner = w.repo.as_posix()
+    assert ('`python scripts/worker_werte.py gleichlauf --werkstatt "%s" '
+            '--werte "%s/config/worker_werte_werkstatt.json" --stand HEAD`' % (ordner, ordner)) in text
+    assert "im `ks-bau`-Ordner" in text
+    assert "docs/tech/scripts/11ze_worker_werte.md" in text
+    assert "nicht geprüft" not in text
+    assert len(w.eingereiht) == (0 if nur else 1)
+    hinweis = text.split("Die Datei gibt es auch", 1)[1]
+    assert hinweis.splitlines()[3:5] == ["- " + n for n in namen[:2]]
+
+
+def test_u6c_landen_andere_und_loeschung_ohne_hinweis(u6c_landen):
+    # Verhalten 3: weder werkstatt noch fehlender Baum-Pfad noch reine Loeschung.
+    w, namen = u6c_landen
+    (w.repo / namen[3]).unlink()
+    w.commit(dict.fromkeys([namen[2], namen[4]], "neu\n"))
+    rc, text = w.laufen(nur=True)
+    assert rc == 0, text
+    assert "Die Datei gibt es auch" not in text and "Umzug-Hinweis" not in text
+
+
+@pytest.mark.parametrize("fehler", ["diff", "ls-tree", "sortierung"])
+def test_u6c_landen_nicht_pruefbar_haelt_nicht(u6c_landen, monkeypatch, fehler):
+    # Verhalten 4: Git-/Lesefehler duerfen weder Mangel noch Exit aendern.
+    w, namen = u6c_landen
+    w.commit({namen[0]: "neu\n"})
+    if fehler == "sortierung":
+        (w.repo / "config/ks_bau_sortierung.json").write_bytes(b"\xff")
+        _b76_git(w.repo, "add", "-A")
+        _b76_git(w.repo, "commit", "-qm", "unlesbare Sortierliste")
+    else:
+        echt = w.ts.git
+
+        def kaputt(*a, **kw):
+            if a[0] == fehler and (fehler == "ls-tree" or "--diff-filter=ACMRT" in a):
+                return SimpleNamespace(returncode=1, stdout="", stderr="U6c-Gitfehler")
+            return echt(*a, **kw)
+
+        monkeypatch.setattr(w.ts, "git", kaputt)
+    rc, text = w.laufen(nur=True)
+    assert rc == 0, text
+    zeilen = [z for z in text.splitlines() if "Umzug-Hinweis nicht geprüft:" in z]
+    assert len(zeilen) == 1, text
+    assert "U6c-Gitfehler" in zeilen[0] if fehler != "sortierung" else "codec" in zeilen[0]
+    assert "0 Maengel" in text or "keine Maengel" in text
+
+
 def test_landen_zeigt_park_hinweis_exit_unveraendert(r17_landen, monkeypatch):
     welt = r17_landen
     welt.vorbereiten()
