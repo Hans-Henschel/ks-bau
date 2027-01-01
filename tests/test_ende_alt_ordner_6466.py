@@ -35,7 +35,9 @@ def ursprung(tmp_path_factory):
         "commit", "--allow-empty", "-m", "Test")
     git(seed, "remote", "add", "origin", str(p / "origin.git"))
     git(seed, "push", "origin", "main")
-    return p / "origin.git"
+    for projekt in ("kalter-stern", "ks-bau"):
+        git(p, "clone", str(p / "origin.git"), str(p / projekt / "_haupt"))
+    return p
 
 
 class Welt(Ende4763):
@@ -46,8 +48,7 @@ class Welt(Ende4763):
         self.haupt = tmp_path / "kalter-stern" / "_haupt"
         self.klon = tmp_path / "ks-bau" / "_haupt"
         for p in (self.haupt, self.klon):
-            p.parent.mkdir()
-            git(tmp_path, "clone", str(ursprung), str(p))
+            shutil.copytree(ursprung / p.parent.name, p.parent)
         self.target = tmp_path / "alt.worktrees" / self.nr
         self.neu = self.klon.parent / self.nr
         self.st = "an"
@@ -174,22 +175,55 @@ def test_ordner_in_beiden_repos_sperrt(welt, capsys):
     assert not any(a[0] == "fetch" for a, _ in w.git_calls)
 
 
-@pytest.mark.parametrize("lage", ["ohne-alt", "papier", "kein-git", "altes-skript", "verwaist"])
-def test_ks_bau_ticket_unveraendert(welt, capsys, lage):
+@pytest.mark.parametrize("lage", ["ohne-alt", "papier", "kein-git", "altes-skript",
+                                  "verwaist", "verwaist-ohne-ks-bau", "ohne-ordner"])
+def test_ks_bau_ticket_unveraendert(welt, capsys, monkeypatch, lage):
     w = welt
-    w.anlegen(alt=False)
+    ziel = None
+    if lage == "altes-skript":
+        ziel = w.anlegen()
+        monkeypatch.setattr(ot, "_STEUER_WURZEL", w.haupt)
+    elif lage not in ("verwaist-ohne-ks-bau", "ohne-ordner"):
+        ziel = w.anlegen(alt=False)
     if lage == "papier":
         w.anlegen(papier=True)
     elif lage == "kein-git":
-        (w.haupt / ".git").rename(w.haupt / "git-weggelegt")  # kein Git-Hauptordner mehr
-    elif lage == "altes-skript":
-        w.klon, w.haupt = w.haupt, w.klon
-    elif lage == "verwaist":
+        (w.haupt / ".git").rename(w.haupt / "git-weggelegt")
+    elif lage.startswith("verwaist"):
         w.anlegen()
         shutil.rmtree(w.target)  # Git-Registrierung bleibt bewusst bestehen
-    assert ot.ende_naht(w, w.nr) is w
-    assert w.neu.is_dir() and w.effects == []
-    assert ("HINWEIS" in capsys.readouterr().err) == (lage == "verwaist")
+    vorher = git(w.klon, "show-ref")
+    alt_vorher = None if lage == "kein-git" else git(w.haupt, "show-ref")
+    if lage == "kein-git" or ziel is None:
+        # V7 (#6466): den bisherigen ordnerlosen Weg bzw. Abbruch ohne Papier-Git
+        # vergleichen, statt einen Erfolg der bestehenden Tore zu erfinden.
+        with monkeypatch.context() as m:
+            m.setattr(ot, "ende_naht", lambda naht, nr, **kw: naht)
+            vorher_rc = ende(w, "--pruefen")
+        vorher_ausgabe = capsys.readouterr()
+    rc = ende(w, "--pruefen")
+    ausgabe = capsys.readouterr()
+    if lage == "kein-git" or ziel is None:
+        assert (rc, ausgabe.out) == (vorher_rc, vorher_ausgabe.out)
+        if lage == "kein-git":
+            assert ausgabe.err == vorher_ausgabe.err
+    else:
+        assert rc == 0, ausgabe
+    if ziel is None:
+        assert rc == 0 and "nur geprueft" in ausgabe.out
+        assert not any(a[:2] == ("status", "--porcelain") for a, _ in w.git_calls)
+    else:
+        assert ziel.is_dir()
+        if lage != "kein-git":
+            assert str(ziel) in ausgabe.out
+        assert any(a[:2] == ("status", "--porcelain") and p == ziel for a, p in w.git_calls)
+    assert ("alte Registrierung ohne Ordner" in ausgabe.err) == lage.startswith("verwaist")
+    assert w.state == "OPEN" and w.effects == []
+    assert git(w.klon, "show-ref") == vorher
+    if alt_vorher is not None:
+        assert git(w.haupt, "show-ref") == alt_vorher
+    if lage != "altes-skript":
+        assert not any(a[:2] == ("status", "--porcelain") and p == w.target for a, p in w.git_calls)
 
 
 @pytest.mark.parametrize("fehler", ["herkunft", "liste"])
@@ -226,6 +260,42 @@ def test_innere_kommentare_tragen_marke(welt):
                 assert w._ende_ticket == w.nr
                 raise RuntimeError("Testfehler")
     assert "gh" not in w.__dict__ and "_ende_ticket" not in w.__dict__
+
+
+def test_abbruch_nach_ordner_weg_nennt_rest_befehl(welt, monkeypatch):
+    """Vor RED: gekuerzte Nachlese verdeckt den ausfuehrbaren Rest-Befehl (Vertrag 7)."""
+    w = welt
+    w.anlegen()
+    vorher = git(w.klon, "show-ref")
+    original = w.orca
+    entfernt = False
+
+    def orca(*args, **kw):
+        nonlocal entfernt
+        if args[:2] == ("worktree", "rm"):
+            git(w.haupt, "worktree", "remove", str(w.target))
+            w.orca_ordner.remove(w.target)
+            entfernt = True
+            return {}
+        daten = original(*args, **kw)
+        if entfernt and args[:2] == ("worktree", "list"):
+            daten["truncated"] = True
+        return daten
+
+    monkeypatch.setattr(w, "orca", orca)
+    n = ot.ende_naht(w, w.nr)
+    b = ot.pruefen(n, next(z for z in ot.worktrees(n) if z.nr == w.nr), "ja", False)
+    with pytest.raises(ot.Abbruch) as fehler:
+        ot.beenden(n, b, "ja")
+    text = str(fehler.value)
+    assert "Orca-Liste unvollstaendig" in text
+    assert not w.target.exists() and git(w.haupt, "branch", "--list", w.zweig).strip()
+    argv = ["git", "-C", str(w.haupt), "branch", "-d", w.zweig]
+    assert subprocess.list2cmdline(argv) in text
+    subprocess.run(argv, check=True, stdin=subprocess.DEVNULL, capture_output=True,
+                   text=True, timeout=30)
+    assert not git(w.haupt, "branch", "--list", w.zweig).strip()
+    assert git(w.klon, "show-ref") == vorher
 
 
 def test_fern_vor_ort_nimmt_denselben_weg(welt):
