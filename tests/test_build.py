@@ -281,7 +281,7 @@ def _run_build(fake_result, files_present_out_dir=None, cli="opencode",
     orig = build.run_adapter
     del ADAPTER_CALLS[:]
 
-    def fake_run_adapter(cli_, model_, prompt_file, timeout, effort=None):
+    def fake_run_adapter(cli_, model_, prompt_file, timeout, effort=None, **kw):
         # Prompt-Datei existiert real (von cmd_build angelegt)?  Nur pruefen, nicht lesen.
         ADAPTER_CALLS.append((cli_, model_))
         result = fake_result() if callable(fake_result) else fake_result
@@ -662,7 +662,7 @@ def _run_build_raw_out_dir(out_dir):
     orig = build.run_adapter
     del ADAPTER_CALLS[:]
 
-    def fake_run_adapter(cli_, model_, prompt_file, timeout, effort=None):
+    def fake_run_adapter(cli_, model_, prompt_file, timeout, effort=None, **kw):
         ADAPTER_CALLS.append((cli_, model_))
         return dict(_valid_result(), cli=cli_, model=model_)
 

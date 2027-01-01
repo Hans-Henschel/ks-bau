@@ -2352,6 +2352,8 @@ def _hinweis_auftrag_self_check(args, teil):
         zeilen = [z for z in puffer.getvalue().splitlines() if "🔴" in z]
         zeilen.append("[graph-starter] Auftrags-Pruefung ausgefallen "
                       f"({ursache}); der Lauf startet trotzdem.")
+    zeilen += [z for z in puffer.getvalue().splitlines()
+               if "Plan-Papier lesbar" in z and "Hinweis:" in z]
     for zeile in noch_nicht_pruefbar + zeilen:
         # Wortlaut auf Unicode-Ausgaben; auf cp1252 unkodierbare Zeichen escapen,
         # statt nach bestandenen Vorfluegen den Graph-Start abzubrechen.

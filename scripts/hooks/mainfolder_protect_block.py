@@ -16,7 +16,7 @@ zweite Stufe (fremde Set-Arbeitskopie) ist mit W-ABBAU-11 entfallen.
 FAILURE-MODE:
 - fremdes Tool / leeres stdin / fehlendes file_path -> exit 0
   (hier liegt gar kein beurteilbares Schreib-Ziel vor; der Hook feuert vor JEDEM Edit).
-- Ziel im Hauptordner -> exit 2 (+ deny-JSON auf stdout).
+- Ziel im Hauptordner oder Papier-Ordner aus KS_NUR_LESEN_ORDNER -> exit 2 (+ deny-JSON).
 - Jeder andere Ort -> exit 0.
 - #5640: unlesbare Eingabe oder eigener Ausfall in beiden Kanaelen -> Exit 3.
   Die Huelle sperrt dann Loeschbefehle und laesst alles andere laut durch.

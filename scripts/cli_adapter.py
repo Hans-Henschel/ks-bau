@@ -6024,7 +6024,8 @@ def _papier_nur_lesen(args, w):
                 wurzeln.QUELLE_TICKET_PAPIER, wurzeln.QUELLE_UMGEBUNG)):
         return None
     papier = Path(w.papier_root).resolve()
-    if str(papier).casefold() == str(Path(w.workspace_root).resolve()).casefold():
+    if (str(Path(w.workspace_root).resolve()).casefold().replace("\\", "/") + "/").startswith(
+            str(papier).casefold().replace("\\", "/") + "/"):
         return None
     return papier
 

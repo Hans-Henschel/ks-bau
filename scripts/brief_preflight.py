@@ -1144,6 +1144,32 @@ def _p24_plan_bindung(brief_text, wurzel, plan_docs):
                              "Schreib-Ziel (lesende Nennung ist frei).")
 
 
+def _p25_plan_lesbar(brief_text, root, genannte):
+    from pathlib import Path
+    hinweise = []
+    texte = re.findall(r"[^\s`\"'<>|()]*?(?:BAUPLAN_|KONZEPT_|MEMO_)[^\s`\"'<>|()]*\.md", brief_text)
+    try:
+        papier = _p19_papier_wurzel(root)
+        for roh in dict.fromkeys(list(genannte) + texte):
+            pfad = Path(roh)
+            lesbar = []
+            for basis in (root, papier):
+                ziel = Path(basis or root) / pfad
+                try:
+                    ziel.read_bytes()
+                    lesbar.append(ziel.resolve())
+                except OSError:
+                    pass
+            if not lesbar:
+                hinweise.append(f"nicht lesbar: {roh}")
+            elif roh in texte and not pfad.is_absolute() and not (Path(root) / pfad).exists():
+                hinweise.append(f"relativ nur im Papier-Ordner: {lesbar[0]}")
+    except (Exception, SystemExit) as exc:
+        hinweise.append(f"Papier-Ordner nicht bestimmbar: {exc}")
+    return (_SC_BEDINGT if hinweise else _SC_GREEN, "Plan-Papier lesbar",
+            "Hinweis: " + "; ".join(hinweise) if hinweise else "Alle genannten Plan-Papiere lesbar.")
+
+
 def self_check(brief_text: str, welle_id: str, set_id: str,
                repo_root: str | None, main_root: str, utils_mod,
                sperr_mod, override: str | None,
@@ -1155,7 +1181,7 @@ def self_check(brief_text: str, welle_id: str, set_id: str,
     (Bauplan-Wächter) und die
     Urteils-Punkte. Rueckgabe (exit_code, rows).
 
-    rows = Liste (nr:int, marker:str, name:str, text:str) in Reihenfolge #1..#24
+    rows = Liste (nr:int, marker:str, name:str, text:str) in Reihenfolge #1..#25
     (die Nummern der entfallenen Punkte #3/#4/#8/#10/#11/#16/#17 bleiben frei;
     #3 LOCKED-FILES entfiel mit W-ABBAU-9).
     exit 0 = alle harten Haekchen belegt (grün/bedingt), Urteil als ⟳.
@@ -1309,6 +1335,8 @@ def self_check(brief_text: str, welle_id: str, set_id: str,
 
     # #24 — Plan-Bindung (#4379): dieselbe Funktion wie der Starter-Vorflug.
     add(24, *_p24_plan_bindung(brief_text, repo_root or main_root, plan_docs))
+    add(25, *_p25_plan_lesbar(brief_text, repo_root or main_root,
+                            (plan_docs or []) + (plan_papiere or [])))
 
     marker_set = {m for _n, m, _na, _t in rows}
     if _SC_IO in marker_set:

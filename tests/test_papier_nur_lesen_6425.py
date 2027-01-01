@@ -87,7 +87,7 @@ def test_claude_leseregel_fuer_bauer_und_pruefer(lauf, rolle, bau, quelle):
         assert set(ca.CLAUDE_BAU_BEFEHLS_REGELN) <= set(argv[start:ende])
 
 
-@pytest.mark.parametrize("fall", ["rolle", "gleich", "quelle", "tools", "profil", "leerprofil", "review"])
+@pytest.mark.parametrize("fall", ["rolle", "gleich", "unterhalb", "quelle", "tools", "profil", "leerprofil", "begrenzt", "review"])
 def test_claude_keine_leseregel_sonst(lauf, fall):
     """Nachbar test_cmd_run_claude_ohne_werkzeug_satz_unveraendert:
     prueft keinen Papier-Kontext/Profil-Ausschluss (Plan Vertrag 2).
@@ -98,6 +98,14 @@ def test_claude_keine_leseregel_sonst(lauf, fall):
         extra["lauf_rolle"] = "router"
     elif fall == "gleich":
         w.papier_root = w.workspace_root
+    elif fall == "unterhalb":
+        w.workspace_root = w.papier_root / "teil"
+        w.workspace_root.mkdir()
+    elif fall == "begrenzt":
+        pfade = [w.papier_root / name for name in ("plan.md", "auftrag.md")]
+        for pfad in pfade:
+            pfad.write_text("Probe", encoding="utf-8")
+        extra.update(pruef_art="treue", papier_datei=[str(p) for p in pfade])
     elif fall == "quelle":
         w.herkunft["papier_root"] = wurzeln.QUELLE_PARAMETER
     elif fall == "tools":
@@ -108,7 +116,7 @@ def test_claude_keine_leseregel_sonst(lauf, fall):
         extra.update(claude_code_review=True, lauf_rolle="pruefer-audit", claude_setting_sources="user")
     argv, kw = run(**extra)
     assert not any(str(a).startswith("Read(//") for a in argv)
-    if fall in ("rolle", "gleich", "quelle"):
+    if fall in ("rolle", "gleich", "unterhalb", "quelle"):
         assert "KS_NUR_LESEN_ORDNER" not in kw.get("extra_env", {})
 
 
@@ -159,16 +167,18 @@ def test_out_dir_im_papier_sperrt_nicht(lauf, kind):
 @pytest.mark.parametrize("windows", [False, True])
 def test_waechter_sperrt_nur_im_ordner(tmp_path, monkeypatch, windows):
     """Nachbar test_hauptordner_edit_blockt prueft keine dynamische Papier-Wurzel."""
-    papier = str(tmp_path / "papier")
+    papier = (tmp_path / "papier").as_posix()
     if windows:
         papier = papier.replace("/", "\\")
     monkeypatch.setenv("KS_NUR_LESEN_ORDNER", papier)
-    pfad = str(tmp_path / "PAPIER" / "plan.md")
+    pfad = (tmp_path / "PAPIER" / "plan.md").as_posix()
     if windows:
         pfad = pfad.replace("/", "\\")
     urteil = mf.pruefe_edit(pfad, str(tmp_path))
     assert urteil.blockiert and urteil.art == "nur_lesen"
     assert mf.pruefe_edit("papier/plan.md", str(tmp_path)).blockiert
+    assert mf.pruefe_edit("papier/teil/../plan.md", str(tmp_path)).blockiert
+    assert not mf.pruefe_shell("git log 2>&1", str(tmp_path / "papier")).blockiert
     assert mf.pruefe_shell('echo neu > "' + pfad + '"', str(tmp_path)).blockiert
     assert not mf.pruefe_shell('echo neu > "' + str(tmp_path / "papier2" / "plan.md") + '"', str(tmp_path)).blockiert
     assert not mf.pruefe_edit(str(tmp_path / "papier2" / "plan.md"), str(tmp_path)).blockiert
@@ -227,3 +237,75 @@ def test_build_reicht_out_dir_weiter(tmp_path, monkeypatch):
     # Ein synthetischer leerer Bericht reicht: geprueft wird der echte Transportweg.
     build._cmd_build_inner(args, "Lies den Plan.", tmp_path, None, None, None)
     assert gesehen[0][gesehen[0].index("--out-dir") + 1] == str(tmp_path.resolve())
+
+
+def _punkt25(tmp_path, monkeypatch, text="", **kw):
+    import brief_preflight as bp
+    papier = tmp_path / "papier"
+    papier.mkdir(exist_ok=True)
+    monkeypatch.setattr(bp, "_p19_papier_wurzel", lambda root: str(papier))
+    _, rows = bp.self_check(text, "probe", "ticket-1", str(tmp_path), str(tmp_path),
+                            None, None, None, lese_lauf=True, **kw)
+    return next(row for row in rows if row[0] == 25)
+
+
+@pytest.mark.parametrize("fall", ["fehlt", "relativ", "systemexit", "unlesbar", "plan_papier"])
+def test_self_check_hinweis(tmp_path, monkeypatch, fall):
+    """Nachbar test_self_check_good_brief_exit0_with_urteil prueft keine Plan-Lesbarkeit."""
+    import brief_preflight as bp
+    papier = tmp_path / "papier"
+    papier.mkdir()
+    plan = papier / "MEMO_probe.md"
+    plan.write_text("Plan", encoding="utf-8")
+    if fall == "systemexit":
+        def wurzel(root):
+            raise SystemExit("keine Wurzel")
+        monkeypatch.setattr(bp, "_p19_papier_wurzel", wurzel)
+    else:
+        monkeypatch.setattr(bp, "_p19_papier_wurzel", lambda root: str(papier))
+    if fall == "unlesbar":
+        original = Path.read_bytes
+        def lesen(path):
+            if path == plan:
+                raise PermissionError("gesperrt")
+            return original(path)
+        monkeypatch.setattr(Path, "read_bytes", lesen)
+    kw = {"plan_papiere": ["MEMO_fehlt.md"]} if fall == "plan_papier" else {}
+    text = "MEMO_fehlt.md" if fall == "fehlt" else "MEMO_probe.md"
+    _, rows = bp.self_check(text, "probe", "ticket-1", str(tmp_path), str(tmp_path),
+                            None, None, None, lese_lauf=True, **kw)
+    row = next(row for row in rows if row[0] == 25)
+    assert row[1] == bp._SC_BEDINGT
+    if fall == "relativ":
+        assert str(plan) in row[3]
+
+
+@pytest.mark.parametrize("fall", ["absolut", "lokal", "parameter_relativ", "leer"])
+def test_self_check_ohne_hinweis(tmp_path, monkeypatch, fall):
+    """Nachbar test_self_check_hinweis: absolut lesbar darf keinen Hinweis erzeugen."""
+    import brief_preflight as bp
+    papier = tmp_path / "papier"
+    papier.mkdir()
+    plan = (tmp_path if fall == "lokal" else papier) / "KONZEPT_probe.md"
+    plan.write_text("Plan", encoding="utf-8")
+    text = str(plan) if fall == "absolut" else plan.name if fall == "lokal" else ""
+    kw = {"plan_docs": [plan.name]} if fall == "parameter_relativ" else {}
+    assert _punkt25(tmp_path, monkeypatch, text, **kw)[1] == bp._SC_GREEN
+
+
+@pytest.mark.parametrize("rc", [0, 2])
+def test_starter_zeigt_hinweis(tmp_path, monkeypatch, capsys, rc):
+    """Nachbar test_self_check_hinweis prueft nicht die Starter-Ausgabe bei Exit 0/2."""
+    import brief_preflight as bp
+    import graph_starter as gs
+    def check(cmd):
+        print("25. ⟳ BEDINGT Plan-Papier lesbar: Hinweis: Plan fehlt")
+        return rc
+    monkeypatch.setattr(bp, "main", check)
+    monkeypatch.setattr(gs, "_plan_doc_liste", lambda args: [])
+    args = SimpleNamespace(fortsetzen=None, build_task_file=str(tmp_path / "brief.md"),
+                           welle_id="probe", set_id="ticket-1")
+    gs._hinweis_auftrag_self_check(args, None)
+    ausgabe = capsys.readouterr().out
+    assert "Plan-Papier lesbar" in ausgabe and "Plan fehlt" in ausgabe
+    assert ("self-check OK." if rc == 0 else "self-check Exit 2") in ausgabe

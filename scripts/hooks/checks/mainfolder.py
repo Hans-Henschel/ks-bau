@@ -36,6 +36,7 @@ realpath (das würde intern doch getcwd ziehen) und normpatht roh - Adapter MÜS
 """
 import importlib
 import os
+import re
 import posixpath
 import sys
 from typing import NamedTuple
@@ -198,14 +199,15 @@ def _shell_scanner():
 
 
 def pruefe_shell(befehl, base=None):
-    """Das Shell-Urteil fuer den Hauptordner: schreibt/loescht/verschiebt/anlegt der Befehl
-    etwas im Hauptordner? Danach Papier-Schreibschutz, relativ gegen `base`."""
+    """Scanner gegen Versehen, keine Sandbox: Papier-Schutz nur fuer absolute Ziele.
+    Relative Ziele nach cd/Arbeitsordner-Wechsel und Loeschen eines Elternordners erkennt er nicht.
+    """
     if not isinstance(befehl, str) or not befehl.strip():
         return PruefUrteil(False)
     if _shell_scanner().writes(befehl):
         return PruefUrteil(True, SHELL_GRUND, "hauptordner")
     if os.environ.get("KS_NUR_LESEN_ORDNER"):
-        ziel = lambda pfad: _nur_lesen_ziel(pfad, base)
+        ziel = lambda pfad: bool(re.match(r"^(?:[A-Za-z]:[\\/\\\\]|/)", str(pfad))) and _nur_lesen_ziel(pfad, base)
         scanner = _hooks_modul("_shell_write_scan").ShellWriteScan(
             is_file_target=ziel, is_path_target=ziel)
         if scanner.writes(befehl):
