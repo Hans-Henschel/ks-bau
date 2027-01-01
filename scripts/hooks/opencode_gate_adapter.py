@@ -51,9 +51,8 @@ EXIT-KONVENTION: 0 = ALLOW, 2 = DENY (Grund auf stderr). Der V2-JS-Adapter
 (.opencode/plugins/ks_gate_hook/index.js) wirft bei Exit != 0 ein Error(reason).
 Der Block im ctx.tool.hook("execute.before") ist am Produktionsplugin live belegt
 (tests/live_oc_gate_v2.py; MEMO_SYS-OPENCODE2-01_Messung-E2-Plugins-2.4.4.md, Runde 4).
-apply_patch/patchText oben ist ein historischer V1-Beleg. Runde 5 mit 2.4.4:
-apply_patch ist im echten Toolset nicht vorhanden (MEMO_SYS-OPENCODE2-01_Messung-E2-Plugins-2.4.4.md).
-Kein erfundenes V2-Feld: sollte es spaeter auftauchen, gilt die Failure-Policy oben.
+Die Abnahme vom 2027-01-01 mit OpenCode 2.6.7/OpenAI belegt patch/apply_patch
+mit args.patchText im echten Toolset; fuer beide gilt die Failure-Policy oben.
 """
 import json
 import os
@@ -83,7 +82,8 @@ except Exception:  # noqa: BLE001 - import is a guard failure boundary.
 # denselben V4A-Text wie Codex' apply_patch (WebFetch-verifiziert gegen packages/core/src/patch.ts
 # im echten OpenCode-Quellcode). EIN Parser statt zweier fast identischer Kopien.
 try:
-    from _v4a_patch import split_patch_sections as _split_patch_sections, split_move_targets as _split_move_targets
+    from _v4a_patch import split_move_targets as _split_move_targets
+    from _v4a_patch import split_patch_sections as _split_patch_sections
 except Exception:  # noqa: BLE001 - import is a guard failure boundary.
     _split_patch_sections = None
     _split_move_targets = None
@@ -223,7 +223,10 @@ def _patch_sections(args):
     patch_text = args.get("patchText")
     if not isinstance(patch_text, str) or not patch_text.strip():
         raise _Bedienfehler("patchText")
-    return _split_patch_sections(patch_text) + [("move", ziel, "") for _, ziel in _split_move_targets(patch_text)]
+    sections = _split_patch_sections(patch_text) + [("move", ziel, "") for _, ziel in _split_move_targets(patch_text)]
+    if not sections:
+        raise _Bedienfehler("patchText")
+    return sections
 
 
 def _check_apply_patch_mainfolder(sections, cwd):

@@ -540,6 +540,58 @@ def test_bedienfehler_ist_kein_waechter_ausfall(adapter, monkeypatch, capsys, tm
                   args={"command": "find . -delete"})[0] == 2
 
 
+def test_patch_ohne_sektion_ist_nicht_still(adapter, monkeypatch, capsys, tmp_path):
+    # Fehler: nicht leerer Text ohne Dateisektion laeuft bei gesundem Parser still durch.
+    for tool in ("apply_patch", "patch"):
+        for patch, blocked in (("PRIVATE_COMMAND_PATH_CONTENT", False),
+                               ("*** Begin Patch\n*** End Patch", False),
+                               ("rm PRIVATE_COMMAND_PATH_CONTENT", True)):
+            code, obj, err = aufruf(adapter, monkeypatch, capsys, tmp_path,
+                                   tool, {"patchText": patch})
+            assert code == (2 if blocked else 0), obj
+            assert obj is not None, "Patch ohne Dateisektion laeuft still durch"
+            assert obj["decision"] == ("block" if blocked else "allow")
+            text = obj["reason" if blocked else "meldung"]
+            assert "patchText" in text and "Angabe" in text
+            assert "reparieren" not in text
+            assert "PRIVATE_COMMAND_PATH_CONTENT" not in text + err
+            assert bool(err) == blocked
+
+
+def test_patch_name_und_move_ziel_bei_ausfall(adapter, monkeypatch, capsys, tmp_path):
+    # Fehler: patch oder ein Move-Ziel umgeht den Hauptordner- oder Ausfall-Weg.
+    original = adapter._mainfolder.is_main_target
+    for tool in ("patch", "apply_patch"):
+        for name in ("main", "parser"):
+            for laden in (True, False):
+                for patch, blocked in (("*** Add File: fixture\n+fixture", False),
+                                       ("*** Delete File: fixture", True)):
+                    with monkeypatch.context() as mp:
+                        setzen(adapter, mp, name, laden)
+                        code, obj, err = aufruf(adapter, mp, capsys, tmp_path,
+                                               tool, {"patchText": patch})
+                    assert code == (2 if blocked else 0), (tool, name, laden, obj)
+                    assert obj["decision"] == ("block" if blocked else "allow")
+                    assert bool(err) == blocked
+                    text = obj["reason" if blocked else "meldung"]
+                    assert ("Hauptordner" if name == "main" else "V4A-Patch-Parser") in text
+                    assert "PRIVATE_COMMAND_PATH_CONTENT" not in text + err
+        for nur_move in (False, True):
+            patch = "*** Update File: fixture\n*** Move to: Bau_System/fixture\n"
+            with monkeypatch.context() as mp:
+                mp.setattr(adapter._mainfolder, "is_main_target",
+                           lambda path, base=None: kaputt() if path == "fixture" else original(path, base))
+                if nur_move:
+                    # Die Parser-Naht isoliert ein reines Move-Ergebnis; der echte Kern prueft das Ziel.
+                    mp.setattr(adapter, "_split_patch_sections", lambda text: [])
+                code, obj, err = aufruf(adapter, mp, capsys, tmp_path,
+                                       tool, {"patchText": patch})
+            assert code == 2 and obj["decision"] == "block", (tool, nur_move, obj)
+            assert adapter._mainfolder.HAUPTORDNER_GRUND in obj["reason"]
+            assert "V4A-Patch-Parser" not in obj["reason"]
+            assert "PRIVATE_COMMAND_PATH_CONTENT" not in obj["reason"] + err
+
+
 def test_patch_loeschung_aus_sektionen(adapter, monkeypatch, capsys, tmp_path):
     # Fehler: Text einer Add-Sektion wird fuer eine Loesch-Sektion gehalten.
     monkeypatch.setattr(adapter, "_mainfolder", None)
