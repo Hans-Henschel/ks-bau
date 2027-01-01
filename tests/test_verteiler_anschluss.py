@@ -241,7 +241,7 @@ def test_projekt_ordner_laeuft_oertlich_mit_meldung(anschluss, monkeypatch, quel
     assert res['adapter_exit'] == 0, res
     assert (projekt / 'ziel.txt').read_text() == 'gebaut\n'
     assert not (anschluss['ticket'] / '_runtime/verteiler').exists()
-    assert '[verteiler] Projekt-Ordner: bis E4 oertlicher Lauf' in res['stderr_tail']
+    assert '[verteiler] Projekt-Ordner: oertlicher Lauf' in res['stderr_tail']
 
 
 @pytest.mark.parametrize('zielart', ['extern', 'intern', 'relativ_extern', 'aus'])
@@ -284,7 +284,7 @@ def test_bauziel_ausserhalb_des_tickets_laeuft_oertlich(anschluss, monkeypatch, 
         assert akte(anschluss)['zustand'] == 'abgeholt'
     else:
         assert not (t / '_runtime/verteiler').exists()
-        assert ('[verteiler] Projekt-Ordner: bis E4 oertlicher Lauf' in
+        assert ('[verteiler] Projekt-Ordner: oertlicher Lauf' in
                 ergebnisse[0]['stderr_tail']) == (zielart != 'aus')
 
 
@@ -385,7 +385,7 @@ def test_fremdes_repo_ohne_schalter_laeuft_oertlich(anschluss, monkeypatch):
                             control_root=str(t))
     assert res['adapter_exit'] == 0, res
     assert (projekt / 'ziel.txt').read_text() == 'gebaut\n'
-    assert '[verteiler] Projekt-Ordner: bis E4 oertlicher Lauf' in res['stderr_tail']
+    assert '[verteiler] Projekt-Ordner: oertlicher Lauf' in res['stderr_tail']
     assert not (projekt / '_runtime/verteiler').exists()
 
 
@@ -398,7 +398,7 @@ def test_ordner_ohne_git_laeuft_oertlich(anschluss, monkeypatch):
                             control_root=str(anschluss['ticket']))
     assert res['adapter_exit'] == 0, res
     assert (projekt / 'ziel.txt').read_text() == 'gebaut\n'
-    assert '[verteiler] Projekt-Ordner: bis E4 oertlicher Lauf' in res['stderr_tail']
+    assert '[verteiler] Projekt-Ordner: oertlicher Lauf' in res['stderr_tail']
     assert not (projekt / '_runtime/verteiler').exists()
 
 
@@ -457,7 +457,7 @@ def test_kaputte_einstellung_haelt_nichts_an(anschluss, monkeypatch, capsys, inh
     assert not (anschluss['ticket'] / '_runtime/verteiler').exists()
 
 
-def test_einlass_gibt_nur_bau_und_pruefung_frei(tmp_path, monkeypatch):
+def test_einlass_gibt_vertreter_frei_und_haelt_oertliche_tests(tmp_path, monkeypatch):
     config = tmp_path / 'verteiler.json'
     config.write_text(json.dumps({'an': True, 'protokoll_ausgaben': [],
                                   'puls_abstand_s': 5}), encoding='utf-8')
@@ -469,7 +469,8 @@ def test_einlass_gibt_nur_bau_und_pruefung_frei(tmp_path, monkeypatch):
     monkeypatch.setattr(sk, 'anfragen', lambda stelle, *_a, **_kw: anfragen.append(stelle) or stelle)
     monkeypatch.setattr(sk, 'freigeben', lambda t, _v: freigaben.append(t))
     for stelle in ('build', 'gegencheck', 'graph_pytest', 'cli_adapter', 'helfer', 'ci', 'engine'):
-        with sk.einlass(stelle, 'test'):
+        # E4: dieser Test prueft ausdruecklich den oertlich bleibenden Testlauf.
+        with sk.einlass(stelle, 'test', oertlich=stelle == 'graph_pytest'):
             pass
     assert anfragen == ['graph_pytest', 'cli_adapter', 'helfer', 'ci', 'engine']
     assert freigaben == anfragen
