@@ -473,6 +473,10 @@ class Fake:
         # (Aufruf-Protokoll des alten Stands); darum setzen sie `alt` ausdruecklich. Tests des ks-bau-Wegs setzen den
         # Schalter nach dem Bau des Fakes selbst und uebersteuern das.
         monkeypatch.setenv("KS_TICKET_WEG", "alt")
+        # #6418 AB-3: Schliessen ohne Einzelwort verlangt einen Eintrag auf der Abnahme-Seite; die Alt-Fakes setzen ihn
+        # als vorhanden voraus. Welten, die auch `ot.Naht` sind, lesen ihn echt.
+        if not isinstance(self, ot.Naht):
+            self.abnahme_eintrag = lambda nr: {"seite": 1, "herkunft_aktuell": True}
         self.caller = tmp_path / "mini"
         # B10 uebergibt eine verschachtelte Wegwerf-Wurzel; Aufbau bleibt in dieser Fake-Grenze.
         self.caller.mkdir(parents=True)
@@ -15931,3 +15935,168 @@ def test_6243_5_rolle_im_ticket_text(auf_welt, monkeypatch):
     with pytest.raises(SystemExit, match="Rolle"):
         ticket_sitzung._auftrag_schreiben(ordner, w.issue, SimpleNamespace(worktrees_dir=None, rolle="planer"))
     assert not (ordner / "Auftrag.md").exists()
+
+
+# --- #6418 AB-3: Schliessen ohne Einzelwort ----------------------------------------------------------------
+# Die Welt (echte Halte-Tafel, echtes kleines Papier-Repo) kommt aus test_6418_beispiele; Import erst im Test,
+# weil jene Datei diese importiert.
+
+def _ab3_welt(tmp_path, monkeypatch):
+    import test_6418_beispiele as b
+    return b, b.Welt(tmp_path, monkeypatch)
+
+
+def _ab3_ohne_ordner(welt):
+    welt.target.rmdir()
+    welt.ziele, welt.entry, welt.branch = [], False, False
+
+
+def _ab3_ende_ohne_ordner(welt, nr, *mehr):
+    return ot.main(["ende", "--ticket", str(nr), *mehr], naht=welt)
+
+
+def _ab3_nichts_gewirkt(welt, nr):
+    return (welt.zustand(nr), welt.schreibungen, welt.effects) == ("OPEN", [], [])
+
+
+def _ab3_plan(welt, tmp_path, nr, text):
+    """Bauplan fuer Ticket `nr` auf main im Ursprung des Papier-Repos."""
+    import test_6418_beispiele as b
+    ursprung = tmp_path / "papier-origin"
+    from papier_pfade import VORHABEN_ROOT
+    datei = ursprung / VORHABEN_ROOT / ("erfunden/%d-x/BAUPLAN_X.md" % nr)
+    datei.parent.mkdir(parents=True, exist_ok=True)
+    datei.write_text(text, encoding="utf-8")
+    for args in (("add", "."), ("commit", "-q", "-m", "Plan %d" % nr)):
+        p = b._git(ursprung, *args)
+        assert p.returncode == 0, p.stderr
+
+
+@pytest.mark.parametrize("ordner", [True, False], ids=["mit_ordner", "ohne_ordner"])
+@pytest.mark.parametrize("ticket_zeile", [False, True], ids=["planer_zeile", "ticket_zeile"])
+@pytest.mark.parametrize("fall", ["PLANER", "MIT_KINDERN", "NUR_HAUPTPLAN"])
+def test_ab3_initiative_bleibt_offen(tmp_path, monkeypatch, capsys, fall, ticket_zeile, ordner):
+    b, welt = _ab3_welt(tmp_path, monkeypatch)
+    nr = getattr(b, fall)
+    if nr != b.PLANER:
+        welt.eintragen(nr, b.PLANER)
+    if ticket_zeile:
+        welt.kommentar(nr, "Halte-Tafel: abschluss=aus\nWortlaut Hans: „x“\nFundort: Chat")
+    if not ordner:
+        _ab3_ohne_ordner(welt)
+    capsys.readouterr()
+
+    code = welt.ende(nr) if ordner else _ab3_ende_ohne_ordner(welt, nr)
+
+    fehler = capsys.readouterr().err
+    assert code == 1 and _ab3_nichts_gewirkt(welt, nr), (code, welt.schreibungen, fehler)
+    assert "ist eine Initiative" in fehler
+
+
+@pytest.mark.parametrize("plan", [
+    "# BAUPLAN — Welle\n\n**Stand:** 2027-01-01 · **Hauptplan:** [BAUPLAN_Y](BAUPLAN_Y.md)\n\n## Wellen\n",
+    "# BAUPLAN — klein\n\n## Ziel-Karte\n\nentfällt, Stufe klein, weil erfunden\n",
+], ids=["wellen_bauplan", "stufe_klein"])
+def test_ab3_wellenplan_und_stufe_klein_schliessen(tmp_path, monkeypatch, capsys, plan):
+    b, welt = _ab3_welt(tmp_path, monkeypatch)
+    _ab3_plan(welt, tmp_path, b.FERTIG, plan)
+    welt.eintragen(b.FERTIG, b.PLANER)
+    assert welt.ende(b.FERTIG) == 0, capsys.readouterr().err
+    assert welt.zustand(b.FERTIG) == "CLOSED"
+
+
+@pytest.mark.parametrize("fall", ["abruf", "plan_ordner", "eltern_ansicht", "abnahme_seiten"])
+def test_ab3_plan_ordner_unlesbar_bleibt_offen(tmp_path, monkeypatch, capsys, fall):
+    b, welt = _ab3_welt(tmp_path, monkeypatch)
+    welt.eintragen(b.FERTIG, b.PLANER)
+    ursprung = tmp_path / "papier-origin"
+    if fall == "abruf":
+        assert b._git(welt.papier, "remote", "set-url", "origin", str(tmp_path / "weg")).returncode == 0
+    elif fall == "plan_ordner":
+        assert b._git(ursprung, "rm", "-r", "-q", "docs").returncode == 0
+        assert b._git(ursprung, "commit", "-q", "--allow-empty", "-m", "leer").returncode == 0
+    else:
+        echt = welt.gh_prozess
+
+        def kaputt(args, eingabe=None):
+            args_text = " ".join(args)
+            if fall == "eltern_ansicht" and "view %d --json number,state,parent" % b.PLANER in args_text:
+                return 1, "", "Netz weg"
+            if fall == "abnahme_seiten" and "contents?ref=abnahme" in args_text:
+                return 1, "", "Netz weg"
+            return echt(args, eingabe)
+
+        monkeypatch.setattr(welt, "gh_prozess", kaputt)
+        monkeypatch.setattr(ot_abnahme(), "gh_prozess", kaputt)
+    capsys.readouterr()
+    assert welt.ende(b.FERTIG) == 1
+    assert welt.unberuehrt(b.FERTIG), welt.schreibungen
+    assert "nicht prüfbar" in capsys.readouterr().err
+
+
+def ot_abnahme():
+    import abnahme_seite
+    return abnahme_seite
+
+
+@pytest.mark.parametrize("weg", ["mit_ordner", "ohne_ordner", "anderer_rechner"])
+@pytest.mark.parametrize("eintrag", ["fehlt", "alte_bilanz"])
+def test_ab3_ohne_eintrag_abbruch_vor_jeder_wirkung(tmp_path, monkeypatch, capsys, eintrag, weg):
+    b, welt = _ab3_welt(tmp_path, monkeypatch)
+    assert ot_abnahme().main(["text", str(b.PLANER), "--text", "Kopf"]) == 0
+    if eintrag == "alte_bilanz":
+        welt.eintragen(b.FERTIG, b.PLANER)
+        welt.github.stand(welt.github.tickets[b.FERTIG], "FERTIG: neuere Fassung", kennung=999)
+    capsys.readouterr()
+    if weg == "anderer_rechner":
+        _ab3_ohne_ordner(welt)
+        with pytest.raises(ot.Abbruch) as exc:
+            ot.fern_beenden_vor_ort(welt, str(b.FERTIG), None, False, "erfunden", ordnerlos_erlaubt=True)
+        fehler = str(exc.value)
+    else:
+        if weg == "ohne_ordner":
+            _ab3_ohne_ordner(welt)
+        code = welt.ende(b.FERTIG) if weg == "mit_ordner" else _ab3_ende_ohne_ordner(welt, b.FERTIG)
+        fehler = capsys.readouterr().err
+        assert code == 1
+    assert _ab3_nichts_gewirkt(welt, b.FERTIG), welt.schreibungen
+    assert "abnahme_seite.py eintragen %d --seite %d" % (b.FERTIG, b.PLANER) in fehler
+
+
+def test_ab3_aus_am_ticket_selbst_braucht_keinen_eintrag(tmp_path, monkeypatch, capsys):
+    b, welt = _ab3_welt(tmp_path, monkeypatch)
+    welt.kommentar(b.FERTIG, "Halte-Tafel: abschluss=aus\nWortlaut Hans: „x“\nFundort: Chat")
+    assert welt.ende(b.FERTIG) == 0, capsys.readouterr().err
+    assert welt.zustand(b.FERTIG) == "CLOSED"
+
+
+@pytest.mark.parametrize("weg", ["hans_wort", "pruefen", "alle_pruefen", "geschlossen"])
+def test_ab3_andere_wege_unveraendert(tmp_path, monkeypatch, capsys, weg):
+    """Ohne Eintrag und bei einer Initiative: diese Wege rufen die Pruefung nie und lesen keine Abnahme-Seite."""
+    b, welt = _ab3_welt(tmp_path, monkeypatch)
+
+    def nie(*_args):
+        raise AssertionError("AB-3-Pruefung auf fremdem Weg")
+
+    monkeypatch.setattr(ot, "ohne_wort_pruefen", nie)
+    nr = b.NUR_HAUPTPLAN
+    welt.zweig = "ticket/%d-test" % nr
+    welt.ziele = [(welt.target, welt.zweig)]
+    if weg == "geschlossen":
+        welt.github.tickets[nr].update(state="CLOSED", closedAt="2027-01-01T12:00:00Z")
+    argumente = {"hans_wort": ["ende", "--ticket", str(nr), "--hans-wort", "ja"],
+                 "pruefen": ["ende", "--ticket", str(nr), "--pruefen"],
+                 "alle_pruefen": ["ende", "--alle-pruefen"],
+                 "geschlossen": ["ende", "--ticket", str(nr)]}[weg]
+    assert ot.main(argumente, naht=welt) == 0, capsys.readouterr().err
+    assert not any("contents" in " ".join(a) for a in welt.github.aufrufe)
+    assert welt.zustand(nr) == ("CLOSED" if weg in ("hans_wort", "geschlossen") else "OPEN")
+
+
+def test_ab3_an_beim_anderen_planer(tmp_path, monkeypatch, capsys):
+    b, welt = _ab3_welt(tmp_path, monkeypatch)
+    assert welt.ende(b.FREMD) == 1
+    assert welt.unberuehrt(b.FREMD)
+    assert "Schließen braucht Hans' Wort" in capsys.readouterr().err
+    assert welt.ende(b.FREMD, "--hans-wort", "ja") == 0
+    assert welt.zustand(b.FREMD) == "CLOSED"

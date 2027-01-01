@@ -27,8 +27,9 @@
 - Zustände `neu` · `offen` · `abgenommen` · `geparkt`, in dieser Ordnung, darin das Jüngste oben.
 - Am Ende der Datums-Zelle: `<!-- ks-zeile <nr> <zustand> <ISO-Zeit mit Zeitzone> -->`. Zeiten sind `Europe/Berlin`.
 - In Zellen sind `|` als `\|`, `\` als `\\`, `<` als `&lt;` geschrieben; Zeilenumbrüche werden Leerzeichen.
-- Bilanz unter `### Bilanz #<nr>` (Anker `#bilanz-<nr>`): Titel, Herkunft mit Link auf den Kommentar, ggf. Hans' Wort, Bilanz in `> `-Zeilen (gemeinsame Form: `wartet_marke.als_zitat` / `aus_zitat`), Rücksprung.
-- `README.md`: je Seite Link, Zahl `neu`, Zahl `offen`, letzte Änderung; Marke `<!-- ks-uebersicht -->`. Ohne diese Marke (Platzhalter) wird die Datei ersetzt.
+- Die Ticket-Zelle einer `neu`- oder `abgenommen`-Zeile trägt `**[Bilanz ↓](#bilanz-<nr>)**`.
+- Bilanz unter `### Bilanz #<nr>` (Anker `#bilanz-<nr>`): Titel, Herkunft mit Link auf den Kommentar, ggf. Hans' Wort, Bilanz in `> `-Zeilen (gemeinsame Form: `wartet_marke.als_zitat` / `aus_zitat`), Rücksprung `↑ zurück zur Tabelle` auf den Bereich.
+- `README.md`: je Seite Link, Zahl `neu`, Zahl `offen`, letzte Änderung; Marke `<!-- ks-uebersicht -->`. Ohne diese Marke wird die Datei nur ersetzt, wenn sie genau der Platzhalter des Zweigs ist (`# Abnahme-Seiten` und „Noch keine Seite angelegt (Ticket #6418).“); mit Marke muss sie zeichengleich die eigene Form haben. Sonst Exit 1, nichts überschrieben.
 - Lesen: `repos/Hans-Henschel/kalter-stern/contents/<nr>.md?ref=abnahme`.
 
 **Von Hand ändern.** Das Skript liest nur seine eigene Form zeichengleich. Nach einer Hand-Änderung brechen die schreibenden Befehle ab, statt etwas still zu verwerfen.

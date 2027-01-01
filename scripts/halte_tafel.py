@@ -24,12 +24,16 @@ Aufruf:
   python scripts/halte_tafel.py messen --seit JJJJ-MM-TT
       je Halt an Hans eine Zeile `Halt #<nr> <datum> Stopp (N) … zulässig|nicht erfüllt|Stellung unbekannt`; Stellung zum
       Zeitpunkt: Ticket-Abweichung vor Tafel-Journal vor `an`, jeweils nicht juenger als der Halt; nicht lesbar = unbekannt.
+      Nur fuer `abschluss` steht dazwischen die Zeile am Planer (heutige Zuordnung; ein spaeterer Umzug bleibt unsichtbar).
 
 Traeger (Scope-Wahl S1): Quelle ist das Kommentar-Journal. Je Schluessel gilt die juengste Kommentar-Zeile
 `Halte-Tafel: <schluessel>=<stellung>` (mehrere Paare je Zeile, durch Leerzeichen oder Komma getrennt); nur
 Kommentare zaehlen, deren ERSTE Zeile ab dem ersten Zeichen so beginnt (Leerraum am Ende wird ignoriert).
 Fundort bei `setzen`: `Chat`, `Task` oder ein Kommentar-Link `https://github.com/<owner>/<repo>/issues|pull/<nr>#issuecomment-<nr>`. Vorrang: juengste Zeile am Ticket > juengste Zeile am
 Tafel-Ticket > `an`. Der Ticket-Text des Tafel-Tickets ist nur die Anzeige-Tabelle.
+Nur `abschluss` (#6418 AB-3): Ticket > Planer > Tafel > `an`. Planer ist der naechste Vorfahr in der GitHub-Eltern-Kette
+mit der Marke `rolle:planer`, Herkunft `Planer #<nr>`. Kette, Marken oder Kommentare nicht lesbar, oder ein Kreis:
+`an` mit Meldung. `wirksam()` kennt diese Ebene nicht; sie liegt in `stellung()`, `zeigen` und `messen`.
 
 Schluessel: h4 h5 h7 start beispiele abschluss sonstig; dazu `familien` (#6085, kein Halt, nur `an`/`aus`:
 Pruefer-Vielfalt bei Mangel). Halt 2, echte Mehrdeutigkeit (`mehrdeutig`) und Ziel-Karten-Abnahme
@@ -78,6 +82,7 @@ STELLUNGEN = ("an", "semi", "aus")
 STELLUNGEN_JE_SCHLUESSEL = {"familien": ("an", "aus")}
 GRUND_STELLUNG = "an"
 TAFEL_TICKET = "1894"
+PLANER_MARKE = "rolle:planer"
 TAFEL_ENV = "KS_HALTE_TAFEL_TICKET"
 # Wert: 8 s. Quelle: ticket_sitzung.WIEDER_GH_ZEIT (Hook-Grenze 15 s in .claude/settings.json).
 # Folge: Gesamtgrenze fuer Text + alle gleichzeitig geladenen Kommentarseiten, kein Limit je Seite.
@@ -442,6 +447,74 @@ def wirksam(ticket_daten, tafel_daten, ticket_grund=None, tafel_grund=None):
     return erg, meldungen
 
 
+def _eltern_nummer(daten):
+    """Nummer des Eltern-Tickets aus der REST-Antwort (`parent_issue_url`; fehlt oder null = kein Eltern-Ticket)."""
+    from welle_merge import TICKET_REPO
+    url = daten.get("parent_issue_url")
+    if url is None:
+        return None
+    treffer = re.fullmatch(r"https://api\.github\.com/repos/([^/]+/[^/]+)/issues/(\d+)", str(url))
+    if treffer is None or treffer.group(1).casefold() != TICKET_REPO.casefold():
+        raise ValueError("Eltern-Verweis unlesbar oder in anderem Repo: %s" % url)
+    return int(treffer.group(2))
+
+
+def _marken(daten):
+    labels = daten.get("labels")
+    if not isinstance(labels, list) or any(not isinstance(m, dict) or not isinstance(m.get("name"), str)
+                                           for m in labels):
+        raise ValueError("Marken nicht lesbar")
+    return {m["name"] for m in labels}
+
+
+def planer_suchen(nr, ticket_daten, ende=None, gelesen=None):
+    """(planer_nr, planer_daten, grund): naechster Vorfahr von `nr` mit der Marke `rolle:planer`.
+
+    Alles None: kein Planer. `grund` gesetzt: Kette oder Marken nicht lesbar, oder ein Kreis - nie "kein Planer".
+    `ende` ist die Frist nach `time.monotonic()`; `gelesen` ({nr: Daten}) erspart doppelte Lesungen eines Laufs."""
+    kette, daten = {int(nr)}, ticket_daten
+    gelesen = {} if gelesen is None else gelesen
+    try:
+        while True:
+            eltern = _eltern_nummer(daten)
+            if eltern is None:
+                return None, None, None
+            if eltern in kette:
+                return None, None, "Kreis in der Eltern-Kette bei #%d" % eltern
+            kette.add(eltern)
+            daten = gelesen.get(eltern)
+            if daten is None:
+                rest = LESE_ZEIT if ende is None else ende - time.monotonic()
+                if rest <= 0:
+                    return None, None, "Zeitgrenze erreicht"
+                daten, grund = ticket_lesen(eltern, rest)
+                if daten is None:
+                    return None, None, "#%d: %s" % (eltern, grund)
+                gelesen[eltern] = daten
+            if PLANER_MARKE in _marken(daten):
+                return eltern, daten, None
+    except ValueError as exc:
+        return None, None, str(exc)
+
+
+def _planer_anwenden(nr, erg, meldungen, ticket_daten, tafel_daten, ende=None):
+    """Nur `abschluss`: die Zeile am Planer schiebt sich zwischen Ticket und Tafel. Aendert `erg` und `meldungen`.
+    Unlesbare Tafel oder unlesbares Ticket stehen schon auf `an`; dann wird nichts gelesen (nie `aus` aus einem Fehler)."""
+    if ticket_daten is None or tafel_daten is None or erg["abschluss"][1] == "Ticket":
+        return
+    planer, daten, grund = planer_suchen(nr, ticket_daten, ende)
+    if grund is not None:
+        erg["abschluss"] = (GRUND_STELLUNG, "Grundstellung")
+        meldungen.append("Planer nicht lesbar, abschluss an (%s)" % grund)
+        return
+    if planer is None:
+        return
+    stand, m = journal_lesen(daten["comments"])
+    meldungen += ["Planer #%d: %s" % (planer, x) for x in m]
+    if "abschluss" in stand:
+        erg["abschluss"] = (stand["abschluss"], "Planer #%d" % planer)
+
+
 def tafel_zeile(erg, meldungen, tafel_daten, tafel_grund):
     """Eine Zeile fuer `ticket_sitzung.py wieder` (Pflicht in der Kurzform)."""
     if tafel_daten is None:
@@ -491,6 +564,7 @@ def stellung(nr, schluessel, zeit=None):
     ist sie aufgebraucht, entfaellt die zweite mit der Meldung "Zeitgrenze erreicht" (Folge: Stellung `an`, S2)."""
     if schluessel == "vertretung":
         raise ValueError("vertretung ist kein Halt-Schalter; Wahrheit nur in vertretung_schalter.py")
+    ende = None
     if zeit is None:
         tafel, tafel_grund = tafel_lesen()
         ticket, ticket_grund = ticket_lesen(nr)
@@ -503,6 +577,8 @@ def stellung(nr, schluessel, zeit=None):
         else:
             ticket, ticket_grund = ticket_lesen(nr, rest)
     erg, meldungen = wirksam(ticket, tafel, ticket_grund, tafel_grund)
+    if schluessel == "abschluss":
+        _planer_anwenden(nr, erg, meldungen, ticket, tafel, ende)
     return erg[schluessel][0], erg[schluessel][1], meldungen
 
 
@@ -560,6 +636,8 @@ def cmd_zeigen(args):
     tafel, tafel_grund = tafel_lesen()
     ticket, ticket_grund = ticket_lesen(nr)
     erg, meldungen = wirksam(ticket, tafel, ticket_grund, tafel_grund)
+    if schluessel in (None, "abschluss"):
+        _planer_anwenden(nr, erg, meldungen, ticket, tafel)
     for m in meldungen:
         print(m, file=sys.stderr)
     # Anzeige nur vom globalen Journal; nie in wirksam()/stellung() einspeisen.
@@ -1711,8 +1789,10 @@ def _juengster_stand(kommentare, zeit):
     return stand
 
 
-def _stellung_zum_zeitpunkt(schluessel, zeit, ticket_kommentare, tafel_kommentare):
+def _stellung_zum_zeitpunkt(schluessel, zeit, ticket_kommentare, tafel_kommentare, planer=None):
     """(stellung|None, quelle, meldungen): Ticket-Abweichung vor Tafel-Journal vor `an`, jeweils nicht juenger als der Halt.
+    `planer` (nur `abschluss`, sonst unbeachtet): (nr, kommentare, grund) aus `_planer_fuer_messen`; seine Zeile steht
+    zwischen Ticket und Tafel, ist er nicht lesbar (grund), heisst es ohne Ticket-Zeile "unbekannt".
     None = Stellung unbekannt: Tafel-Journal nicht lesbar (auch bei Ticket-Abweichung, Plan: eines der beiden Journale) oder
     der juengste Eintrag dieses Schluessels (nicht juenger als der Halt) in einem der Journale ist ungueltig - eine spaetere
     gueltige Umschaltung gewinnt. Ungueltige Eintraege werden immer gemeldet (auch zu Fest-Schluesseln, ueber `journal_lesen`; dort schalten sie nichts).
@@ -1727,11 +1807,22 @@ def _stellung_zum_zeitpunkt(schluessel, zeit, ticket_kommentare, tafel_kommentar
     meldungen += ["Tafel: " + x for x in m_tafel]
     st_ticket = _juengster_stand(ticket_kommentare, zeit).get(schluessel)
     st_tafel = _juengster_stand(tafel_kommentare, zeit).get(schluessel)
-    for st in (st_ticket, st_tafel):
+    st_planer, quelle_planer = None, ""
+    if schluessel == "abschluss" and planer is not None and not st_ticket:
+        planer_nr, planer_kommentare, planer_grund = planer
+        if planer_grund is not None:
+            return None, "Planer nicht lesbar", meldungen
+        quelle_planer = "Planer #%d" % planer_nr
+        _, m_planer = journal_lesen([k for k in planer_kommentare if k["createdAt"] <= zeit])
+        meldungen += [quelle_planer + ": " + x for x in m_planer]
+        st_planer = _juengster_stand(planer_kommentare, zeit).get(schluessel)
+    for st in (st_ticket, st_planer, st_tafel):
         if st and st[0] == "schlecht":
             return None, "ungültiger Journal-Eintrag '%s'" % st[1], meldungen
     if st_ticket:
         return st_ticket[1], "Ticket", meldungen
+    if st_planer:
+        return st_planer[1], quelle_planer, meldungen
     if st_tafel:
         return st_tafel[1], "Tafel", meldungen
     return GRUND_STELLUNG, "Grundstellung", meldungen
@@ -1807,6 +1898,20 @@ def _halte_in(kommentare, seit):
     return halte
 
 
+def _planer_fuer_messen(nr, gelesen):
+    """(planer_nr, kommentare, grund) zum heutigen Stand der Eltern-Kette; None = kein Planer."""
+    daten = gelesen.get(int(nr))
+    if daten is None:
+        daten, grund = ticket_lesen(nr)
+        if daten is None:
+            return None, None, grund
+        gelesen[int(nr)] = daten
+    planer, planer_daten, grund = planer_suchen(nr, daten, gelesen=gelesen)
+    if grund is not None:
+        return None, None, grund
+    return None if planer is None else (planer, planer_daten["comments"], None)
+
+
 def cmd_messen(args):
     seit = (args.seit or "").strip()
     if not _DATUM.match(seit):
@@ -1823,6 +1928,7 @@ def cmd_messen(args):
     zeilen_gesamt = zeilen_voll = 0
     nicht_lesbar = []
     journal_meldungen = set()
+    ketten, planer_je_ticket = {}, {}
     for nr in nummern:
         kommentare, grund = gelesen[nr]
         if kommentare is None:
@@ -1838,7 +1944,12 @@ def cmd_messen(args):
             elif schluessel is None:
                 urteil, grundtext = "Stellung unbekannt", "kein Schalter zugeordnet"
             else:
-                stellung, quelle, m = _stellung_zum_zeitpunkt(schluessel, k["createdAt"], kommentare, tafel_komm)
+                planer = None
+                if schluessel == "abschluss":
+                    if nr not in planer_je_ticket:
+                        planer_je_ticket[nr] = _planer_fuer_messen(nr, ketten)
+                    planer = planer_je_ticket[nr]
+                stellung, quelle, m = _stellung_zum_zeitpunkt(schluessel, k["createdAt"], kommentare, tafel_komm, planer)
                 journal_meldungen.update("#%s %s" % (nr, x) if x.startswith("Ticket") else x for x in m)
                 if stellung is None:
                     urteil, grundtext = "Stellung unbekannt", "%s, %s" % (schluessel, quelle)

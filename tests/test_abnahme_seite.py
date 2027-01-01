@@ -32,7 +32,8 @@ def nennt_repo(args):
 
 class GitHub:
     def __init__(self):
-        self.dateien, self.tickets, self.kinder = {"README.md": "Platzhalter\n"}, {}, {}
+        platzhalter = "# Abnahme-Seiten\n\nNoch keine Seite angelegt (Ticket #6418).\n"   # wie auf dem Zweig
+        self.dateien, self.tickets, self.kinder = {"README.md": platzhalter}, {}, {}
         self.schreibaufrufe, self.dazwischen, self.ohne_inhalt = [], None, set()
         self.fassung = {"README.md": 1}
         self.aufrufe = []
@@ -131,7 +132,7 @@ def test_ab2_bilanz_steht_zeichengleich_auf_der_seite(gh):
     assert "\n".join("> %s  " % z if z else ">" for z in BILANZ.split("\n")) in gh.dateien["10.md"]
     assert gh.seite().bilanzen[5].url.endswith("#issuecomment-1")
     assert "| [Erfundene Initiative](10.md) | 1 | 0 |" in gh.dateien["README.md"]
-    assert "Platzhalter" not in gh.dateien["README.md"]
+    assert "Noch keine Seite" not in gh.dateien["README.md"]
 
 
 @pytest.mark.parametrize("fall", ["kein_stand", "fehlt_hier"])
@@ -399,6 +400,21 @@ def test_ab2_jeder_aufruf_nennt_das_ticket_repo(gh):
     assert ab.main(["pruefen", "10"]) in (0, 1)
     assert {a[0] for a in gh.aufrufe} == {"issue", "api"}
     assert all(nennt_repo(a) for a in gh.aufrufe)
+
+
+@pytest.mark.parametrize("fall", ["satz_darunter", "satz_in_zeile", "ohne_marke"])
+def test_ab2_uebersicht_verwirft_keine_ergaenzung(gh, fall, capsys):
+    text = gh.dateien["README.md"]
+    geaendert = {"satz_darunter": text + "Notiz von Hand\n",
+                 "satz_in_zeile": text.replace(" <!-- ks-seite", " siehe unten <!-- ks-seite"),
+                 "ohne_marke": "# Abnahme-Seiten\n\nNotiz von Hand\n"}[fall]
+    assert geaendert != text
+    gh.schreiben("README.md", geaendert)
+    gh.schreibaufrufe.clear()
+    capsys.readouterr()
+    assert eintragen(5) == 1
+    assert gh.dateien["README.md"] == geaendert and "README.md" not in gh.schreibaufrufe
+    assert "Übersicht" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("fall", ["ohne_409", "mit_409_veraltet", "mit_409_frisch"])

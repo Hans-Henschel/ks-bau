@@ -167,7 +167,7 @@ def zeit_kurz(zeit):
 def _tabellen_zeile(z):
     ticket = "[#%d](%s)" % (z.nr, ticket_url(z.nr))
     if z.zustand in MIT_BILANZ:
-        ticket += " · [Bilanz](#bilanz-%d)" % z.nr
+        ticket += " · **[Bilanz ↓](#bilanz-%d)**" % z.nr
     return "| %s | %s | %s | %s | %s <!-- ks-zeile %d %s %s --> |" % (
         z.zustand, ticket, z.satz, z.ziel, zeit_kurz(z.zeit), z.nr, z.zustand, z.zeit.isoformat())
 
@@ -195,12 +195,12 @@ def ausgeben(seite):
         if bilanz.wort:
             bloecke.append(bilanz.wort)
         bloecke.append("\n".join(als_zitat(bilanz.text)))
-        bloecke.append("[↑ zurück zu %s](#%s)" % (b.name, marken[b.name]))
+        bloecke.append("[↑ zurück zur Tabelle](#%s)" % marken[b.name])
     return "\n\n".join(bloecke) + "\n"
 
 
 _KOPF = re.compile(r"^# (.*) \(\[#(\d+)\]\(\S+\)\)$")
-_ZEILE = re.compile(r"^\| (%s) \| \[#(\d+)\]\([^)]*\)(?: · \[Bilanz\]\(#bilanz-\d+\))? \| (.*?) \| (.*?) \| "
+_ZEILE = re.compile(r"^\| (%s) \| \[#(\d+)\]\([^)]*\)(?: · \*\*\[Bilanz ↓\]\(#bilanz-\d+\)\*\*)? \| (.*?) \| (.*?) \| "
                     r"\d\d\.\d\d\. \d\d:\d\d <!-- ks-zeile (\d+) \1 (\S+) --> \|$" % "|".join(ZUSTAENDE))
 _HERKUNFT = re.compile(r"^Herkunft: \[Abschluss-Stand am Ticket #\d+\]\((\S*)\)$")
 
@@ -277,13 +277,22 @@ def _zerlegen(text):
     return seite
 
 
-_UEBERSICHT_ZEILE = re.compile(r"^\| \[.*\]\((\d+)\.md\) \| \d+ \| \d+ \| .* \|$")
+_UEBERSICHT_ZEILE = re.compile(r"^\| \[.*\]\((\d+)\.md\) \| \d+ \| \d+ \| "
+                               r"\d\d\.\d\d\. \d\d:\d\d <!-- ks-seite \1 \S+ --> \|$")
+# Die eine Seite ohne Marke, die ersetzt werden darf (so wurde der Zweig angelegt).
+PLATZHALTER = ["# Abnahme-Seiten", "Noch keine Seite angelegt (Ticket #6418)."]
+
+
+def _uebersicht_text(zeilen):
+    return "\n".join(["# Abnahme-Seiten", UEBERSICHT_MARKE, "", "| Seite | neu | offen | Letzte Änderung |",
+                      "|---|---|---|---|"] + [zeilen[n] for n in sorted(zeilen)]) + "\n"
 
 
 def uebersicht_setzen(alt, seite, jetzt):
-    """Uebersicht mit frischer Zeile fuer `seite`. Ein fremder Text (Platzhalter) wird ersetzt."""
+    """Uebersicht mit frischer Zeile fuer `seite`. Ersetzt nur die eigene Form oder den Platzhalter des Zweigs;
+    alles andere ist ein `Fehler`, damit keine Ergaenzung von Hand still verschwindet."""
     zeilen = {}
-    if alt and UEBERSICHT_MARKE in alt:
+    if alt is not None and UEBERSICHT_MARKE in alt:
         for z in alt.split("\n"):
             if z.startswith("| ["):
                 m = _UEBERSICHT_ZEILE.match(z)
@@ -291,12 +300,17 @@ def uebersicht_setzen(alt, seite, jetzt):
                     raise Fehler("Übersicht: Zeile unlesbar (%s). Nächster Schritt: README.md auf dem Zweig "
                                  "`%s` ansehen." % (z[:80], ZWEIG))
                 zeilen[int(m[1])] = z
+        fremd = _uebersicht_text(zeilen) != alt
+    else:
+        fremd = alt is not None and [z.rstrip() for z in alt.split("\n") if z.strip()] != PLATZHALTER
+    if fremd:
+        raise Fehler("Übersicht wurde von Hand geändert oder hat eine fremde Form; nicht überschrieben. Nächster "
+                     "Schritt: README.md auf dem Zweig `%s` ansehen und die Änderung zurücknehmen." % ZWEIG)
     alle = [z for b in seite.bereiche for z in b.zeilen]
     zeilen[seite.nr] = "| [%s](%d.md) | %d | %d | %s <!-- ks-seite %d %s --> |" % (
         seite.name, seite.nr, sum(z.zustand == NEU for z in alle), sum(z.zustand == OFFEN for z in alle),
         zeit_kurz(jetzt), seite.nr, jetzt.isoformat())
-    return "\n".join(["# Abnahme-Seiten", UEBERSICHT_MARKE, "", "| Seite | neu | offen | Letzte Änderung |",
-                      "|---|---|---|---|"] + [zeilen[n] for n in sorted(zeilen)]) + "\n"
+    return _uebersicht_text(zeilen)
 
 
 def juengster_stand(kommentare):
