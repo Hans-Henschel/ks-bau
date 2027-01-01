@@ -249,7 +249,11 @@ if sys.argv[1:3] == ["issue", "view"] and sys.argv[-1] == "body":
     print(json.dumps({"body": ""}))
     sys.exit(0)
 if sys.argv[1:3] == ["issue", "comment"]:   # #5107 E1: Auto-Stand bei FERTIG
-    zeile_anhaengen(sys.argv[0] + ".spur", json.dumps(sys.argv[1:]))
+    # AB-1: Kommentar kommt ueber die Standard-Eingabe; die Spur haelt ihn wie bisher hinter `--body`.
+    spur = sys.argv[1:]
+    if spur[-2:] == ["--body-file", "-"]:
+        spur[-2:] = ["--body", sys.stdin.buffer.read().decode("utf-8")]
+    zeile_anhaengen(sys.argv[0] + ".spur", json.dumps(spur))
     print("https://github.com/test/repo/issues/9#issuecomment-1")
     sys.exit(0)
 sys.exit(2)

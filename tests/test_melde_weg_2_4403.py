@@ -62,6 +62,9 @@ FAKE_GH = f"import sys\nsys.path.insert(0, {str(Path(__file__).resolve().parent)
 import json, os
 from _spur_datei import zeile_anhaengen
 a = sys.argv[1:]
+# AB-1: Kommentar kommt ueber die Standard-Eingabe; die Spur haelt ihn wie bisher hinter `--body`.
+if a[-2:] == ["--body-file", "-"]:
+    a[-2:] = ["--body", sys.stdin.buffer.read().decode("utf-8")]
 # #5933: Vorabprobe ist eine Lesung, kein Versand in der Bestandsspur.
 if a[:2] == ["issue", "view"] and a[-2:] == ["--json", "number,title,body,comments,labels,state"]:
     sys.stdout.write(json.dumps({"number": int(a[2]), "title": "Beispiel",

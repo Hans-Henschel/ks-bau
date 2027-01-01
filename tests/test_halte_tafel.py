@@ -1166,3 +1166,12 @@ def test_handgriff_hinweis_berechtigungs_frage(welt, monkeypatch, capsys, grund,
     welt.schreib_fehler = "Probe-Schreibfehler"
     rc, out, err = welt.lauf(capsys, *argv)
     assert rc == 1 and "Probe-Schreibfehler" in err and "Hinweis:" not in out
+
+
+def test_ab1_halte_zaehlung_ignoriert_bilanz():
+    """#6418: zitierte Halte in der Bilanz des Auto-Stands zaehlen nicht; dieselben Zeilen sonst schon."""
+    ht = _modul()
+    kopf = "## Stand 2026-11-13 (ticket-1) — fertig gemeldet\nQuelle: FERTIG-Meldung (nachzug)\nWartet auf Hans: Nichts\n"
+    zitat = "<!-- ks-bilanz ticket-1 -->\n> Stopp (4) war gestern  \n> Wartet auf Hans: (5)  "
+    assert ht._halte_in([_k(kopf + zitat)], "2026-11-01") == []
+    assert len(ht._halte_in([_k("## Notiz\n" + zitat)], "2026-11-01")) == 1

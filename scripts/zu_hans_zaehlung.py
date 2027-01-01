@@ -171,7 +171,8 @@ def _pruefe_eintrag(kommentar, ticket_nr):
     "zeile"|"satz"}. Kein Eintrag: Altzitat (Datum im Hans-Wort mehr als 1 Tag vom Kommentardatum) und Uebernahme aus
     einem anderen Ticket ("in #<andere Nr>" / "Mini #<andere Nr>" als Quelle); nur die Uebernahme meldet
     `uebernahme` = True (Berichtspunkt 1 zaehlt sie wie die Karte als Antwort-Eintrag mit Quelle an anderer Stelle)."""
-    text = (kommentar or {}).get("body") or ""
+    # AB-1 (#6418): die zitierte Bilanz im Auto-Stand ist keine Antwort von Hans.
+    text = wartet_marke.bilanz_abtrennen((kommentar or {}).get("body") or "")[0]
     zeile_pos = [m.start() for m in (_Z_FORM.search(text), _HANS_ANTWORT.search(text)) if m]
     satz_pos = [m.start() for m in (_S_FORM.search(text), _S_ZITAT.search(text)) if m]
     if _HANS.search(text):

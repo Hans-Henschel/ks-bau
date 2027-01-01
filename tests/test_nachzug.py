@@ -8,6 +8,7 @@ Echtes `git` in Temp-Repos, kein Netz: `origin` ist ein lokales Bare-Repo.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -1361,7 +1362,11 @@ if sys.argv[1:3] == ["issue", "view"] and sys.argv[-1] == "number,title,body,com
 if sys.argv[1] == "api" and sys.argv[2].endswith("/parent"):
     sys.stdout.write(json.dumps({"message": "No parent issue found", "status": "404"}))
     sys.exit(1)
-zeile_anhaengen(os.environ["KS_FAKE_GH_SPUR"], json.dumps(sys.argv[1:], ensure_ascii=False))
+# AB-1: der Kommentar kommt ueber die Standard-Eingabe; die Spur haelt ihn wie bisher hinter `--body`.
+spur = sys.argv[1:]
+if spur[-2:] == ["--body-file", "-"]:
+    spur[-2:] = ["--body", sys.stdin.buffer.read().decode("utf-8")]
+zeile_anhaengen(os.environ["KS_FAKE_GH_SPUR"], json.dumps(spur, ensure_ascii=False))
 if sys.argv[1:3] == ["repo", "view"]:
     sys.stdout.write(json.dumps({"nameWithOwner": "Hans-Henschel/kalter-stern"}))
     sys.exit(0)
@@ -1637,7 +1642,10 @@ def test_fertig_zitiertes_feld_ersetzt_eigenes_nicht(meldung, capsys, form, eige
     aus, err = meldung.bericht(capsys, text)
     if eigenes_feld:
         assert aus == "" and len(meldung.auto_staende()) == 1
-        assert "alter Stand" not in meldung.auto_staende()[0][-1]
+        # #6418 AB-1: unter der Trennzeile steht der ganze FERTIG-Text samt Zitat; die Zusicherung gilt den Feldern davor.
+        import wartet_marke
+        stand, bilanz = wartet_marke.bilanz_abtrennen(meldung.auto_staende()[0][-1])
+        assert "alter Stand" not in stand and bilanz == text
         assert "alter Stand" not in str(meldung.sendungen())
     else:
         assert set(json.loads(aus)) == {"systemMessage"}
@@ -2663,3 +2671,45 @@ def test_5442_ohne_ticketnummer_bleibt_starterweg(tmp_path, monkeypatch, starter
         assert (ziel, quelle, grund) == ("872", "Starter-Ticket", None)
     else:
         assert ziel is None and quelle == "Lesefehler" and "keine Ticket-Nummer" in grund
+
+
+# --- #6418 AB-1: volle Bilanz unter dem Abschluss-Stand -----------------------------------------------------------
+# Testgrenze: faengt Kuerzung/Veraenderung, Aufruf-Laenge und Doppel-Kommentare; nicht die echte GitHub-Annahme.
+
+def _ab1_text(meldung, stand):
+    return stand[stand.index("--body") + 1]
+
+
+def test_ab1_bilanz_zeichengleich_abgelegt_und_abgetrennt(meldung, capsys):
+    import wartet_marke
+    text = FERTIG + "\n\n  eingerückt  \n> Zitat\n\n- Punkt — ä\n"
+    meldung.bericht(capsys, text)
+    staende = meldung.auto_staende()
+    assert len(staende) == 1
+    koerper = _ab1_text(meldung, staende[0])
+    assert "\n<!-- ks-bilanz ticket-2678 -->\n> FERTIG: gebaut  \n" in koerper
+    stand, bilanz = wartet_marke.bilanz_abtrennen(koerper.replace("\n", "\r\n"))
+    assert bilanz == text
+    assert "ks-bilanz" not in stand and "Wartet auf Hans: Nichts" in stand
+
+
+def test_ab1_lange_bilanz_geht_durch_zu_lange_meldet_laut(meldung, capsys):
+    import wartet_marke
+    lang = FERTIG + "\n" + "x" * 40000
+    aus, _ = meldung.bericht(capsys, lang)
+    assert aus == ""
+    assert wartet_marke.bilanz_abtrennen(_ab1_text(meldung, meldung.auto_staende()[0]))[1] == lang
+    aus, err = meldung.bericht(capsys, FERTIG + "\n" + "y" * 70000, session_id="s-ab1-lang")
+    koerper = _ab1_text(meldung, meldung.auto_staende()[1])
+    assert "ks-bilanz" not in koerper and "yyyy" not in koerper
+    assert re.search(r"\nBilanz: fehlt hier, 7\d{4} Zeichen, eigene Obergrenze 65536", koerper)
+    block = json.loads(aus)
+    assert block["decision"] == "block" and "ohne Bilanz" in block["reason"]
+
+
+def test_ab1_merker_rechnet_ueber_stand_und_bilanz(meldung, capsys):
+    meldung.bericht(capsys, FERTIG + "\nerste Fassung")
+    meldung.bericht(capsys, FERTIG + "\nerste Fassung")
+    assert len(meldung.auto_staende()) == 1
+    meldung.bericht(capsys, FERTIG + "\nzweite Fassung")
+    assert len(meldung.auto_staende()) == 2

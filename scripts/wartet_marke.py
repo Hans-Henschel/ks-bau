@@ -93,6 +93,10 @@ _ALT_HALT = re.compile(r"^Graph-Abbruch (\S+):\s*(.*)$")
 # `nachzug.AUTO_STAND_KOPF`/`AUTO_STAND_QUELLE` (Vertragstest `test_5107_t15`); gefaelschte Form gilt als Hand-Stand.
 _AUTO_KOPF = re.compile(r"^## Stand \d{4}-\d{2}-\d{2} \(ticket-\d+\) — fertig gemeldet\s*$")
 _AUTO_QUELLE = "Quelle: FERTIG-Meldung (nachzug)"
+# AB-1 (#6418): Volle Bilanz unter dem Auto-Stand. Diese Datei ist die einzige Stelle der Form: Trennzeile, dann
+# jede Zeile des FERTIG-Texts als Zitat (`> ` davor, zwei Leerzeichen dahinter; leere Zeile = `>`).
+BILANZ_TRENNER = "<!-- ks-bilanz ticket-%s -->"
+_BILANZ_TRENNER = re.compile(r"^<!-- ks-bilanz ticket-\d+ -->\s*$")
 _GRUND_STATUS = re.compile(r"^\s*(Erledigt|Wieder offen):\s*([A-Za-z0-9_.:-]+(?:\s*,\s*[A-Za-z0-9_.:-]+)*)\s*(?:\(.*)?$", re.IGNORECASE)
 
 OFFEN = "offen"
@@ -109,10 +113,33 @@ def ist_auto_stand(body):
             and zeilen[1].strip() == _AUTO_QUELLE)
 
 
+def bilanz_anhaengen(stand, nr, wortlaut):
+    """Auto-Stand + Trennzeile + FERTIG-Text als Zitat; Umkehrung: `bilanz_abtrennen`."""
+    zitat = ["> %s  " % z if z else ">" for z in _zeilen(wortlaut)]
+    return "\n".join([stand, BILANZ_TRENNER % nr, *zitat])
+
+
+def bilanz_abtrennen(text):
+    """(Stand ohne Bilanz, Bilanz-Wortlaut oder None). Getrennt wird nur in einem echten Auto-Stand, sonst koennte
+    jeder Kommentar Text vor der Gegenprobe verstecken. Bilanz sind nur die Zitatzeilen direkt nach der Trennzeile;
+    alles danach (Sitzungs-Endmarke, Nachtraege) bleibt beim Stand und wird weiter gelesen."""
+    if not ist_auto_stand(text):
+        return text, None
+    zeilen = _zeilen(text)
+    start = next((i for i, z in enumerate(zeilen) if _BILANZ_TRENNER.match(z)), None)
+    if start is None:
+        return text, None
+    ende = start + 1
+    while ende < len(zeilen) and zeilen[ende].startswith(">"):
+        ende += 1
+    bilanz = [z[2:].removesuffix("  ") if z.startswith("> ") else z[1:] for z in zeilen[start + 1:ende]]
+    return "\n".join(zeilen[:start] + zeilen[ende:]), "\n".join(bilanz) if bilanz else None
+
+
 def grund_kennungen(body):
     """Kennungen der benannten Gruende (`Wartet auf Hans: [kennung] ...`) in EINEM Kommentartext."""
     kennungen = []
-    for z in _zeilen(body):
+    for z in _zeilen(bilanz_abtrennen(body)[0]):
         m = _ZEILE.match(z)
         grund = _GRUND.match(m.group(1).strip("* ").strip()) if m else None
         if grund:
@@ -357,7 +384,7 @@ def _gruende_lesen(body, kommentare, historie=None, zeit=None):
         # E2b: ein Auto-Stand ersetzt nie einen offenen Wartet-Stand (seine Zeile "Nichts" ist maschinell, nicht
         # die Antwort auf die offene Frage); benannte Gruende und `Erledigt:` im Auto-Stand gelten weiter.
         auto_ueberspringt = ist_auto_stand(k.get("body")) and stand is not None and _zustand(stand[1]) == OFFEN
-        for z in _zeilen(k.get("body")):
+        for z in _zeilen(bilanz_abtrennen(k.get("body"))[0]):
             m = _ZEILE.match(z)
             if m and auto_ueberspringt:
                 m = None
