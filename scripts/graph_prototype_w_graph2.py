@@ -3966,6 +3966,16 @@ def e4_testbericht_zaehlen(bericht_pfad) -> tuple:
     return (len(faelle) - uebersprungen, uebersprungen)
 
 
+def _test_infrastruktur(commit_sha, exc):
+    grund = '[TEST] Infrastruktur: Verteiler-Stoerung: ' + str(exc)
+    sys.stderr.write(grund + '\n')
+    return {'test_returncode': 3, 'rot_tor_exit': 3, 'test_commit_sha': commit_sha,
+            'test_output_tail': [grund], 'test_rot_block': [grund],
+            'test_rot_namen': [], 'test_fremd_rot': [], 'test_gelaufen_anzahl': None,
+            'test_uebersprungen_anzahl': None, 'test_beleg_art': None,
+            'letzte_quelle': 'test'}
+
+
 def _test_node_projekt(state, arbeitsbaum, commit_sha) -> dict:
     """Fremd-Zweig des `test_node` (SYS-FREMD-REPARATUR-01 W1 E3, Plan B).
 
@@ -4017,6 +4027,7 @@ def _test_node_projekt(state, arbeitsbaum, commit_sha) -> dict:
             sys.stderr.write("\n".join(block) + "\n")
         return {
             "test_returncode": returncode,
+            "rot_tor_exit": None,
             "test_commit_sha": commit_sha,
             "test_output_tail": zeilen[-TEST_TAIL_ZEILEN:],
             "test_rot_block": block,
@@ -4036,29 +4047,66 @@ def _test_node_projekt(state, arbeitsbaum, commit_sha) -> dict:
     if mangel:
         zeilen = [z.strip() for z in mangel.splitlines() if z.strip()]
         return rueck(2, zeilen, mangel=mangel)
+    import verteiler
+    oertlicher_befehl = befehl
     try:
-        # SYS-PCLAST-01 W7 E3 (#1670): Stelle graph_pytest; wartet ab 80 % Gesamt-CPU (GL-2d); Beobachtung nur Rueckfall None.
-        with startkoordination.einlass("graph_pytest", state.get("set_id"), oertlich=True):
-            ergebnis = subprocess.run(befehl, cwd=str(arbeitsbaum), capture_output=True,
-                                      text=True, encoding="utf-8", errors="replace",
-                                      env=umgebung)
-    except OSError as exc:
-        text = ("ABBRUCH: Testbefehl aus %s nicht startbar - nicht gelandet: %s"
-                % (ts.PROJEKT_DATEI, exc))
-        return rueck(2, [z.strip() for z in text.splitlines() if z.strip()],
-                     mangel=text)
-    # W-GRAPH-5: Tail aus stdout UND stderr (Fehler-Fingerabdruck).
-    roh = "%s\n%s" % (ergebnis.stdout or "", ergebnis.stderr or "")
-    zeilen = [z.strip() for z in roh.splitlines() if z.strip()]
-    # E7: dieselbe Mindest-Pruefung wie die Landung. Exit 0 mit 0/None Tests ist rot.
-    anzahl, mangel = ts._fremd_pruefe_testlauf(
-        ergebnis.returncode, roh, zaehlbefehl, arbeitsbaum)
-    quelle = (ergebnis.stdout, ergebnis.stderr)
-    if mangel:
-        zeilen.extend(z.strip() for z in mangel.splitlines() if z.strip())
-        return rueck(ergebnis.returncode or 1, zeilen, anzahl,
-                     quelle=quelle, mangel=mangel)
-    return rueck(ergebnis.returncode, zeilen, anzahl, quelle=quelle)
+        befehl = verteiler.lauf_befehl(befehl, arbeitsbaum, steuer_ordner=REPO_ROOT)
+    except (OSError, ValueError) as exc:
+        return _test_infrastruktur(commit_sha, exc)
+    verteilt = befehl is not oertlicher_befehl
+    # Der Beleg ist output-only; keine lokalen Reports/Pakete fuer die Zaehlung.
+    with tempfile.TemporaryDirectory(prefix='ks-projekt-test-') as tmp:
+        beleg = Path(tmp) / 'zaehlung.json'
+        if verteilt and zaehlbefehl is not None:
+            # Die vorhandene Auswertung laeuft im SELBEN Auftrag nach dem Test.
+            # Kein zweiter Parser und kein Zugriff auf einen oertlichen Report.
+            code = (
+                'import sys,json,subprocess\nfrom pathlib import Path\n'
+                'sys.path.insert(0,sys.argv[1])\nimport verteiler_worker as vw\n'
+                'test=json.loads(sys.argv[2]); zaehlen=json.loads(sys.argv[3])\n'
+                'if test[0]=="@python": test[0]=sys.executable\n'
+                'if zaehlen[0]=="@python": zaehlen[0]=sys.executable\n'
+                'vw.prozess_ende(vw.projekt_testlauf(test,zaehlen,Path(sys.argv[4])))\n')
+            try:
+                befehl = verteiler.lauf_befehl(
+                    [sys.executable, '-c', code, str(Path(REPO_ROOT) / 'scripts'),
+                     json.dumps(['@python' if oertlicher_befehl[0] == sys.executable else oertlicher_befehl[0],
+                                 *oertlicher_befehl[1:]]),
+                     json.dumps(['@python' if zaehlbefehl[0] == sys.executable else zaehlbefehl[0],
+                                 *zaehlbefehl[1:]]), str(beleg)],
+                    arbeitsbaum, steuer_ordner=REPO_ROOT, ergebnisse=[beleg])
+            except (OSError, ValueError) as exc:
+                return _test_infrastruktur(commit_sha, exc)
+        try:
+            # Oertliche Projekt-Tests behalten Einlass und Ausschalter unveraendert.
+            with startkoordination.einlass("graph_pytest", state.get("set_id"), oertlich=not verteilt):
+                ausfuehren = verteiler.lauf_vertreter if verteilt else subprocess.run
+                ergebnis = ausfuehren(befehl, cwd=str(arbeitsbaum), capture_output=True,
+                                     text=True, encoding="utf-8", errors="replace", env=umgebung)
+        except OSError as exc:
+            text = ("ABBRUCH: Testbefehl aus %s nicht startbar - nicht gelandet: %s"
+                    % (ts.PROJEKT_DATEI, exc))
+            return rueck(2, [z.strip() for z in text.splitlines() if z.strip()], mangel=text)
+        stoerung = verteiler.lauf_stoerung(ergebnis.returncode, ergebnis.stderr)
+        if stoerung is not None:
+            grund = '[TEST] Infrastruktur: Verteiler-Stoerung: ' + stoerung
+            return {**rueck(3, [grund], mangel=grund), 'rot_tor_exit': 3}
+        roh = "%s\n%s" % (ergebnis.stdout or "", ergebnis.stderr or "")
+        zeilen = [z.strip() for z in roh.splitlines()
+                  if z.strip() and not z.strip().startswith('[verteiler]')]
+        if verteilt and zaehlbefehl is not None:
+            try:
+                anzahl, mangel = json.loads(beleg.read_text(encoding='utf-8'))
+            except (OSError, ValueError) as exc:
+                grund = '[TEST] Infrastruktur: Zaehlbeleg unlesbar: ' + str(exc)
+                return {**rueck(3, zeilen + [grund], mangel=grund), 'rot_tor_exit': 3}
+        else:
+            anzahl, mangel = ts._fremd_pruefe_testlauf(ergebnis.returncode, roh, zaehlbefehl, arbeitsbaum)
+        quelle = (ergebnis.stdout, ergebnis.stderr)
+        if mangel:
+            zeilen.extend(z.strip() for z in mangel.splitlines() if z.strip())
+            return rueck(ergebnis.returncode or 1, zeilen, anzahl, quelle=quelle, mangel=mangel)
+        return rueck(ergebnis.returncode, zeilen, anzahl, quelle=quelle)
 
 
 def _test_rot_namen(stdout, stderr, obergrenze=TEST_LOG_FEHLER_MAX) -> list[str]:
@@ -4304,15 +4352,22 @@ def test_node(state: GraphState) -> dict:
         zusatz["cwd"] = arbeitsbaum
     import verteiler
     oertlicher_cmd = cmd
-    cmd = verteiler.lauf_befehl(cmd, arbeitsbaum, ergebnisse=[bericht] if bericht else [])
-    if cmd is not oertlicher_cmd:
-        zusatz['cwd'] = arbeitsbaum
     try:
+        try:
+            cmd = verteiler.lauf_befehl(cmd, arbeitsbaum, ergebnisse=[bericht] if bericht else [])
+        except (OSError, ValueError) as exc:
+            return _test_infrastruktur(commit_sha, exc)
+        if cmd is not oertlicher_cmd:
+            zusatz['cwd'] = arbeitsbaum
         # Der Vertreter wartet ohne Lastplatz, nur der Worker haelt graph_pytest.
         with startkoordination.einlass("graph_pytest", state.get("set_id"),
                                       oertlich=cmd is oertlicher_cmd):
-            result = subprocess.run(cmd, capture_output=True, text=True,
-                                    encoding="utf-8", errors="replace", **zusatz)
+            if cmd is oertlicher_cmd:
+                result = subprocess.run(cmd, capture_output=True, text=True,
+                                        encoding="utf-8", errors="replace", **zusatz)
+            else:
+                result = verteiler.lauf_vertreter(cmd, capture_output=True, text=True,
+                                                 encoding="utf-8", errors="replace", **zusatz)
         anzahl, uebersprungen = (
             e4_testbericht_zaehlen(bericht) if scharf else (None, None))
     finally:
@@ -4332,7 +4387,7 @@ def test_node(state: GraphState) -> dict:
         sys.stderr.write(grund + '\n')
         return {'test_returncode': 3, 'rot_tor_exit': 3, 'test_commit_sha': commit_sha,
                 'test_output_tail': [grund], 'test_rot_block': [grund],
-                'test_rot_namen': [], 'test_gelaufen_anzahl': anzahl,
+                'test_rot_namen': [], 'test_fremd_rot': [], 'test_gelaufen_anzahl': anzahl,
                 'test_uebersprungen_anzahl': uebersprungen,
                 'test_beleg_art': None, 'letzte_quelle': 'test'}
 
@@ -4366,7 +4421,8 @@ def test_node(state: GraphState) -> dict:
     # W-GRAPH-5: die letzten nicht-leeren Ausgabezeilen sind eine Zutat des
     # Fehler-Fingerabdrucks bei TEST_ROT (eskalation.fingerprint). Ohne sie
     # saehen zwei verschiedene Testfehler auf demselben Commit gleich aus.
-    zeilen = [ln.strip() for ln in (result.stdout or "").splitlines() if ln.strip()]
+    zeilen = [ln.strip() for ln in (result.stdout or "").splitlines()
+              if ln.strip() and not ln.strip().startswith('[verteiler]')]
     # #3236: rejected proof is TEST_ROT; unavailable infrastructure stops.
     ergebnis = rot_tor_graph(arbeitsbaum, commit_sha, {
         "test_returncode": test_returncode,
@@ -8124,11 +8180,15 @@ def beispiel_node(state: GraphState) -> dict:
         junit = datei("", "_beispiel_junit_", ".xml")
         import verteiler
         oertlicher_cmd = [sys.executable, "-m", "pytest", *tests, "-q", "--junitxml=" + junit]
-        cmd = verteiler.lauf_befehl(oertlicher_cmd, wurzel, ergebnisse=[junit])
+        try:
+            cmd = verteiler.lauf_befehl(oertlicher_cmd, wurzel, ergebnisse=[junit])
+        except (OSError, ValueError) as exc:
+            return block('Infrastruktur: Verteiler-Stoerung: ' + str(exc))
         with startkoordination.einlass("graph_pytest", state.get("set_id"),
                                       oertlich=cmd is oertlicher_cmd):
-            result = subprocess.run(cmd, cwd=str(wurzel), capture_output=True, text=True,
-                                    encoding="utf-8", errors="replace")
+            ausfuehren = subprocess.run if cmd is oertlicher_cmd else verteiler.lauf_vertreter
+            result = ausfuehren(cmd, cwd=str(wurzel), capture_output=True, text=True,
+                                encoding="utf-8", errors="replace")
         stoerung = verteiler.lauf_stoerung(result.returncode, result.stderr)
         if stoerung is not None:
             return block('Infrastruktur: Verteiler-Stoerung: ' + stoerung)

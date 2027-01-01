@@ -215,7 +215,7 @@ def _lauf_sichtbar(argv, cwd, env=None, getrennt=False, ohne_passed=False, still
                     verteiler.baum_beenden(proc)
 
             verteiler.oertlich_dann_fern(oertlich, [kennung],
-                                         functools.partial(verteiler.akten_ordner, cwd))
+                                         functools.partial(verteiler.akten_ordner, cwd, argv=argv))
         raise
     for p in pumpen:
         p.join()
