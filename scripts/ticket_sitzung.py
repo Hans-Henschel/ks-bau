@@ -4855,10 +4855,13 @@ def _landen_umzug_hinweis(ordner):
                         if p and p in vorhanden and art_von(p, regeln) == "umzug_offen"})
         if not pfade:
             return []
+        antrag = Path(ordner).as_posix()
         return [
             "Die Datei gibt es auch in `ks-bau`; bei `text_ort: werkzeug` wirkt nur die Fassung dort.",
             "Die Änderung auch dort landen; eigene Werte als Lücke `@@{NAME}`.",
-            "Prüfung: `worker_werte.py gleichlauf`; Doku: `docs/tech/scripts/11ze_worker_werte.md`.",
+            "Prüfung nach `git add`, im `ks-bau`-Ordner: `python scripts/worker_werte.py gleichlauf "
+            '--werkstatt "%s" --werte "%s/config/worker_werte_werkstatt.json" --stand HEAD`; '
+            "Doku: `docs/tech/scripts/11ze_worker_werte.md`." % (antrag, antrag),
             *["- " + " ".join(p.splitlines()) for p in pfade],
         ]
     except (Exception, SystemExit) as exc:  # Git-/Dateisystemgrenze: dieser Hinweis haelt nie

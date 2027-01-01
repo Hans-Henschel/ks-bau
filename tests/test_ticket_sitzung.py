@@ -597,7 +597,10 @@ def test_u6c_landen_umzug_hinweis_ohne_halt(u6c_landen, monkeypatch, capsys, nur
     assert all("- " + n in text.splitlines() for n in namen[:2])
     assert "text_ort: werkzeug" in text and "wirkt nur die Fassung dort" in text
     assert "auch dort landen" in text and "@@{NAME}" in text
-    assert "worker_werte.py gleichlauf" in text
+    ordner = w.repo.as_posix()
+    assert ('`python scripts/worker_werte.py gleichlauf --werkstatt "%s" '
+            '--werte "%s/config/worker_werte_werkstatt.json" --stand HEAD`' % (ordner, ordner)) in text
+    assert "im `ks-bau`-Ordner" in text
     assert "docs/tech/scripts/11ze_worker_werte.md" in text
     assert "nicht geprüft" not in text
     assert len(w.eingereiht) == (0 if nur else 1)
