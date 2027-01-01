@@ -325,3 +325,138 @@ def test_projekt_tail_enthaelt_keine_verteilerzeilen(tmp_path, monkeypatch):
     # Auch mit dieser dritten echten Diagnose darf keine Verteilerzeile hinein.
     assert result['test_output_tail'] == ['FAIL app.test', 'E Ursache',
         'ABBRUCH: Projekt-Testlauf ist rot (Exit 1) - nicht gelandet.']
+
+
+@pytest.mark.parametrize('quelle', ['steuer_ordner', 'steuer_datei', 'steuer_frei',
+    'projekt_datei', 'projekt_stand', 'beigabe', 'blind', 'projekt_ordner'])
+def test_a_beiwerk_nur_in_genanntem_projekt_ordner_auslassen(projekt, quelle):
+    # Rueckverfolgung: Auftrag Nachbesserung a: "bei einer direkt genannten Datei
+    # gilt der Umfang von origin/main". Nachbar: test_genannte_projekt_eingaben_ohne_beiwerk;
+    # nur hier: Steuer-/Beigaben-Umfang und explizite Beiwerk-Datei/Stand-Ordner.
+    t, p = projekt['ticket'], projekt['projekt']
+    root = p if quelle.startswith('projekt') else t
+    if quelle in ('beigabe', 'blind'):
+        root = projekt['tmp']/'beigabe'
+    namen = ['node_modules/nutz.txt', '__pycache__/nutz.txt', '.pytest_cache/nutz.txt', 'nutz.pyc']
+    for rel in namen:
+        vt.schreiben(root/'_runtime/stand'/rel, b'Nutzdaten')
+    argv = [sys.executable, '-c', 'pass']
+    if quelle in ('steuer_datei', 'projekt_datei'):
+        argv += ['--prompt-file', str(root/'_runtime/stand/node_modules/nutz.txt')]
+    elif quelle == 'steuer_frei':
+        argv += [str(root/'_runtime/stand/node_modules/nutz.txt')]
+    elif quelle == 'blind':
+        argv += ['--pruef-art', 'treue', '--workspace-root', str(root)]
+    elif quelle == 'projekt_ordner':
+        argv += ['--workspace-root', str(root/'_runtime/stand')]
+    else:
+        argv += ['--stand-ordner', str(root/'_runtime/stand')]
+    if root == p:
+        argv += ['--out-dir', str(p/'ausgabe')]
+    a = v.packen(argv, ticket_ordner=t)
+    paket = json.loads(v.w.lesen(t, a['eingabe'], v.w.META+'/auftrag.json'))
+    if quelle in ('beigabe', 'blind'):
+        bei = paket['beigaben'][0]
+        prefix = '_runtime/stand/' if quelle == 'blind' else ''
+        assert {prefix+rel for rel in namen} <= set(bei['dateien'])
+    else:
+        summen = (a['projekt'] if root == p else a)['summen']
+        erwartet = {'_runtime/stand/'+rel for rel in namen}
+        if quelle.endswith('datei') or quelle == 'steuer_frei':
+            erwartet = {'_runtime/stand/node_modules/nutz.txt'}
+        if quelle == 'projekt_ordner':
+            assert not erwartet.intersection(summen)
+        else:
+            assert erwartet <= set(summen)
+
+
+@pytest.mark.parametrize('stand', ['steuer', 'projekt'])
+def test_b_build_auftragstext_laesst_ausgabe_und_unterpfade_oertlich(projekt, stand):
+    # Rueckverfolgung: Auftrag b: "Test ueber den echten build.py-Auftragstext."
+    # Nachbar: test_runtime_out_dir_ist_keine_eingabe; nur hier: format_instruction
+    # und ein zusaetzlich genannter Unterpfad im wirklichen Bau-Prompt.
+    from scripts import build
+    t = projekt['ticket']
+    root = t if stand == 'steuer' else projekt['projekt']
+    ziel = root/'_runtime/ausgabe'
+    alt = ziel/'alt.txt'
+    vt.schreiben(alt, b'Bleibt oertlich')
+    prompt = t/'_runtime/bau.txt'
+    vt.schreiben(prompt, ('Aufgabe. '+alt.as_posix()+build.format_instruction(str(ziel))).encode())
+    a = v.packen([sys.executable, '-c', 'pass', '--prompt-file', str(prompt),
+                  '--out-dir', str(ziel)], ticket_ordner=t)
+    summen = (a if stand == 'steuer' else a['projekt'])['summen']
+    assert '_runtime/ausgabe/alt.txt' not in summen
+    assert (ziel/'alt.txt').read_bytes() == b'Bleibt oertlich'
+    # Alte Ausgaben duerfen auch bei Treffer nicht gelesen werden (echter Riegel).
+    vt.schreiben(alt, b'ghp_'+b'A'*36)
+    b = v.packen([sys.executable, '-c', 'pass', '--prompt-file', str(prompt),
+                  '--out-dir', str(ziel)], ticket_ordner=t)
+    assert b['auftrag'] == a['auftrag']
+    # Wurzel als --out-dir bleibt Arbeitsort: echte Text-Eingaben reisen wie bisher.
+    quelle = root/'_runtime/quelle.txt'
+    vt.schreiben(quelle, b'Genannte Eingabe')
+    vt.schreiben(prompt, ('Lies '+quelle.as_posix()+build.format_instruction(str(root))).encode())
+    c = v.packen([sys.executable, '-c', 'pass', '--prompt-file', str(prompt),
+                  '--out-dir', str(root)], ticket_ordner=t)
+    assert '_runtime/quelle.txt' in (c if stand == 'steuer' else c['projekt'])['summen']
+
+
+def test_c_ticket_abbruch_erreicht_hauptbaum_derselben_ablage(welt, monkeypatch):
+    # Rueckverfolgung: Auftrag c: "erster Eintrag von git worktree list".
+    # Nachbar: test_ticket_abbruch_erreicht_auch_laufenden_steuerbaum;
+    # nur hier: ROOT ist der Aufrufbaum, Hauptbaum wird durch echtes Git entdeckt.
+    haupt = welt['ticket']
+    ticket = welt['tmp']/'arbeitsbaum'
+    vt.git(haupt, 'worktree', 'add', '-qb', 'ticket/5548-probe', str(ticket))
+    monkeypatch.chdir(ticket)
+    monkeypatch.setattr(v, 'ROOT', ticket)
+    pfad = haupt/'_runtime/verteiler/fern.json'
+    vt.schreiben(pfad, json.dumps(dict(auftrag='fern', ticket_nr='5548',
+        zustand='offen', puls_abstand_s=0.01)).encode())
+    gesehen = []
+    monkeypatch.setattr(v, 'auftraege', lambda nr: [])
+    def abbrechen(ziele, *args, **kw):
+        gesehen.extend(ziele)
+        return []
+    monkeypatch.setattr(v, '_abbrechen_alle', abbrechen)
+    assert v.main(['abbrechen', '--ticket', '5548']) == 0
+    assert '5548' in v._marken_lesen(ticket)
+    assert '5548' in v._marken_lesen(haupt)
+    assert any(ziel[1] == pfad for ziel in gesehen)
+
+
+@pytest.mark.parametrize('zustand', ['abgeholt', 'offen'])
+def test_d_fremder_zweig_mit_akte_bleibt_warnung_und_exit_eins(welt, monkeypatch, capsys, zustand):
+    # Rueckverfolgung: Auftrag d: "eine blosse Akte zaehlt nicht als Zuordnung."
+    # Nachbar: test_abbrechen_aus_fremdem_ordner_meldet_die_grenze;
+    # nur hier: Konfigurationsmarke UND passende fremde Akte duerfen nicht entwarnen.
+    t = welt['ticket']
+    monkeypatch.setattr(v, 'ROOT', t)
+    vt.schreiben(t/'_runtime/verteiler/alt.json', json.dumps(dict(auftrag='alt',
+        ticket_nr='5548', zustand=zustand, puls_abstand_s=0.01)).encode())
+    monkeypatch.setattr(v, 'auftraege', lambda nr: [])
+    monkeypatch.setattr(v, '_abbrechen_alle', lambda *args, **kw: [])
+    assert v.main(['abbrechen', '--ticket', '5548']) == 1
+    assert 'Den Befehl im Ticket-Ordner wiederholen' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('stand', ['steuer', 'projekt'])
+@pytest.mark.parametrize('ergebnis', [False, True])
+def test_e_fehlendes_befehlswort_ist_nur_mit_ergebnis_ein_ziel(projekt, monkeypatch, stand, ergebnis):
+    # Rueckverfolgung: Auftrag e: "Ein Wort ohne Pfadtrenner, das oertlich
+    # nicht existiert, ist kein genanntes Ziel (ausser --ergebnis)."
+    # Nachbar: test_blosses_befehlswort_ist_kein_eingabeordner;
+    # nur hier: fehlendes build/, ausdrueckliches --ergebnis bleibt wirksam.
+    t = projekt['ticket']
+    root = t if stand == 'steuer' else projekt['projekt']
+    monkeypatch.chdir(root)
+    assert not (root/'build').exists()
+    a = v.packen(v.LaufBefehl([sys.executable, '-c', 'pass', 'build'],
+        ['build'] if ergebnis else [], t), ticket_ordner=t)
+    paket = json.loads(v.w.lesen(t, a['eingabe'], v.w.META+'/auftrag.json'))
+    ziele = paket['genannte_ziele'] if stand == 'steuer' else paket['projekt']['genannte_ziele']
+    assert 'build' not in ziele
+    if ergebnis:
+        assert a['lauf']['ergebnisse']['_runtime/lauf_ergebnisse/0']['pfad'] == (root/'build').as_posix()
+        assert '_runtime/lauf_ergebnisse/0' in paket['genannte_ziele']

@@ -1131,16 +1131,12 @@ def main(argv=None):
     werkzeug_steuer = ticket_ordner_hier(ROOT)
     steuerbaeume = list(dict.fromkeys(r for r in (steuer, werkzeug_steuer)
                                      if r is not None and (r / 'config/verteiler.json').is_file()))
-    ordner = list(dict.fromkeys(r for r in (wurzel, *steuerbaeume) if r is not None))
-    zugeordnet = any(_zweig_ticket(r) == nummer for r in ordner)
-    if not zugeordnet:
-        for pfad in _akten(ordner):
-            try:
-                if _akte_lesen(pfad).get('ticket_nr') == nummer:
-                    zugeordnet = True
-                    break
-            except (OSError, ValueError, KeyError):
-                pass  # abbrechen_ticket meldet die unlesbare Akte, niemals stiller Erfolg.
+    for baum in list(steuerbaeume):
+        haupt = Path(w.textgit(baum, 'worktree', 'list', '--porcelain', '-z')
+                     .split('\0', 1)[0].removeprefix('worktree ')).resolve()
+        if haupt not in steuerbaeume and (haupt / 'config/verteiler.json').is_file():
+            steuerbaeume.append(haupt)
+    zugeordnet = wurzel is not None and _zweig_ticket(wurzel) == nummer
     fremd = not zugeordnet or steuer is None or not (steuer / 'config/verteiler.json').is_file()
     # Projekt dient nur zur Ticket-Zuordnung. Akten und Marken gehoeren
     # ausschliesslich in den Steuerbaum, auch vor der ersten gepackten Akte.
@@ -1188,7 +1184,7 @@ def _lauf_pfadwert(wert):
     try:
         pfad = kandidat.split('::', 1)[0]
         voll = _pfadwert(pfad)
-        if '/' not in pfad and '\\' not in pfad and voll.is_dir():
+        if '/' not in pfad and '\\' not in pfad and not voll.is_file():
             return None  # npm run build: ein Wort ist keine Ordner-Nennung.
         return voll
     except (OSError, ValueError):
@@ -1202,7 +1198,7 @@ def _beigabe(pfad, blind, geheim):
         raise VerteilerFehler('Genannter Pfad fehlt: ' + str(pfad))
     datei = pfad.name if pfad.is_file() else ''
     basis = pfad.parent if datei else pfad
-    pfade = [pfad] if datei else sorted(p for p in w.nutzdateien(pfad) if p.is_file())
+    pfade = [pfad] if datei else sorted(p for p in w.nutzdateien(pfad, beiwerk_auslassen=False) if p.is_file())
     daten = {}
     for p in pfade:
         if geheim(str(p)):
@@ -1213,7 +1209,7 @@ def _beigabe(pfad, blind, geheim):
     return {'quelle': pfad.as_posix(), 'datei': datei, 'blind': blind, 'dateien': daten}
 
 
-def _genannte_eingaben(root, pfad, daten, geheim, *, nur_ignoriert):
+def _genannte_eingaben(root, pfad, daten, geheim, *, nur_ignoriert, beiwerk_auslassen=False):
     """Genannte Eingaben: nur ignoriertes Extra lesen, nie sauberen Bestand."""
     if not nur_ignoriert and not pfad.exists():
         raise VerteilerFehler('Genannter Pfad fehlt: ' + str(pfad))
@@ -1225,7 +1221,8 @@ def _genannte_eingaben(root, pfad, daten, geheim, *, nur_ignoriert):
             root, '--literal-pathspecs', 'ls-files', '--others', '--ignored',
             '--exclude-standard', '-z', '--', rel).split(b'\0') if p}
         if not nur_ignoriert:
-            namen.update(p.relative_to(root).as_posix() for p in w.nutzdateien(pfad))
+            namen.update(p.relative_to(root).as_posix() for p in
+                         w.nutzdateien(pfad, beiwerk_auslassen=beiwerk_auslassen))
     elif pfad.is_file():
         namen = {rel}
         if nur_ignoriert and rel not in daten:
@@ -1235,7 +1232,8 @@ def _genannte_eingaben(root, pfad, daten, geheim, *, nur_ignoriert):
                 namen.clear()
     else:
         namen = set()
-    namen = {p for p in namen if not w.beiwerk(p)}
+    if beiwerk_auslassen and pfad.is_dir():
+        namen = {p for p in namen if not w.beiwerk(p)}
     for p in namen:
         if p == w.META or p.startswith(w.META + '/'):
             raise VerteilerFehler('Reservierter Transportpfad: ' + p)
@@ -1322,6 +1320,9 @@ def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetze
             arbeitsort = ticket / arbeitsort.relative_to(cwd_root)
             arbeits_rel = arbeitsort.relative_to(ticket).as_posix()
     projekt_root = _projekt_wurzel(argv, ticket, lauf=lauf is not None, arbeitsort=arbeitsort)
+    # Eine ganze Git-Wurzel ist Arbeitsort, kein Ausschluss aller Eingaben.
+    ausgabe_pfade = {_pfadwert(wert) for arg, wert in werte.items()
+                    if arg == '--out-dir' and _pfadwert(wert) not in (ticket, projekt_root)}
     if not arbeitsort.is_relative_to(ticket) and (projekt_root is None or not arbeitsort.is_relative_to(projekt_root)):
         raise VerteilerFehler('Arbeitsordner liegt ausserhalb beider Git-Staende: ' + str(arbeitsort))
     projekt, projekt_daten = (None, {}) if projekt_root is None else _projekt_packen(projekt_root)
@@ -1395,7 +1396,7 @@ def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetze
                     projekt['ausgabe_ziele'].append(rel)
                 if arg in DATEI_ARGUMENTE or (arg != '--out-dir' and rel.startswith('_runtime/') and pfad.exists()):
                     _genannte_eingaben(projekt_root, pfad, projekt_daten['dateien'], geheim,
-                                      nur_ignoriert=False)
+                                      nur_ignoriert=False, beiwerk_auslassen=arg != '--stand-ordner')
                 if arg in ('--prompt-file', '--papier-datei'):
                     projekt['texte'].append(rel)
                 befehl += [arg, pfad.as_posix()]
@@ -1496,11 +1497,13 @@ def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetze
                 nur_hinweis = nur_hinweis and kandidaten[schluessel][2]
             kandidaten[schluessel] = (voll, ist_ordner, nur_hinweis)
     for (basis, rel), (voll, ist_ordner, nur_hinweis) in kandidaten.items():
+        ist_ausgabe = any(voll.is_relative_to(p) for p in ausgabe_pfade)
         if basis == projekt_root:
             if not nur_hinweis:
                 projekt['genannte_ziele'].append(rel)
-                if voll.is_file() or (ist_ordner and rel.startswith('_runtime/')):
-                    _genannte_eingaben(basis, voll, projekt_daten['dateien'], geheim, nur_ignoriert=False)
+                if not ist_ausgabe and (voll.is_file() or (ist_ordner and rel.startswith('_runtime/'))):
+                    _genannte_eingaben(basis, voll, projekt_daten['dateien'], geheim,
+                                      nur_ignoriert=False, beiwerk_auslassen=True)
             continue
         if not nur_hinweis:
             genannte_ziele.add(rel)
@@ -1515,18 +1518,15 @@ def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetze
                 hinweis = '[verteiler] Genannter ignorierter Ordner reist nicht mit: ' + voll.as_posix()
                 hinweise.append(hinweis)
                 print(hinweis, file=sys.stderr, flush=True)
-        if not nur_hinweis and (voll.is_file() or (ist_ordner and rel.startswith('_runtime/'))):
+        if not nur_hinweis and not ist_ausgabe and (voll.is_file() or (ist_ordner and rel.startswith('_runtime/'))):
             pruef_extra.update(_genannte_eingaben(ticket, voll, daten, geheim, nur_ignoriert=False))
-    # Strukturierte Ausgabeziele sind keine Eingaben. Auch eine bereits
-    # existierende ignorierte Zieldatei darf hier nicht nachtraeglich mitreisen.
-    ausgabe_pfade = {_pfadwert(wert) for arg, wert in werte.items() if arg == '--out-dir'}
     # Bestehende Pfadargumente ausserhalb der erlaubten Liste nicht still verlieren.
     for arg in befehl[1:]:
         if (arg == ticket.as_posix() or
                 (arg.startswith('-') and (lauf is None or '=' not in arg))):
             continue
         voll = _pfadwert(arg) if lauf is None else _lauf_pfadwert(arg)
-        if voll is None or voll in ausgabe_pfade:
+        if voll is None or any(voll.is_relative_to(p) for p in ausgabe_pfade):
             continue
         if lauf is not None and voll.is_relative_to(ticket):
             if voll.relative_to(ticket).as_posix() in lauf['ergebnisse']:
@@ -1538,7 +1538,8 @@ def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetze
             rel = voll.relative_to(basis).as_posix()
             if basis == projekt_root:
                 projekt['genannte_ziele'].append(rel)
-                _genannte_eingaben(basis, voll, projekt_daten['dateien'], geheim, nur_ignoriert=True)
+                _genannte_eingaben(basis, voll, projekt_daten['dateien'], geheim,
+                                  nur_ignoriert=True, beiwerk_auslassen=True)
             elif rel not in lauf['ergebnisse']:
                 pruef_extra.update(_genannte_eingaben(basis, voll, daten, geheim, nur_ignoriert=True))
                 genannte_ziele.add(rel)
@@ -1547,7 +1548,7 @@ def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetze
             continue
         elif voll.exists() and voll.is_file() and voll.is_relative_to(ticket):
             rel = voll.relative_to(ticket).as_posix()
-            if w.beiwerk(rel) or (lauf is not None and rel in set(pfade) - geaendert):
+            if lauf is not None and rel in set(pfade) - geaendert:
                 continue
             if rel not in daten:
                 bei = _beigabe(voll, False, geheim)
