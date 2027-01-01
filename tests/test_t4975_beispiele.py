@@ -18,7 +18,7 @@ REPO = Path(__file__).resolve().parents[1]
 if str(REPO / "scripts") not in sys.path:
     sys.path.insert(0, str(REPO / "scripts"))
 
-from papier_check import extract_disziplin_titel, pruefe_titel_struktur  # noqa: E402
+import papier_check  # noqa: E402
 from start_hilfe import verborgen_kwargs  # noqa: E402
 
 pytestmark = pytest.mark.schwer(
@@ -136,7 +136,21 @@ def _quelle(punkte):
                       "", *punkte]) + "\n"
 
 
-def test_beispiel_2_defekte_quelle(tmp_path):
+def _drift(wurzel, punkte, monkeypatch):
+    """Echte Drift-Pruefung; alle drei Traeger tragen dieselben Punkte, nichts kommt aus dem Papier-Ordner."""
+    titel = "\n".join(punkte)
+    wurzel.mkdir(parents=True)
+    for konstante, name, inhalt in (
+            ("TITEL_QUELLE", "titel.txt", _quelle(punkte)),
+            ("HOOK_BACKUP", "disziplin_hook_ks.sh", titel + "\n"),
+            ("OC_PLUGIN", "index.js", "const KS_TITEL = `" + titel + "`;\n")):
+        (wurzel / name).write_text(inhalt, encoding="utf-8")
+        monkeypatch.setattr(papier_check, konstante, str(wurzel / name))
+    return papier_check.check_disziplin_drift(live_hook=str(wurzel / "fehlt.sh"),
+                                              run_opencode=False)["portable"]
+
+
+def test_beispiel_2_defekte_quelle(tmp_path, monkeypatch):
     # "heil" ist die Gegenprobe: ohne sie bestuende auch ein Traeger, der jede Quelle ablehnt.
     # "sprung": Punkt 5 fehlt, die Nummern sind 1, 2, 3, 4, 6.
     faelle = {
@@ -170,7 +184,8 @@ def test_beispiel_2_defekte_quelle(tmp_path):
         if not heil and (text or not meldung):
             fehler.append("%s, Antigravity: Block %r, Meldung %r" % (fall, text[:90], meldung))
 
-        befunde = pruefe_titel_struktur(fall, extract_disziplin_titel(quelle))
+        befunde = _drift(tmp_path / fall / "drift", punkte, monkeypatch)
         if bool(befunde) is heil:
-            fehler.append("%s, Struktur-Pruefung: Befunde %r" % (fall, [b["detail"] for b in befunde]))
+            fehler.append("%s, Drift-Pruefung: Befunde %r"
+                          % (fall, ["%s: %s" % (b["datei"], b["detail"]) for b in befunde]))
     assert not fehler, "Quelle falsch behandelt:\n" + "\n".join(fehler)
