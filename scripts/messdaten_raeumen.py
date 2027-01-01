@@ -2054,6 +2054,20 @@ def _neues_quellen_dach(projekt, altes_dach):
     return None if neu is None else Path(neu).parent
 
 
+def _umbenannter_rest(projekt, fremd):
+    """Leerer alter Ordner der umbenannten ks-bau-Grundkopie: weder Quelle noch Halt.
+    Belegt, unlesbar oder ohne umbenannte Grundkopie: False, es gilt die Grundkopie-Pruefung."""
+    if projekt.name != wurzeln.CODE_ORDNERNAME:
+        return False
+    try:
+        if any(projekt.iterdir()):
+            return False
+        neu = wurzeln.code_grundkopie(str(fremd))
+    except (OSError, wurzeln.WurzelFehler):
+        return False
+    return os.path.normcase(os.path.abspath(neu)) != os.path.normcase(os.path.abspath(projekt / "_haupt"))
+
+
 def zusatzquellen(tickets, repos):
     """Orte aus den hineingereichten Werkstuecken, kein ticket_sitzung-Import.
 
@@ -2086,6 +2100,8 @@ def zusatzquellen(tickets, repos):
             klon = projekt / "_haupt"
             if not os.path.lexists(klon) and (projekt / "AUFGEGEBEN").is_file():
                 continue
+            if _umbenannter_rest(projekt, fremd):
+                continue  # die umbenannte Grundkopie kommt unten als Quelle dazu
             if not any(Path(p).absolute() == klon.absolute() for p, _ in result):
                 result.append((klon, _repo_name(klon)))
         papier_neu = _neues_quellen_dach(wurzeln.PAPIER_ORDNERNAME, fremd)
@@ -2583,6 +2599,8 @@ def umgebung(nr=None, *, lesend=False, gh=gh_lesen, wiederherstellen=False,
         if not os.path.lexists(klon) and (projekt / "AUFGEGEBEN").is_file():
             tickets.aufgegeben.add(projekt.name.casefold())
             continue
+        if _umbenannter_rest(projekt, fremd):
+            continue  # wie ein fehlender Ordner: keine Tickets, nichts zu raeumen
         # Die reine Obergrenzen-Liste braucht weder fetch noch Metadaten.
         if not lesend:
             repo = _repo_name(klon)

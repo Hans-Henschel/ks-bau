@@ -78,7 +78,7 @@ BLOECKE = ("programme", "pfade", "mcp", "routinen", "einstellungen", "anmeldunge
 HAKEN_AUS_EINRICHTER = "scripts/codex_haken_einrichten.py:ks_gruppen"
 HAKEN_AUS_PROJEKT = ".claude/settings.json:"
 HAKEN_BENUTZER = "codex_dateien"
-# Claude-Ort -> Ordner, gegen den er aufgeloest wird (papier = Hauptordner, klon = <Fremd-Ablage>/ks-bau/_haupt)
+# Claude-Ort -> Ordner, gegen den er aufgeloest wird (papier = Hauptordner, klon = wurzeln.code_grundkopie)
 HAKEN_CLAUDE_ORTE = {".claude/settings.json": "papier", "werkzeug:.claude/settings.json": "klon"}
 HAKEN_GRUENDE = ("Filter", "doppelt", "Zeitgrenze", "Ort", "Skript fehlt")
 HAKEN_GATTUNGEN = ("Orca-Laufordner", "Orca-Profil")
@@ -1131,7 +1131,8 @@ def sammle(fragen, wurzel=None):
                 haupt = basis = str(wurzeln.systemorte().hauptordner)
             else:
                 import ticket_sitzung
-                basis = ticket_sitzung._ablage().joinpath(*f["klon"]).as_posix()
+                # Werkzeug-Kopie am alten oder umbenannten Ort; Regel allein in wurzeln.
+                basis = wurzeln.code_grundkopie(str(ticket_sitzung._ablage()))
                 haupt = None  # mit KS_FREMD_ABLAGE wird nichts aus dem Hauptordner abgeleitet
                 if not os.environ.get("KS_FREMD_ABLAGE"):
                     env = {k: v for k, v in os.environ.items() if k in wurzeln.ENV_SYSTEM_ORT}
