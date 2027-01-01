@@ -403,7 +403,7 @@ def test_w16_tastatur_und_schmal(welt):
     assert p.evaluate('document.documentElement.scrollWidth <= innerWidth')
     p.get_by_role('button', name='Command Code aufgeladen', exact=True).focus()
     p.keyboard.press('Enter')
-    # H2: gezeichnet wird eine Aufgabe nach dem Loslassen; erst mit Fokus tippen.
+    # H2: erst mit Fokus tippen.
     expect(p.get_by_label('Command Code aufgeladen mit', exact=True)).to_be_focused()
     p.keyboard.type('50')
     p.keyboard.press('Enter')
@@ -649,7 +649,7 @@ def hintergrund_lesen(p):
 def test_w16_klick_ueberlebt_neuzeichnen(welt, aktion, bedienung):
     # Nachbar: test_w16_meldungen_je_formzustand[erfolg-laden]; dort kein
     # kontrollierter Standwechsel zwischen Druecken und Loslassen.
-    # Ganze Liste im Viewport: hier wird DOM-Austausch isoliert, nicht Scrollen.
+    # Ganze Liste im Viewport: hier wird das Zeichnen isoliert, nicht Scrollen.
     welt.page.set_viewport_size({'width': 1500, 'height': 1600})
     p = oeffne(welt)
     if aktion == 'speichern':
@@ -691,7 +691,7 @@ def test_w16_klick_ueberlebt_neuzeichnen(welt, aktion, bedienung):
 @pytest.mark.parametrize('ende', ['klick', 'aussen', 'pointercancel', 'change_fokus'])
 def test_w16_neuer_stand_kommt_nach_dem_klick_an(welt, ende):
     # Nachbar: test_w16_lange_offen_mit_angefangener_eingabe; dort kein
-    # aufgeschobener Zeichenweg, kein Loslassen ausserhalb/Abbruch/blur-change.
+    # neuer Stand waehrend des Drucks, kein Loslassen ausserhalb/blur-change.
     # Ganze Liste sichtbar; native Scrollbewegungen sind nicht dieser Fehler.
     welt.page.set_viewport_size({'width': 1500, 'height': 1600})
     p = oeffne(welt)
@@ -714,17 +714,18 @@ def test_w16_neuer_stand_kommt_nach_dem_klick_an(welt, ende):
         hintergrund_lesen(p)
         assert rk.ausfuehren(['preis', 'Agy', 'Abo', '40', 'ab', '2026-12-01'])[0] == 0
         hintergrund_lesen(p)
-        assert griff.evaluate('(n) => n.isConnected'), 'Neuzeichnen nicht aufgeschoben'
-        summe(p, 710)
+        assert griff.evaluate('(n) => n.isConnected'), 'Gedrueckter Knopf wurde ersetzt'
+        summe(p, 730)  # der neue Stand steht schon waehrend des Drucks da
         if ende == 'aussen':
             p.mouse.move(1, 1)
         elif ende == 'pointercancel':
-            # OS-Abbruch an der Pointer-Grenze; nachher nur Maus-Aufraeumen.
+            # Nur das Ereignis: die Seite fuehrt keinen Druck-Zustand, der echte
+            # Klick beim Loslassen wirkt.
             p.evaluate("document.dispatchEvent(new PointerEvent('pointercancel', {pointerId:1, bubbles:true}))")
     finally:
         p.mouse.up()
-    summe(p, 730)  # letzter Stand, niemals der erste aufgeschobene (720).
-    if ende in ('klick', 'change_fokus'):
+    summe(p, 730)  # letzter Stand, niemals der erste (720).
+    if ende != 'aussen':
         expect(p.get_by_label('Command Code aufgeladen mit', exact=True)).to_be_focused()
     else:
         expect(p.get_by_label('Command Code aufgeladen mit', exact=True)).to_have_count(0)
@@ -1094,7 +1095,7 @@ def test_w16_auswahl_ueberlebt_neuzeichnen(welt, ziel, bedienung):
             p.mouse.up()
         else:
             p.keyboard.up('Space')
-    summe(p, 720)  # der aufgeschobene Stand ist gezeichnet
+    summe(p, 720)  # der neue Stand ist gezeichnet
     expect(feld_).to_be_checked()
     p.locator('.ae-form').get_by_role('button', name='Speichern', exact=True).click()
     gespeichert(p)
@@ -1107,13 +1108,168 @@ def test_w16_auswahl_ueberlebt_neuzeichnen(welt, ziel, bedienung):
 @pytest.mark.parametrize('ende', ['pointerup', 'contextmenu'])
 def test_w16_langer_druck_sperrt_nicht(welt, ende):
     # Nachbar: test_w16_neuer_stand_kommt_nach_dem_klick_an; dort folgt immer
-    # ein click oder ein Abbruch. Edge erzeugt kopflos keinen echten Langdruck:
-    # dessen Folge (Finger ab, aber kein click) wird an der Pointer-Grenze gestellt.
+    # ein click. Edge erzeugt kopflos keinen echten Langdruck: dessen Folge
+    # (Finger ab, aber kein click) wird an der Pointer-Grenze gestellt.
     p = oeffne(welt)
     p.evaluate("""(ende) => {
       const ziel = document.querySelector('.ae h2');
       for (const art of ['pointerdown', ende]) ziel.dispatchEvent(new PointerEvent(art,
         {pointerId: 77, pointerType: 'touch', button: 0, bubbles: true}));
     }""", ende)
+    assert rk.ausfuehren(['preis', 'Agy', 'Abo', '30', 'ab', '2026-12-01'])[0] == 0
+    hintergrund_lesen(p)
+    summe(p, 720)  # neuer Stand kommt ohne folgenden click an
     p.get_by_role('button', name='Command Code aufgeladen', exact=True).click()
     expect(p.get_by_label('Command Code aufgeladen mit', exact=True)).to_be_visible()
+
+
+def kennungen(p):
+    return p.evaluate("[...document.querySelectorAll('.ae [data-k], .ae [data-act]')].map(n => n.id)")
+
+
+def test_w16_knoten_bleiben_beim_zeichnen(welt):
+    # Nachbar: test_w16_klick_ueberlebt_neuzeichnen prueft einen gedrueckten
+    # Knopf; hier bleiben alle Elemente samt Auswahl, Haekchen und Cursor.
+    assert rk.ausfuehren(['aufladung', 'Command Code', '2026-12-18', '15'])[0] == 0
+    p = welt.page
+    p.goto(welt.url + '/rk_zahlt-detail')
+    expect(p.locator('[data-summe]')).to_have_text('725\u00a0€')
+    p.get_by_role('button', name='Command Code aufgeladen', exact=True).click()
+    p.get_by_label('Gestern', exact=True).check()
+    p.get_by_role('button', name='Neues Abo', exact=True).click()
+    p.get_by_label('Anbieter', exact=True).fill('Testdienst')
+    p.get_by_label('Dort lade ich auch Guthaben auf', exact=True).check()
+    p.locator('.ae-verlauf summary').click()
+    f = p.get_by_label('Claude A, Preis im Monat', exact=True)
+    f.fill('1234')
+    f.evaluate("n => n.setSelectionRange(1, 3, 'backward')")
+    ids = kennungen(p)
+    assert all(ids) and len(set(ids)) == len(ids), ids
+    griffe = p.query_selector_all('.ae [data-k], .ae [data-act]')
+    assert rk.ausfuehren(['preis', 'Agy', 'Abo', '30', 'ab', '2026-12-01'])[0] == 0
+    hintergrund_lesen(p)
+    summe(p, 735)
+    weg = [g.evaluate('n => n.outerHTML') for g in griffe if not g.evaluate('n => n.isConnected')]
+    assert not weg, weg
+    assert f.evaluate('n => [document.activeElement === n, n.value, n.selectionStart, n.selectionEnd, n.selectionDirection]') == [True, '1234', 1, 3, 'backward']
+    expect(p.get_by_label('Gestern', exact=True)).to_be_checked()
+    expect(p.get_by_label('Dort lade ich auch Guthaben auf', exact=True)).to_be_checked()
+    expect(p.get_by_label('Anbieter', exact=True)).to_have_value('Testdienst')
+    expect(p.locator('.ae-verlauf')).to_have_attribute('open', '')
+
+
+def test_w16_tipp_auf_touch_ueberlebt_neuen_stand(welt):
+    # Nachbar: test_w16_auswahl_ueberlebt_neuzeichnen haelt Maus/Leertaste;
+    # hier echter Touch-Kontext: Finger auf, neuer Stand, Finger ab.
+    ctx = welt.browser.new_context(viewport={'width': 1500, 'height': 1600}, has_touch=True,
+                                   locale='de-DE', timezone_id='America/Los_Angeles')
+    try:
+        p = ctx.new_page()
+        p.set_default_timeout(DECKEL * 1000)
+        p.clock.install(time=JETZT)
+        fehler = []
+        p.on('pageerror', lambda e: fehler.append(str(e)))
+        p.goto(welt.url + '/rk_zahlt-detail')
+        summe(p, 710)
+        finger = ctx.new_cdp_session(p)
+        def tippen(ziel, agy, erwartet):
+            p.evaluate('document.fonts.ready')
+            ziel.scroll_into_view_if_needed()
+            griff = ziel.element_handle()
+            r = ziel.bounding_box()
+            punkt = dict(x=r['x'] + r['width'] / 2, y=r['y'] + r['height'] / 2)
+            finger.send('Input.dispatchTouchEvent', {'type': 'touchStart', 'touchPoints': [punkt]})
+            try:
+                assert rk.ausfuehren(['preis', 'Agy', 'Abo', agy, 'ab', '2026-12-01'])[0] == 0
+                hintergrund_lesen(p)
+            finally:
+                finger.send('Input.dispatchTouchEvent', {'type': 'touchEnd', 'touchPoints': []})
+            summe(p, erwartet)
+            return griff
+        knopf = tippen(p.get_by_role('button', name='Command Code aufgeladen', exact=True), '30', 720)
+        f = p.get_by_label('Command Code aufgeladen mit', exact=True)
+        expect(f).to_be_visible()
+        assert knopf.evaluate('n => n.isConnected'), 'Getippter Knopf wurde ersetzt'
+        f.fill('50')
+        chip = tippen(p.get_by_label('Gestern', exact=True), '40', 730)
+        expect(p.get_by_label('Gestern', exact=True)).to_be_checked()
+        assert chip.evaluate('n => n.isConnected'), 'Getippte Auswahl wurde ersetzt'
+        expect(f).to_have_value('50')
+        f.press('Enter')
+        gespeichert(p)
+        assert [(a['betrag'], a['datum']) for a in welt.preise()['aufladungen']] == [(50, '2026-12-19')]
+        assert not fehler, fehler
+    finally:
+        ctx.close()
+
+
+def test_w16_unklar_sperrt_bis_neuer_stand_da_ist(welt, monkeypatch):
+    # Nachbar: test_w16_fehler_nach_bestaetigter_doppelzahlung[unklar]; dort
+    # gelingt das Nachlesen sofort. Hier haengt es und scheitert dann.
+    p = oeffne(welt)
+    original = rk.ausfuehren
+    def unklar(*a, **kw):
+        original(*a, **kw)
+        raise OSError('Antwort nach echtem Schreiben verloren')
+    monkeypatch.setattr(rk, 'ausfuehren', unklar)
+    posts, gehalten = [], []
+    p.on('request', lambda r: posts.append(r.url) if r.method == 'POST' else None)
+    def stand_halten(route):
+        # Nur das erste Lesen NACH dem Schreiben wird festgehalten.
+        if posts and not gehalten:
+            gehalten.append(route)
+        else:
+            route.continue_()
+    p.route('**/stand', stand_halten)
+    p.get_by_role('button', name='Command Code aufgeladen', exact=True).click()
+    f = p.get_by_label('Command Code aufgeladen mit', exact=True)
+    f.fill('50')
+    with p.expect_request(lambda r: r.url.endswith('/stand') and bool(posts)):
+        f.press('Enter')
+    monkeypatch.setattr(rk, 'ausfuehren', original)
+    expect(p.locator('.ae[aria-busy]')).to_have_count(1)
+    assert len(gehalten) == 1
+    lesungen = []
+    p.on('request', lambda r: lesungen.append(r.url) if r.url.endswith('/stand') else None)
+    # Sichtbarwerden darf das laufende Nachlesen nicht durch ein neues ersetzen.
+    p.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    f.press('Enter')
+    expect(p.locator('#ae-meldung')).to_contain_text('läuft noch')
+    assert (len(posts), lesungen) == (1, [])
+    gehalten[0].abort()
+    expect(p.locator('.ae[aria-busy]')).to_have_count(0)
+    expect(p.locator('.ae-aus')).to_contain_text('Speichern ist gesperrt')
+    f.press('Enter')
+    expect(p.locator('#ae-meldung')).to_contain_text('Speichern ist gesperrt')
+    expect(p.locator('.ae[aria-busy]')).to_have_count(0)
+    assert len(posts) == 1, posts
+    p.clock.run_for(60000)  # der Takt liest wieder einen Stand
+    expect(p.locator('.ae-aus')).to_have_count(0)
+    f.press('Enter')
+    expect(p.get_by_role('button', name='Ja, zweite Aufladung', exact=True)).to_be_visible()
+    assert len(posts) == 2
+    assert len(welt.preise()['aufladungen']) == 1
+
+
+def test_w16_auswahl_in_gespeichertem_formular(welt, monkeypatch):
+    # Nachbar: test_w16_doppelklick_speichert_einmal haelt einen Knopf; hier
+    # eine Auswahl, deren Formular waehrend des Drueckens gespeichert wird.
+    welt.page.set_viewport_size({'width': 1500, 'height': 1600})
+    p = oeffne(welt)
+    p.get_by_role('button', name='Command Code aufgeladen', exact=True).click()
+    f = p.get_by_label('Command Code aufgeladen mit', exact=True)
+    f.fill('50')
+    p.evaluate('document.fonts.ready')
+    erreicht, frei_ = antwort_halten(monkeypatch)
+    try:
+        f.press('Enter')
+        warte_bis(erreicht.is_set, DECKEL, 'Speichern hat Antwortgrenze nicht erreicht')
+        p.get_by_label('Gestern', exact=True).hover()
+        p.mouse.down()
+    finally:
+        frei_.set()
+    gespeichert(p)
+    p.mouse.up()
+    summe(p, 760)  # Rundreise zur Seite: change waere jetzt gelaufen.
+    assert [(a['betrag'], a['datum']) for a in welt.preise()['aufladungen']] == [(50, '2026-12-20')]
+    # pageerror prueft die Fixture beim Abbau.

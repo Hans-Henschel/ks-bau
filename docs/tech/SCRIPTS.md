@@ -257,8 +257,23 @@ HTTP-Grenze; kein Test legt Aufgaben an oder startet den Dienst dauerhaft.
   als Vorgabe, „heute“/„gestern“ und gezieltes Rückgängig gehören zum Feld.
   Rücknahme nennt die ursprüngliche Eingabe; Konflikte bleiben sichtbar.
   Nach unklarem Ausgang verschwindet die Doppelzahlungs-Bestätigung, die Seite
-  liest zuerst neu und öffnet „Letzte Eingaben“. Ohne neuen Stand kein erneutes
-  Schreiben. Während einer Anfrage veränderter Text bleibt einschließlich Cursor
+  liest zuerst neu und öffnet „Letzte Eingaben“. Nach „unklar“, Merkmal-Abweisung
+  oder Monatswechsel bleibt die Eingabe bis zum gelesenen Stand beschäftigt (der
+  Takt bricht dieses Lesen nicht ab); gelingt das Lesen nicht, ist Speichern mit
+  sichtbarem Satz gesperrt, bis wieder ein Stand da ist.
+- Gezeichnet wird durch Angleichen des vorhandenen DOM (`Idiomorph.morph`,
+  `morphStyle: 'innerHTML'`), nicht durch Austausch: Elemente mit `data-k` oder
+  `data-act` tragen eine feste `id` aus Schlüssel und Rolle, Knöpfe, Felder,
+  Cursor und Auswahl überleben jeden neuen Stand. Nichts wird aufgeschoben.
+  Bibliothek: Idiomorph **0.9.0** (bigskysoftware), unverändert aus dem
+  npm-Paket (`dist/idiomorph.min.js`, `LICENSE` als `idiomorph.LICENSE`, 0BSD
+  laut beiliegendem Lizenztext; Paket-Prüfsumme gegen die Registry geprüft).
+  SHA-256 der Dateien mit LF-Zeilenenden:
+  `idiomorph.min.js` `37253342afcd1dbe82ff3537a8d09d5352992f995890f730b7060af157e92b56`,
+  `idiomorph.LICENSE` `d3d2456f76414f2456104660ebd65aff1c04cd7966b942bdabd63f3cdb316a38`.
+  `glance.yml` bindet sie vor `abo_eingabe.js` mit `@@IDIO_JS_V@@` ein; kein
+  Netzzugriff zur Laufzeit, der allgemeine Z5-Scan gilt ohne Ausnahme.
+- Während einer Anfrage veränderter Text bleibt einschließlich Cursor
   erhalten; ein zweites Absenden meldet die laufende Speicherung. Erledigt ein
   neu gelesener Stand die Aufgabe, bleibt ihr noch offenes Formular sichtbar.
   „Jetzt eintragen“ ersetzt kein schon begonnenes neues Abo.

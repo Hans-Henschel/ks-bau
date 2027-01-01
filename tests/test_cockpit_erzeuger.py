@@ -250,7 +250,7 @@ def test_w16_platzhalter_fuer_eingabe(tmp_path, monkeypatch):
         monkeypatch.setenv('KS_ABO_PORT', str(port))
         assert ce.vorlagen_kopieren(ziel, vorlagen, port) == {}
         assert 'abo: ' + str(port) in (ziel / 'glance/glance.yml').read_text()
-        for name, marker in [('abo_eingabe.js', '@@ABO_JS_V@@'), ('abo_eingabe.css', '@@ABO_CSS_V@@')]:
+        for name, marker in [('abo_eingabe.js', '@@ABO_JS_V@@'), ('abo_eingabe.css', '@@ABO_CSS_V@@'), ('idiomorph.min.js', '@@IDIO_JS_V@@')]:
             config.write_text('version: ' + marker, encoding='utf-8')
             assert ce.vorlagen_kopieren(ziel, vorlagen, port), 'Referenzierte fehlende Datei bleibt laut'
             (assets / name).write_bytes(b'/* erfunden */')
@@ -1414,3 +1414,34 @@ def test_w16_aelterer_lauf_ueberschreibt_neueren_nicht(w16_welt, monkeypatch, ae
     assert h['daten']['indiz']['hinweis'] == 'neuer Lauf'
     assert h['daten']['preisliste']['kosten']['bekannt_eur'] == 45
     assert rq.PREIS_WARNUNG in h['daten']['kacheln']['rk_bringt']['pillen']
+
+
+def test_w16_guter_lauf_schlaegt_spaeteren_ausfall(w16_welt, monkeypatch):
+    # Nachbar: test_w16_aelterer_lauf_ueberschreibt_neueren_nicht; dort ist der
+    # spaeter begonnene Lauf gegluckt, hier scheitert er.
+    import cockpit_realkosten_quelle as rq
+    from test_cockpit_claude_verbrauch import JETZT
+    frueh, spaet = '2026-12-21T12:00:00+01:00', '2026-12-21T12:00:30+01:00'
+    daten = rq.lesen(jetzt=JETZT)
+    def prozess(befehl, **kw):
+        if befehl == ['Ausfall']:
+            raise subprocess.TimeoutExpired(befehl, ce.ZEITGRENZE_S)
+        daten['indiz']['hinweis'] = befehl[0]
+        kw['stdout'].write(json.dumps(daten).encode('utf-8'))
+        return subprocess.CompletedProcess(befehl, 0)
+    monkeypatch.setattr(ce, 'quellprozess', prozess)
+    def lauf(befehl, zeit):
+        return ce.sammeln_quelle('realkosten', [befehl], w16_welt.ziel, uhr=lambda: zeit)
+    assert lauf('Ausfall', spaet)['zustand'] == 'ausgefallen'
+    h = lauf('guter Lauf', frueh)
+    assert h == json.loads(w16_welt.pfad.read_text(encoding='utf-8'))
+    assert (h['versuch_um'], h['zustand'], h['fehler']) == (frueh, 'ok', None)
+    assert h['daten']['indiz']['hinweis'] == 'guter Lauf'
+    # Scheitert beim ueberholten Lauf der Preisschritt, ist der Ausfall nicht
+    # aelter als der Versuch, den die Huelle nennt.
+    assert lauf('neuer Lauf', spaet)['zustand'] == 'ok'
+    def kaputt(*a, **kw):
+        raise ValueError('Preisteil kaputt')
+    monkeypatch.setattr(rq, 'preisteil_einsetzen', kaputt)
+    h = lauf('alter Lauf', frueh)
+    assert (h['versuch_um'], h['zustand'], h['fehler']['seit']) == (spaet, 'ausgefallen', spaet)

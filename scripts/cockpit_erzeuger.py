@@ -900,8 +900,9 @@ def _sammeln_quelle(quelle, befehl, ziel, *, zeitgrenze=ZEITGRENZE_S, uhr=jetzt_
             alt, _ = _alte_huelle(pfad, quelle)
             # E8c: Takt und Dienst laufen nebeneinander. Das Ergebnis eines spaeter
             # begonnenen Versuchs bleibt; dieser Lauf erneuert nur den Preisteil.
-            ueberholt = alt is not None and (datetime.fromisoformat(alt['versuch_um'])
-                                             > datetime.fromisoformat(versuch))
+            # Ein geglueckter eigener Lauf ersetzt auch einen spaeteren Ausfall.
+            ueberholt = (alt is not None and (alt['zustand'] == 'ok' or fehler is not None)
+                         and datetime.fromisoformat(alt['versuch_um']) > datetime.fromisoformat(versuch))
         if ueberholt:
             huelle = dict(alt)
         elif fehler is None:
@@ -936,7 +937,7 @@ def _sammeln_quelle(quelle, befehl, ziel, *, zeitgrenze=ZEITGRENZE_S, uhr=jetzt_
                     erzeugt_um=None if alt is None else alt['erzeugt_um'],
                     daten=None if alt is None else alt['daten'],
                     fehler={'art': 'ungueltig', 'text': 'Preisteil: ' + str(exc),
-                            'seit': alt['fehler']['seit'] if alt is not None and alt['zustand'] == 'ausgefallen' else versuch})
+                            'seit': alt['fehler']['seit'] if alt is not None and alt['zustand'] == 'ausgefallen' else huelle['versuch_um']})
         if quarantaene_diagnose is not None:
             # Additive Diagnose der aktuellen Lesung, auch bei letzter guter Zahl.
             huelle.update(quarantaene_diagnose)
@@ -1062,6 +1063,7 @@ def vorlagen_kopieren(ziel, vorlagen, port):
                 # koennte eine alte Browser-Kopie weiterverwenden lassen.
                 # Zielbytes nach dem Kopieren hashen, nicht Zeitstempel/Quelle.
                 for name, platzhalter in (("cockpit.js", "@@JS_V@@"),
+                                          ("idiomorph.min.js", "@@IDIO_JS_V@@"),
                                           ("cockpit.css", "@@CSS_V@@"),
                                           ("abo_eingabe.js", "@@ABO_JS_V@@"),
                                           ("abo_eingabe.css", "@@ABO_CSS_V@@")):

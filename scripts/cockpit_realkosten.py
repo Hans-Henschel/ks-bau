@@ -990,6 +990,10 @@ def _klartext(text, strom):
     print(text.encode(encoding, errors="replace").decode(encoding), file=strom)
 
 
+class NichtsGeschrieben(RuntimeError):
+    """Programm- oder Datenfehler vor dem Schreiben: die Liste ist unveraendert."""
+
+
 def ausfuehren(argv: list[str], erwartete_zeit=None, *, ablage_meldungen=None, verworfene_abos=None, vorpruefung=None, zeitpunkt=None, bestaetigung=None, abweisung_details=None):
     """Code, Ausgabezeilen, Fehlerzeilen; keine Ausgabe auf Prozess-Stroeme.
 
@@ -1078,6 +1082,9 @@ def ausfuehren(argv: list[str], erwartete_zeit=None, *, ablage_meldungen=None, v
                 abweisung_details.append(deepcopy(exc.blockierende_eingabe))
             abweisung.append(str(exc))
             return None
+        except Exception as exc:
+            # Diese Funktion laeuft ganz vor dem Schreiben der Ablage.
+            raise NichtsGeschrieben('Vor dem Schreiben gescheitert') from exc
 
     geschrieben = ablage_zustand.aendere(ABLAGE_NAME, aenderung, meldungen.append)
     if ablage_meldungen is not None:

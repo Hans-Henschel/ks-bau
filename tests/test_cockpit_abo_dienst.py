@@ -904,3 +904,23 @@ def test_w16_kurs_im_verlauf_lesbar(welt, einheit, wert):
     assert zeile['text'] == 'Wechselkurs geändert' and zeile['ruecknehmbar']
     _, _, antwort = anfrage(welt, 'POST', '/eingabe', daten=dict(aktion='zuruecknehmen', zeit=zeile['zeit']))
     assert antwort['art'] == 'gespeichert' and rk.lade_preisliste()['kurs'] is None
+
+
+def test_w16_altes_journal_ruecknahme_sagt_nicht_gespeichert(welt, monkeypatch):
+    # Nachbar: test_w16_altes_journal_sperrt_nicht[datum] liest nur den Stand.
+    vorher = rk._stand(_LADER())
+    zeit = '2026-12-01T12:00:00+00:00'
+    journal = [dict(zeit=zeit, eingabe=['ende', 'Claude', 'A', 'kein Datum'], vorher=deepcopy(vorher))]
+    assert az.aendere(rk.ABLAGE_NAME, lambda d: {**d, 'journal': journal})
+    liste = rk.lade_preisliste()
+    def pruefen(daten):
+        status, _, antwort = anfrage(welt, 'POST', '/eingabe', daten=daten)
+        assert antwort['art'] == 'nicht_gespeichert', (status, antwort)
+        assert antwort['meldung'].startswith('Nicht gespeichert')
+        assert rk.lade_preisliste() == liste
+    pruefen(dict(aktion='zuruecknehmen', zeit=zeit))
+    # Auch ein Programmfehler vor dem Schreiben ist sicher nicht gespeichert.
+    def kaputt(*a, **kw):
+        raise ValueError('vor dem Schreiben')
+    monkeypatch.setattr(rk, '_anwenden', kaputt)
+    pruefen(dict(aktion='zuruecknehmen', zeit=zeit))

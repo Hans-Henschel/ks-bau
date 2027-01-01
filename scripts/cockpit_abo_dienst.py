@@ -132,7 +132,10 @@ def ruecknahme_satz(zeit, heute, journal):
         gesehen.add(argv[1])
         argv = eingaben.get(argv[1], [])
         wort = 'Wiederhergestellt' if wort == 'Zurückgenommen' else 'Zurückgenommen'
-    return wort + ': ' + gegenstand(argv, heute)
+    try:
+        return wort + ': ' + gegenstand(argv, heute)
+    except (ValueError, IndexError, OverflowError, rk.EingabeAbgewiesen):
+        return wort + ': eine ältere Eingabe'  # Alter, nicht deutbarer Eintrag.
 
 
 def satz(argv, heute, journal=()):
@@ -308,7 +311,7 @@ def stand(ziel, nachzug, *, jetzt=None):
     preise = rk.claude_preise(liste, h)
     if konten is not None and konten > laufende:
         aufgaben = [a for a in aufgaben if not (a['art'] == 'neu' and a['anbieter'] == 'Claude')]
-        aufgaben.append(dict(art='neu', anbieter='Claude', name='', text=f'Claude: {konten} Konten, {preise} Preise. Was kostet das fehlende?'))
+        aufgaben.append(dict(art='neu', anbieter='Claude', name='', text=rk.konten_preise_text(konten, preise) + '. Was kostet das fehlende?'))
     verlauf = verlauf_lesen(liste['journal'], h)
     return dict(heute=h.isoformat(), monat=MONATE[h.month - 1], naechster=MONATE[folge.month - 1],
         summe=kosten['bekannt_eur'], abos_jetzt=abos_jetzt, abos_naechst=abos_naechst,
@@ -685,6 +688,9 @@ class Anfrage(BaseHTTPRequestHandler):
             with self.server.eingabe_sperre:
                 code, _, fehler = rk.ausfuehren(befehl, vorpruefung=vorher, zeitpunkt=zeitpunkt,
                     bestaetigung=bestaetigung, verworfene_abos=verworfen, abweisung_details=abweisung_details)
+        except rk.NichtsGeschrieben:
+            self.server.protokoll('schreiben_vorbereitung_fehler')
+            return self.fehler(503, 'nicht_gespeichert', 'Nicht gespeichert. Die Eingabe konnte nicht vorbereitet werden.')
         except Exception:  # Abbruch WAEHREND Schreiben: dessen Ausgang ist unbekannt.
             self.server.protokoll('schreiben_unklar')
             return self.fehler(503, 'unklar', 'Unklar, ob gespeichert, bitte unter Letzte Eingaben nachsehen')
