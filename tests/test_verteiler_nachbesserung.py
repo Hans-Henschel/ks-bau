@@ -41,7 +41,7 @@ def test_steuer_runtime_und_ignorierte_dateien_wie_bisher(welt, monkeypatch, rel
     ziel = (t/'_runtime/verteiler'/a['auftrag']/rel[len('_runtime/'):]
             if rel.startswith('_runtime/') else t/rel)
     assert ziel.read_bytes() == b'Erhalten'
-    assert 'Ignorierte Steuer-Ordner' not in stderr
+    assert 'Ignorierte Projekt-Ordner' not in stderr
 
 
 def test_projekt_arbeitsort_unterscheidet_auftraege(projekt, monkeypatch):
@@ -185,6 +185,127 @@ def test_git_wurzelfehler_ist_infrastruktur(tmp_path, monkeypatch, tor, art):
     else:
         result = bk._lauf(monkeypatch, tmp_path, bk.Stubs(tmp_path))
         assert 'Infrastruktur' in str(result)
+
+
+def test_control_root_ohne_workspace_verliert_aufrufbaum_nicht(projekt, monkeypatch):
+    # Fund 1: ohne ausdrueckliches Werkstueck nie still am anderen Baum bauen.
+    p, t = projekt['projekt'], projekt['ticket']
+    vt.schreiben(p/'config/verteiler.json', b'{"an":false}')
+    monkeypatch.chdir(p)
+    argv = [sys.executable, '-c', 'pass', '--control-root', str(t)]
+    with pytest.raises(v.VerteilerFehler, match='workspace-root'):
+        v.packen(argv, ticket_ordner=t)
+    assert not list((t/'_runtime/verteiler').glob('*.json'))
+
+
+@pytest.mark.parametrize('stand', ['steuer', 'projekt'])
+def test_runtime_out_dir_ist_keine_eingabe(projekt, monkeypatch, stand):
+    # Fund 2: alte ignorierte Ausgaben duerfen weder gelesen noch versandt werden.
+    t = projekt['ticket']
+    root = t if stand == 'steuer' else projekt['projekt']
+    ziel = root/'_runtime/ausgabe'
+    vt.schreiben(ziel/'alt.txt', b'Bleibt oertlich')
+    a = v.packen([sys.executable, '-c', 'pass', '--out-dir', str(ziel)], ticket_ordner=t)
+    paket = json.loads(v.w.lesen(t, a['eingabe'], v.w.META+'/auftrag.json'))
+    stand_akte = a if stand == 'steuer' else a['projekt']
+    assert '_runtime/ausgabe/alt.txt' not in stand_akte['summen']
+    vt.ergebnis(projekt, a, monkeypatch)
+    code, _, stderr = v.uebernehmen(a)
+    assert code == 0, stderr
+    assert (ziel/'alt.txt').read_bytes() == b'Bleibt oertlich'
+    assert paket['ticket_ordner'] == t.as_posix()
+
+
+def test_ticket_abbruch_erreicht_auch_laufenden_steuerbaum(projekt, monkeypatch):
+    # Fund 3: laufendes Werkzeug und Aufrufbaum sind verschiedene Steuerbaeume.
+    t, root = projekt['ticket'], projekt['projekt']
+    vt.schreiben(root/'config/verteiler.json', b'{"an":false}')
+    vt.git(t, 'checkout', '-qb', 'ticket/5548-probe')
+    monkeypatch.setattr(v, 'ROOT', root)
+    a = dict(auftrag='fern', ticket_nr='5548', zustand='offen', puls_abstand_s=0.01)
+    pfad = root/'_runtime/verteiler/fern.json'
+    vt.schreiben(pfad, json.dumps(a).encode())
+    gesehen = []
+    monkeypatch.setattr(v, 'auftraege', lambda nr: [])
+    def abbrechen(ziele, *args, **kw):
+        gesehen.extend(ziele)
+        return []
+    monkeypatch.setattr(v, '_abbrechen_alle', abbrechen)
+    assert v.main(['abbrechen', '--ticket', '5548']) == 0
+    assert '5548' in v._marken_lesen(t)
+    assert '5548' in v._marken_lesen(root)
+    assert any(eins[1] == pfad for eins in gesehen)
+
+
+@pytest.mark.parametrize('adresse', ['relativ', 'absolut', 'file', 'https', 'ssh'])
+def test_oertliches_origin_nur_mit_test_attrappe(projekt, monkeypatch, adresse):
+    # Fund 4: entfernte Worker koennen lokale Quellen nicht erreichen.
+    p, t = projekt['projekt'], projekt['ticket']
+    adressen = {'relativ': '../projekt-origin.git',
+                'absolut': str(projekt['projekt_origin']),
+                'file': projekt['projekt_origin'].as_uri(),
+                'https': 'https://example.invalid/projekt.git',
+                'ssh': 'git@example.invalid:projekt.git'}
+    vt.git(p, 'remote', 'set-url', 'origin', adressen[adresse])
+    assert v._projekt_packbar(p)
+    monkeypatch.delenv('KS_VERTEILER_LISTE')
+    oertlich = adresse in ('relativ', 'absolut', 'file')
+    assert v.projekt_ticket(['--workspace-root', str(p)], t) == oertlich
+
+
+def test_worker_klon_uebersteht_zweig_zu_unterzweig(projekt, monkeypatch):
+    # Fund 5: alter Tracking-Ref feature blockiert sonst feature/a dauerhaft.
+    p, t = projekt['projekt'], projekt['ticket']
+    vt.git(p, 'branch', 'feature')
+    vt.git(p, 'push', '-q', 'origin', 'feature')
+    # Nur die Klon-Faehigkeit pruefen; kein unangelegtes Modellskript aufrufen.
+    argv = [sys.executable, '-c', 'pass', '--workspace-root', str(p)]
+    a = v.packen(argv, ticket_ordner=t)
+    vt.ergebnis(projekt, a, monkeypatch)
+    vt.git(p, 'push', '-q', 'origin', ':feature')
+    vt.git(p, 'branch', '-D', 'feature')
+    vt.git(p, 'checkout', '-qb', 'feature/a')
+    vt.schreiben(p/'neue-basis.txt', b'Neue Basis')
+    vt.git(p, 'add', '.')
+    vt.git(p, '-c', 'core.hooksPath=NUL', 'commit', '-qm', 'Neue Basis')
+    vt.git(p, 'push', '-q', 'origin', 'feature/a')
+    b = v.packen(argv, ticket_ordner=t)
+    status = vt.ergebnis(projekt, b, monkeypatch)
+    assert status['zustand'] == 'fertig'
+    assert v.uebernehmen(b)[0] == 0
+
+
+@pytest.mark.parametrize('art', ['fehler', 'geheimnis', 'nebenprodukt', 'lauf_nebenprodukt'])
+def test_erhaltener_projektort_und_grund_werden_gemeldet(projekt, monkeypatch, art):
+    # Fund 6: Fehler und Nebenprodukte muessen auf die echte Werkstueck-Kopie zeigen.
+    p, t = projekt['projekt'], projekt['ticket']
+    vt.schreiben(p/'.gitignore', (p/'.gitignore').read_bytes()+b'dist/\n')
+    if art == 'geheimnis':
+        inhalt = 'b"ghp_"+b"A"*36'
+    else:
+        inhalt = 'b"x"*4097'
+    vt.schreiben(t/'produkt.py', ('from pathlib import Path\n'
+        'p=Path("dist"); p.mkdir(); (p/"gross.bin").write_bytes('+inhalt+')\n').encode())
+    monkeypatch.chdir(p)
+    if art == 'lauf_nebenprodukt':
+        argv = v.LaufBefehl([sys.executable, str(t/'produkt.py')], [], t)
+    else:
+        argv = [sys.executable, str(t/'produkt.py'), '--workspace-root', str(p)]
+        if art in ('fehler', 'geheimnis'):
+            argv += ['--out-dir', str(p/'dist')]
+    a = v.packen(argv, ticket_ordner=t)
+    monkeypatch.setattr(v.w, 'DATEI_GRENZE', 4096)
+    status = vt.ergebnis(projekt, a, monkeypatch)
+    ergebnis = json.loads(v.w.lesen(projekt['server'], status['ref'], v.w.META+'/ergebnis.json'))
+    code, _, stderr = v.uebernehmen(a)
+    if isinstance(stderr, bytes):
+        stderr = stderr.decode()
+    assert code == (1 if art == 'fehler' else 3 if art == 'geheimnis' else 0)
+    assert ergebnis['projekt']['kopie'] in stderr
+    assert Path(ergebnis['projekt']['kopie']).is_dir()
+    assert status['projekt_kopie'] == ergebnis['projekt']['kopie']
+    if art in ('nebenprodukt', 'lauf_nebenprodukt'):
+        assert '100 MiB' in stderr
 
 
 def test_projekt_tail_enthaelt_keine_verteilerzeilen(tmp_path, monkeypatch):

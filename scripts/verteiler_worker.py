@@ -617,7 +617,7 @@ def _projekt_kopie(projekt, a, kopie, pause):
             tmp = Path(tempfile.mkdtemp(prefix='klon-', dir=basis))
             try:
                 git(basis, 'clone', '-q', '--no-checkout', '--', projekt['origin'], str(tmp))
-                git(tmp, 'fetch', '-q', '--no-write-fetch-head', 'origin',
+                git(tmp, 'fetch', '-q', '--prune', '--no-write-fetch-head', 'origin',
                     '+refs/heads/*:refs/remotes/origin/*', '+refs/tags/*:refs/tags/*')
                 tmp.rename(klon)
             finally:
@@ -634,7 +634,7 @@ def _projekt_kopie(projekt, a, kopie, pause):
         except TransportFehler:
             # Systemgrenze origin: inzwischen veroeffentlichte Voraussetzungen
             # nachholen, niemals das Buendel oder einen eigenen Stand pushen.
-            git(klon, 'fetch', '-q', '--no-write-fetch-head', 'origin',
+            git(klon, 'fetch', '-q', '--prune', '--no-write-fetch-head', 'origin',
                 '+refs/heads/*:refs/remotes/origin/*', '+refs/tags/*:refs/tags/*')
             git(klon, 'bundle', 'verify', str(bundle))
             # Ein inzwischen unveroeffentlichtes origin_main kann im Buendel
@@ -980,7 +980,8 @@ def ausfuehren(angaben, *, pause=time.sleep):
         try:
             _status(status, zustand='eigener_fehler' if begonnen or dauerhaft else 'abgelehnt',
                     grund=grund + ' (' + type(exc).__name__ + ')', rechner=rechner,
-                    zuweisung=alloc, kopie=str(kopie))
+                    zuweisung=alloc, kopie=str(kopie),
+                    **({'projekt_kopie': projekt_kopie.as_posix()} if projekt_kopie is not None else {}))
         except Exception:
             # Volle Platte/kaputtes Statusmedium: auch das Fehlerlog darf keinen
             # zweiten Modellstart ausloesen. Vertreter erkennt beendet-ohne-Ref.
@@ -990,6 +991,9 @@ def ausfuehren(angaben, *, pause=time.sleep):
                 ergebnis = {'exit_code': 1, 'stdout': '', 'stderr': grund,
                             'grund': grund, 'funde': [], 'dateien': {}, 'karte': karte,
                             'rechner': rechner, 'kopie': str(kopie), 'zuweisung': alloc}
+                if projekt_kopie is not None:
+                    ergebnis['projekt'] = {'dateien': {}, 'kopie': projekt_kopie.as_posix(),
+                                           'klon': str(projekt_klon)}
                 _ergebnis_schieben(a, kopie, eingabe, ergebnis, status, alloc, pause, {})
             except Exception:
                 # Auch ein kaputter Fehlerbericht darf den Modelllauf nie wiederholen.
@@ -1059,7 +1063,8 @@ def _ergebnis_schieben(a, kopie, eingabe, ergebnis, status, alloc, pause, dateie
     try:
         _status(status, zustand='fertig', grund=ergebnis['grund'], rechner=ergebnis['rechner'],
                 kopie=str(kopie), zuweisung=alloc, ref=ref,
-                projekt_klon=ergebnis['projekt']['klon'] if 'projekt' in ergebnis else None)
+                projekt_klon=ergebnis['projekt']['klon'] if 'projekt' in ergebnis else None,
+                projekt_kopie=ergebnis['projekt']['kopie'] if 'projekt' in ergebnis else None)
     except OSError:
         print('[verteiler] Ergebnis nachgewiesen; Endstatus nicht schreibbar',
               file=sys.stderr, flush=True)

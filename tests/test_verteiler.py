@@ -36,6 +36,18 @@ def _griffe_zu():
         yield
 
 
+@pytest.fixture(autouse=True)
+def _abbruch_nie_im_echten_steuerbaum(tmp_path, monkeypatch):
+    # H5: main durchsucht jetzt auch ROOT; diese Systemgrenze bleibt Wegwerf-Ort.
+    echt = v.main
+    def main(*args, **kwargs):
+        with monkeypatch.context() as lokal:
+            if v.ROOT == ROOT:
+                lokal.setattr(v, 'ROOT', tmp_path)
+            return echt(*args, **kwargs)
+    monkeypatch.setattr(v, 'main', main)
+
+
 def git(wo, *args):
     p = subprocess.run(['git', '-C', str(wo), *args], capture_output=True,
                        stdin=subprocess.DEVNULL, timeout=SCHUTZ_S, **verborgen_kwargs())
