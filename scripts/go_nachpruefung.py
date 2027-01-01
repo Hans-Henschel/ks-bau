@@ -238,8 +238,8 @@ def modell_waehlen(original, pruef_art="go_nachpruefung", ausgeschlossen=(),
                     familie=gc.familie(wahl.model), denkstufe=wahl.denkstufe,
                     wahl_grund=wahl.grund)
     if wahl.kontingent_bis is not None:
-        raise ValueError("kein Nachpruefer: Kontingent leer; frueheste Rueckkehr %s"
-                         % kontingent_stand.bis_kurz(wahl.kontingent_bis))
+        raise ValueError("kein Nachpruefer: Kontingent leer. " + eskalation.kontingent_rueckkehr_text(
+            kontingent_stand.bis_kurz(wahl.kontingent_bis), wahl.kontingent_frueher_moeglich))
     raise ValueError("kein opencode-Nachpruefer oder belegter pi-Nachpruefer mit Karten-Freigabe "
                      + gc.pruef_verhalten(pruef_art)["freigabe"])
 

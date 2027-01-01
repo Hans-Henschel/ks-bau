@@ -2094,7 +2094,8 @@ def test_worker_ohne_kandidaten_nennt_gefilterte_rueckkehr(monkeypatch, welt, la
     assert aufrufe == ["prozess"]
     # Die Rueckkehr kommt jetzt aus Wahl.kontingent_bis; kein Nebenkanal am Aussen.
     if lage == "spaetere_freigabe":
-        assert text == "kein routing-Modell: Kontingent leer; frueheste Rueckkehr " + spaet
+        assert text == ("kein routing-Modell: Kontingent leer. "
+                        + es.kontingent_rueckkehr_text(spaet))
         assert frueh not in text
     else:
         assert "kein rufbares Modell traegt heute die Freigabe 'routing'" in text

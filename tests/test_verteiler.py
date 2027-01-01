@@ -2073,6 +2073,17 @@ def test_wiederfinden_bei_neuen_papierpfaden(welt):
                   '--papier-datei', str(papier)], ticket_ordner=welt['ticket'])
     assert c['auftrag'] != a['auftrag'], 'Normalisierung darf Inhalte nicht ignorieren'
 
+    # Der Wahl-Grund aendert sich mit dem Kontostand: er reist mit, macht aber
+    # keinen neuen Auftrag (sonst doppelter bezahlter Lauf).
+    def mit_grund(grund):
+        return v.packen([sys.executable, 'adapter.py', '--prompt-file', str(prompt),
+                         '--wahl-grund', grund], ticket_ordner=welt['ticket'])
+    erster, zweiter = mit_grund('Wahl kontra: 1 übersprungen'), mit_grund('Wahl kontra: 2 übersprungen')
+    assert erster['auftrag'] == zweiter['auftrag']
+    assert erster['fingerabdruck'] == zweiter['fingerabdruck']
+    paket = json.loads(w.lesen(welt['ticket'], erster['eingabe'], w.META + '/auftrag.json'))
+    assert paket['argv'][-2:] == ['--wahl-grund', 'Wahl kontra: 1 übersprungen']
+
 
 @pytest.mark.parametrize('helfer', [False, True])
 def test_abgelehnter_lauf_raeumt_seine_kopie(welt, monkeypatch, helfer):

@@ -867,34 +867,92 @@ def kandidaten_pruefer(native_key, kandidaten_fn=None, zuletzt=None, melder=None
                        cli_filter=None, pruef_art=None, freigabe_fn=None,
                        kontingent=None, kontingent_gegenrechnung=False,
                        _sperren=None):
-    """Geordnete Reihe aus der gemeinsamen Wahl; keine eigenen Filter."""
+    """Geordnete Pruefer-Kandidaten fuer diesen Native (bester zuerst).
+
+    Die Menge kommt aus der einen Wahl (`eskalation.wahl_reihe`); hier wird
+    nichts mehr gefiltert oder geordnet. Diese Funktion reicht die Eingaben der
+    Pruefung hinein und formt die Eintraege: je Kandidat dazu `denkstufe` und
+    `wahl_grund`, und erst zuletzt der Startname (#5420; nur ein umbenannter
+    Eintrag traegt zusaetzlich `platz`, unter dem ihn der Reihum-Vermerk zaehlt).
+
+    `kontingent` (E3, SYS-MODELLWAHL-NEU-01 W-MW-2): `None` = Stand selbst lesen,
+    `False` = nicht lesen, sonst der hineingereichte Stand (`kontingent_stand`).
+    `kontingent_gegenrechnung` hebt nur die Kontingent-Filter auf, keine
+    Freigabe.
+    """
+    melder = melder or (lambda text: sys.stderr.write(text + "\n"))
+    bau_modell = _bau_startname(bau_modell)
+    if str(_HERE) not in sys.path:
+        sys.path.insert(0, str(_HERE))
+    zugaenge = list(zugangsliste(kandidaten_fn))
     if native_key not in NATIVE_FAMILIE:
-        raise ValueError("Native-Schluessel %r hat keine bekannte Familie (NATIVE_FAMILIE)" % native_key)
-    import eskalation
-    import kontingent_stand
-    import modellkarte
+        raise ValueError("Native-Schluessel %r hat keine bekannte Familie "
+                          "(NATIVE_FAMILIE)" % native_key)
+    import eskalation                                        # noqa: PLC0415
+    import kontingent_stand                                  # noqa: PLC0415
+    import modellkarte                                       # noqa: PLC0415
+    import pruefer_rotation                                  # noqa: PLC0415
     stand = kontingent_stand.stand_wert(kontingent)
-    rolle = LAUF_ROLLE_OHNE_PRUEF_ART if pruef_art is None else LAUF_ROLLE_JE_PRUEF_ART[pruef_art]
+    eingaben = dict(
+        roh=zugaenge, freigabe=freigabe, karte_fn=karte_fn,
+        erlaubte_clis=_erlaubte_lese_clis(pruef_art, cli_filter, wahl=True),
+        cli_filter=cli_filter, sortier_fn=sortier_fn,
+        sperren=(pruefer_rotation.lies_sperren(rotation_pfad)
+                 if _sperren is None else _sperren),
+        gegenrechnung=kontingent_gegenrechnung,
+        guthaben_aus=kontingent is not False and not kontingent_gegenrechnung)
+    rolle = (LAUF_ROLLE_OHNE_PRUEF_ART if pruef_art is None
+             else LAUF_ROLLE_JE_PRUEF_ART[pruef_art])
     try:
         reihe = eskalation.wahl_reihe(
-            rolle, kandidaten_fn=kandidaten_fn, zuletzt=zuletzt or (), melder=melder,
-            sortier_fn=sortier_fn, rotation_pfad=rotation_pfad, bau_modell=bau_modell,
-            karte_fn=karte_fn, freigabe=freigabe, cli_filter=cli_filter,
-            pruef_art=pruef_art, freigabe_fn=freigabe_fn,
-            kontingent=stand if stand is not None else False,
-            kontingent_gegenrechnung=kontingent_gegenrechnung, _sperren=_sperren)
+            rolle, pruef_art=pruef_art, bau_modell=bau_modell,
+            zuletzt=zuletzt or (), melder=melder, freigabe_fn=freigabe_fn,
+            kontingent=False if stand is None else stand,
+            pruefer_eingaben=eingaben)
     except modellkarte.ModellkarteError as exc:
-        raise ValueError("Modellkarte nicht lesbar — keine Pruef-Freigabe: %s" % exc) from exc
+        grund = exc.__cause__ or exc
+        raise ValueError("Modellkarte nicht lesbar (%s: %s) — keine Pruef-Freigabe"
+                         % (type(grund).__name__, grund)) from exc
     if statistik is not None:
         statistik.update(reihe.statistik)
     ausgang = []
-    for w in reihe.wahlen:
-        k = dict(cli=w.cli, model=w.startname, familie=familie(w.model), konto=w.konto,
-                 denkstufe=w.denkstufe, wahl_grund=w.grund)
-        if w.startname != w.model:
-            k['platz'] = w.model
-        ausgang.append(k)
+    for k, wahl in zip(reihe.eintraege, reihe.wahlen):
+        eintrag = dict(k, denkstufe=wahl.denkstufe, wahl_grund=wahl.grund)
+        ausgang.append(eintrag if wahl.startname == k["model"]
+                       else dict(eintrag, model=wahl.startname, platz=k["model"]))
     return ausgang
+
+
+def _override_wahl(pruefer_override, pruef_art, karte_fn):
+    """(gruende, ablehnung) der gesetzten Pruefer.
+
+    Ein gesetzter Pruefer ist ein fester Wunsch: er wird nie ersetzt, aber vor
+    jedem Start mit `modellkarte.darf_starten()` geprueft; eine Ausnahme mit
+    Grund gibt es in Pruef-Rollen nicht. `ablehnung` ist der Meldungstext oder
+    None, `gruende` {(cli, startname): wahl_grund} der erlaubten.
+    """
+    import eskalation                                        # noqa: PLC0415
+    import modellkarte                                       # noqa: PLC0415
+    # smoke darf am Start-Riegel breiter; ein Pruefer braucht `pruefung`.
+    rolle = (LAUF_ROLLE_OHNE_PRUEF_ART if pruef_art in (None, "smoke")
+             else LAUF_ROLLE_JE_PRUEF_ART[pruef_art])
+    try:
+        karte = _pruefkarte(karte_fn)
+    except Exception as exc:                                 # noqa: BLE001
+        return {}, ("--pruefer-override: Modellkarte nicht lesbar (%s: %s) — "
+                    "keine Pruef-Freigabe" % (type(exc).__name__, exc))
+    gruende = {}
+    for platz, (cli, model) in pruefer_override.items():
+        urteil = modellkarte.darf_starten(rolle, cli, model, karte=karte)
+        if not urteil.erlaubt:
+            return gruende, ("--pruefer-override %s=%s:%s: %s"
+                             % (platz, cli, model, urteil.meldung))
+        stufe = (eskalation.regel_denkstufe(cli, model)
+                 if cli in eskalation.EFFORT_LEITER else None)
+        gruende[(cli, model)] = modellkarte.wahl_grund(
+            rolle, cli, model, konto(model, cli=cli), stufe,
+            freigabe="fester Wunsch", platz=1, gesamt=1, ausgeschlossen=())
+    return gruende, None
 
 
 def pruefer_zahl(pruef_art=None, pruef_stufe=None):
@@ -1200,6 +1258,11 @@ def waehle_pairing(key, pruefer_override=None, kandidaten_fn=None,
             melder("[gegencheck] HINWEIS: --pruefer-override %s=%s:%s läuft als %s:%s."
                    % (platz, o_cli, o_model, o_cli, start))
     pruefer_override = umgeschrieben or pruefer_override
+    override_gruende, ablehnung = (
+        _override_wahl(pruefer_override, pruef_art, karte_fn)
+        if pruefer_override and freigabe == STANDARD_FREIGABE else ({}, None))
+    if statistik is not None:
+        statistik["override_abgelehnt"] = ablehnung
 
     # --- Schritt 1: ANTWORTET die Zugangsliste ueberhaupt? ------------------
     #
@@ -1281,6 +1344,10 @@ def waehle_pairing(key, pruefer_override=None, kandidaten_fn=None,
                                        freigabe_fn=freigabe_fn, kontingent=kontingent_wert,
                                        kontingent_gegenrechnung=gegenrechnung,
                                        _sperren=sperren)
+        # Wahl-Grund je Start-Paar, fuer `--wahl-grund` an jedem Pruefer-Start.
+        statistik["gruende"] = {(k["cli"], k["model"]): k["wahl_grund"]
+                                for k in geordnet if k.get("wahl_grund")}
+        statistik["gruende"].update(override_gruende)
         ausgenommen = _einzelpruefer_familiensperren(
             key, pruef_art, pruef_stufe, bau_modell)
         if ausgenommen:
@@ -5300,6 +5367,7 @@ def cmd_check(args, register=None):
     # #5420: sofort sichern, `statistik` wird spaeter neu belegt. Leer, wenn
     # keine Wahl stattfand (Registry-Ausfall).
     plaetze = statistik.get("plaetze", {})
+    gruende = statistik.get("gruende", {})
     zugaenge = statistik.get("roh", [])
     # Gesetzt, sobald `zugaenge` nicht leer ist: derselbe Stand wie bei der Wahl.
     stand = statistik.get("kontingent_stand")
@@ -5329,6 +5397,9 @@ def cmd_check(args, register=None):
         if mit_zen and zen_ziehen and zen_stand[0] is None:
             zen_stand[0] = _zen_reserve_default()
         kand = _kandidaten_ohne_bau((mit_zen and zen_stand[0]) or [])
+        for k in kand:  # aufgefuellte Pruefer starten auch mit Grund
+            if k.get("wahl_grund"):
+                gruende.setdefault((k["cli"], k["model"]), k["wahl_grund"])
         neu = fuellen(kand)
         return None if neu is None else (neu, kand)
 
@@ -5403,6 +5474,10 @@ def cmd_check(args, register=None):
     # damit der Hinweis maschinenlesbar ankommt (sonst braeche `_audit_start` ohne ab).
     if ok and getattr(args, "_familien_hinweis", None) and _audit_ohne_fremde(args, pairing):
         ok, grund = False, "Audit: kein anderer Hersteller als der Bauer; Pruefer-Override setzen"
+    # Gesetzter Pruefer ohne Freigabe: kein Start, auch nicht neben einem
+    # aufgefuellten Platz.
+    if ok and statistik.get("override_abgelehnt"):
+        ok, grund = False, statistik["override_abgelehnt"]
     if not ok:
         keine_zweite_familie = _ausschluss_eintraege(statistik.get("ausgeschlossen", []))
         grund += "; " + zweite_familie_text(keine_zweite_familie)
@@ -5665,6 +5740,8 @@ def cmd_check(args, register=None):
             "pruef_platz": str(platz),
             "pruef_versuch": str(versuch),
         }
+        if gruende.get((cli, model)):
+            pruef_kennung["wahl_grund"] = gruende[(cli, model)]
         sig = inspect.signature(run_adapter)
         nimmt_alle = any(
             p.kind == p.VAR_KEYWORD for p in sig.parameters.values()
