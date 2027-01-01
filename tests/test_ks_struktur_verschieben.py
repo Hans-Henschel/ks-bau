@@ -4,6 +4,7 @@ Testgrenze: faengt halb verschobene Tickets, Eingriff unter laufender Arbeit und
 faengt nicht das Verhalten der echten Orca-App und andere Rechner. Echtes git an Mini-Repos in tmp_path
 mit gesetztem KS_SYSTEM_ORT; Orca ist nachgebaut, die Prozess-Messung meist auch (echt im Sperr-Test).
 """
+import io
 import json
 import os
 from pathlib import Path
@@ -606,3 +607,41 @@ def test_orca_und_verlauf_werden_nachgezogen(r, welt, monkeypatch, capsys):
     capsys.readouterr()
     assert lauf(r, "--ticket", "13", "--ja-echt") == 1
     assert "orca worktree set --worktree path:%s" % orte(welt, "13")[0][1].as_posix() in text(capsys)
+    r.git, r.orca_aus = echt, False
+
+    def befehlszeile(ausgabe, pfad):
+        (zeile,) = [z for z in ausgabe.splitlines() if "orca worktree set --worktree path:%s " % pfad.as_posix() in z]
+        assert zeile.endswith("--environment local"), zeile        # wie die ausgefuehrten Aufrufe
+        return zeile
+
+    # Orca antwortet, fuehrt den verschobenen Ordner aber noch nicht: Ersatz-Befehl auch nach dem Abbruch;
+    # der Umlaut im Anzeigenamen bleibt einfuegbar.
+    paar(r, "14")
+    papier_14 = orte(welt, "14")[1]
+    r.meta[sm.ot.norm(papier_14[0])] = {"displayName": "Gr\u00fcn vierzehn"}
+    r.unsichtbar.add(sm.ot.norm(papier_14[1]))
+    r.git_bricht = "code"
+    capsys.readouterr()
+    assert lauf(r, "--ticket", "14", "--ja-echt") == 1
+    assert '--display-name "Gr\u00fcn vierzehn"' in befehlszeile(text(capsys), papier_14[1])
+    roh = io.BytesIO()                                     # Konsole ohne Umlaut: kein Absturz
+    with io.TextIOWrapper(roh, encoding="ascii") as konsole:
+        sm.sag("Gr\u00fcn", konsole)
+        konsole.flush()
+        assert roh.getvalue().startswith(b"Gr")
+
+    # Eltern ist der andere Ordner desselben Tickets: dessen neue Id, und unbekannt gar keine.
+    for nr, bekannt in (("15", True), ("16", False)):
+        paar(r, nr)
+        (code_alt, code_neu), (papier_alt, papier_neu) = orte(welt, nr)
+        r.meta[sm.ot.norm(code_alt)] = {"parentWorktreeId": r.eintrag(papier_alt)["id"]}
+        r.unsichtbar.add(sm.ot.norm(code_neu))
+        if not bekannt:
+            r.unsichtbar.add(sm.ot.norm(papier_neu))
+        capsys.readouterr()
+        assert lauf(r, "--ticket", nr, "--ja-echt") == 1
+        zeile = befehlszeile(text(capsys), code_neu)
+        if bekannt:
+            assert "--parent-worktree id:papier::%s " % papier_neu.as_posix() in zeile
+        else:
+            assert "--parent-worktree" not in zeile

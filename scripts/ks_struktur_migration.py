@@ -23,7 +23,7 @@ import sys
 import tempfile
 import time
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -38,7 +38,10 @@ import wurzeln  # noqa: E402
 
 PROJEKTE = (wurzeln.CODE_ORDNERNAME, wurzeln.PAPIER_ORDNERNAME)
 AUFRUF = "python scripts/ks_struktur_migration.py"
-ORCA_HANDGRIFF = "Antwort pruefen: orca project setups --json"
+# Jeder AUSGEGEBENE Orca-Befehl zielt wie der ausgefuehrte auf den eigenen Rechner.
+ORCA_LOKAL = ["--json", "--environment", "local"]
+ORCA_LISTE = " ".join(["orca worktree list", *ORCA_LOKAL])
+ORCA_HANDGRIFF = " ".join(["Antwort pruefen: orca project setups", *ORCA_LOKAL])
 
 
 class Vorbedingung(Exception):
@@ -53,7 +56,11 @@ FEHLER = (Vorbedingung, wurzeln.WurzelFehler, ot.Abbruch, OSError)
 
 
 def sag(text, datei=None):
-    print(str(text).encode("ascii", "backslashreplace").decode("ascii"), file=datei or sys.stdout)
+    """Umlaute bleiben stehen (ausgegebene Befehle werden eingefuegt); ersetzt wird nur, was die Konsole
+    nicht kennt."""
+    datei = datei or sys.stdout
+    kodierung = getattr(datei, "encoding", None) or "ascii"
+    print(str(text).encode(kodierung, "backslashreplace").decode(kodierung), file=datei)
 
 
 def befehl(name, projekt):
@@ -318,7 +325,7 @@ def pruefe_muster(naht, dach):
         pfade = [ot.norm(e["path"]) for e in eintraege if e["hostId"] == "local"]
     except (KeyError, TypeError) as exc:
         raise Vorbedingung("Orca-Antwort unlesbar (worktree list: %r)" % exc,
-                           "Antwort pruefen: orca worktree list --json") from exc
+                           "Antwort pruefen: %s" % ORCA_LISTE) from exc
     nummern = [os.path.dirname(p) for p in pfade if os.path.basename(p).isdigit()]
     if any(os.path.dirname(eltern) == ot.norm(dach) for eltern in nummern):
         raise Vorbedingung("Orca legt Ordner verschachtelt an (%s/<Name>/<Nummer>)" % dach,
@@ -565,6 +572,7 @@ class Befund:
     gruende: list
     eintraege: list | None = None       # Orca-Liste vor jeder Wirkung; None: nicht lesbar
     orca_fehler: str = ""
+    neue: dict = field(default_factory=dict)    # Seite -> zuletzt gelesener Orca-Eintrag am Ziel
 
     @property
     def fertig(self):
@@ -886,8 +894,12 @@ def set_aufruf(pfad, schalter):
     return ["worktree", "set", "--worktree", "path:" + pfad, *schalter]
 
 
+def orca_zeile(aufruf):
+    return subprocess.list2cmdline(["orca", *aufruf, *ORCA_LOKAL])
+
+
 def orca_befehle(aufrufe):
-    return ["Handgriff: %s" % subprocess.list2cmdline(["orca", *a, "--json"]) for a in aufrufe]
+    return ["Handgriff: %s" % orca_zeile(a) for a in aufrufe]
 
 
 def orca_lesen_bis_da(naht, befund, seiten, lesungen):
@@ -913,6 +925,7 @@ def orca_offen(naht, befund, frisch, seiten=None, jetzt=None, lesungen=1):
         eintrag = ot.eintrag_finden(jetzt, s.ziel)
         if eintrag is not None:
             neue[s.name] = eintrag
+    befund.neue.update(neue)
     for s in seiten:
         alt, neu = ot.eintrag_finden(befund.eintraege, s.quelle), neue.get(s.name)
         if neu is None:
@@ -940,34 +953,47 @@ def orca_offen(naht, befund, frisch, seiten=None, jetzt=None, lesungen=1):
 
 
 def aufrufe_aus_alt(befund, seiten):
-    """`worktree set`-Aufrufe allein aus den vorher gelesenen alten Eintraegen: gilt auch, wenn Orca jetzt
-    nicht antwortet oder den neuen Ordner noch nicht fuehrt."""
-    erg = []
+    """(`worktree set`-Aufrufe, Hinweise) aus den vorher gelesenen alten Eintraegen: gilt auch, wenn Orca
+    jetzt nicht antwortet oder den neuen Ordner noch nicht fuehrt. Ist der Eltern-Eintrag der andere,
+    verschobene Ordner desselben Tickets, zaehlt nur dessen neue Id; ist sie unbekannt, fehlen die Eltern."""
+    neue = dict(befund.neue)
+    for s in befund.seiten:
+        eintrag = ot.eintrag_finden(befund.eintraege or [], s.ziel)
+        if eintrag is not None:
+            neue.setdefault(s.name, eintrag)
+    erg, hinweise = [], []
     for s in seiten:
         alt = ot.eintrag_finden(befund.eintraege or [], s.quelle)
-        schalter = orca_schalter(befund, s, alt, {}, {}, True) if alt is not None else []
+        if alt is None:
+            continue
+        eltern = ot.worktree_pfad_teil(alt.get("parentWorktreeId"))
+        if any(gleicher_pfad(eltern, x.quelle) and x.ist != x.quelle and x.name not in neue for x in befund.seiten):
+            alt = {**alt, "parentWorktreeId": None}
+            hinweise.append("ohne Eltern: %s (neue Orca-Id des anderen Ticket-Ordners unbekannt)" % s.ziel)
+        schalter = orca_schalter(befund, s, alt, {}, neue, True)
         if schalter:
             erg.append(set_aufruf(s.ziel, schalter))
-    return erg
+    return erg, hinweise
 
 
 def orca_sofort(naht, befund, gezogen):
     """Nach einem Abbruch: Orca-Angaben der schon verschobenen Ordner nachziehen. Zeilen fuer die Ausgabe;
     wirft nie, damit der erste Fehler sichtbar bleibt."""
     namen = frozenset(s.name for s in gezogen)
-    aufrufe = []
+    aufrufe, ersatz, hinweise = [], [], []
     try:
         for s in gezogen:
             s.ist = s.ziel
-        aufrufe = aufrufe_aus_alt(befund, gezogen)
+        ersatz, hinweise = aufrufe_aus_alt(befund, gezogen)
         aufrufe, _ = orca_offen(naht, befund, namen, gezogen, lesungen=ORCA_LESUNGEN)
         for aufruf in aufrufe:
             naht.orca(*aufruf)
         aufrufe, fehlt = orca_offen(naht, befund, namen, gezogen)
-        return (["kein Orca-Eintrag fuer %s | Handgriff: orca worktree list --json" % p for p in fehlt]
-                + orca_befehle(aufrufe))
+        ersatz, hinweise = aufrufe_aus_alt(befund, [s for s in gezogen if s.ziel in fehlt])
+        return (["kein Orca-Eintrag fuer %s | Handgriff: %s" % (p, ORCA_LISTE) for p in fehlt]
+                + hinweise + orca_befehle(aufrufe + ersatz))
     except Exception as exc:  # noqa: BLE001 - darf den ersten Fehler nicht verdecken
-        return ["Orca-Nachzug: %s" % exc] + orca_befehle(aufrufe)
+        return ["Orca-Nachzug: %s" % exc] + hinweise + orca_befehle(aufrufe or ersatz)
 
 
 def auftrag_offen(befund):
@@ -1003,7 +1029,7 @@ def nachzug_offen(naht, befund, frisch):
             offen.append("Papier-Pfad in Auftrag.md")
         offen += ["Claude-Verlauf %s" % s.ist for _, _, s in verlauf_offen(befund)]
         aufrufe, fehlt = orca_offen(naht, befund, frisch, jetzt=befund.eintraege)
-        offen += [subprocess.list2cmdline(["orca", *a]) for a in aufrufe]
+        offen += [orca_zeile(a) for a in aufrufe]
         offen += ["kein Orca-Eintrag fuer %s" % p for p in fehlt]
     except MESSFEHLER + (kv.VerlaufFehler,) as exc:
         offen.append("nicht messbar: %s" % exc)
@@ -1043,7 +1069,10 @@ def nachziehen(naht, befund, frisch):
             zahl += len(aufrufe) - len(rest)
     except MESSFEHLER as exc:
         fehler.append("Orca: %s" % exc)
-        fehler += orca_befehle(aufrufe or aufrufe_aus_alt(befund, [s for s in befund.seiten if s.name in frisch]))
+        if not aufrufe:
+            aufrufe, hinweise = aufrufe_aus_alt(befund, [s for s in befund.seiten if s.name in frisch])
+            fehler += hinweise
+        fehler += orca_befehle(aufrufe)
     return zahl, fehler, fehlt
 
 
@@ -1094,8 +1123,9 @@ def zieh_um(naht, befund, nach):
             s.ist = s.ziel
     zahl, fehler, fehlt = nachziehen(naht, befund, frisch)
     gewirkt = bool(frisch or zahl)
-    ohne = ["kein Orca-Eintrag fuer %s | Handgriff: orca worktree list --json" % p for p in fehlt]
-    ohne += orca_befehle(aufrufe_aus_alt(befund, [s for s in befund.seiten if s.ziel in fehlt]))
+    ohne = ["kein Orca-Eintrag fuer %s | Handgriff: %s" % (p, ORCA_LISTE) for p in fehlt]
+    ersatz, hinweise = aufrufe_aus_alt(befund, [s for s in befund.seiten if s.ziel in fehlt])
+    ohne += hinweise + orca_befehle(ersatz)
     if fehler or ohne:
         sag("#%s: am Ziel, aber Nachzug unvollstaendig" % nr, sys.stderr)
         for zeile in fehler + ohne:

@@ -515,6 +515,7 @@ class Fake:
         # B'7.3b (U3): `weg_von()` liest die Herkunft eines Ordners (`git remote get-url origin`); Vorgabe des Fakes
         # ist die Alt-Welt (Repo `kalter-stern`), ein Test setzt je Pfad die Adresse aus `ks-bau`.
         self.herkunft = {}
+        self.angelegte_zweige = {}          # #4611: (Repo, Zweig) -> Kopf aus `git branch <name> <sha>`
 
     def halter_messen(self, pfad):
         self.calls.append(("halter", str(pfad)))
@@ -589,6 +590,12 @@ class Fake:
             out = self.herkunft.get(Path(cwd), "https://github.com/Hans-Henschel/kalter-stern.git")
         elif args[:3] == ("ls-remote", "--heads", "origin"):
             pass                                        # B'7.3b: `weg_von()` liest origin; hier steht dort kein Zweig
+        elif args[:3] == ("rev-parse", "--verify", "--quiet") and 1 in erlaubt:
+            # #4611: steht der lokale Zweig? Je Repo (cwd), wie echtes git.
+            out = self.angelegte_zweige.get((Path(cwd), args[3].removeprefix("refs/heads/")), "")
+            code = 0 if out else 1
+        elif args[0] == "branch" and len(args) == 3 and not args[1].startswith("-"):
+            self.angelegte_zweige[(Path(cwd), args[1])] = args[2]      # #4611: `git branch <name> <sha>`
         elif args[0] == "rev-parse":
             out = str(self.caller.parent / "bau" / ".git")
         elif args[:2] == ("fetch", "origin"):
