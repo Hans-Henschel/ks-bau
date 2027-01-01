@@ -795,17 +795,149 @@ def test_w16_beenden_nennt_weggefallene_preise(welt):
     assert 'weggefallen' in aus['gespeichert']['text']
 
 
-def test_w16_keine_aufladung_nur_fuer_gezeigten_monat(welt):
-    # Nachbar: test_w16_jede_aktion_genau_ein_befehl; alter Anzeigemonat statt heutiger.
+def _uhr_stellen(monkeypatch, jetzt=JETZT):
+    """Nur die Uhr des Standes stellen; HTTP, Rechnen und Schreiben bleiben echt."""
+    zeit = [jetzt]
+    echt = ad.stand
+    monkeypatch.setattr(ad, 'stand', lambda z, n, **kw: echt(z, n, **{**kw, 'jetzt': zeit[0]}))
+    return zeit
+
+
+def _abo(anbieter, name, betrag, ab=None, bis=None):
+    return dict(anbieter=anbieter, bezeichnung=name, betrag=betrag, ab=ab, bis=bis)
+
+
+def _monatsliste(welt, abos, *, aufladungen=(), keine=()):
+    d = rk._leer()
+    d['abos'] = abos
+    d['aufladbar'] = ['Command Code']
+    d['aufladungen'] = [dict(anbieter='Command Code', datum=t, betrag=b) for t, b in aufladungen]
+    if keine:
+        d['keine_aufladung'] = [dict(anbieter='Command Code', monat=m) for m in keine]
+    assert az.aendere(rk.ABLAGE_NAME, lambda alt: d, lambda t: pytest.fail(t))
+
+
+def _im_monat(welt, *monate, methode='GET', **kw):
+    pfad = '/stand' if methode == 'GET' else '/eingabe'
+    return anfrage(welt, methode, pfad, kopf=lambda h: h + [('X-KS-Monat', m) for m in monate], **kw)
+
+
+def _zeilen(stand, anbieter):
+    return {z['name']: z for p in stand['anbieter'] if p['name'] == anbieter for z in p['abos']}
+
+
+def test_w16_stand_je_monat(welt, monkeypatch):
+    # Nachbar: test_w16_stand_je_abo_zeile prueft nur den laufenden Monat.
+    _uhr_stellen(monkeypatch)
+    _monatsliste(welt, [_abo('Claude', 'A', 137), _abo('Claude', 'B', 83, '2026-12-01'),
+                        _abo('Command Code', 'Abo', 17)],
+                 aufladungen=[('2026-11-12', 7), ('2026-12-05', 29)])
+    code, _, st = _im_monat(welt, '2026-11')
+    assert code == 200
+    assert st['summe'] == 161
+    assert (st['gezeigt'], st['gezeigt_name'], st['lage']) == ('2026-11', 'November', 'vergangen')
+    assert st['heute'] == JETZT.date().isoformat() and st['monat'] == 'Dezember'
+    assert list(_zeilen(st, 'Claude')) == ['A']
+    cc = next(p for p in st['anbieter'] if p['name'] == 'Command Code')
+    assert (cc['summe'], cc['aufladungen']['zahl'], cc['aufladungen']['summe']) == ('24 €', 1, '7 €')
+    assert [z['datum'] for z in cc['aufladungen']['eintraege']] == ['2026-11-12']
+    assert not [a for a in st['aufgaben'] if a['art'] != 'aufladung']
+    assert anfrage(welt)[2]['summe'] == 266
+
+
+def test_w16_monat_grenzen(welt, monkeypatch):
+    # Nachbar: test_w16_stand_je_monat waehlt nur einen erreichbaren Monat.
+    uhr = _uhr_stellen(monkeypatch)
+    _monatsliste(welt, [_abo('Claude', 'A', 137)])
+    def grenzen(monat):
+        st = _im_monat(welt, monat)[2]
+        return st['gezeigt'], st['lage'], st['zurueck'], st['vor']
+    assert grenzen('2026-11') == ('2026-11', 'vergangen', None, '2026-12')
+    assert grenzen('2027-01') == ('2027-01', 'kommend', '2026-12', None)
+    for draussen in ('2026-10', '2027-02', '0000-01'):
+        assert grenzen(draussen) == ('2026-12', 'laufend', '2026-11', '2027-01')
+    assert anfrage(welt)[2]['gezeigt'] == '2026-12'
+    # Jede Art Eintrag verschiebt die fruehe Grenze, ein Abo ohne Beginn nicht.
+    for kw in (dict(aufladungen=[('2026-10-05', 7)]), dict(keine=['2026-10'])):
+        _monatsliste(welt, [_abo('Claude', 'A', 137)], **kw)
+        assert grenzen('2026-10') == ('2026-10', 'vergangen', None, '2026-11')
+    _monatsliste(welt, [_abo('Claude', 'A', 137, '2026-09-15')])
+    assert grenzen('2026-09') == ('2026-09', 'vergangen', None, '2026-10')
+    # Ueber den Jahreswechsel.
+    uhr[0] = datetime.fromisoformat('2027-01-02T12:00:00+01:00')
+    _monatsliste(welt, [_abo('Claude', 'A', 137)])
+    st = _im_monat(welt, '2026-12')[2]
+    assert (st['gezeigt'], st['gezeigt_name'], st['zurueck'], st['vor_name']) == ('2026-12', 'Dezember 2026', None, 'Januar')
+    assert grenzen('2027-02') == ('2027-02', 'kommend', '2027-01', None)
+    assert grenzen('2026-11') == ('2027-01', 'laufend', '2026-12', '2027-02')
+
+
+def test_w16_monat_kopfzeile_geprueft(welt, monkeypatch):
+    # Nachbar: test_w16_fremde_anfrage_abgewiesen kennt die Monats-Kopfzeile nicht.
+    _uhr_stellen(monkeypatch)
+    status, headers, _ = anfrage(welt, 'OPTIONS', '/stand')
+    assert status == 200 and 'X-KS-Monat' in headers['Access-Control-Allow-Headers']
+    vor = welt.liste.read_bytes()
+    for monate in (['2026-13'], ['2026-1'], ['2026-11-01'], [''], ['2026-11', '2026-11']):
+        assert _im_monat(welt, *monate)[0] == 400, monate
+        code, _, aus = _im_monat(welt, *monate, methode='POST', daten=zahlung())
+        assert code == 400 and aus['stand'] is None, monate
+        assert welt.liste.read_bytes() == vor
+    # Gueltig: Die Antwort zeigt den Monat, geschrieben wird dasselbe wie ohne.
+    code, _, aus = _im_monat(welt, '2026-11', methode='POST', daten=zahlung())
+    assert code == 200 and aus['stand']['gezeigt'] == '2026-11'
+    assert _LADER()['aufladungen'] == [dict(anbieter='Command Code', datum=JETZT.date().isoformat(), betrag=25)]
+
+
+def test_w16_keine_aufladung_nicht_im_kommenden_monat(welt, monkeypatch):
+    # Nachbar: test_w16_jede_aktion_genau_ein_befehl prueft nur den laufenden Monat.
+    _uhr_stellen(monkeypatch)
     vor = welt.liste.read_bytes()
     code, _, aus = anfrage(welt, 'POST', '/eingabe', daten=dict(
-        aktion='keine', anbieter='Command Code', monat='2026-11'))
+        aktion='keine', anbieter='Command Code', monat='2027-01'))
     assert code == 422
     assert aus['art'] == 'monat'
     assert 'Monat' in aus['meldung']
     assert welt.liste.read_bytes() == vor
     assert anfrage(welt, 'POST', '/eingabe', daten=dict(
-        aktion='keine', anbieter='Command Code', monat='2026-12'))[0] == 200
+        aktion='keine', anbieter='Command Code', monat='2026-11'))[0] == 200
+    assert _LADER()['keine_aufladung'] == [dict(anbieter='Command Code', monat='2026-11')]
+    assert not [a for a in _im_monat(welt, '2026-11')[2]['aufgaben'] if a['art'] == 'aufladung']
+    assert [a for a in anfrage(welt)[2]['aufgaben'] if a['art'] == 'aufladung']
+
+
+def test_w16_vorschau_ohne_vorgemerkte_aufladung(welt, monkeypatch):
+    # Nachbar: test_w16_stand_je_monat hat keine Aufladung im kommenden Monat. W13 Beispiel 55.
+    _uhr_stellen(monkeypatch)
+    _monatsliste(welt, [_abo('Claude', 'A', 137, None, '2026-12-31'), _abo('Claude', 'A', 83, '2027-01-01'),
+                        _abo('Command Code', 'Abo', 17)],
+                 aufladungen=[('2027-01-05', 29)])
+    st = _im_monat(welt, '2027-01')[2]
+    cc = next(p for p in st['anbieter'] if p['name'] == 'Command Code')
+    assert (st['lage'], st['summe'], st['kosten']['bekannt_eur']) == ('kommend', 100, 100)
+    assert (cc['summe'], cc['anteil']) == ('17 €', 17)
+    assert (cc['aufladungen']['zahl'], cc['aufladungen']['summe'], cc['aufladungen']['eintraege']) == (0, '0 €', [])
+
+
+def test_w16_zeile_passt_zur_monatssumme(welt, monkeypatch):
+    # Nachbar: test_w16_stand_je_monat; hier mehrere Abschnitte desselben Abos.
+    _uhr_stellen(monkeypatch)
+    _monatsliste(welt, [
+        _abo('Claude', 'A', 137, None, '2026-11-15'), _abo('Claude', 'A', 83, '2026-12-01'),
+        _abo('Claude', 'B', 29, '2027-01-15'),
+        _abo('Claude', 'C', 17, None, '2026-11-09'), _abo('Claude', 'C', 7, '2026-11-10', '2026-11-15')])
+    st = _im_monat(welt, '2026-11')[2]
+    zeilen = _zeilen(st, 'Claude')
+    assert {n: z['preis'] for n, z in zeilen.items()} == {'A': '137', 'C': '17'}
+    assert st['kosten']['anbieter']['Claude']['abo_eur'] == 137 + 17
+    assert 'kein Abo vom 16. November bis 30. November' in zeilen['A']['notiz']
+    assert 'Preiswechsel im Monat: für November zählt 17 €' in zeilen['C']['notiz']
+    assert 'endete am 15. November' in zeilen['C']['notiz']
+    st = _im_monat(welt, '2027-01')[2]
+    zeilen = _zeilen(st, 'Claude')
+    assert {n: z['preis'] for n, z in zeilen.items()} == {'A': '83', 'B': '29'}
+    assert st['kosten']['anbieter']['Claude']['abo_eur'] == 83 + 29
+    assert 'ab 15. Januar 2027 29 €' in zeilen['B']['notiz']
 
 
 def test_w16_konto_ohne_preis_nur_eine_aufgabe(welt):
@@ -1141,3 +1273,19 @@ def test_w16_absagen_beendet_kein_laufendes_abo(welt):
     assert code == 200 and aus['gespeichert']['text'] == 'Abgesagt: Claude B', aus
     assert _LADER()['journal'][-1]['eingabe'] == ['ende', 'Claude', 'B', '2026-12-31']
     assert [a['bezeichnung'] for a in _LADER()['abos']] == ['A', 'Abo']
+
+
+def test_w16_monatsname_mit_jahr(welt, monkeypatch):
+    # Nachbar: test_w16_keine_aufladung_nicht_im_kommenden_monat prueft keinen Text. W13 Beispiel 56.
+    jetzt = datetime.fromisoformat('2027-01-02T12:00:00+01:00')
+    _uhr_stellen(monkeypatch, jetzt)
+    monkeypatch.setattr(rk, '_jetzt', lambda: jetzt.isoformat())
+    code, _, aus = anfrage(welt, 'POST', '/eingabe', daten=dict(
+        aktion='keine', anbieter='Command Code', monat='2026-11'))
+    assert code == 200
+    assert aus['gespeichert']['text'] == 'Command Code im November 2026 nicht aufgeladen'
+    assert aus['stand']['verlauf'][0]['text'] == 'Command Code im November 2026 nicht aufgeladen'
+    code, _, zurueck = anfrage(welt, 'POST', '/eingabe', daten=dict(
+        aktion='zuruecknehmen', zeit=aus['gespeichert']['zeit']))
+    assert code == 200
+    assert zurueck['meldung'] == 'Zurückgenommen: „Keine Aufladung“ für Command Code im November 2026'

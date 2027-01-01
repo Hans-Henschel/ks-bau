@@ -51,6 +51,12 @@ html[data-abo-eingabe] .teil.panel{background:none;border:0;box-shadow:none}
 .ae .ae-verlauf li{display:grid;grid-template-columns:200px 1fr auto;gap:4px 16px;align-items:center;min-height:44px;border-top:1px solid var(--soft)}
 .ae .ae-verlauf time{color:var(--muted)}
 
+.ae .ae-monat{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px}
+.ae .ae-pfeil{min-width:32px;min-height:32px;border-radius:6px;color:var(--muted);font-size:20px;line-height:1}
+.ae .ae-pfeil:hover{color:var(--text);background:#ffffff0d}
+.ae .ae-pfeil[aria-disabled=true]{opacity:.35;cursor:default;background:none;color:var(--muted)}
+.ae .ae-fehlpreis{color:var(--warn);font-weight:400}
+.ae .ae-nurlesen{margin-top:10px}
 .ae .ae-summe{display:flex;align-items:baseline;gap:14px}
 .ae .ae-summe b{font-size:60px;line-height:1.1;letter-spacing:-.025em;font-weight:650;color:#f2f6fa}
 .ae .ae-tafel{background:var(--panel);border:1px solid var(--line);border-radius:12px}
