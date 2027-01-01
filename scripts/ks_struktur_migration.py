@@ -1,15 +1,18 @@
-"""Umschalten, wo NEUE Ticket-Ordner eines Projekts entstehen, mit Rueckweg (W-KSBAU-6, B'8.2a), und
-ruhende Ticket-Ordner verschieben (B'8.2b-V).
+"""Umschalten, wo NEUE Ticket-Ordner eines Projekts entstehen, mit Rueckweg (W-KSBAU-6, B'8.2a),
+ruhende Ticket-Ordner verschieben (B'8.2b-V) und eine Grundkopie umbenennen (B'8.2b).
 
 Laien-Ebene: Neue Ticket-Ordner sollen unter `<Ort>/<projekt>` entstehen. Dafuer muessen zwei Stellen
 zusammenpassen: die Basis in Orca und der Schalter-Eintrag des Systems. `umstellen`/`zurueck` stellen
 beide um und wieder zurueck. `verschieben` zieht bestehende, ruhende und saubere Ticket-Ordner (Code und
-Papier) an den neuen Ort und zurueck. Nichts wird geloescht.
+Papier) an den neuen Ort und zurueck. `umbenennen` bringt eine Grundkopie samt der Git-Verweise aller
+Arbeitsbaeume nach `<Ort>/<projekt>/_haupt` und zurueck. Nichts wird geloescht.
 
-Technik: Der Zustand wird bei jedem Aufruf nur aus dem Befund abgeleitet (Orca-Basis und
-`<Ort>/_betrieb/umzug/<projekt>.json`, fuer `verschieben` die `git worktree list` beider Repos); es gibt
-kein Journal. Fuer `kalter-stern` zaehlt allein der Eintrag: Papier-Ordner legt `git worktree add` an, die
-Orca-Basis des Repos bleibt unberuehrt. Wirkend nur mit `--ja-echt`.
+Technik: `plan`/`pruefen`/`umstellen`/`zurueck`/`verschieben` leiten den Zustand bei jedem Aufruf nur aus
+dem Befund ab (Orca-Basis und `<Ort>/_betrieb/umzug/<projekt>.json`, fuer `verschieben` die
+`git worktree list` beider Repos). Nur `umbenennen` fuehrt ein Journal
+(`<Ort>/_betrieb/umzug/umbenennen_<projekt>.json`); bei der Wiederaufnahme entscheidet der Befund auf der
+Platte. Fuer `kalter-stern` zaehlt beim Umschalten allein der Eintrag: Papier-Ordner legt
+`git worktree add` an, die Orca-Basis des Repos bleibt unberuehrt. Wirkend nur mit `--ja-echt`.
 """
 from __future__ import annotations
 
@@ -78,12 +81,16 @@ class Lokal:
     def __init__(self, naht):
         self.naht = naht
         self.halter_prozesse = getattr(naht, "halter_prozesse", halter_prozesse)
+        self.prozess_liste = getattr(naht, "prozess_liste", prozess_liste)
 
     def orca(self, *args):
         return self.naht.orca(*args, "--environment", "local")
 
     def git(self, *args, **kw):
         return self.naht.git(*args, **kw)
+
+    def gh(self, *args):
+        return self.naht.gh(*args)
 
 
 # --- Prozess-Messung ------------------------------------------------------------------------------
@@ -210,8 +217,8 @@ def code_klon():
     return wurzeln.code_grundkopie(str(ts._ablage()))
 
 
-def lies_setup(naht):
-    """(Setup-Id, Basis oder None) des einen lokalen Orca-Eintrags der Code-Grundkopie."""
+def lokale_setups(naht):
+    """Die Orca-Setup-Eintraege dieses Rechners, jeder mit Pfad und Id."""
     daten = naht.orca("project", "setups")
     setups = daten.get("setups") if isinstance(daten, dict) else None
     unlesbar = Vorbedingung("Orca-Antwort unlesbar (project setups)", ORCA_HANDGRIFF)
@@ -228,6 +235,12 @@ def lies_setup(naht):
         if not (isinstance(e.get("id"), str) and e["id"]):
             raise unlesbar
         lokale.append(e)
+    return lokale
+
+
+def lies_setup(naht):
+    """(Setup-Id, Basis oder None) des einen lokalen Orca-Eintrags der Code-Grundkopie."""
+    lokale = lokale_setups(naht)
     klon = code_klon()
     treffer = [e for e in lokale if ot.norm(e["path"]) == ot.norm(klon)]
     if len(treffer) != 1:
@@ -355,18 +368,23 @@ def pruefe_vorbedingungen(lage, naht):
 
 
 # --- Schreiben ------------------------------------------------------------------------------------
-def schreib_eintrag(projekt, wert):
-    pfad = eintrag_pfad(projekt)
+def schreib_json(pfad, daten, praefix):
+    """Atomar: Temp-Datei im selben Ordner, dann ersetzen."""
     ordner = os.path.dirname(pfad)
     os.makedirs(ordner, exist_ok=True)
-    griff, temp = tempfile.mkstemp(dir=ordner, prefix=projekt + ".", suffix=".tmp")
+    griff, temp = tempfile.mkstemp(dir=ordner, prefix=praefix + ".", suffix=".tmp")
     try:
         with os.fdopen(griff, "w", encoding="utf-8") as fh:
-            json.dump({"version": wurzeln.UMZUG_VERSION, "projekt": projekt, "neue_ordner": wert}, fh)
+            json.dump(daten, fh)
         os.replace(temp, pfad)
     finally:
         if os.path.exists(temp):        # nur nach Fehlschlag; eigene Temp-Datei
             os.remove(temp)
+
+
+def schreib_eintrag(projekt, wert):
+    schreib_json(eintrag_pfad(projekt),
+                 {"version": wurzeln.UMZUG_VERSION, "projekt": projekt, "neue_ordner": wert}, projekt)
 
 
 def setze_basis(naht, setup_id, ziel):
@@ -678,9 +696,10 @@ def bed_sitzungen(naht, s):
     return ["erreichbare Sitzung %s in %s" % (e.get("orcaSessionId"), s.ist) for e in erreichbar]
 
 
-def bed_halter(naht, s, liste):
+def bed_halter(naht, s, liste, zusatz=lambda liste, pid: ""):
     befund = naht.halter_prozesse(s.ist, liste)
-    gruende = ["Prozess haelt %s: %s (PID %s)" % (s.ist, name, pid) for pid, name in befund.treffer]
+    gruende = ["Prozess haelt %s: %s (PID %s)%s" % (s.ist, name, pid, zusatz(liste, pid))
+               for pid, name in befund.treffer]
     return gruende + ["Halter in %s nicht messbar: %s" % (s.ist, f) for f in befund.fehler]
 
 
@@ -718,25 +737,28 @@ def bed_standort(s):
 
 
 def bed_graph(nr, seiten):
-    """Kein laufender oder auf Antwort wartender Graph-Lauf, Quittungen in beiden Ordnern."""
+    """Kein laufender oder auf Antwort wartender Graph-Lauf, Quittungen in allen genannten Ordnern.
+    `nr=None`: alle Quittungen zaehlen, sonst nur die des Tickets."""
     import graph_starter as gs
 
-    welle, gruende, vorher = "ticket-%s" % nr, [], gs._LAUF_DIR
+    praefix, gruende, vorher = "" if nr is None else "ticket-%s__" % nr, [], gs._LAUF_DIR
     try:
         for s in seiten:
             ordner = str(wurzeln.runtime_pfad(s.ist, "graph_laeufe"))
             if not wurzeln.ordner_steht(ordner):
                 continue
-            sets = set()
+            laeufe = set()
             for name in os.listdir(ordner):
-                if name.startswith(welle + "__") and name.endswith(".json") and not name.endswith(".env.json"):
+                if (name.startswith(praefix) and "__" in name and name.endswith(".json")
+                        and not name.endswith(".env.json")):
                     with open(os.path.join(ordner, name), encoding="utf-8") as fh:
                         daten = json.load(fh)
                     if not isinstance(daten, dict):
                         raise ValueError("Quittung %s ist kein Objekt" % name)
-                    sets.add(daten.get("set_id"))
+                    welle = (daten.get("welle_id") or name.split("__")[0]) if nr is None else "ticket-%s" % nr
+                    laeufe.add((welle, daten.get("set_id")))
             gs._LAUF_DIR = ordner
-            for set_id in sets:
+            for welle, set_id in laeufe:
                 lauf = gs._lebender_lauf(welle, set_id)
                 if lauf is not None:
                     gruende.append("Bau-Graph laeuft oder ist nicht sicher beendet (PID %s, %s) in %s"
@@ -842,9 +864,9 @@ def messen(naht, nr, nach, vorrat=None):
     return befund
 
 
-def prozess_gruende(naht, s, liste):
+def prozess_gruende(naht, s, liste, zusatz=lambda liste, pid: ""):
     try:
-        return bed_halter(naht, s, liste) + bed_eltern(s, liste)
+        return bed_halter(naht, s, liste, zusatz) + bed_eltern(s, liste)
     except (liste.Error, OSError) as exc:
         return ["Prozesse in %s nicht messbar: %s" % (s.ist, exc)]
 
@@ -1207,6 +1229,553 @@ def verschieben(naht, tickets, nach, ja_echt):
     return 0
 
 
+# --- umbenennen -----------------------------------------------------------------------------------
+UMZUG_SCHRITTE = ("ordner", "verweise", "verlauf", "orca")
+FERTIG = {"neu": "geprueft", "alt": "zurueck"}
+SCHRITT_ZUSTAENDE = ("geplant", "begonnen", "erledigt", "geprueft", "zurueck-begonnen", "zurueck")
+GITHUB_REPO = {wurzeln.CODE_ORDNERNAME: ot.KS_BAU_KENNUNG.removeprefix("github.com/"),
+               wurzeln.PAPIER_ORDNERNAME: ot.KS_KENNUNG.removeprefix("github.com/")}
+# Wert 1000 | Quelle: `gh pr list` liefert ohne Angabe nur 30 | Folge: ist die Liste voll, gilt sie als
+# nicht messbar (Abbruch) statt still gekuerzt.
+PR_GRENZE = 1000
+_LANDUNG = re.compile(r"ticket_sitzung\.py\b.*?(?<![\w-])(?:pr-)?landen(?![\w-])")
+
+
+@dataclass
+class Umzug:
+    projekt: str
+    nach: str               # "neu" | "alt"
+    alt: str
+    neu: str
+    steht: str              # wo die Grundkopie jetzt ist
+    journal: dict | None
+
+    @property
+    def quelle(self):
+        return self.alt if self.nach == "neu" else self.neu
+
+    @property
+    def ziel(self):
+        return self.neu if self.nach == "neu" else self.alt
+
+    @property
+    def baeume_offen(self):
+        """True: ein frueherer Lauf hat umbenannt, die Verweise aber nicht belegt. Dann gelten fuer die
+        Baeume die Journal-Werte, nicht `git worktree list`."""
+        return bool(self.journal and self.journal["baeume_offen"])
+
+    @property
+    def fertig(self):
+        if self.steht != self.ziel:
+            return False
+        if self.journal is None:
+            return self.nach == "alt"       # nie umgezogen
+        return (self.journal["nach"] == self.nach
+                and all(z == FERTIG[self.nach] for z in self.journal["schritte"].values()))
+
+
+def grundkopie_paar(projekt):
+    """(alter Ort, neuer Ort) der Grundkopie."""
+    neu = str(Path(neuer_ort(projekt)) / wurzeln.KLON_PAAR[1])
+    if projekt == wurzeln.CODE_ORDNERNAME:
+        return str(ts._ablage() / projekt / wurzeln.KLON_PAAR[1]), neu
+    return str(Path(neuer_ort(wurzeln.HAUPTORDNER_NAME))), neu
+
+
+def journal_pfad(projekt, endung=".json"):
+    return "%s/umbenennen_%s%s" % (neuer_ort(wurzeln.UMZUG_REL), projekt, endung)
+
+
+def schreib_journal(projekt, daten):
+    schreib_json(journal_pfad(projekt), daten, "umbenennen_" + projekt)
+
+
+def lies_journal(projekt):
+    """Das Journal oder None; ein unlesbares oder unbrauchbares ist ein Abbruch."""
+    pfad = journal_pfad(projekt)
+    if not wurzeln.pfad_steht(pfad):
+        return None
+    handgriff = "%s und die Grundkopie von Hand pruefen" % pfad
+    try:
+        with open(pfad, encoding="utf-8") as fh:
+            j = json.load(fh)
+        brauchbar = (
+            j["version"] == wurzeln.UMZUG_VERSION and j["projekt"] == projekt and j["nach"] in FERTIG
+            and set(j["schritte"]) == set(UMZUG_SCHRITTE)
+            and all(z in SCHRITT_ZUSTAENDE for z in j["schritte"].values())
+            and isinstance(j["baeume_offen"], bool) and isinstance(j["versteckt"], dict)
+            and all(isinstance(b["kopf"], str) and isinstance(b["zweig"], str) for b in j["baeume"].values()))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise Vorbedingung("Journal %s unlesbar: %r" % (pfad, exc), handgriff) from exc
+    if not brauchbar:
+        raise Vorbedingung("Journal %s unbrauchbar" % pfad, handgriff)
+    return j
+
+
+def lies_umzug(projekt, nach):
+    """Orte, Journal und Platte. Massstab fuer eine Grundkopie ist ein echter Klon (`.git`-Ordner)."""
+    for p in PROJEKTE:
+        orte_paar(p, "0")       # wirft, wenn kein neuer Ort ableitbar ist (auch bei abweichendem Dach)
+    alt, neu = grundkopie_paar(projekt)
+    u = Umzug(projekt, nach, alt, neu, "", lies_journal(projekt))
+    da = [p for p in (u.quelle, u.ziel) if wurzeln.pfad_steht(p)]
+    if len(da) == 2:
+        raise Vorbedingung("beide Orte sind belegt: %s und %s" % (u.quelle, u.ziel), "von Hand klaeren")
+    if not da:
+        raise Vorbedingung("keine Grundkopie: weder %s noch %s" % (u.quelle, u.ziel), "Orte pruefen")
+    u.steht = da[0]
+    if not wurzeln.ordner_steht(os.path.join(u.steht, ".git")):
+        raise Vorbedingung("%s ist kein echter Klon (kein .git-Ordner)" % u.steht, "von Hand klaeren")
+    if not u.fertig:
+        pruefe_reihenfolge(projekt, nach)
+    return u
+
+
+def pruefe_reihenfolge(projekt, nach):
+    """Nach neu erst `ks-bau`, zurueck erst `kalter-stern`."""
+    if nach == "neu" and projekt == wurzeln.PAPIER_ORDNERNAME:
+        alt, neu = grundkopie_paar(wurzeln.CODE_ORDNERNAME)
+        if wurzeln.pfad_steht(alt) or not wurzeln.pfad_steht(os.path.join(neu, ".git")):
+            raise Vorbedingung("erst ks-bau umbenennen", befehl_umbenennen(wurzeln.CODE_ORDNERNAME, nach))
+    if nach == "alt" and projekt == wurzeln.CODE_ORDNERNAME:
+        if wurzeln.pfad_steht(os.path.join(grundkopie_paar(wurzeln.PAPIER_ORDNERNAME)[1], ".git")):
+            raise Vorbedingung("erst kalter-stern zurueckholen",
+                               befehl_umbenennen(wurzeln.PAPIER_ORDNERNAME, nach))
+
+
+def befehl_umbenennen(projekt, nach, bekannt=()):
+    return "%s umbenennen --projekt %s --nach %s%s --ja-echt" % (
+        AUFRUF, projekt, nach, "".join(" --bekannt %s" % ps_wort(p) for p in bekannt))
+
+
+def umgesetzt(pfad, u, steht):
+    """Ein Baum INNERHALB der Grundkopie wandert mit ihr nach `steht`."""
+    for basis in (u.alt, u.neu):
+        if ot.im_orca_ordner(pfad, basis):
+            return str(Path(steht) / os.path.relpath(pfad, basis))
+    return str(Path(pfad))
+
+
+def zweig_von(felder):
+    return felder.get("branch", "").removeprefix("refs/heads/")
+
+
+# --- umbenennen: Bedingungen ----------------------------------------------------------------------
+def bed_git(ordner):
+    """Ordner da und `.git` lesbar (Grundkopie: Ordner; Arbeitsbaum: Verweis-Datei)."""
+    verweis = Path(ordner) / ".git"
+    if verweis.is_dir() and wurzeln.pfad_steht(verweis / "HEAD"):
+        os.listdir(verweis)
+    else:
+        verweis.read_bytes()
+    return []
+
+
+def bed_orca(naht):
+    lies_orca(naht)
+    return []
+
+
+def bed_landung(liste):
+    gruende = []
+    for p in liste.process_iter():
+        try:
+            zeile = " ".join(p.cmdline())
+        except liste.NoSuchProcess:
+            continue
+        except liste.AccessDenied:
+            if not liste.anderer_benutzer(p):
+                gruende.append("Landung nicht messbar: Befehlszeile des Prozesses %s nicht lesbar" % p.pid)
+            continue
+        except (liste.Error, OSError) as exc:
+            gruende.append("Landung nicht messbar: Prozess %s: %s" % (p.pid, exc))
+            continue
+        if _LANDUNG.search(zeile):
+            gruende.append("eine Landung laeuft (PID %s)" % p.pid)
+    return gruende
+
+
+def bed_uebernahme(naht, projekt, zweige):
+    repo = GITHUB_REPO[projekt]
+    prs = json.loads(naht.gh("pr", "list", "--repo", repo, "--state", "open", "--json",
+                             "number,headRefName,autoMergeRequest", "--limit", str(PR_GRENZE)))
+    if not isinstance(prs, list) or len(prs) >= PR_GRENZE:
+        raise ValueError("Pull-Request-Liste unbrauchbar oder voll (Grenze %d)" % PR_GRENZE)
+    return ["Pull-Request #%s (%s) wartet auf Uebernahme" % (p["number"], p["headRefName"])
+            for p in prs if p["autoMergeRequest"] and p["headRefName"] in zweige]
+
+
+def herzschlag_zusatz(liste, pid):
+    try:
+        zeile = " ".join(liste.Process(pid).cmdline())
+    except (liste.Error, OSError):
+        return ""
+    if "herzschlag_dauer.py" not in zeile:
+        return ""
+    return " - das ist der Herzschlag-Dauerlauf; dieser Befehl beendet ihn nicht"
+
+
+def bed_unveraendert(naht, haupt):
+    if naht.git("--no-optional-locks", "status", "--porcelain", "--untracked-files=no", cwd=haupt).stdout.strip():
+        return ["Grundkopie hat Aenderungen an versionierten Dateien: %s" % haupt]
+    return []
+
+
+def bed_untermodule(haupt):
+    if wurzeln.pfad_steht(os.path.join(haupt, ".gitmodules")):
+        return ["Grundkopie hat Untermodule: %s/.gitmodules" % haupt]
+    return []
+
+
+def bed_vermerk(haupt):
+    pfad = os.path.join(haupt, ".git", wurzeln.HAUPTORDNER_VERMERK)
+    return ["Hauptordner-Vermerk vorhanden: %s" % pfad] if wurzeln.pfad_steht(pfad) else []
+
+
+def unterordner(dach):
+    if not wurzeln.ordner_steht(dach):
+        return []
+    return [p for p in (os.path.join(dach, n) for n in sorted(os.listdir(dach))) if os.path.isdir(p)]
+
+
+def bed_daecher(naht, u, eigene, bekannt, hinweise):
+    """Jeder Unterordner der alten Daecher ist registrierter Baum, Grundkopie, leer oder genannt.
+    `eigene`: die schon gelesenen Baum-Pfade des bewegten Repos."""
+    andere = code_klon() if u.projekt == wurzeln.PAPIER_ORDNERNAME else wurzeln.hauptordner_ort()
+    registriert = {ot.norm(p) for p in (u.steht, andere, *eigene)}
+    registriert.update(baeume(naht, andere))
+    genannt = {ot.norm(p) for p in bekannt}
+    ablage = alter_ort(wurzeln.PAPIER_ORDNERNAME)
+    gruende = []
+    for dach in (alter_ort(wurzeln.CODE_ORDNERNAME), *(os.path.join(ablage, p) for p in PROJEKTE)):
+        for ordner in unterordner(dach):
+            if ot.norm(ordner) in registriert:
+                continue
+            if not os.listdir(ordner):
+                hinweise.append("leerer Ordner bleibt stehen: %s" % ordner)
+            elif ot.norm(ordner) in genannt:
+                hinweise.append("genannter Ordner bleibt stehen: %s" % ordner)
+            else:
+                gruende.append("Ordner ist kein registrierter Arbeitsbaum: %s (bewusst: --bekannt)" % ordner)
+    return gruende
+
+
+def lies_inventar(projekt):
+    with open(journal_pfad(projekt, ".inventar.json"), encoding="utf-8") as fh:
+        return [tuple(e) for e in json.load(fh)["dateien"]]
+
+
+def bed_inventar(projekt):
+    lies_inventar(projekt)
+    return []
+
+
+def messe_umzug(naht, u, bekannt):
+    """Alle Bedingungen frisch. (Gruende, Hinweise, {Baum-Pfad: {"kopf", "zweig"}})."""
+    gruende, hinweise, liste, trees = [], [], {}, {}
+    try:
+        liste = baeume(naht, u.steht)
+        if u.baeume_offen:
+            trees = {umgesetzt(p, u, u.steht): w for p, w in u.journal["baeume"].items()}
+        else:
+            trees = {str(Path(f["worktree"])): {"kopf": f.get("HEAD", ""), "zweig": zweig_von(f)}
+                     for k, f in liste.items() if k != ot.norm(u.steht)}
+    except MESSFEHLER as exc:
+        gruende.append("git worktree list nicht messbar: %s" % exc)
+    for felder in liste.values():
+        if "locked" in felder:
+            gruende.append("Arbeitsbaum ist locked: %s" % felder["worktree"])
+        if "prunable" in felder and not u.baeume_offen:
+            gruende.append("Arbeitsbaum ist prunable: %s" % felder["worktree"])
+    for ordner in (u.steht, *trees):
+        gruende += messe(".git in %s" % ordner, bed_git, ordner)
+        if os.path.isdir(ordner):
+            stelle = SimpleNamespace(ist=ordner)
+            gruende += messe("Sitzungen in %s" % ordner, bed_sitzungen, naht, stelle)
+            gruende += messe("Bau-Graph in %s" % ordner, bed_graph, None, [stelle])
+    gruende += messe("Orca-Liste", bed_orca, naht)
+
+    s = Seite("Grundkopie", u.steht, u.quelle, u.ziel, ist=u.steht)
+    try:
+        prozesse = naht.prozess_liste()
+        gruende += messe("Landung", bed_landung, prozesse)
+        gruende += messe("Halter in %s" % s.ist, prozess_gruende, naht, s, prozesse, herzschlag_zusatz)
+    except MESSFEHLER as exc:
+        gruende.append("Prozesse nicht messbar: %s" % exc)
+    zweige = {w["zweig"] for w in trees.values()} | {zweig_von(liste.get(ot.norm(u.steht), {}))}
+    gruende += messe("Pull-Requests", bed_uebernahme, naht, u.projekt, zweige - {""})
+    gruende += messe("Laufwerk", bed_laufwerk, s)
+    gruende += messe("Standort", bed_standort, s)
+    if ot.im_orca_ordner(sys.executable, u.steht):
+        gruende.append("das Python-Programm liegt in %s" % u.steht)
+    gruende += messe("git status in %s" % u.steht, bed_unveraendert, naht, u.steht)
+    gruende += messe("Untermodule", bed_untermodule, u.steht)
+    gruende += messe("Hauptordner-Vermerk", bed_vermerk, u.steht)
+    gruende += messe("Alte Daecher", bed_daecher, naht, u, [*trees, *liste], bekannt, hinweise)
+    if u.baeume_offen and u.steht == u.ziel:
+        gruende += messe("Inventar", bed_inventar, u.projekt)
+    return gruende, hinweise, trees
+
+
+# --- umbenennen: Schritte -------------------------------------------------------------------------
+def inventar(naht, haupt):
+    """Alle unversionierten und ignorierten Dateien: nur Name und Groesse."""
+    roh = naht.git("ls-files", "--others", "-z", cwd=haupt).stdout
+    erg = []
+    for name in sorted(n for n in roh.split("\0") if n):
+        pfad = os.path.join(haupt, name)
+        erg.append((name, None if name.endswith("/") else os.lstat(pfad).st_size))
+    return erg
+
+
+def pruefe_baeume(naht, u, trees, vergleich):
+    """Nach `git worktree repair` selbst nachsehen: der Exit-Code belegt nichts."""
+    handgriff = "git -C \"%s\" worktree list" % u.ziel
+    liste = baeume(naht, u.ziel)
+    liste.pop(ot.norm(u.ziel), None)
+    if set(liste) != {ot.norm(p) for p in trees}:
+        raise Vorbedingung("die Menge der Arbeitsbaeume weicht ab: %s" % ", ".join(sorted(liste)), handgriff)
+    for pfad, werte in trees.items():
+        oben = naht.git("rev-parse", "--show-toplevel", cwd=pfad).stdout.strip()
+        kopf = naht.git("rev-parse", "HEAD", cwd=pfad).stdout.strip()
+        if "prunable" in liste[ot.norm(pfad)] or not gleicher_pfad(oben, pfad) or kopf != werte["kopf"]:
+            raise Vorbedingung("Arbeitsbaum %s weicht ab (Kopf %s, HEAD %s)" % (pfad, oben, kopf), handgriff)
+    for grund in bed_unveraendert(naht, u.ziel):
+        raise Vorbedingung(grund, handgriff)
+    if vergleich is not None:
+        abweichung = set(vergleich) ^ set(inventar(naht, u.ziel))
+        if abweichung:
+            raise Vorbedingung("Inventar weicht ab: %s" % ", ".join(sorted({n for n, _ in abweichung})),
+                               "die genannten Dateien gegen %s pruefen" % journal_pfad(u.projekt, ".inventar.json"))
+
+
+def verlauf_kopieren(u):
+    """Nur der Verlauf der Grundkopie (`verlauf_offen` fragt `genau=True`)."""
+    seite = Seite("Grundkopie", u.ziel, u.quelle, u.ziel)
+    for projekte, eintrag, _ in verlauf_offen(SimpleNamespace(seiten=[seite])):
+        (ergebnis,) = kv.kopiere(projekte, [eintrag])
+        if ergebnis["status"] != "kopiert":
+            raise Vorbedingung("Claude-Verlauf: %s" % ergebnis["status"], "den Rest im Projekte-Ordner pruefen")
+
+
+def lies_repos(naht):
+    """{normierter Pfad: Repo-Id} der Orca-Repos dieses Rechners."""
+    daten = naht.orca("repo", "list")
+    repos = daten.get("repos") if isinstance(daten, dict) else None
+    if not (isinstance(repos, list) and all(
+            isinstance(r, dict) and isinstance(r.get("path"), str) and isinstance(r.get("id"), str) and r["id"]
+            for r in repos)):
+        raise Vorbedingung("Orca-Antwort unlesbar (repo list)", "orca repo list --json --environment local")
+    return {ot.norm(r["path"]): r["id"] for r in repos}
+
+
+def basis_soll():
+    """Die Orca-Basis, die zum Schalter-Eintrag von `ks-bau` passt."""
+    art, grund = lies_eintrag(wurzeln.CODE_ORDNERNAME)
+    if art == "unbrauchbar":
+        raise Vorbedingung(grund, befehl("zurueck", wurzeln.CODE_ORDNERNAME))
+    return (neuer_ort if art == "neu" else alter_ort)(wurzeln.CODE_ORDNERNAME)
+
+
+def orca_umzug(naht, u, j, ids):
+    """Ziel anmelden oder einblenden, Basis setzen, Quelle ausblenden. Was ausgeblendet wird, steht VOR
+    dem Aufruf im Journal, damit der Rueckweg es nie vergisst."""
+    ids.update(lies_repos(naht))
+    ziel, quelle = ot.norm(u.ziel), ot.norm(u.quelle)
+    if ziel in j["versteckt"]:
+        naht.orca("repo", "unhide", "--repo", "id:" + j["versteckt"][ziel])
+        del j["versteckt"][ziel]
+        schreib_journal(u.projekt, j)
+    elif not any(ot.norm(e["path"]) == ziel for e in lokale_setups(naht)):
+        naht.orca("repo", "add", "--path", u.ziel)
+    treffer = [e for e in lokale_setups(naht) if ot.norm(e["path"]) == ziel]
+    if len(treffer) != 1:
+        raise Vorbedingung("%d lokale Orca-Eintraege fuer %s, erwartet genau einer" % (len(treffer), u.ziel),
+                           ORCA_HANDGRIFF)
+    if u.projekt == wurzeln.CODE_ORDNERNAME:
+        soll = basis_soll()
+        if not gleicher_pfad(treffer[0].get("worktreeBasePath"), soll):
+            setze_basis(naht, treffer[0]["id"], soll)
+    if quelle in ids:
+        j["versteckt"][quelle] = ids[quelle]
+        schreib_journal(u.projekt, j)
+        naht.orca("repo", "hide", "--repo", "id:" + ids[quelle])
+
+
+def ersatz_befehle(u, schritt, versteckt, ids):
+    """Fertige Befehle fuer den gescheiterten Schritt (c) oder (d)."""
+    if schritt == "verlauf":
+        return ["python scripts/ks_claude_verlauf.py kopieren --alt-ort \"%s\" --neu-ort \"%s\" --genau --ja-echt"
+                % (u.quelle, u.ziel)]
+    if schritt != "orca":
+        return []
+    ziel, quelle = ot.norm(u.ziel), ot.norm(u.quelle)
+    aufrufe = []
+    if ziel in versteckt:
+        aufrufe.append(["repo", "unhide", "--repo", "id:" + versteckt[ziel]])
+    elif ziel not in ids:
+        aufrufe.append(["repo", "add", "--path", u.ziel])
+    if u.projekt == wurzeln.CODE_ORDNERNAME:
+        try:
+            soll = basis_soll()
+        except FEHLER:
+            soll = "<Basis>"
+        aufrufe.append(["project", "setup-update", "--setup", "<Setup-Id am Ziel>", "--worktree-base-path", soll,
+                        "--host", "local"])
+    aufrufe.append(["repo", "hide", "--repo", "id:" + (ids.get(quelle) or versteckt.get(quelle)
+                                                       or "<Repo-Id der Quelle>")])
+    return [orca_zeile(a) for a in aufrufe]
+
+
+def neues_journal(u, trees):
+    alt = u.journal
+    # Neue Richtung oder neuer Anlauf vom Ausgangsort: alle Schritte wieder offen.
+    weiter = bool(alt) and alt["nach"] == u.nach and u.steht == u.ziel
+    return {"version": wurzeln.UMZUG_VERSION, "projekt": u.projekt, "nach": u.nach, "alt": u.alt, "neu": u.neu,
+            "schritte": dict(alt["schritte"]) if weiter else dict.fromkeys(UMZUG_SCHRITTE, "geplant"),
+            "baeume": trees, "baeume_offen": u.baeume_offen,
+            "versteckt": dict(alt["versteckt"]) if alt else {}, "zeit": ""}
+
+
+def ziehe_grundkopie(naht, u, trees, bekannt):
+    """Die offenen Schritte. Exit 0 fertig, 1 Fehler (der Schritt bleibt offen)."""
+    j, ids, schritt = neues_journal(u, trees), {}, "ordner"
+
+    def merke(zustand):
+        j["schritte"][schritt] = zustand
+        j["zeit"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        schreib_journal(u.projekt, j)
+
+    def beginne():
+        merke("begonnen" if u.nach == "neu" else "zurueck-begonnen")
+
+    def erledigt():
+        if u.nach == "neu":
+            merke("erledigt")
+
+    def offen():
+        return j["schritte"][schritt] != FERTIG[u.nach]
+
+    begonnen = False
+    try:
+        if u.steht == u.quelle:
+            schreib_json(journal_pfad(u.projekt, ".inventar.json"), {"dateien": inventar(naht, u.quelle)},
+                         "umbenennen_" + u.projekt)
+        if offen():
+            vorher = j["baeume_offen"]
+            if u.steht == u.quelle:
+                j["baeume_offen"] = True
+                beginne()
+                begonnen = True
+                try:
+                    os.makedirs(os.path.dirname(u.ziel), exist_ok=True)
+                    os.rename(u.quelle, u.ziel)
+                except OSError:
+                    j["baeume_offen"] = vorher
+                    merke("geplant")
+                    raise
+                trees = {umgesetzt(p, u, u.ziel): w for p, w in trees.items()}
+                j["baeume"] = trees
+            begonnen = True
+            erledigt()
+            if not wurzeln.ordner_steht(os.path.join(u.ziel, ".git")) or wurzeln.pfad_steht(u.quelle):
+                raise Vorbedingung("nach dem Umbenennen stimmt die Platte nicht", "von Hand pruefen")
+            merke(FERTIG[u.nach])
+        begonnen = True
+
+        schritt = "verweise"
+        if offen() or j["baeume_offen"]:
+            beginne()
+            if trees:
+                naht.git("worktree", "repair", *trees, cwd=u.ziel)
+            erledigt()
+            # Verglichen wird nur ein eigenes Umbenennen (dieser Lauf oder der abgebrochene davor).
+            umbenannt = u.steht == u.quelle or u.baeume_offen
+            pruefe_baeume(naht, u, trees, lies_inventar(u.projekt) if umbenannt else None)
+            j["baeume_offen"] = False
+            merke(FERTIG[u.nach])
+
+        for schritt, tun in (("verlauf", lambda: verlauf_kopieren(u)),
+                             ("orca", lambda: orca_umzug(naht, u, j, ids))):
+            if offen():
+                beginne()
+                tun()
+                erledigt()
+                merke(FERTIG[u.nach])
+    except MESSFEHLER + (kv.VerlaufFehler,) as exc:
+        sag("FEHLER %s beim Schritt %s: %s" % (u.projekt, schritt, exc), sys.stderr)
+        for zeile in ersatz_befehle(u, schritt, j["versteckt"], ids):
+            sag("Ersatz:  %s" % zeile, sys.stderr)
+        zeige_wege(u.projekt, u.nach, bekannt)
+        return 1 if begonnen else 2
+    return 0
+
+
+def zeige_wege(projekt, nach, bekannt):
+    sag("weiter:  %s" % befehl_umbenennen(projekt, nach, bekannt), sys.stderr)
+    sag("zurueck: %s" % befehl_umbenennen(projekt, ANDERS[nach], bekannt), sys.stderr)
+
+
+def aussen_handgriffe(u):
+    """Nur Text, nichts davon wird ausgefuehrt."""
+    wechsel = "(alt %s, neu %s)" % (u.quelle, u.ziel)
+    code = u.ziel if u.projekt == wurzeln.CODE_ORDNERNAME else code_klon()
+    skripte = Path(code).as_posix() + "/scripts"
+    zeilen = [
+        "Herzschlag-Aufgabe %s: python \"%s/herzschlag_umstellen.py\"" % (wechsel, skripte),
+        "Codex-Haken %s: python \"%s/codex_haken_einrichten.py\" --datei "
+        "\"$env:ProgramData/OpenAI/Codex/hooks.json\" --schreiben" % (wechsel, skripte),
+        "Windows-Aufgaben und uebrige Bindungen %s: python \"%s/ks_ort_abgleich.py\" pruefen --ort \"%s\""
+        % (wechsel, skripte, os.path.dirname(neuer_ort(u.projekt))),
+    ]
+    if u.projekt == wurzeln.PAPIER_ORDNERNAME:
+        zeilen.append("Rechner-Variable KS_RUNNER_SPERRPFAD pruefen und, wenn sie auf den alten Pfad zeigt, "
+                      "samt Schreibsperre umsetzen %s" % wechsel)
+    for zeile in zeilen:
+        sag("Aussen-Handgriff: %s" % zeile)
+
+
+def umbenennen(naht, projekt, nach, bekannt, ja_echt):
+    """Exit 0: fertig, nichts zu tun oder Vorschau. 2: Abbruch vor der ersten Wirkung. 1: danach."""
+    def abbruch(grund):
+        sag("ABBRUCH %s, nichts geaendert: %s" % (projekt, grund), sys.stderr)
+        zeige_wege(projekt, nach, bekannt)
+        return 2
+
+    try:
+        u = lies_umzug(projekt, nach)
+        if u.fertig:
+            sag("%s: nichts zu tun, Grundkopie steht unter %s" % (projekt, u.ziel))
+            return 0
+        gruende, hinweise, trees = messe_umzug(naht, u, bekannt)
+        if u.steht == u.quelle:
+            sag("%s: Grundkopie %s -> %s, %d Arbeitsbaeume" % (projekt, u.quelle, u.ziel, len(trees)))
+        else:
+            sag("%s: Grundkopie steht schon unter %s (vorher %s); offene Schritte werden nachgeholt"
+                % (projekt, u.ziel, u.quelle))
+        for hinweis in hinweise:
+            sag("Hinweis: %s" % hinweis)
+        if not ja_echt or gruende:
+            aussen_handgriffe(u)
+        else:                               # unmittelbar vor der Wirkung neu
+            u = lies_umzug(projekt, nach)
+            gruende, _, trees = messe_umzug(naht, u, bekannt)
+    except MESSFEHLER as exc:
+        return abbruch(exc)
+    if gruende:
+        for grund in gruende:
+            sag("%s: Grund: %s" % (projekt, grund), sys.stderr)
+        return abbruch("%d Bedingungen nicht erfuellt" % len(gruende))
+    if not ja_echt:
+        sag("VORSCHAU, nichts veraendert. Ausfuehren: %s" % befehl_umbenennen(projekt, nach, bekannt))
+        return 0
+    ergebnis = ziehe_grundkopie(naht, u, trees, bekannt)
+    if ergebnis == 0:
+        sag("%s: fertig, Grundkopie steht unter %s" % (projekt, u.ziel))
+        aussen_handgriffe(u)
+    return ergebnis
+
+
 def ticket_nummer(wert):
     if not wert.isdigit():
         raise argparse.ArgumentTypeError("Ticket-Nummer muss eine Zahl sein: %r" % wert)
@@ -1229,8 +1798,16 @@ def main(argv=None, naht=None) -> int:
                    help="nur diese Tickets; ohne: alle Paare")
     p.add_argument("--nach", choices=("neu", "alt"), default="neu", help="Zielort (Vorgabe: neu)")
     p.add_argument("--ja-echt", action="store_true", help="wirklich verschieben; ohne: nur Vorschau")
+    p = unter.add_parser("umbenennen", help="eine Grundkopie samt Git-Verweisen an den neuen Ort und zurueck")
+    p.add_argument("--projekt", choices=PROJEKTE, required=True)
+    p.add_argument("--nach", choices=("neu", "alt"), default="neu", help="Zielort (Vorgabe: neu)")
+    p.add_argument("--bekannt", nargs="+", action="extend", default=[], metavar="<Pfad>",
+                   help="Ordner unter den alten Daechern, die bewusst stehen bleiben")
+    p.add_argument("--ja-echt", action="store_true", help="wirklich umbenennen; ohne: nur Vorschau")
     a = ap.parse_args(argv)
     naht = Lokal(ot.Naht() if naht is None else naht)
+    if a.befehl == "umbenennen":
+        return umbenennen(naht, a.projekt, a.nach, a.bekannt, a.ja_echt)
     if a.befehl == "verschieben":
         return verschieben(naht, a.ticket, a.nach, a.ja_echt)
     if a.befehl in ("umstellen", "zurueck"):
