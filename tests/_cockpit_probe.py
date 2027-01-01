@@ -50,7 +50,11 @@ def probedaten():
     daten["wiedervorlagen"]["nach_art"] = {"review_faellig": 1, "messweg_fehlt": 1,
         "review_fehlt": 0, "review_unlesbar": 0, "ausloeser_fehlt": 0,
         "messweg_unlesbar": 0, "messweg_ungemessen": 0}
-    daten["tests_ci"]["zaehlung"] = {"success": 1, "failure": 0, "skipped": 0, "sonstige": 0}
+    # W18: Teilzahlen der Schema-Probe müssen zueinander passen (je 1 Frage und 1 Marke, nichts außerhalb).
+    daten["leitstand"].update(wartet_grund=None)
+    daten["leitstand"]["wartet"].update(anzahl=2, frage=1, marke=1, aussen_frage=0, aussen_marke=0, alle={})
+    daten["leitstand"]["datei"]["fehler"] = None
+    daten["tests_ci"]["zaehlung"] ={"success": 1, "failure": 0, "skipped": 0, "sonstige": 0}
     daten["routinen"]["gesamt_ampel"] = "rot"
     daten["routinen"].update(orca_erreichbar=True, orca_grund=None, drift=[])
     daten["mutation_trend"]["ziele"][0]["aelter"] = 0  # E20: Zeilenzahlen müssen zueinander passen

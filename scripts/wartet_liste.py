@@ -19,7 +19,8 @@ beide Muster und Helfer kommen aus `ticket_sitzung`; dessen Import ist ohne Seit
 Konstanten, Regexe, Module und ein `sys.path`-Eintrag, kein Netz, kein Unterprozess, kein Schreiben).
 
 Ausgabe stdout: JSON-Liste (`ensure_ascii=True`, nach `nr` aufsteigend), je Ticket `nr` (int), `titel` (str),
-`frage` (str, Inhalt der Wartet-Zeile), `stand_notiz` (str oder null), `letzter_kommentar_id` (int oder null
+`frage` (str, Inhalt der Wartet-Zeile), `frage_echt` (str oder null: erster offener Grund, dessen Kennung nicht
+mit `halt-` beginnt; null = nur Marke), `stand_notiz` (str oder null), `letzter_kommentar_id` (int oder null
 ohne Kommentare). Mit `--seit N` zusaetzlich `neue_kommentare`: alle Kommentare mit Kennung > N, aelteste
 zuerst, je `id` (int), `autor` (login oder "?"), `zeit` (createdAt), `text` (body). Die Kennung ist die Zahl aus
 `url` hinter `#issuecomment-` (die Knoten-`id` von gh ist nicht ordnungsfaehig). stderr traegt nur Meldungen,
@@ -115,10 +116,14 @@ def _ein_ticket(t, seit, historie=None):
             return None, warnung, kennungen
         return None, None, kennungen
 
+    # W18: `halt-<Stempel>` schreibt die Maschine beim Lauf-Abbruch; jede andere offene Zeile ist eine Frage.
+    gruende = wm.offene_gruende(t.get("body"), kommentare, historie=historie)
     eintrag = {
         "nr": nr,
         "titel": _titel(t),
         "frage": inhalt,
+        "frage_echt": next((text for kennung, _, text in gruende
+                            if not (kennung or "").startswith("halt-")), None),
         "stand_notiz": _stand_notiz(t.get("body"), kommentare),
         "letzter_kommentar_id": kennungen[-1] if kennungen else None,
     }

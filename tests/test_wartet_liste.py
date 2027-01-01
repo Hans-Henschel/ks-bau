@@ -73,8 +73,10 @@ def test_beispiel_1_nennt_genau_die_zwei_offenen_tickets(monkeypatch, capsys):
     code, daten, err = _lauf(monkeypatch, capsys, gh)
     assert code == 0
     assert daten == [
-        {"nr": 1, "titel": "T1", "frage": "Go fuer A?", "stand_notiz": None, "letzter_kommentar_id": 11},
-        {"nr": 3, "titel": "T3", "frage": "Frage B", "stand_notiz": None, "letzter_kommentar_id": 13},
+        {"nr": 1, "titel": "T1", "frage": "Go fuer A?", "frage_echt": "Go fuer A?", "stand_notiz": None,
+         "letzter_kommentar_id": 11},
+        {"nr": 3, "titel": "T3", "frage": "Frage B", "frage_echt": "Frage B", "stand_notiz": None,
+         "letzter_kommentar_id": 13},
     ]
     assert all("neue_kommentare" not in e for e in daten)
     assert "WARNUNG: #2" in err                       # Marke gesetzt, juengste Zeile Nichts
@@ -201,3 +203,18 @@ def test_nach_nummer_sortiert_und_letzter_kommentar_null(monkeypatch, capsys):
 def test_leere_liste_ist_leeres_json(monkeypatch, capsys):
     code, daten, err = _lauf(monkeypatch, capsys, Gh(liste=[]))
     assert code == 0 and daten == [] and err == ""
+
+
+def test_frage_echt(monkeypatch, capsys):
+    """W18: `halt-`-Gründe sind Maschinentext; die erste andere offene Zeile ist die Frage, sonst null."""
+    halt = "Wartet auf Hans: [halt-20261117T100000Z] Lauf abgebrochen"
+    gh = Gh(liste=[
+        _t(1, kommentare=[_k(11, halt)]),
+        _t(2, kommentare=[_k(12, halt), _k(13, "Wartet auf Hans: Welche Variante?")]),
+        _t(3, body="## Wartet auf Hans\nGraph-Abbruch 20261117T100000Z: Probe"),
+        _t(4, kommentare=[_k(14, "Wartet auf Hans: [frage-a] Darf das weg?")]),
+    ])
+    code, daten, _err = _lauf(monkeypatch, capsys, gh)
+    assert code == 0
+    assert [e["frage_echt"] for e in daten] == [None, "Welche Variante?", None, "Darf das weg?"]
+    assert "Lauf abgebrochen" in daten[0]["frage"]
