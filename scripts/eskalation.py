@@ -1407,11 +1407,14 @@ def wahl_reihe(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
         if not ohne_aufruf and (karte.get(paar, {}).get("basismodell") in ausgeschlossene_basen
                 or start in basis_ausschluesse or start[1] in basis_ausschluesse):
             return "Basismodell ausgeschlossen"
-        start_ausgeschlossen = (start[1].casefold() in ausgeschlossene_namen
-                                or start in ausgeschlossene_startnamen)
+        # CLI-ungebundene Namen (z.B. Test-Schreiber) bleiben auch bei
+        # Rueckkehr und einem neuen Aufruf unzulaessig.
+        if start[1].casefold() in ausgeschlossene_namen:
+            return "Modell ausgeschlossen"
+        start_ausgeschlossen = start in ausgeschlossene_startnamen
         leeres_konto = rueckkehr and (paar in leere_paare or k["konto"] in leer_sperren)
-        # Bau uebergibt Art=konto als Startname; andere Rollen nutzen dieses
-        # Feld fuer Modell-/Versuchs-Ausschluesse, nicht fuer leere Konten.
+        # Nur CLI-gebundene Bau-Paare (Art=konto) zaehlen fuer die
+        # Leer-Konto-Ausnahme; reine Namensausschluesse niemals.
         konto_ausschluss = bau_rolle and start_ausgeschlossen
         if not ohne_aufruf and start_ausgeschlossen and not (leeres_konto and konto_ausschluss):
             return "Modell ausgeschlossen"

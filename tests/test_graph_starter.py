@@ -4082,7 +4082,8 @@ def test_3473_main_erkennt_ausdrueckliche_vorgabe_und_abkuerzung(monkeypatch, sc
     assert "--native" not in gesehen[0].ausdruecklich
 
 
-@pytest.mark.parametrize("startart", ["frisch", "teil", "pruefung", "fortsetzen", "fortsetzen_wechsel"])
+@pytest.mark.parametrize("startart", ["frisch", "teil", "pruefung", "fortsetzen", "fortsetzen_wechsel",
+                                        "fortsetzen_wechsel_audit_go"])
 @pytest.mark.parametrize("quittung_art", ["voll", "halb_cli", "halb_modell", "leer"])
 @pytest.mark.parametrize("angabe", ["keine", "paar", "halb_cli", "halb_modell"])
 def test_3473_konsument_start_fortsetzen_neustart_mit_echten_quittungen(
@@ -4100,10 +4101,15 @@ def test_3473_konsument_start_fortsetzen_neustart_mit_echten_quittungen(
     monkeypatch.setattr(gs, "_lade_quittung", lambda *a: {
         "run_id": "quelle", "start_angaben": gespeichert})
     faden = {"build_cli": paar[0], "build_model": paar[1], "wahl_grund": "Fadengrund"}
-    if startart == "fortsetzen_wechsel":
-        # Start A bleibt Pruef-/Quittungsidentitaet, wirksam baut B weiter.
+    if startart in {"fortsetzen_wechsel", "fortsetzen_wechsel_audit_go"}:
+        # Start A behaelt seinen Grund; B hat ein eigenes Herkunfts-Trio.
         faden.update(bau_cli_override="claude", bau_modell_override="claude-sonnet-5-5",
-                     plandoc_schreibmodell=paar[1])
+                     bau_grund_override="Wechselgrund", plandoc_schreibmodell=paar[1])
+        if startart == "fortsetzen_wechsel_audit_go":
+            monkeypatch.setattr(gs._gp(), "_check_test_gate", lambda state: (True, ""))
+            faden.update(eskalation_aktiv=True, pruefen_report={"exit_code": 0},
+                         letzte_quelle="pruefung", welle_id="TEST-5537")
+            faden.update(gs._gp().eskalation_node(faden))
     monkeypatch.setattr(gs._gp(), "faden_steuere_stand", lambda *a: {
         "fehler": None, "vorhanden": True, "werte": faden,
         "wartender_halt_grund": None})
@@ -4163,8 +4169,7 @@ def test_3473_konsument_start_fortsetzen_neustart_mit_echten_quittungen(
     else:
         assert _wert(cmd, "--build-cli") == paar[0]
     assert _wert(cmd, "--build-model") == paar[1]
-    grund = (None if startart == "fortsetzen_wechsel" else
-             "Fadengrund" if startart.startswith("fortsetzen") else "Neugrund" if zieht else
+    grund = ("Fadengrund" if startart.startswith("fortsetzen") else "Neugrund" if zieht else
              "Altgrund" if startart != "frisch" and angabe == "keine"
              and quittung_art == "voll" else None)
     if grund is None:
@@ -4176,20 +4181,23 @@ def test_3473_konsument_start_fortsetzen_neustart_mit_echten_quittungen(
     ausgabe = capsys.readouterr().out
     if startart == "pruefung":
         assert "einmalige Bau-Wahl" not in ausgabe
+    if startart == "fortsetzen_wechsel_audit_go":
+        assert f"{paar[0]}/{paar[1]}: Fadengrund" in ausgabe
+        assert "Wechselgrund" not in ausgabe
     if startart == "fortsetzen_wechsel":
         assert (f"baut weiter mit claude/claude-sonnet-5-5, gestartet mit {paar[0]}/{paar[1]}"
                 in ausgabe)
-        assert "Fadengrund" in ausgabe
+        assert "Wechselgrund" in ausgabe
         angaben = geschrieben[-1]["start_angaben"]
         assert _wert(angaben, "--build-model") == paar[1]
         assert gs._plan_modell_aus_angaben(angaben) == paar[1]
-        # Dieselbe echte Quittung erbt A ohne den Grund von B.
+        # Dieselbe echte Quittung erbt A mit As eigenem Grund.
         monkeypatch.setattr(gs, "_lade_quittung", lade_echt)
         fortsetz_quittung = lade_echt("ticket-42", "ticket-42", None)
         rc, neu = _run(monkeypatch, ["--von", "bau", "--bis", "bau"])
         assert rc == 0 and not zuege
         assert _wert(neu.call_for("graph"), "--build-model") == paar[1]
-        assert "--wahl-grund" not in neu.call_for("graph")
+        assert _wert(neu.call_for("graph"), "--wahl-grund") == "Fadengrund"
         # Gegencheck startet unabhaengig aus der Fortsetz-Quittung, nicht
         # aus dem inzwischen geschriebenen reinen Bau-Teil ohne Plan-Auftrag.
         monkeypatch.setattr(gs, "_lade_quittung", lambda *a: fortsetz_quittung)

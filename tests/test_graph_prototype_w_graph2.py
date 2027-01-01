@@ -249,9 +249,17 @@ def test_pflege01_bauerwechsel_und_override_vorrang(monkeypatch, bauer, expected
 def test_pflege01_rueckstufung_leert_paar(monkeypatch):
     monkeypatch.setattr(gp, "_check_test_gate", lambda state: (True, ""))
     state = dict(_base_state(), eskalation_aktiv=True, pruefen_report={"exit_code": 0},
-                 pruefer_paar_fest=[(0, "opencode", "mA")], pruefer_paar_bauer="some-model")
+                 pruefer_paar_fest=[(0, "opencode", "mA")], pruefer_paar_bauer="some-model",
+                 wahl_grund="Startgrund", bau_cli_override="claude",
+                 bau_modell_override="wechsel", bau_grund_override="Wechselgrund")
     out = gp.eskalation_node(state)
     assert out["pruefer_paar_fest"] == [] and out["pruefer_paar_bauer"] is None
+    state.update(out)
+    assert all(state[f] is None for f in (
+        "bau_cli_override", "bau_modell_override", "bau_grund_override"))
+    assert state["wahl_grund"] == "Startgrund"
+    assert gp.wirksames_bau_paar(state) == (
+        state["build_cli"], state["build_model"], "Startgrund")
 
 
 @pytest.mark.parametrize("stdout", ["", '{"findings":[]}'])
@@ -1268,7 +1276,8 @@ def test_no_go_zyklus_stufe_1_2_dann_abbruch(monkeypatch, capsys, grund):
     # der Board-Vorschlag entfaellt. Dieselbe Aussage (abbruch_node lief genau
     # einmal) jetzt ueber die laute stderr-Zeile.
     assert capsys.readouterr().err.count("[ESKALATION-ABBRUCH]") == 1
-    assert final["wahl_grund"] == grund
+    assert final["wahl_grund"] == "Grund des alten Modells"
+    assert final["bau_grund_override"] == grund
     # Nach Fortsetzen muss auch der naechste feste Bau den neuen Grund tragen.
     with patch.object(subprocess, "run", side_effect=fake_run):
         gp.build_node(final)
