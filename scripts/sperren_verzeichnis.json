@@ -2057,6 +2057,12 @@
       "haken": {"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/hooks/nachzug_melder.sh\" --abruf", "async": true}
     },
     {
+      "ereignis": "UserPromptSubmit",
+      "matcher": "",
+      "gruppe": {},
+      "haken": {"type": "command", "command": "f=\"$KS_SYSTEM_ORT/Bau_System.fremd/ks-bau/_haupt/scripts/hooks/disziplin_melder.sh\"; [ -f \"$f\" ] || f=\"$CLAUDE_PROJECT_DIR/scripts/hooks/disziplin_melder.sh\"; [ ! -f \"$f\" ] || bash \"$f\"", "timeout": 5}
+    },
+    {
       "ereignis": "Stop",
       "matcher": "",
       "gruppe": {},
@@ -2133,6 +2139,11 @@
     {"werkzeug": "question", "muster": "", "gehoert_zu": "`permission.question` = `deny`"}
   ],
   "meldet_nur": [
+    {
+      "haken": "disziplin_melder",
+      "starter": "scripts/hooks/disziplin_melder.sh",
+      "grund": "main() in scripts/hooks/disziplin_melder.py gibt nur additionalContext aus und liefert immer 0; keine Sperr-Entscheidung. scripts/hooks/disziplin_melder.sh endet mit exit 0."
+    },
     {
       "haken": "absender_vormerker",
       "starter": "scripts/hooks/absender_vormerker.sh",
