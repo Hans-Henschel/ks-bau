@@ -668,7 +668,7 @@ def bed_schalter():
 
 
 def bed_sauber(naht, s):
-    if naht.git("status", "--porcelain", cwd=s.ist).stdout.strip():
+    if naht.git("--no-optional-locks", "status", "--porcelain", cwd=s.ist).stdout.strip():
         return ["%s-Ordner hat ungesicherte Aenderungen: %s" % (s.name, s.ist)]
     return []
 
@@ -858,7 +858,7 @@ def verschiebe(naht, befund):
         naht.git("worktree", "move", s.quelle, s.ziel, cwd=s.haupt)
         oben = naht.git("rev-parse", "--show-toplevel", cwd=s.ziel).stdout.strip()
         kopf = naht.git("rev-parse", "HEAD", cwd=s.ziel).stdout.strip()
-        schmutz = naht.git("status", "--porcelain", cwd=s.ziel).stdout.strip()
+        schmutz = naht.git("--no-optional-locks", "status", "--porcelain", cwd=s.ziel).stdout.strip()
         if not gleicher_pfad(oben, s.ziel) or kopf != s.kopf or schmutz:
             raise Vorbedingung("%s: Git-Verweis am neuen Ort weicht ab (Kopf %s, HEAD %s, status %r)"
                                % (s.name, oben, kopf, schmutz), "git -C \"%s\" status" % s.ziel)
