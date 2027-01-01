@@ -2587,7 +2587,8 @@ def main(argv=None, quellen=None, root=None, inventar=None):
         if inventar is None and quellen is None:
             from programm_liste import sammeln
             from worker_tafel import werkstatt_wurzel
-            inventar = sammeln(root) if root_vorgegeben else sammeln(root, werkstatt=werkstatt_wurzel())
+            from worker_werte import text_wurzel
+            inventar = sammeln(root) if root_vorgegeben else sammeln(root, werkstatt=text_wurzel(werkstatt_wurzel()))
         stand = stand_pruefen(json.loads(args.stand), inventar) if args.stand is not None else None
         res = verarbeite(quellen if quellen is not None else Quellen(root, inventar=inventar),
                          stand, root, inventar=inventar)

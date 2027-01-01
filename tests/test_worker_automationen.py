@@ -17,6 +17,48 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
 
 import worker_automationen as wau
+
+
+# Naechster: test_soul_angleichen_setzt_werte_vor_vergleich_ein prueft nur eine Quelle.
+# Plan U6, Testliste | „je übriger Leser ein Fall in seiner vorhandenen Testdatei“.
+def test_text_ort_soul_angleichen_aus_werkzeug(tmp_path, monkeypatch):
+    from test_worker_werte import text_orte
+    w = text_orte(tmp_path, monkeypatch)
+    monkeypatch.setattr(wau, '_REPO', w.werkstatt)
+    for root, text in ((w.werkstatt, 'alt'), (w.werkzeug, 'neu')):
+        bots = root / 'docs/worker/bots'
+        bots.mkdir()
+        (bots / 'ks-probe.SOUL.md').write_text(text, encoding='utf-8')
+    bot = tmp_path / 'bots/ks-probe'
+    bot.mkdir(parents=True)
+    (bot / 'SOUL.md').write_text('alt', encoding='utf-8')
+    assert wau.soul_angleichen('ks-probe', schreiben=True, bots_dir=bot.parent, ausgabe=lambda t: None) == 0
+    assert (bot / 'SOUL.md').read_text(encoding='utf-8') == 'neu'
+    assert len(list((w.werkstatt / '_runtime/soul_sicherung').glob('*'))) == 1
+    assert not (w.werkzeug / '_runtime').exists()
+
+# Nachbesserung 3: vorhandener soul-Test schreibt aus einem normalen Ort, nicht aus einem Ticket.
+@pytest.mark.parametrize('rel', ['Bau_System.worktrees/7', 'ks-bau/7', 'kalter-stern/7'])
+def test_text_ort_soul_ticket_nur_anzeigen(tmp_path, monkeypatch, rel):
+    from test_worker_werte import text_orte
+    import worker_werte
+    w = text_orte(tmp_path, monkeypatch)
+    code = tmp_path / rel
+    quelle = code / 'docs/worker/bots/ks-probe.SOUL.md'
+    quelle.parent.mkdir(parents=True)
+    quelle.write_text('neu', encoding='utf-8')
+    monkeypatch.setattr(worker_werte, '__file__', str(code / 'scripts/worker_werte.py'))
+    bot = tmp_path / 'bots/ks-probe'
+    bot.mkdir(parents=True)
+    (bot / 'SOUL.md').write_text('alt', encoding='utf-8')
+    args = dict(repo=w.werkstatt, bots_dir=bot.parent, ausgabe=lambda t: None)
+    assert wau.soul_angleichen('ks-probe', **args) == wau.EXIT_ABWEICHUNG
+    with pytest.raises(WorkerFehler, match='Ticket-Ordner'):
+        wau.soul_angleichen('ks-probe', schreiben=True, **args)
+    assert (bot / 'SOUL.md').read_text(encoding='utf-8') == 'alt'
+    assert not (w.werkstatt / '_runtime').exists()
+
+
 from worker_ablage import WorkerFehler
 
 HAIKU = ("claude", "claude-haiku-5-5")
