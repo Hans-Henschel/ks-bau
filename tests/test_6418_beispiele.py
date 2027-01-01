@@ -22,6 +22,7 @@ for _ort in (ROOT, ROOT / "scripts", ROOT / "tests"):
 import abnahme_seite as ab  # noqa: E402
 import halte_tafel  # noqa: E402
 import nachzug  # noqa: E402
+import papier_pfade  # noqa: E402
 import ticket_sitzung  # noqa: E402
 import wartet_marke  # noqa: E402
 import welle_merge  # noqa: E402
@@ -43,17 +44,21 @@ CHAT = ("FERTIG: Erfundene Lampe leuchtet  \n\n**Gebaut:** Schirm | Fuß\n  eing
 HAUPTPLAN = ("# BAUPLAN — ERFUNDEN-01\n\n**Stand:** 2027-01-01 · **Bearbeiter:** Ticket-Sitzung\n\n"
              "## Ziel-Karte\n\n- **Ziel:** Erfundenes Ziel\n\n## Wellen\n\nnoch keine\n")
 
+# Wert: 120 s; Quelle: tests/test_halte_tafel_w_ht_2_beispiele.py (ZEITGRENZE_S).
+# Folge: Ein haengender Git-Aufruf wird als Timeout rot (testbau H6).
+ZEITGRENZE_S = 120
+
 
 def _git(ort, *args):
     return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.test", *args], cwd=ort,
                           capture_output=True, text=True, encoding="utf-8", stdin=subprocess.DEVNULL,
-                          check=False, **verborgen_kwargs())
+                          check=False, timeout=ZEITGRENZE_S, **verborgen_kwargs())
 
 
 def _papier_repo(basis):
     """Papier-Repo ohne `origin/main`; im Ursprung liegt genau ein Hauptplan (Ticket NUR_HAUPTPLAN)."""
     ursprung, papier = basis / "papier-origin", basis / "papier"
-    plan = ursprung / ("docs/vorhaben/erfunden/%d-probe/BAUPLAN_ERFUNDEN-01.md" % NUR_HAUPTPLAN)
+    plan = ursprung / papier_pfade.VORHABEN_ROOT / "erfunden" / ("%d-probe" % NUR_HAUPTPLAN) / "BAUPLAN_ERFUNDEN-01.md"
     plan.parent.mkdir(parents=True)
     plan.write_text(HAUPTPLAN, encoding="utf-8")
     papier.mkdir()
