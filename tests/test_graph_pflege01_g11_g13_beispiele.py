@@ -107,6 +107,12 @@ class StarterWelt:
             {("pi", "m1"), ("pi", "m2"), ("opencode", "m1"), ("codex", "gpt-x")}))
         monkeypatch.setattr(gs, "_schreibfaehige_clis", lambda: ("opencode", "claude", "codex", "pi"))
         self.starts = []
+        self.faden = None
+        # Die Prozessgrenze ist ersetzt: den vom Vorlauf gespeicherten Zustand
+        # ebenfalls an der Lesegrenze liefern, nicht mit der Quittung verwechseln.
+        monkeypatch.setattr(gp, "faden_steuere_stand", lambda *a: {
+            "fehler": None, "vorhanden": self.faden is not None,
+            "werte": self.faden, "wartender_halt_grund": None})
 
         def _kind(argv, python, log_pfad):
             self.starts.append(list(argv))
@@ -145,6 +151,10 @@ class StarterWelt:
                  "angelegt_at": "2026-12-01T00:00:00+00:00"}
         if mit_angaben:
             daten["start_angaben"] = self.angaben(argv)
+            args = gs.build_parser().parse_args(argv)
+            self.faden = {"build_cli": args.build_cli, "build_model": args.build_model}
+        else:
+            self.faden = None
         gs._schreibe_json_atomar(pfad, daten)
         os.utime(pfad, (jetzt - 3600, jetzt - 3600))
         return pfad
@@ -449,7 +459,13 @@ def test_beispiel_1_fortsetzen_uebernimmt_angaben(sw):
 # =========================================================================== #
 def test_beispiel_2_ausdrueckliches_geht_vor(sw):
     sw.quittung(sw.basis())
-    erg = sw.start(["--build-cli", "pi", "--build-model", "m2", "--fortsetzen", "go"])
+    fort = sw.start(["--build-cli", "pi", "--build-model", "m2", "--fortsetzen", "go"])
+    assert fort.rc == 0, fort.err
+    assert fort.args.build_model == "m1"  # Wie der Graph: Faden, kein Modellwechsel.
+    assert "massgeblich ist das Paar im Faden" in fort.out
+    sw.quittung(sw.basis())
+    # Ausdrueckliche Angaben gehen beim NEUSTART unveraendert vor.
+    erg = sw.start(["--build-cli", "pi", "--build-model", "m2", "--von", "plan"])
     assert erg.rc == 0, erg.err
     assert erg.args.build_model == "m2"
     assert erg.args.build_cli == "pi"
@@ -492,14 +508,14 @@ def test_beispiel_2_ausdrueckliches_geht_vor(sw):
 def test_beispiel_3_ohne_quittung_bleibt_pflicht_meldung(sw):
     ohne = sw.start(["--fortsetzen", "go"])
     assert ohne.rc == 2
-    assert "Fortsetzen braucht das gespeicherte Bau-Paar" in ohne.err, ohne.err
+    assert "Fortsetzen: Faden nicht lesbar oder nicht vorhanden" in ohne.err, ohne.err
     assert not ohne.starts and sw.quittungen() == []
 
     sw.quittung(sw.basis(), mit_angaben=False)
     vorher = sw.quittungen()
     alt = sw.start(["--fortsetzen", "go"])
     assert alt.rc == 2
-    assert "Fortsetzen braucht das gespeicherte Bau-Paar" in alt.err, alt.err
+    assert "Fortsetzen: Faden nicht lesbar oder nicht vorhanden" in alt.err, alt.err
     assert "Quittung ohne start_angaben" in alt.out + alt.err
     assert not alt.starts and sw.quittungen() == vorher
 

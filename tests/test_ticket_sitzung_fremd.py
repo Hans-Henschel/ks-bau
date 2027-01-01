@@ -511,6 +511,7 @@ def test_e8_werkstueck_startanleitung_erfuellt_plan_modell_pflicht(tmp_path, mon
     assert args.workspace_root == str(tmp_path / "werk stueck")
     assert '--plan-modell keins --plan-modell-grund "<Grund im Wortlaut>"' in text
     assert "Mit `--plan-auftrag`" in text
+    assert "entfällt `--plan-modell`" in text
 
 
 def test_werkstueck_ist_wiederholbar(w):
