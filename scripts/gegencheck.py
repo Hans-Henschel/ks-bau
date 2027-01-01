@@ -5203,10 +5203,9 @@ def _audit_start(args, pruefung_id, pairing):
                         raise ValueError("Geheimnis-Muster im Bericht gefunden")
                     ziel = lauf._laufordner() / "auftrag_mit_berichten.md"
                     grenze = r"(?![\w/\\-]|\.[\w-])"
-                    prueftext = re.sub(re.escape(str(prompt.resolve())) + grenze,
-                                       lambda m: str(ziel), prueftext)
-                    prueftext = re.sub(re.escape(prompt.resolve().as_posix()) + grenze,
-                                       lambda m: ziel.as_posix(), prueftext)
+                    prueftext = re.sub("(?:" + "|".join(map(re.escape, (
+                        str(prompt.resolve()), prompt.resolve().as_posix()))) + ")" + grenze,
+                        "(dieses Papier)", prueftext)
                     text = (prueftext + "\n\n## Bau-Bericht (vom Werkzeug angehängt; #5971)\n\n"
                             "Der Auftrag trug keinen Abschnitt „Bau-Bericht“. Nennt er oben "
                             "selbst lesbare Berichte mit Fundort, gelten sie ebenso als Prüfmaterial; "
@@ -5269,9 +5268,13 @@ def cmd_check(args, register=None):
         return EX_RUN_ERROR
 
     from hooks.checks.secret import _is_secret
-    if _is_secret(str(prompt_path.resolve())):
-        sys.stderr.write("GEHEIMNIS-RIEGEL: Gesperrter Papierpfad — nichts gelesen: %s\n" % prompt_path.resolve())
-        return EX_SECRET
+    for feld in ("prompt_file", "papier_datei", "ketten_papier", "fassungs_papier", "audit_plan_doc"):
+        pfade = [args.prompt_file] if feld == "prompt_file" else getattr(args, feld, None)
+        for pfad in filter(None, pfade or []):
+            pfad = Path(pfad).resolve()
+            if _is_secret(str(pfad)):
+                sys.stderr.write("GEHEIMNIS-RIEGEL: Gesperrter Papierpfad — nichts gelesen: %s\n" % pfad)
+                return EX_SECRET
 
     # SYS-ZIELFADEN-01 W5: Freigabe-Topf und Blindheit kommen allein aus der
     # Tabelle `PRUEF_ART_VERHALTEN` (eine Stelle).

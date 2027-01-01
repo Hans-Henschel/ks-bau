@@ -1949,7 +1949,7 @@ def _war8_lauf(repo, lauf_id, roh, *, monkeypatch, antwort, stufe="leicht",
 def _5971_handlauf(werk, issue, monkeypatch, capsys, *, abschnitt=False,
                   fehlt=False, schreibfehler=False, kollision=None, selbstpfad=False,
                   geheimnis=False, lesefehler=False, pfade=None, relativ=False,
-                  schluessel=False, laengere_pfade=False):
+                  schluessel=False, laengere_pfade=False, weiteres_schluessel=False):
     """Echter Handweg bis zu den gemeinsamen, an Modelle gesendeten Papieren."""
     repo, _ = werk
     _gc_grenzen(monkeypatch, issue, "GO", "erfolgreich")
@@ -2009,7 +2009,8 @@ def _5971_handlauf(werk, issue, monkeypatch, capsys, *, abschnitt=False,
     args = _war8_args(repo)
     args.audit_lauf = "probe5971"
     args.prompt_file = "plan.md" if relativ else prompt.as_posix()
-    zusatz = ziel if kollision == "papier" else repo / "zusatz.md"
+    zusatz = ziel if kollision == "papier" else repo / (
+        ".env.probe" if weiteres_schluessel else "zusatz.md")
     zusatz.parent.mkdir(parents=True, exist_ok=True)
     zusatz.write_bytes(b"Weiteres Papier\n")
     if lesefehler:
@@ -2026,16 +2027,17 @@ def _5971_handlauf(werk, issue, monkeypatch, capsys, *, abschnitt=False,
     if kollision == "papier":
         args.papier_datei[1] = str(zusatz.parent / ".." / zusatz.parent.name / zusatz.name)
     gelesen = []
-    if schluessel:
+    if schluessel or weiteres_schluessel:
+        gesperrt = zusatz if weiteres_schluessel else prompt
         echt_text, echt_bytes = Path.read_text, Path.read_bytes
 
         def text_lesen(pfad, *a, **kw):
-            if pfad == prompt:
+            if pfad.resolve() == gesperrt.resolve():
                 gelesen.append([f.function for f in __import__("inspect").stack()])
             return echt_text(pfad, *a, **kw)
 
         def bytes_lesen(pfad, *a, **kw):
-            if pfad == prompt:
+            if pfad.resolve() == gesperrt.resolve():
                 gelesen.append([f.function for f in __import__("inspect").stack()])
             return echt_bytes(pfad, *a, **kw)
 
@@ -2043,7 +2045,7 @@ def _5971_handlauf(werk, issue, monkeypatch, capsys, *, abschnitt=False,
         monkeypatch.setattr(Path, "read_bytes", bytes_lesen)
     code = gc.cmd_check(args)
     ausgabe = capsys.readouterr()
-    if schluessel:
+    if schluessel or weiteres_schluessel:
         assert gelesen == []
         assert code == gc.EX_SECRET
         assert gesendet == []
@@ -2128,7 +2130,9 @@ def test_5971_eigener_pfad_im_auftrag_zeigt_auf_ergaenzte_fassung(
     assert b"BERICHT-5971" in papiere[0]
     assert str(repo / "plan.md").encode() not in papiere[0]
     assert (repo / "plan.md").as_posix().encode() not in papiere[0]
-    assert report["prompt_file_ergaenzt"].encode() in papiere[0]
+    # Der Laufordner ist veränderlich; der Eigenverweis meint das Papier selbst.
+    assert b"(dieses Papier)" in papiere[0] and b"(dieses Papier)" in prompt
+    assert report["prompt_file_ergaenzt"].encode() not in papiere[0]
 
 
 def test_5971_relativer_aufruf_verfaelscht_keine_dateinamen(
@@ -2140,7 +2144,9 @@ def test_5971_relativer_aufruf_verfaelscht_keine_dateinamen(
         assert b"docs/bauplan.md" in text.splitlines()
         assert str(repo / "plan.md").encode() not in text
         assert (repo / "plan.md").as_posix().encode() not in text
-    assert report["prompt_file_ergaenzt"].encode() in papiere[0]
+    # Der Laufordner ist veränderlich; der Eigenverweis meint das Papier selbst.
+    assert b"(dieses Papier)" in papiere[0] and b"(dieses Papier)" in prompt
+    assert report["prompt_file_ergaenzt"].encode() not in papiere[0]
     assert str(pfade[0][0]).encode() in prompt
 
 
@@ -2184,12 +2190,33 @@ def test_5971_schluessel_datei_als_auftrag_wird_nie_gelesen(werk, issue, monkeyp
     _5971_handlauf(werk, issue, monkeypatch, capsys, schluessel=True)
 
 
+def test_5971_schluessel_datei_als_weiteres_papier_wird_nie_gelesen(
+        werk, issue, monkeypatch, capsys):
+    _5971_handlauf(werk, issue, monkeypatch, capsys, weiteres_schluessel=True)
+
+
+@pytest.mark.parametrize("feld", ["ketten_papier", "fassungs_papier", "audit_plan_doc"])
+def test_5971_schluessel_sperre_gilt_fuer_alle_papier_felder(werk, monkeypatch, feld):
+    repo, _ = werk
+    args = _war8_args(repo)
+    setattr(args, feld, [".env.probe"])
+
+    def papier_basis(**kwargs):
+        raise gc.wurzeln.WurzelFehler("5971 Papier-Ordner nicht bestimmbar")
+
+    aufrufe = []
+    monkeypatch.setattr(gc.wurzeln, "papier_basis", papier_basis)
+    monkeypatch.setattr(gc, "run_adapter", lambda *a, **kw: aufrufe.append((a, kw)))
+    assert gc.cmd_check(args) == gc.EX_SECRET
+    assert aufrufe == []
+
+
 def test_5971_laengerer_dateiname_bleibt_unveraendert(werk, issue, monkeypatch, capsys):
     _, vorher, (_, papiere), report, _ = _5971_handlauf(
         werk, issue, monkeypatch, capsys, laengere_pfade=True)
     for zeile in vorher.splitlines()[1:-1]:
         assert zeile in papiere[0].splitlines()
-    assert (report["prompt_file_ergaenzt"] + ".").encode() in papiere[0].splitlines()
+    assert b"(dieses Papier)." in papiere[0].splitlines()
 
 
 def test_5971_unlesbarer_auftrag_nennt_befehl(werk, issue, monkeypatch, capsys):
