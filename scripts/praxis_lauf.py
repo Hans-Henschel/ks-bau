@@ -879,14 +879,36 @@ def _fuehre_schritt(schritt, *, stille_max, ressourcen, befund) -> SchrittErgebn
     elif schritt.wegwerf_landen and code == 2:
         stdout, stderr = ("".join(strom).replace("\r\n", "\n") for strom in ausgabe)
         # Vertrag ticket_sitzung._uebergabe_lesen / landen --nur-pruefen:
-        # genau ein gezaehlter Mangel UND genau die fehlende Uebergabe.
+        # fehlende Uebergabe plus offene Fuellstaende nur in Pruef-Kommentaren.
         erwartet = (f"Uebergabe fehlt: {Path(schritt.cwd) / 'Uebergabe.md'}"
                     " - `landen <nr>` legt sie an")
         meldungen = stdout.splitlines()
         summen = re.findall(r"^Mangel gefunden: (\d+) - nichts geaendert, keine Landung\.$",
                             stderr, re.MULTILINE)
-        if summen != ["1"] or meldungen.count(erwartet) != 1:
+        praefix = ("ABBRUCH: offene Marke `Füllstand: offen (Router misst am Stopp)` "
+                   "im Prüf-Kommentar ")
+        fuellstand = [z for z in meldungen if z.startswith(praefix)]
+        nicht_leer = [z for z in meldungen if z.strip()]
+        block_start = len(nicht_leer)
+        if len(summen) == 1:
+            block_start = max(0, len(nicht_leer) - int(summen[0]))
+        unerwartet = list(dict.fromkeys(
+            z for i, z in enumerate(nicht_leer + stderr.splitlines())
+            if (block_start <= i < len(nicht_leer) or z.startswith("ABBRUCH"))
+            and z != erwartet and z not in fuellstand))
+        if (summen != [str(1 + len(fuellstand))]
+                or meldungen.count(erwartet) != 1 or unerwartet):
             grund = f"landen exit 2, unerwartete Maengel: {stdout.strip()} | {stderr.strip()}"
+            if unerwartet:
+                vorn = " | ".join(z if len(z) <= FEHLZEILE_MAX else
+                                   z[:FEHLZEILE_MAX - 1] + "…" for z in unerwartet)
+                grund = f"landen exit 2, unerwartete Maengel: {vorn} | {stdout.strip()} | {stderr.strip()}"
+        elif fuellstand:
+            hinweis = "; ".join("Füllstand offen im Prüf-Kommentar " +
+                                z[len(praefix):].split(" - nachtragen:", 1)[0]
+                                for z in fuellstand)
+            return SchrittErgebnis(schritt.name, code, time.monotonic() - start,
+                                   True, "gruen · Hinweis: " + hinweis)
     elif code not in schritt.erwartete_exits:
         grund = f"exit {code}"
         stdout = "".join(ausgabe[0]).replace("\r\n", "\n")
