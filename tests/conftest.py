@@ -391,7 +391,7 @@ def _build_rohausgabe_isoliert(request, tmp_path):
 def monkeypatch(_rot_tor_isoliert, _build_rohausgabe_isoliert, _e9_altwelt_eingaben,
                 _e3_auftrag_mit_diff_hermetisch, _spuren_umgebung_je_test,
                 _isolate_sys_path, _isolate_process_wide_profile_slots,
-                _graph_checkpoint_je_test, monkeypatch):
+                _graph_checkpoint_je_test, _papier_ort_repo_vorgabe, monkeypatch):
     """#5385/#5852: `monkeypatch` entsteht NACH jeder eigenen Isolation.
 
     Warum die Reihenfolge zaehlt: pytest baut in umgekehrter Reihenfolge ab.
@@ -405,7 +405,8 @@ def monkeypatch(_rot_tor_isoliert, _build_rohausgabe_isoliert, _e9_altwelt_einga
     Original her.
 
     Dasselbe gilt fuer Audit-Altwelt, hermetischen Auftrag und
-    Checkpoint-Vorgabe mit eigenen MonkeyPatch-Kontexten. Auch die manuellen Snapshots von Umgebung,
+    Checkpoint- und Repo-Papier-Vorgabe mit eigenen MonkeyPatch-Kontexten.
+    Auch die manuellen Snapshots von Umgebung,
     Suchpfad und Profil-Slots muessen zuletzt abbauen: sonst koennte undo()
     einen vom Test vor seiner Ersetzung veraenderten Wert zurueckschreiben.
     Fixtures, die selbst monkeypatch brauchen, sind keine Vorgaenger (Kreis).
@@ -865,6 +866,73 @@ def _git_nie_interaktiv(monkeypatch):
     """Setzt `GIT_NIE_INTERAKTIV` fuer jeden Test (E5a)."""
     for name, wert in GIT_NIE_INTERAKTIV.items():
         monkeypatch.setenv(name, wert)
+
+
+_GRAPH_TESTDATEIEN = {}
+
+
+@pytest.fixture(autouse=True)
+def _papier_ort_repo_vorgabe(request):
+    # #6346: Graph-Repo-Papier wie in der Warteschlange, ohne Git bei run-Fakes.
+    # Andere Testdateien und fremde Ordner suchen ihr Papier weiterhin echt.
+    import types
+
+    def nennt_graph(modul):
+        datei = vars(modul).get("__file__")
+        if datei is None:
+            return False
+        if datei not in _GRAPH_TESTDATEIEN:
+            _GRAPH_TESTDATEIEN[datei] = (
+                "graph_prototype_w_graph2" in Path(datei).read_text(encoding="utf-8"))
+        return _GRAPH_TESTDATEIEN[datei]
+
+    betroffen = nennt_graph(request.module)
+    if not betroffen:
+        for wert in request.module.__dict__.values():
+            modul = (wert if isinstance(wert, types.ModuleType)
+                     else sys.modules.get(getattr(wert, "__module__", None)))
+            if (isinstance(modul, types.ModuleType)
+                    and modul.__name__.split(".")[-1].startswith("test_")
+                    and nennt_graph(modul)):
+                betroffen = True
+                break
+    if not betroffen:
+        yield
+        return
+
+    def vergleich(pfad):
+        return os.path.normcase(os.path.realpath(str(pfad).replace("\\", "/")))
+
+    repo = vergleich(_REPO_ROOT)
+    quelle = vergleich(_SCRIPTS / "wurzeln.py")
+
+    def vorgabe(echt):
+        def papier(workspace_root, *args, **kwargs):
+            if vergleich(workspace_root) == repo:
+                return None
+            return echt(workspace_root, *args, **kwargs)
+        return papier
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.syspath_prepend(str(_SCRIPTS))
+        import wurzeln
+
+        module = {m for m in sys.modules.values() if isinstance(m, types.ModuleType)}
+        # regeln_index laedt pfadgenaue Kopien unter demselben sys.modules-Key;
+        # beide Besitzer behalten trotzdem ihre eigene wurzeln-Referenz.
+        for name in ("regeln_index", "scripts.regeln_index"):
+            if name in sys.modules:
+                module.add(sys.modules[name].wurzeln)
+        for modul in module | {wurzeln}:
+            datei = vars(modul).get("__file__")
+            if (datei is not None and Path(datei).name == "graph_prototype_w_graph2.py"
+                    and vergleich(datei) == vergleich(_SCRIPTS / "graph_prototype_w_graph2.py")):
+                patch.setattr(modul, "_PLAN_WURZEL_CACHE", {})
+            if (datei is None or Path(datei).name != "wurzeln.py"
+                    or vergleich(datei) != quelle):
+                continue
+            patch.setattr(modul, "ticket_papier_ordner", vorgabe(modul.ticket_papier_ordner))
+        yield
 
 
 # --- SYS-GRAPH-PFLEGE-01 E3: hermetischer Pruef-Auftrag --------------------
