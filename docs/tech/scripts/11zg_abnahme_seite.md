@@ -1,0 +1,48 @@
+# 11zg. Abnahme-Seiten — `scripts/abnahme_seite.py` (SYS-KOMMUNIKATION-01 AB-2, #6418)
+
+**Zweck.** Führt je Planer oder Initiative eine Seite `<nr>.md` und die Übersicht `README.md` auf dem Zweig `abnahme` in `Hans-Henschel/kalter-stern` (ohne gemeinsame Geschichte mit `main`, nie gelandet). Das Skript kopiert die Bilanz wörtlich aus dem jüngsten Abschluss-Stand am Ticket; alle Sätze kommen vom Aufrufer. Feste Adresse: `https://github.com/Hans-Henschel/kalter-stern/blob/abnahme/README.md`.
+
+## Aufrufe
+
+| Befehl | Wirkung |
+|---|---|
+| `text <seite> [--bereich "<Name>"] --text "<Sätze>"` | setzt Kopf oder Bereichs-Beschreibung; legt Seite und Übersichts-Zeile an |
+| `eintragen <nr> --seite <seite> --bereich "<Name>" --satz "<Satz>" --ziel "ja\|teils · <Grund>\|nicht geprüft"` | Zustand `neu`, Zeit jetzt, Bilanz wörtlich; ohne Bilanz Exit 1, nichts geschrieben |
+| `eintragen <nr> --seite <seite> --zustand offen\|geparkt` | Zeile ohne Bilanz; `--bereich`, `--satz` sind nur für eine neue Zeile Pflicht, `--ziel` ist ohne Angabe `—` |
+| `abnehmen <nr> [<nr> …] --hans-wort "<Zitat>"` | sucht die Nummern auf allen Seiten; nur `neu` wird `abgenommen`; leeres Zitat Exit 2 |
+| `pruefen <seite>` | liest nur: fehlende Einträge, falsche Zustände, abweichende Bilanzen, Größe |
+
+**Exit.** `0` ok · `1` Fehler, bei `pruefen` Lücke · `2` falscher Aufruf, bei `pruefen` Lesefehler.
+
+**Neue Seite.** `eintragen` legt keine Seite an; zuerst `text`.
+
+**Wiederholen.** Derselbe Befehl noch einmal erzeugt keine doppelte Zeile. Scheitert nur die Übersicht, meldet das Skript das mit Exit 1; die Wiederholung schreibt sie nach.
+
+## Form der Seite (Vertrag mit #6288)
+
+- Kopf `# <Name> ([#<nr>](…))`, optional ein Absatz, die Legenden-Zeile, je Bereich `## <Bereich>`, Beschreibung, Tabelle; zuletzt `## Bilanzen`.
+- Spalten: `Zustand` · `Ticket` · `Was jetzt anders ist / woran es hängt` · `Ziel getroffen` · `Datum, Uhrzeit`.
+- Zustände `neu` · `offen` · `abgenommen` · `geparkt`, in dieser Ordnung, darin das Jüngste oben.
+- Am Ende der Datums-Zelle: `<!-- ks-zeile <nr> <zustand> <ISO-Zeit mit Zeitzone> -->`. Zeiten sind `Europe/Berlin`.
+- In Zellen sind `|` als `\|`, `\` als `\\`, `<` als `&lt;` geschrieben; Zeilenumbrüche werden Leerzeichen.
+- Bilanz unter `### Bilanz #<nr>` (Anker `#bilanz-<nr>`): Titel, Herkunft mit Link auf den Kommentar, ggf. Hans' Wort, Bilanz in `> `-Zeilen (dieselbe Form wie `wartet_marke.bilanz_anhaengen`), Rücksprung.
+- `README.md`: je Seite Link, Zahl `neu`, Zahl `offen`, letzte Änderung; Marke `<!-- ks-uebersicht -->`. Ohne diese Marke (Platzhalter) wird die Datei ersetzt.
+- Lesen: `repos/Hans-Henschel/kalter-stern/contents/<nr>.md?ref=abnahme`.
+
+**Von Hand ändern.** Das Skript liest nur seine eigene Form zeichengleich. Nach einer Hand-Änderung brechen die schreibenden Befehle ab, statt etwas still zu verwerfen.
+
+## Lese-Funktion für AB-3
+
+`fertig_eintrag(nr, *, seiten=None, ticket=None)` → `None` oder `{"seite", "zustand", "url", "herkunft_aktuell", "bilanz_gleich"}`; ohne Schreibzugriff, Lesefehler als `abnahme_seite.Fehler`.
+
+## Werte und Grenzen
+
+- `GH_SEKUNDEN` 60 je Aufruf (wie `wartet_marke.GH_ZEITLIMIT`): danach laute Meldung.
+- `VERSUCHE` 3 Schreibversuche bei Konflikt (⚠ BAUCH): danach Exit 1.
+- `GROESSE_LUECKE` 900 KiB: `pruefen` meldet eine Lücke. Liefert GitHub zu einer Datei keinen Inhalt (über 1 MB), bricht jeder Befehl ab. Das Schreiben begrenzt die Größe nicht; Auslagerung ist geparkt (AB-P1).
+- `pruefen` erkennt „ohne Einzelwort geschlossen“ am Schließ-Kommentar (letzter Kommentar bis `closedAt`), der mit `Halte-Tafel abschluss=` beginnt.
+- Rechnerlast: je Befehl wenige Aufrufe; `pruefen` liest den Unter-Ticket-Baum (ein Aufruf je Ticket mit Kindern) und je geschlossenem, nicht eingetragenem oder eingetragenem Ticket mit Bilanz ein Ticket.
+
+**Rückweg.** Skript zurücknehmen; der Zweig kann stehen bleiben. Ihn zu löschen braucht Hans' Wort.
+
+**Tests:** `tests/test_abnahme_seite.py` (GitHub als Attrappe; echtes GitHub-Verhalten und Browser-Ansicht prüft er nicht).

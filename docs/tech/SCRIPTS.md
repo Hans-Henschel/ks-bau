@@ -1355,6 +1355,10 @@ Text: [docs/tech/scripts/11zd_worker_spielwissen.md](scripts/11zd_worker_spielwi
 
 Text (Zweck, Aufrufe, Exit-Codes, Dateiformen, Risiken und Grenzen): [docs/tech/scripts/11ze_worker_werte.md](scripts/11ze_worker_werte.md) — `ausgeben <rel> [--wurzel <Ordner>] [--ziel <Datei>]`, `gleichlauf --werkstatt <Repo> [--muster <Repo>] [--werte <Datei>] [--stand origin/main]`; fehlende Werte führen zum Abbruch, keine Zugangsdaten.
 
+## Abnahme-Seiten — `scripts/abnahme_seite.py` *(SYS-KOMMUNIKATION-01 AB-2, #6418)*
+
+Text: [docs/tech/scripts/11zg_abnahme_seite.md](scripts/11zg_abnahme_seite.md) — `text` · `eintragen` · `abnehmen` · `pruefen` (liest nur); führt die Seiten auf dem Zweig `abnahme` in kalter-stern, Form ist Vertrag mit #6288.
+
 ## 1. Standard-Checks (Befehle, keine Skripte)
 
 Text: `docs/tech/scripts/1_standard_checks_befehle_keine_skripte.md`

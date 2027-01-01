@@ -2731,4 +2731,14 @@ def test_ab1_surrogat_bricht_hook_nach_zustellung_nicht_ab(meldung, capsys):
     staende = meldung.auto_staende()
     assert len(staende) == 1
     assert wartet_marke.bilanz_abtrennen(_ab1_text(meldung, staende[0]))[1].endswith("kaputt \\ud800 Ende")
-    assert "Surrogat" in aus + err and "nicht gesendet" not in aus + err
+    assert "Surrogat" in aus + err and "nicht gesendet" not in aus + err
+
+
+def test_ab1_importfehler_nach_zustellung_meldet_nur_fehlenden_stand(meldung, capsys, monkeypatch):
+    """#6418: nach erfolgreicher Zustellung darf ein Importfehler nicht als "nicht gesendet" ankommen."""
+    monkeypatch.setitem(sys.modules, "ticket_sitzung", None)
+    aus, _ = meldung.bericht(capsys, FERTIG)
+    grund = json.loads(aus)["reason"]
+    assert "FERTIG zugestellt, aber Abschluss-Stand am Ticket nicht geschrieben" in grund
+    assert "nicht gesendet" not in grund
+    assert meldung.auto_staende() == []
