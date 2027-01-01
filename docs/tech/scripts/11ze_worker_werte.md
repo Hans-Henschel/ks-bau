@@ -154,11 +154,17 @@ Für einen eigenen Betrieb die vier Dateien `zeitplan.beispiel.json`,
 `routinen_ausserhalb.beispiel.json`, `newsfeed.quellen.beispiel.json` und
 `newsfeed.repos.beispiel.json` aus `docs/worker/` in den eigenen Worker-Ordner
 kopieren, jeweils `.beispiel` aus dem Namen entfernen und anpassen:
-Chat-Tickets, `<Hauptordner>`, Termine, Modelle, Feeds, Konten und Repos sowie
-Einträge der Außen-Liste durch eigene Angaben ersetzen. Im Zeitplan sind alle
-Routinen, Wachen und externen Aufgaben ausdrücklich aus; erst nach dem Anpassen
-die gewünschten Routinen einschalten und ihre Wecker nach der jeweiligen Anleitung
-einrichten. Die Kunst-Aufgabe der Außen-Liste ist nur angekündigtes Inventar;
+Chat-Tickets, Termine, Modelle, Feeds, Konten und Repos sowie Einträge der
+Außen-Liste durch eigene Angaben ersetzen. Der Platzhalter `<Hauptordner>` bleibt
+stehen; die Skripte setzen ihn selbst ein (`aufgaben_dateien()` in
+`scripts/ks_ort_abgleich.py`, `soll_wecker()` in `scripts/worker_automationen.py`).
+Im Zeitplan sind alle Routinen, Wachen und externen Aufgaben ausdrücklich aus;
+erst nach dem Anpassen die gewünschten Routinen, Wachen und externen Aufgaben
+einschalten und ihre Wecker nach der jeweiligen Anleitung einrichten. Beim
+Einschalten einer Routine oder externen Aufgabe `seit` auf den Tag des ersten erwarteten Termins setzen
+(sonst meldet die Tafel einen Ausfall; Wachen haben kein `seit`); Ablauf wie
+unter „Wieder ein, je Routine“ (Abschnitt 11h-3, „Pausieren und wieder einschalten“)
+in `11h_worker_start.md`. Die Kunst-Aufgabe der Außen-Liste ist nur angekündigtes Inventar;
 sie legt keine Windows-Aufgabe an. Die Beispiele werden nicht automatisch gelesen;
 die vier Betriebsdateien bleiben in der Werkstatt unverändert. Wer eine Routine
 hinzufügt oder entfernt, zieht das Zeitplan-Beispiel im selben Antrag nach;
