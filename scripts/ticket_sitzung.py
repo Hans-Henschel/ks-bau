@@ -2830,6 +2830,10 @@ def _station_maengel(station, ordner, basis_sha, plan_namen, kommentare, nr, bef
     try:
         basis_baum, kopf_baum = _git_baum(ordner, basis_sha), _git_baum(ordner, "HEAD")
         umzuege = _beispiele_verschiebungen(ordner, basis_sha)
+        netto = git("-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", "-z",
+                    "%s..HEAD" % basis_sha, cwd=str(ordner), check=False, roh=True)
+        if netto.returncode != 0:
+            raise ValueError("Netto-Diff nicht lesbar: %s" % (netto.stderr or netto.stdout).strip())
     except (ValueError, OSError) as exc:
         return ["ABBRUCH: Station %s nicht pruefbar: %s" % (station, exc)], []
 
@@ -2837,8 +2841,10 @@ def _station_maengel(station, ordner, basis_sha, plan_namen, kommentare, nr, bef
         return os.path.basename(pfad).startswith("BAUPLAN_") and pfad.endswith(".md")
 
     # Inhaltsgleiche Umzuege fehlen im Manifest, koennen hier aber neu sein (Vorgaenger kein Plan oder
-    # fremd): jedes Umzugsziel laeuft durch den Vergleich unten.
-    namen = set(plan_namen) | {neu for neu, _exakt in umzuege.values()}
+    # fremd): jedes Umzugsziel laeuft durch den Vergleich unten. Der Netto-Diff ergaenzt, was nur in
+    # einem Merge-Commit dazukam (das Manifest liest `git log` ohne Merge-Diffs).
+    namen = (set(plan_namen) | {neu for neu, _exakt in umzuege.values()}
+             | {p for p in netto.stdout.split("\0") if ist_plan(p)})
     import gate_vorflug
     maengel, hinweise, fremde = [], [], {}
     for pfad in sorted(namen):
@@ -2876,7 +2882,7 @@ def _station_maengel(station, ordner, basis_sha, plan_namen, kommentare, nr, bef
                 continue
         try:
             frueher = _fruehere_namen(ordner, basis_sha, pfad, text)
-        except ValueError as exc:
+        except (ValueError, OSError) as exc:
             maengel.append("ABBRUCH: Station %s: %s nicht pruefbar: %s" % (station, pfad, exc))
             continue
         dateinamen = {os.path.basename(p).casefold() for p in (pfad, alt, *frueher) if p}
