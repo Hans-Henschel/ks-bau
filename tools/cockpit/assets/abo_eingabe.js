@@ -223,13 +223,16 @@
   const knopf = (k, n) => a => a.dataset.k === k && a.dataset.act === n;
   // Angefangen: getippt, gewaehlt oder mit offener Rueckfrage.
   const angefangen = x => x.geaendert || x.gewaehlt || x.doppel || x.hoch;
-  // Mit angefangener Eingabe wechselt der Monat nicht; der Fokus geht dorthin.
+  // Mit angefangener Eingabe wechselt der Monat nicht. Wer schon darin steht (die
+  // Antwort trifft beim Tippen ein), behaelt Feld, Cursor und Markierung; sonst
+  // geht der Fokus dorthin.
   function bleibtOffen() {
     const k = [...e.keys()].find(k => angefangen(e.get(k)));
     if (k === undefined) return false;
     melde('Bitte erst speichern oder verwerfen, dann den Monat wechseln.');
-    const x = e.get(k);
-    male(x.doppel || x.hoch ? [knopf(k, 'zu')] : [feld(k, 'betrag'), feld(k, 'name'), feld(k, 'tag'), a => a.dataset.k === k && a.dataset.f === 'wahl', knopf(k, 'sichern'), knopf(k, 'zu')]);
+    const x = e.get(k), dort = e.get(d.activeElement?.dataset.k);
+    if (dort && angefangen(dort)) male();
+    else male(x.doppel || x.hoch ? [knopf(k, 'zu')] : [feld(k, 'betrag'), feld(k, 'name'), feld(k, 'tag'), a => a.dataset.k === k && a.dataset.f === 'wahl', knopf(k, 'sichern'), knopf(k, 'zu')]);
     return true;
   }
   async function wechsle(ziel, von) {

@@ -1767,6 +1767,43 @@ def test_w16_monatswechsel_schuetzt_getipptes(welt, monkeypatch):
     titel(p, 'Du zahlst im Dezember')
 
 
+def test_w16_tippen_waehrend_des_monatswechsels(welt, monkeypatch):
+    # Nachbar: test_w16_monatswechsel_schuetzt_getipptes tippt vor dem Pfeil, nicht waehrend der Abfrage. W13 Beispiel 54.
+    p = oeffne(welt)
+    erreicht, frei_ = threading.Event(), threading.Event()
+    antwort = ad.Anfrage.antworte
+    def halten(self, code, obj):
+        if self.command == 'GET' and self.headers.get('X-KS-Monat'):
+            erreicht.set()
+            assert frei_.wait(DECKEL), 'Antwort nicht freigegeben'
+        return antwort(self, code, obj)
+    monkeypatch.setattr(ad.Anfrage, 'antworte', halten)
+    def tippen_waehrend_des_wechsels(name, davor, danach):
+        erreicht.clear()
+        frei_.clear()
+        # Die Meldung eines frueheren Durchgangs darf die neue Antwort nicht vortaeuschen.
+        p.evaluate("document.querySelector('#ae-meldung span').textContent = ''")
+        try:
+            monat_knopf(p, 'Monat zurück: November').click()
+            warte_bis(erreicht.is_set, DECKEL, 'Monatswechsel hat den Dienst nicht erreicht')
+            if name == 'Anbieter':
+                p.get_by_role('button', name='Neues Abo', exact=True).click()
+            f = p.get_by_label(name, exact=True)
+            f.click()
+            p.keyboard.type(davor)
+        finally:
+            frei_.set()
+        expect(p.locator('#ae-meldung')).to_contain_text('Bitte erst speichern oder verwerfen')
+        p.keyboard.type(danach)
+        expect(f).to_have_value(davor + danach)
+        expect(f).to_be_focused()
+        titel(p, 'Du zahlst im Dezember')
+        f.press('Escape')
+
+    tippen_waehrend_des_wechsels('Claude A, Preis im Monat', '19', '0')
+    tippen_waehrend_des_wechsels('Anbieter', 'Pro', 'be')
+
+
 def test_w16_naechster_monat_ist_vorschau(welt):
     # Nachbar: test_w16_preis_ab_januar_steht_an_der_zeile sieht den Januar nicht. W13 Beispiel 55.
     p = oeffne(welt)

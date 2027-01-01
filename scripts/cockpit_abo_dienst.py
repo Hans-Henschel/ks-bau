@@ -32,7 +32,8 @@ Eintrag; spaet: Folgemonat): laufender Monat, `gezeigt` sagt welcher.
 summe, kosten, anbieter und aufgaben gelten fuer den gezeigten Monat; heute,
 monat, naechster und abos_* bleiben beim echten Tag. Ein anderer Monat nennt
 nur darin laufende Abos und keine Preis- oder Konto-Frage, ein kommender auch
-keine Aufladungs-Frage. Aktion `keine` gilt nicht fuer kommende Monate.
+keine Aufladungs-Frage und rechnet ohne Aufladungen (summe, kosten,
+aufladungen.zahl 0). Aktion `keine` gilt nicht fuer kommende Monate.
 POST /eingabe -> {art: gespeichert|anzeige|nicht_gespeichert|unklar|doppelt|
  merkmal, meldung, gespeichert: {zeit,text}|null, stand: obiger Stand|null}.
 Nur GET enthaelt merkmal. POST hat exakt aktion und die Felder aus AKTIONEN;
@@ -387,9 +388,11 @@ def stand(ziel, nachzug, *, jetzt=None, monat=None):
     anfang, ende = date(jahr, mon, 1), date(jahr, mon, monthrange(jahr, mon)[1])
     zurueck = nachbarmonat(gezeigt, -1) if gezeigt > frueh else None
     vor = nachbarmonat(gezeigt, 1) if gezeigt < spaet else None
-    kosten = rk.monatskosten(liste, jahr, mon)
     # Auch die Abo-Zwischensummen entstehen nur im Rechenkern, nicht hier.
     nur_abos = {**liste, 'aufladungen': []}
+    # Die Vorschau zaehlt keine Aufladung, auch keine mit kuenftigem Datum.
+    gerechnet = nur_abos if lage == 'kommend' else liste
+    kosten = rk.monatskosten(gerechnet, jahr, mon)
     abos_jetzt = summe_oder_null(rk.monatskosten(nur_abos, h.year, h.month))
     abos_naechst = summe_oder_null(rk.monatskosten(nur_abos, folge.year, folge.month))
     uebersicht = nachzug.lage(jetzt)
@@ -415,7 +418,7 @@ def stand(ziel, nachzug, *, jetzt=None, monat=None):
                     aufgaben.append(dict(art='erstpreis', anbieter=p, name=n, ab=a['ab'], bis=a['bis'],
                         text=abo_name(p, n) + ': Was kostet es?' + (' ab ' + tag(a['ab'], h) if a['ab'] else '')
                              + (' bis ' + tag(a['bis'], h) if a['bis'] else '')))
-        lad = [z for z in liste['aufladungen'] if z['anbieter'] == p and anfang.isoformat() <= z['datum'] <= ende.isoformat()]
+        lad = [z for z in gerechnet['aufladungen'] if z['anbieter'] == p and anfang.isoformat() <= z['datum'] <= ende.isoformat()]
         alle_lad = sorted((z for z in liste['aufladungen'] if z['anbieter'] == p), key=lambda z: z['datum'])
         auf = p in liste['aufladbar']
         keine = rk.keine_aufladung(liste, p, (anfang, ende))

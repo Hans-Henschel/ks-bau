@@ -906,6 +906,19 @@ def test_w16_keine_aufladung_nicht_im_kommenden_monat(welt, monkeypatch):
     assert [a for a in anfrage(welt)[2]['aufgaben'] if a['art'] == 'aufladung']
 
 
+def test_w16_vorschau_ohne_vorgemerkte_aufladung(welt, monkeypatch):
+    # Nachbar: test_w16_stand_je_monat hat keine Aufladung im kommenden Monat. W13 Beispiel 55.
+    _uhr_stellen(monkeypatch)
+    _monatsliste(welt, [_abo('Claude', 'A', 137, None, '2026-12-31'), _abo('Claude', 'A', 83, '2027-01-01'),
+                        _abo('Command Code', 'Abo', 17)],
+                 aufladungen=[('2027-01-05', 29)])
+    st = _im_monat(welt, '2027-01')[2]
+    cc = next(p for p in st['anbieter'] if p['name'] == 'Command Code')
+    assert (st['lage'], st['summe'], st['kosten']['bekannt_eur']) == ('kommend', 100, 100)
+    assert (cc['summe'], cc['anteil']) == ('17 €', 17)
+    assert (cc['aufladungen']['zahl'], cc['aufladungen']['summe'], cc['aufladungen']['eintraege']) == (0, '0 €', [])
+
+
 def test_w16_zeile_passt_zur_monatssumme(welt, monkeypatch):
     # Nachbar: test_w16_stand_je_monat; hier mehrere Abschnitte desselben Abos.
     _uhr_stellen(monkeypatch)

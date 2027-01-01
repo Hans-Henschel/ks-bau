@@ -282,7 +282,8 @@ HTTP-Grenze; kein Test legt Aufgaben an oder startet den Dienst dauerhaft.
   Monat mit Eintrag (Abo-Beginn, Aufladung, „Es gab keine“) bis Folgemonat; Abos
   ohne Beginn verschieben sie nicht. Die Felder `gezeigt`, `lage`, `zurueck`,
   `vor` samt Namen stehen im Modul-Kopf. Die Summe eines Monats kommt aus
-  `monatskosten()`; die Abo-Zeilen anderer Monate (`monats_zeile()`) zeigen den
+  `monatskosten()`, für den kommenden Monat ohne Aufladungen (auch künftig
+  datierte); die Abo-Zeilen anderer Monate (`monats_zeile()`) zeigen den
   Abschnitt, den diese zählt. Jede angefangene Eingabe gehört zu dem Monat, in
   dem sie begonnen wurde; zeigt die Seite einen anderen, bleibt sie nur lesbar
   mit „Diese Eingabe gehört zu …“ und „Verwerfen“. Ein anderer Monat heißt nur
