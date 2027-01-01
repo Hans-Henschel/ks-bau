@@ -12012,20 +12012,34 @@ def anlage_wiederaufnahme():
             "danach reparieren oder neu anlegen.")
 
 
+def _zweig_steht(naht, name, sha, cwd=None):
+    """Steht der lokale Zweig `name` im Repo `cwd` genau auf `sha`?"""
+    return naht.git("rev-parse", "--verify", "--quiet", f"refs/heads/{name}", erlaubt=(0, 1),
+                    **_cw(cwd)).stdout.strip() == sha
+
+
+def _zweig_ausgecheckt(naht, name, cwd=None):
+    """Fuehrt ein Arbeitsordner des Repos (auch ein verwaister Eintrag) den Zweig `name`?"""
+    liste = naht.git("worktree", "list", "--porcelain", "-z", **_cw(cwd)).stdout
+    return f"branch refs/heads/{name}" in liste.split("\0")
+
+
 def ruhe_zweig_suchen(naht, nr, weiter, cwd=None):
     """E4 (a), (b), U6 F4: vor `orca worktree create` den gesicherten Ticket-Zweig suchen (auch ohne Ruhe-Vermerk).
 
-    Lokaler Zweig `ticket/<nr>-*` ohne Ordner: Abbruch (Orca vergaebe sonst ein Zahl-Suffix, der neue
-    Ordner haette die Arbeit nicht). Kein Remote-Zweig: None (heutiger Weg). Genau einer: frisch geholt,
-    (Name, Kopf). Mehrere: Abbruch. Keine eigenen Zeitgrenzen (Quelle: Kopf-Text).
+    Lokaler Zweig `ticket/<nr>-*` ohne Ordner ist kein Hindernis, wenn er der einzige ist, Name und Kopf dem
+    einzigen Zweig auf origin gleichen und kein Arbeitsordner ihn ausgecheckt hat; er gilt dann als gesichert.
+    Sonst Abbruch: Er kann Arbeit tragen, die auf origin fehlt. Kein Remote-Zweig: None (heutiger Weg).
+    Genau einer: frisch geholt, (Name, Kopf). Mehrere: Abbruch. Keine eigenen Zeitgrenzen (Quelle: Kopf-Text).
     `cwd` (B'7.3b (e)): das Repo, in dem gesucht wird (ks-bau-Klon oder Papier-Grundkopie)."""
     kw = _cw(cwd)
     lokal = naht.git("branch", "--list", f"ticket/{nr}-*", "--format=%(refname:short)", **kw).stdout.split()
-    if lokal:
+    remote = _remote_ticket_zweige(naht, nr, cwd)
+    if lokal and not (len(remote) == 1 and lokal == [remote[0][0]] and _zweig_steht(naht, *remote[0], cwd)
+                      and not _zweig_ausgecheckt(naht, remote[0][0], cwd)):
         raise Abbruch(f"Ticket #{nr}: lokaler Zweig ohne Ordner ({', '.join(lokal)}): erst "
                       f"`python scripts/orca_ticket.py ruhen --ticket {nr} --hans-wort ...` (sichert und "
                       f"räumt ihn); nichts angelegt{weiter('Ordner nicht')}")
-    remote = _remote_ticket_zweige(naht, nr, cwd)
     if not remote:
         return None
     if len(remote) > 1:
@@ -12760,6 +12774,15 @@ def starten(naht, args):
                 eltern = "id:" + eltern[1]["id"]
             eltern_flags = (("--no-parent",) if eltern is None or ferne_eltern is not None
                             else ("--parent-worktree", eltern))
+            # M9: Mit vorhandenem Pull-Request nimmt Orca den naechsten Zweig-Namen, ausser der Zweig steht schon
+            # lokal auf dem Basis-Commit. Ohne `--force`; nach einem Orca-Fehler bleibt er stehen (nichts loeschen).
+            if gesichert is not None:
+                such_repo = bau_klon if weg == "ks-bau" else None
+                try:
+                    if not _zweig_steht(naht, *gesichert, such_repo):
+                        naht.git("branch", *gesichert, **_cw(such_repo))
+                except Abbruch as exc:
+                    raise Abbruch(f"{exc}{weiter('Ordner nicht')}") from exc
             # (2) Flags aus dem Plan; bewusst ohne --agent/--prompt/--activate: Ordner ja, Sitzung noch nicht.
             anlage_versucht = True
             try:
@@ -12842,8 +12865,11 @@ def starten(naht, args):
                 if norm(papier_ziel) in {norm(p) for p in _ticket_orte_papier(str(nr))}:
                     papier_ziel = Path(naht.werkstueck_pfad(PAPIER_PROJEKT, str(nr)))   # Anlage: Soll-Ort nach Schalter
                 haupt = Path(naht.grundkopie_pfad(PAPIER_PROJEKT))
-                naht.git("worktree", "add", "-b", papier_gesichert[0], str(papier_ziel), "origin/" + papier_gesichert[0],
-                         cwd=haupt)
+                if _zweig_steht(naht, *papier_gesichert, haupt):      # Rest eines abgebrochenen Laufs: auschecken
+                    naht.git("worktree", "add", str(papier_ziel), papier_gesichert[0], cwd=haupt)
+                else:
+                    naht.git("worktree", "add", "-b", papier_gesichert[0], str(papier_ziel),
+                             "origin/" + papier_gesichert[0], cwd=haupt)
             ist = naht.git("rev-parse", "HEAD", cwd=papier_ziel).stdout.strip()
             if ist != papier_gesichert[1]:
                 raise Abbruch(f"Papier-Ordner angelegt, Kopf weicht ab ({ist[:12]} statt {papier_gesichert[1][:12]}); "

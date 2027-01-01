@@ -62,7 +62,13 @@ class WechselWelt(FakeB2Auf):
         self.log.append(("orca", *args))
         ordner = self.basis_dir / args[args.index("--name") + 1]
         zweig = args[args.index("--branch") + 1]
-        _g(self.klon, "worktree", "add", "-b", zweig, str(ordner), args[args.index("--base-branch") + 1])
+        basis = args[args.index("--base-branch") + 1]
+        # Wie gemessen: ein lokaler Zweig auf dem Basis-Commit wird ausgecheckt, sonst neu angelegt.
+        steht = _g(self.klon, "for-each-ref", "--format=%(objectname)", f"refs/heads/{zweig}").strip()
+        if steht == _g(self.klon, "rev-parse", basis).strip():
+            _g(self.klon, "worktree", "add", str(ordner), zweig)
+        else:
+            _g(self.klon, "worktree", "add", "-b", zweig, str(ordner), basis)
         self.ziele.append((ordner, zweig))
         self.kind_eltern = None
         return {"worktree": {"path": str(ordner)}}
