@@ -7,6 +7,7 @@ was dort nicht liegt: Ausnahmen der Einheiten-Zerlegung und der Nennungs-Erkennu
 Alle git-Aufrufe laufen ueber eine Attrappe (`Skript`), Dateien liegen in `tmp_path`."""
 import datetime
 import json
+import re
 import sqlite3
 import sys
 from pathlib import Path
@@ -474,6 +475,88 @@ def _lauf_buendel_mit(tmp_path, aussen, beurteilt):
     zaehl = {k: 0 for k in ("beurteilt", "buendel_fehlgeschlagen", "behalten", "vorschlaege", "zitate_verworfen")}
     w, u = [], []
     return wr.buendel_abarbeiten(aussen, tmp_path, buendel, False, zaehl, w, u, beurteilt), zaehl, w, u
+
+
+# Naechster: test_lauf_ausgabe_traegt_nicht_beurteilt_nur_mit_modell prueft die Ausgabe,
+# keine Werte-Einsetzung in den beiden Auftraegen.
+# Plan U5b | „das Lesen von `regeln-paare.md` und `regeln-urteil.md`“.
+def test_beide_auftraege_bekommen_werte_vor_dem_modell(tmp_path, monkeypatch):
+    import ablage_zustand
+    import worker_werte as ww_mod
+
+    (tmp_path / "regeln" / "lage").mkdir(parents=True)
+    for n in ("a", "b"):
+        (tmp_path / "regeln" / "lage" / (n + ".md")).write_text(
+            "---\nname: %s\nlagen:\n  - lage\nbindung: P2\n---\n\nNutzt `scripts/%s.py` mit `--einheiten`.\n" % (n, n),
+            encoding="utf-8")
+        (tmp_path / "scripts").mkdir(exist_ok=True)
+        (tmp_path / "scripts" / (n + ".py")).write_text("print(1)\n", encoding="utf-8")
+    (tmp_path / "scripts" / "regeln_lookup.json").write_text(json.dumps({"situationen": []}), encoding="utf-8")
+    (tmp_path / "regeln" / "MEMORY.md").write_text("- [a](lage/a.md) - a\n- [b](lage/b.md) - b\n", encoding="utf-8")
+    (tmp_path / "docs" / "worker").mkdir(parents=True)
+    (tmp_path / "docs" / "worker" / "regeln-urteil.md").write_text("Einzel @@{EINZELWERT}\n", encoding="utf-8")
+    (tmp_path / wr.PAAR_AUFTRAG_REL).write_text("Paar @@{PAARWERT}\n", encoding="utf-8")
+
+    monkeypatch.setenv("KS_ABLAGE_ORDNER", str(tmp_path / "ablage_zustand"))
+    (tmp_path / "ablage_zustand").mkdir()
+    namen = tmp_path / "namen.json"
+    namen.write_text(json.dumps({"version": 1, "werte": {
+        "EINZELWERT": {"zweck": "Kunstwert", "vorgabe": None},
+        "PAARWERT": {"zweck": "Kunstwert", "vorgabe": None}}}), encoding="utf-8")
+    monkeypatch.setattr(ww_mod, "VORGABE", namen)
+    rechner = Path(ablage_zustand.pfad("worker_werte_rechner.json"))
+
+    prompts = []
+
+    def lauf_mit_werten(rechner_werte):
+        prompts.clear()
+        if rechner_werte is not None:
+            rechner.write_text(json.dumps({"version": 1, "werte": rechner_werte}), encoding="utf-8")
+
+        class Fremd(Skript):
+            def git(self, *a):
+                return "" if a[0] != "ls-files" else "regeln/lage/a.md\0regeln/lage/b.md\0"
+
+            def gh(self, *a):
+                return "{}" if a[1] == "view" else "[]"
+
+            def modell_waehlen(self):
+                return "x", "m"
+
+            def modell_text(self, cli, model, prompt):
+                prompts.append(prompt)
+                m = re.search(r'"kennung":"([^"]+)"', prompt)
+                if m:
+                    return json.dumps([{"kennung": m.group(1), "urteil": "behalten",
+                                        "beleg": [], "schritt": "", "frage_e": ""}])
+                m = re.search(r'"paar_id":"([^"]+)"', prompt)
+                return json.dumps([{"paar_id": m.group(1), "urteil": "kein",
+                                    "zitat_a": "", "zitat_b": "", "grund": ""}])
+
+        out = wr.lauf(Fremd(tmp_path, "", ""), tmp_path, HEUTE, "HEAD", False, False, 1)
+        return out
+
+    # Mit Werten: Modell bekommt beide Auftraege eingesetzt, ohne offene Luecke.
+    out = lauf_mit_werten({"EINZELWERT": "Kunst-Einzel", "PAARWERT": "Kunst-Paar"})
+    assert prompts and all("@@{" not in p for p in prompts)
+    assert prompts[0].startswith("Einzel Kunst-Einzel")
+    paar_prompts = [p for p in prompts if p.startswith("Paar Kunst-Paar")]
+    assert paar_prompts
+    # Das Paar-Buendel-Gewicht rechnet mit dem eingesetzten Text.
+    ueber = [w["text"] for w in out["warnungen"] if "Paar-Bündel über Grenze" in w["text"]]
+    assert ueber and all(str(wr._bytes(p)) in t for p in paar_prompts for t in ueber)
+
+    # Ohne Werte: lauter Abbruch (Paar-Auftrag zuerst), das Modell wird nie gerufen.
+    rechner.unlink()
+    with pytest.raises(wr.Abbruch) as fehler:
+        lauf_mit_werten(None)
+    assert prompts == []
+    assert "PAARWERT" in str(fehler.value) and "eintragen" in str(fehler.value)
+    # Nur der Paar-Wert da: der Einzel-Auftrag bricht vor modell_waehlen ab.
+    with pytest.raises(wr.Abbruch) as fehler:
+        lauf_mit_werten({"PAARWERT": "Kunst-Paar"})
+    assert prompts == []
+    assert "EINZELWERT" in str(fehler.value) and "eintragen" in str(fehler.value)
 
 
 def test_lauf_ausgabe_traegt_nicht_beurteilt_nur_mit_modell(tmp_path):
