@@ -844,6 +844,7 @@ class GraphState(TypedDict):
     test_gate_ok: Optional[bool]  # Ergebnis _check_test_gate (braucht git)
     test_output_tail: list      # letzte nicht-leere pytest-Zeilen
     test_rot_namen: list        # #4779: pytest-IDs; optional in Alt-Checkpoints
+    test_fremd_rot: list        # Nachgewiesen gleiches Rot auf dem Ausgangsstand.
     test_rot_block: list        # Fehlerblock des juengsten Testlaufs ([] bei Gruen); optional in Alt-Checkpoints
     # --- SYS-GRAPH-STUFE1 E2, rein ADDITIV: scharfes Test-Tor (opt-in). Fehlt
     #     das Feld (Alt-Aufrufer), gilt es als warn (falsy) — konservativ. ---
@@ -1062,10 +1063,12 @@ class GraphState(TypedDict):
     beispiel_runde: int
     beispiel_rueckweg: bool
     beispiel_block_grund: Optional[str]
+    beispiel_zeilen_ersetzen: bool  # Vorlage traegt schon Test-/Abnahme-Zeilen.
     beispiel_abnahme_offen: bool
     beispiel_zeilen: list
     beispiel_test_zeilen: list
     beispiel_abnahme_ziffer: Optional[str]
+    beispiel_plan_rest: Optional[dict]
     beispiel_geprueft_von: Optional[int]
     beispiel_ausfall_vermerk: Optional[str]
     beispiel_pruefer_wortlaut: list
@@ -2637,8 +2640,27 @@ def pruefen_node(state: GraphState) -> dict:
     # E23 T5: die Saetze der Rueckverfolgung aus dem Bau-Auftrag; der Schalter
     # steht genau dann im Aufruf, wenn der Block angehaengt wurde.
     _rv_block = rueckverfolgung_block(state)
+    beispiel_text = e3_beispiele_block(state)
+    log = eskalation.nachbau_log(state)
+    bau_test = [i for i, eintrag in enumerate(log)
+                if eintrag.get("quelle") in ("bau", "test")]
+    if bau_test:
+        i = bau_test[-1]
+        if (log[i].get("situation") == "NACHBAU_LEER" and i > 0
+                and log[i - 1].get("situation") == "PRUEF_NO_GO"
+                and eskalation.e2_einwand_aktuell(state, log[i - 1])):
+            beispiel_text += ("\n\n## Offener Einwand aus der Vorrunde\n"
+                              + state["e2_maengel"][-1] + "\n\n"
+                              + state["bau_meldung"] + "\n\n"
+                              "Der Bauer hat daraufhin nichts geändert. Urteile ausdrücklich, "
+                              "ob dieser Einwand erledigt ist; ist er es nicht, ist das ein NO-GO.")
+    if state.get("test_fremd_rot"):
+        beispiel_text += ("\n\n## Fremdes Rot\n" + "\n".join(state["test_fremd_rot"])
+                          + "\nDiese Tests waren schon auf dem Ausgangsstand mit demselben Fehler rot "
+                          "und zählen nicht gegen den Bau. Sollte dieser Auftrag gerade einen "
+                          "davon grün machen, ist das ein Einwand.")
     temp_auftrag = _auftrag_mit_diff(state["prompt_file"], _wurzel,
-                                     e3_beispiele_block(state), _rv_block,
+                                     beispiel_text, _rv_block,
                                      state.get("bau_bericht", ""))
     auftrag = temp_auftrag
 
@@ -3999,6 +4021,7 @@ def _test_node_projekt(state, arbeitsbaum, commit_sha) -> dict:
             "test_output_tail": zeilen[-TEST_TAIL_ZEILEN:],
             "test_rot_block": block,
             "test_rot_namen": [],  # Fremd-Befehl liefert keine pytest-IDs.
+            "test_fremd_rot": [],
             "test_gelaufen_anzahl": anzahl,
             "test_uebersprungen_anzahl": None,
             "test_beleg_art": "exit-code",
@@ -4038,8 +4061,11 @@ def _test_node_projekt(state, arbeitsbaum, commit_sha) -> dict:
     return rueck(ergebnis.returncode, zeilen, anzahl, quelle=quelle)
 
 
-def _test_rot_namen(stdout, stderr) -> list[str]:
-    """#4779: eindeutige pytest-IDs, nicht Teil des Fehler-Fingerabdrucks."""
+def _test_rot_namen(stdout, stderr, obergrenze=TEST_LOG_FEHLER_MAX) -> list[str]:
+    """#4779: eindeutige pytest-IDs, nicht Teil des Fehler-Fingerabdrucks.
+
+    obergrenze begrenzt die Log-Liste; None liefert alle Namen ungekuerzt.
+    """
     namen = []
     gesehen = set()
     for text in (stdout, stderr):
@@ -4052,9 +4078,50 @@ def _test_rot_namen(stdout, stderr) -> list[str]:
                     namen.append(name)
     # Wert 50, Quelle TEST_LOG_FEHLER_MAX (Fehlerzeilen im Lauf-Log).
     # Konsequenz: erste 50 IDs, Restzahl explizit statt stiller Kuerzung.
-    if len(namen) > TEST_LOG_FEHLER_MAX:
-        return namen[:TEST_LOG_FEHLER_MAX] + [
-            "… und %d weitere" % (len(namen) - TEST_LOG_FEHLER_MAX)]
+    if obergrenze is not None and len(namen) > obergrenze:
+        return namen[:obergrenze] + [
+            "… und %d weitere" % (len(namen) - obergrenze)]
+    return namen
+
+
+def _test_vergleich_namen(stdout, stderr):
+    """Nur IDs aus echten pytest-Kurzberichten, nicht aus Captured Logs."""
+    bloecke = []
+    for text in (stdout, stderr):
+        aktiv = False
+        letzter = []
+        for zeile in (text or "").splitlines():
+            if re.fullmatch(r'=+ short test summary info =+', zeile):
+                # Ein Captured-Block kann selbst einen pytest-Lauf zeigen.
+                # Massgeblich ist der letzte, aeussere Kurzbericht.
+                aktiv = True
+                letzter = []
+            elif re.fullmatch(r'=+(?: .+? )?=+', zeile):
+                aktiv = False
+            elif aktiv:
+                letzter.append(zeile)
+        bloecke.extend(letzter)
+    namen = []
+    for zeile in bloecke:
+        zeile = zeile.strip()
+        if not zeile.startswith(("FAILED ", "ERROR ")):
+            continue
+        rest = zeile.split(" ", 1)[1]
+        name = rest.split(" - ", 1)[0]
+        if "[" in name:
+            # pytest-Parameter sind frei waehlbarer Text, auch mit ' - '.
+            # Ein internes '] - ' ist nicht eindeutig: kein Vergleich.
+            if rest.count("] - ") > 1:
+                return []
+            if "] - " in rest:
+                name = rest.split("] - ", 1)[0] + "]"
+            elif rest.endswith("]"):
+                name = rest
+            else:
+                return []
+        name = name.strip()
+        if name and name not in namen:
+            namen.append(name)
     return namen
 
 
@@ -4272,10 +4339,29 @@ def test_node(state: GraphState) -> dict:
     # Ticket #3057: bei Rot nennt das Lauf-Log Test und Fehler; derselbe Block
     # geht als `test_rot_block` in den Zustand (Rueckkanal an den Bauer).
     rot_block = []
+    fremd_rot = []
+    test_returncode = result.returncode
     if result.returncode != 0:
-        rot_block = _test_rot_log_zeilen(
-            result.returncode, result.stdout, result.stderr)
-        sys.stderr.write("\n".join(rot_block) + "\n")
+        from fremdes_rot import pruefe_fremdes_rot
+        vergleich = pruefe_fremdes_rot(
+            arbeitsbaum, result.returncode, result.stdout,
+            _test_vergleich_namen(result.stdout, result.stderr),
+            state.get("set_id"), stderr=result.stderr)
+        fremd_rot = vergleich["fremd"]
+        if vergleich["grund"]:
+            sys.stderr.write("[FREMDES-ROT] Nicht vergleichbar: " + vergleich["grund"] + "\n")
+        for nodeid in fremd_rot:
+            sys.stderr.write("[FREMDES-ROT] Schon auf dem Ausgangsstand gleich rot, "
+                             "nicht gegen den Bau: " + nodeid + "\n")
+        if fremd_rot and not vergleich["eigen"] and not vergleich["grund"]:
+            test_returncode = 0
+        else:
+            rot_block = _test_rot_log_zeilen(
+                result.returncode, result.stdout, result.stderr)
+            if fremd_rot:
+                rot_block.append("Fremd (schon auf dem Ausgangsstand gleich rot, "
+                                 "nicht Teil dieses Auftrags): " + ", ".join(fremd_rot))
+            sys.stderr.write("\n".join(rot_block) + "\n")
 
     # W-GRAPH-5: die letzten nicht-leeren Ausgabezeilen sind eine Zutat des
     # Fehler-Fingerabdrucks bei TEST_ROT (eskalation.fingerprint). Ohne sie
@@ -4283,12 +4369,13 @@ def test_node(state: GraphState) -> dict:
     zeilen = [ln.strip() for ln in (result.stdout or "").splitlines() if ln.strip()]
     # #3236: rejected proof is TEST_ROT; unavailable infrastructure stops.
     ergebnis = rot_tor_graph(arbeitsbaum, commit_sha, {
-        "test_returncode": result.returncode,
+        "test_returncode": test_returncode,
         "test_commit_sha": commit_sha,
         "test_output_tail": zeilen[-TEST_TAIL_ZEILEN:],
         "test_rot_block": rot_block,
         "test_rot_namen": (_test_rot_namen(result.stdout, result.stderr)
-                           if result.returncode != 0 else []),
+                           if test_returncode != 0 else []),
+        "test_fremd_rot": fremd_rot,
         "test_gelaufen_anzahl": anzahl,
         "test_uebersprungen_anzahl": uebersprungen,
         # SYS-FREMD-REPARATUR-01 W1 E3: pytest-Zeile mit Zaehlbericht; der
@@ -4563,6 +4650,11 @@ def eskalation_node(state: GraphState) -> dict:
             state.get("pruefen_report") if quelle == "pruefung" else None, []
         )["urteil_arten"],
     }
+
+    if ent.situation is eskalation.Situation.PRUEF_NO_GO:
+        log_eintrag["e2_report_fp"] = hashlib.sha256(
+            json.dumps(state.get("pruefen_report"), sort_keys=True, default=str).encode("utf-8")
+        ).hexdigest()
 
     updates: dict = {
         "test_gate_ok": gate_ok,
@@ -7807,12 +7899,13 @@ def _beispiel_bau_ziel(state):
     return "build_node"
 
 
-def _beispiel_plan_bloecke(wurzel, docs, welle_id=None, basis_ordner=None):
+def _beispiel_plan_bloecke(wurzel, docs, welle_id=None, basis_ordner=None, texte=None):
     import gate_vorflug
     eigene_nr = _beispiel_ticket_nr(welle_id)
     bloecke = []
     for doc in docs or []:
-        text = (Path(wurzel) / doc).read_text(encoding="utf-8")
+        text = (texte[str(doc)] if texte is not None
+                else (Path(wurzel) / doc).read_text(encoding="utf-8"))
         for block in gate_vorflug.beispiel_bloecke(
                 text, str(wurzel if basis_ordner is None else basis_ordner)):
             _, nummern = _beispiel_block_zuordnung(text, block)
@@ -7903,6 +7996,8 @@ def _beispiel_halt_frage(state):
             "--gegencheck '<Grund + Lauf-Kennung + Urteile>'. "
             "Die Kommentar-Nr aus der Ausgabe gehoert in die Abnahme-Zeile."
             % (nr, stellung, state.get("beispiel_abnahme_ziffer")))
+    if state.get("beispiel_zeilen_ersetzen"):
+        frage["frage"] += " Die vorhandenen Test- und Abnahme-Zeilen des Blocks ersetzen, nicht ergänzen."
     return frage
 
 
@@ -7915,7 +8010,8 @@ def beispiel_node(state: GraphState) -> dict:
     import ci_tests_vergessen
 
     neu = {"beispiel_block_grund": None, "beispiel_abnahme_offen": False,
-           "beispiel_rueckweg": False, "antwort_halt_grund": None}
+           "beispiel_rueckweg": False, "antwort_halt_grund": None,
+           "beispiel_plan_rest": None, "beispiel_zeilen_ersetzen": False}
 
     def block(grund):
         sys.stderr.write("[BEISPIEL] ⛔ %s\n" % grund)
@@ -7957,14 +8053,35 @@ def beispiel_node(state: GraphState) -> dict:
             return block("Beispiel-Zeilen: genau ein passender Plan-Block erforderlich, gefunden %d."
                          % len(passend))
         planblock = passend[0][1]
+        neu["beispiel_zeilen_ersetzen"] = bool(
+            planblock["test_zeilen"] or planblock["abnahme"] is not None)
         abgenommen = (not state.get("beispiel_rueckweg")
                       and gate_vorflug.beispiel_block_klassifizieren(planblock) == "gueltig")
+        # Validate paths before checking what the accepted block actually covers.
+        kandidaten = list(state.get("beispiel_tests") or [])
+        tests = ([t["pfad"] for t in planblock["test_zeilen"]] if abgenommen
+                 else kandidaten)
+        for pfad in tests + kandidaten:
+            p = Path(pfad)
+            if (p.is_absolute() or ".." in p.parts or not p.parts or p.parts[0] != "tests"
+                    or not p.name.startswith("test_") or p.suffix != ".py"
+                    or not (wurzel / p).resolve().is_relative_to(wurzel.resolve())):
+                return block("Ungültiger Beispiel-Test-Pfad: %s" % pfad)
+        if abgenommen:
+            genannt = {(wurzel / t["pfad"]).resolve() for t in planblock["test_zeilen"]}
+            ungedeckt = [p for p in kandidaten if (wurzel / p).resolve() not in genannt]
+            if ungedeckt:
+                if planblock["test_zeilen"]:
+                    return block("Beispiel-Test nicht im abgenommenen Block — neue Abnahme nötig: "
+                                 + "; ".join(ungedeckt))
+                sys.stderr.write("[BEISPIEL] Beispiel-Tests nicht textlich abgenommen — Kette läuft neu: %s\n"
+                                 % "; ".join(ungedeckt))
+                abgenommen = False
+                tests = kandidaten
         if abgenommen and not planblock["test_zeilen"]:
             sys.stderr.write("[BEISPIEL] ✅ Text-Block bereits gültig abgenommen — Kette entfällt.\n")
             return neu
         zeilen = planblock["beispiele"]
-        tests = ([t["pfad"] for t in planblock["test_zeilen"]] if abgenommen
-                 else state.get("beispiel_tests") or [])
         if not abgenommen and (not tests or not state.get("beispiel_cli") or not state.get("beispiel_model")):
             return block("Test-Schreiber: Beispiel-Test-Pfade, CLI oder Modell fehlen.")
         bau_modell = state.get("bau_modell_override") or state.get("build_model")
@@ -7972,12 +8089,6 @@ def beispiel_node(state: GraphState) -> dict:
                 and model_registry.startname(state["beispiel_model"]).casefold()
                 == model_registry.startname(str(bau_modell or "")).casefold()):
             return block("Test-Schreiber-Modell muss sich vom Bau-Modell unterscheiden.")
-        for pfad in tests:
-            p = Path(pfad)
-            if (p.is_absolute() or ".." in p.parts or not p.parts or p.parts[0] != "tests"
-                    or not p.name.startswith("test_") or p.suffix != ".py"
-                    or not (wurzel / p).resolve().is_relative_to(wurzel.resolve())):
-                return block("Ungültiger Beispiel-Test-Pfad: %s" % pfad)
         runtime = _wurzeln.runtime_pfad(REPO_ROOT)
         runtime.mkdir(parents=True, exist_ok=True)
 
@@ -8144,6 +8255,12 @@ def beispiel_node(state: GraphState) -> dict:
         if abgenommen and not nogo:
             sys.stderr.write("[BEISPIEL] ✅ Machbarkeit bestätigt (abgenommener Block).\n")
             return neu
+        import plan_abnahme_bindung
+        gebunden = (state.get("menschlich_bestaetigter_plan_fp")
+                    or state.get("freigegebener_plan_fp"))
+        neu["beispiel_plan_rest"] = plan_abnahme_bindung.vorlage_rest(
+            plan_wurzel(state), state.get("plan_docs") or [], plan_test_basis(state),
+            zeilen, gebunden, _beispiel_plan_bloecke, state.get("welle_id"))
         sys.stderr.write("[BEISPIEL] ✅ geprüft von %d von 2 — Beispiel-Abnahme.%s\n"
                          % (len(sauber), " " + lockerung if lockerung else ""))
         return neu
@@ -8508,9 +8625,25 @@ def antwort_halt_node(state: GraphState) -> dict:
             return {**stufe_felder, "beispiel_rueckweg": True, "beispiel_abnahme_offen": False,
                     "antwort_halt_anlass": BEISPIEL_HALT_ANLASS,
                     "antwort_halt_grund": None, "antwort_halt_antwort": antwort}
+        bindung = {}
+        if antwort == "go":
+            if state.get("beispiel_plan_rest"):
+                import plan_abnahme_bindung
+                bindung = plan_abnahme_bindung.neu_bindung(
+                    state, plan_wurzel(state), plan_test_basis(state), _beispiel_plan_bloecke)
+                sys.stderr.write(
+                    "[BEISPIEL] Plan-Prüfwert neu gebunden: %s\n" % ", ".join(bindung)
+                    if bindung else
+                    "[BEISPIEL] Keine Neu-Bindung: gebundene Vorlage fehlt, Plan-Rest geändert "
+                    "oder Abnahme ungültig/nicht zur gezeigten Ziffer passend; Bau-Sicherung bleibt aktiv.\n")
+            else:
+                sys.stderr.write(
+                    "[BEISPIEL] Keine Neu-Bindung: keine gebundene Vorlage gemerkt; "
+                    "Bau-Sicherung bleibt aktiv.\n")
         grund = None if antwort == "go" else (
             "%s: Antwort %r beendet den Lauf vor dem Bau." % (BEISPIEL_HALT_ANLASS, antwort))
-        return {**stufe_felder, "antwort_halt_grund": grund, "antwort_halt_antwort": antwort,
+        return {**stufe_felder, **bindung,
+                "antwort_halt_grund": grund, "antwort_halt_antwort": antwort,
                 "beispiel_abnahme_offen": False,
                 "antwort_halt_anlass": BEISPIEL_HALT_ANLASS}
     woertlich = "" if antwort is None else str(antwort).strip()
@@ -10757,8 +10890,10 @@ def main(argv: Optional[list] = None) -> int:
         "beispiel_rueckweg": False,
         "beispiel_block_grund": None,
         "beispiel_abnahme_offen": False,
+        "beispiel_zeilen_ersetzen": False,
         "beispiel_zeilen": [], "beispiel_test_zeilen": [],
         "beispiel_abnahme_ziffer": None, "beispiel_geprueft_von": None,
+        "beispiel_plan_rest": None,
         "beispiel_ausfall_vermerk": None, "beispiel_pruefer_wortlaut": [],
         "beispiel_nogo_wortlaut": [], "beispiel_form_hinweise": [], "beispiel_berichte": [],
         "welle_id": args.welle_id,
@@ -10815,6 +10950,7 @@ def main(argv: Optional[list] = None) -> int:
         "test_gate_ok": None,
         "test_output_tail": [],
         "test_rot_namen": [],
+        "test_fremd_rot": [],
         "test_rot_block": [],
         # SYS-GRAPH-STUFE1 E2: scharfes Test-Tor (opt-in) am Tor aufgeloest.
         "test_tor_scharf": _test_tor_scharf_aktiv(
