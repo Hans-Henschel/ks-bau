@@ -45,7 +45,7 @@ else:
     from .adapter_puls import STILLE_MAX, kill_baum, prozessgruppe_kwargs
 
 from scripts import prozess_kennung as pk
-from scripts import wurzeln
+from scripts import pruef_zeilen, wurzeln
 from scripts.job_messung import Job, MessFehler
 from scripts.start_hilfe import flags_verborgen
 from utils import atomic_write_text, validate_code_write
@@ -885,17 +885,18 @@ def _fuehre_schritt(schritt, *, stille_max, ressourcen, befund) -> SchrittErgebn
         meldungen = stdout.splitlines()
         summen = re.findall(r"^Mangel gefunden: (\d+) - nichts geaendert, keine Landung\.$",
                             stderr, re.MULTILINE)
-        praefix = ("ABBRUCH: offene Marke `Füllstand: offen (Router misst am Stopp)` "
+        praefix = (f"ABBRUCH: offene Marke `Füllstand: {pruef_zeilen.FUELLSTAND_OFFEN}` "
                    "im Prüf-Kommentar ")
-        fuellstand = [z for z in meldungen if z.startswith(praefix)]
+        abbrueche = [z for z in stderr.splitlines() if z.startswith("ABBRUCH")]
+        fuellstand = [(z, m.group(1)) for z in abbrueche if z.startswith(praefix)
+                      if (m := re.search(r"--kommentar ([0-9]+)(?=\s|`|$)", z))]
         nicht_leer = [z for z in meldungen if z.strip()]
-        block_start = len(nicht_leer)
-        if len(summen) == 1:
-            block_start = max(0, len(nicht_leer) - int(summen[0]))
-        unerwartet = list(dict.fromkeys(
-            z for i, z in enumerate(nicht_leer + stderr.splitlines())
-            if (block_start <= i < len(nicht_leer) or z.startswith("ABBRUCH"))
-            and z != erwartet and z not in fuellstand))
+        rest = max(0, int(summen[0]) - len(abbrueche)) if len(summen) == 1 else 0
+        maengel = (abbrueche + [z for z in meldungen if z.startswith("ABBRUCH")]
+                   + (nicht_leer[-rest:] if rest else []))
+        unerwartet = list(dict.fromkeys(z for z in maengel
+            if not z.lower().startswith("hinweis:") and z != erwartet
+            and z not in [zeile for zeile, _nr in fuellstand]))
         if (summen != [str(1 + len(fuellstand))]
                 or meldungen.count(erwartet) != 1 or unerwartet):
             grund = f"landen exit 2, unerwartete Maengel: {stdout.strip()} | {stderr.strip()}"
@@ -904,9 +905,7 @@ def _fuehre_schritt(schritt, *, stille_max, ressourcen, befund) -> SchrittErgebn
                                    z[:FEHLZEILE_MAX - 1] + "…" for z in unerwartet)
                 grund = f"landen exit 2, unerwartete Maengel: {vorn} | {stdout.strip()} | {stderr.strip()}"
         elif fuellstand:
-            hinweis = "; ".join("Füllstand offen im Prüf-Kommentar " +
-                                z[len(praefix):].split(" - nachtragen:", 1)[0]
-                                for z in fuellstand)
+            hinweis = "Füllstand offen im Prüf-Kommentar " + ", ".join(nr for _z, nr in fuellstand)
             return SchrittErgebnis(schritt.name, code, time.monotonic() - start,
                                    True, "gruen · Hinweis: " + hinweis)
     elif code not in schritt.erwartete_exits:
