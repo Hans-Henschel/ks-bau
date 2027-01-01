@@ -3619,11 +3619,19 @@ def test_wb3_c_nogo_leser_halt_dann_go_ohne_zweiten_plan_gc(
     stand = gp.faden_steuere_stand(state["checkpoint_db"], state["welle_id"])
     assert stand["halt_art"] == "dynamisch"
     assert stand["next"] == ["antwort_halt_node"]
+    assert "--halt-verwerfen" in stand["wartender_halt_grund"]
+    # Starter nutzt exakt die Graph-Abweisung; der Leseweg aendert den Faden nicht.
+    assert gp.faden_steuere_stand(state["checkpoint_db"], state["welle_id"]) == stand
     fp_vorher = stand["werte"].get("freigegebener_plan_fp")
     assert spur.count("plan-gc") == 1 and len(besuche) == 1
 
-    zweiter = gp.run(state, fortsetzen=go_wort, steuer_profil="test")
+    # Wie vor 4d: abweichendes Aufrufer-Paar wird beim Fortsetzen nicht angewendet.
+    fortsetz_eingabe = dict(state, build_cli="anderes-programm", build_model="anderes-modell",
+                          wahl_grund="fremder Grund")
+    zweiter = gp.run(fortsetz_eingabe, fortsetzen=go_wort, steuer_profil="test")
     assert not zweiter.get("__interrupt__")
+    for feld in ("build_cli", "build_model", "wahl_grund"):
+        assert zweiter.get(feld) == stand["werte"].get(feld)
     assert zweiter["build_returncode"] == 0, "claim_node -> build erreicht"
     assert spur.count("plan-gc") == 1, "kein zweiter Plan-Gegencheck"
     assert len(besuche) == 2, "gegencheck_node zweimal betreten"

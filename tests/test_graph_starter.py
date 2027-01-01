@@ -564,6 +564,7 @@ def test_listendateien_am_graphen(tmp_path, monkeypatch):
 
 # 7) Halt-/Fortsetz-/Checkpoint-Schalter kommen am Graphen an, wenn gesetzt.
 def test_halt_schalter_am_graphen(tmp_path, monkeypatch):
+    _faden_mit_teil(monkeypatch, None)
     db = tmp_path / "cp.sqlite"
     argv = _basis_args(tmp_path, steuer_profil="vor_bau", fortsetzen="go",
                        checkpoint_db=str(db))
@@ -1711,6 +1712,8 @@ def test_posix_quotierung_bleibt_posix(monkeypatch):
 
 
 def test_fortsetz_angaben_decken_parser_ab():
+    with pytest.raises(SystemExit):
+        gs.build_parser().parse_args(["--wahl-grund", "Aufrufer-Grund"])
     ausgeschlossen = {"help", "von", "bis", "halt_verwerfen", "fortsetzen",
                        "hans_go", "kern_budget_go", "regel_go", "vorfeld_tor",
                       # E5 (#2224): der Wert steht im gespeicherten Zustand, kein Start-Eingabewert der Kopierzeile
@@ -1726,6 +1729,7 @@ def test_fortsetz_angaben_decken_parser_ab():
     args.plan_modell_grund = "Autor unbekannt: Test des vollständigen Transports"
     args.wahl_grund = "Grund der Wahl"
     tokens = gs._fortsetz_angaben(args)
+    assert "--wahl-grund" not in tokens
     assert {t[2:].replace("-", "_") for t in tokens if t.startswith("--")} == erwartet
     # Alternative Plan-Quelle separat, ohne die direkte Liste.
     args.plan_doc = []
@@ -2708,6 +2712,9 @@ def test_starter_wache_nicht_sicher_verweigert_start_eigene_endmarke_gibt_frei(
     assert db.read_bytes() == b"faden", "Faden angefasst"
 
     _quittung_schreiben(kennung, run_id, ende=_ende(run_id), **felder)
+    # Gegenstand ist die Prozess-Wache; die absichtlich unechte DB ist kein Halt.
+    monkeypatch.setattr(gs._gp(), "faden_steuere_stand", lambda *a: {
+        "fehler": None, "vorhanden": False, "werte": None})
     rc, rec = _run(monkeypatch, argv)
     assert rc == 0, capsys.readouterr()
     assert rec.count("graph") == 1
@@ -3459,8 +3466,9 @@ def test_e3_steuer_stand_nennt_den_teil_aus_dem_faden(capsys):
 
 def _faden_mit_teil(monkeypatch, teil):
     monkeypatch.setattr(gs._gp(), "faden_steuere_stand", lambda d, t: {
-        "fehler": None, "vorhanden": teil is not None, "next": ["build_node"],
-        "werte": {"teil": teil} if teil is not None else {}, "halt_art": None})
+        "fehler": None, "vorhanden": True, "next": ["build_node"],
+        "werte": {"teil": teil, "build_cli": "opencode",
+                  "build_model": "opencode-go/deepseek-v4.1-flash"}, "halt_art": None})
 
 
 _TEIL_BAU_BAU = {"von": "bau", "bis": "bau", "laeuft": ["bau"],
@@ -4074,13 +4082,102 @@ def test_3473_main_erkennt_ausdrueckliche_vorgabe_und_abkuerzung(monkeypatch, sc
     assert "--native" not in gesehen[0].ausdruecklich
 
 
-def test_3473_konsument_start_fortsetzen_neustart_mit_echten_quittungen(tmp_path, monkeypatch):
+@pytest.mark.parametrize("startart", ["frisch", "teil", "pruefung", "fortsetzen"])
+@pytest.mark.parametrize("quittung_art", ["voll", "halb_cli", "halb_modell", "leer"])
+@pytest.mark.parametrize("angabe", ["keine", "paar", "halb_cli", "halb_modell"])
+def test_3473_konsument_start_fortsetzen_neustart_mit_echten_quittungen(
+        tmp_path, monkeypatch, capsys, startart, quittung_art, angabe):
+    import build
+    basis = _basis_args(tmp_path)
+    paar = [_wert(basis, "--build-cli"), _wert(basis, "--build-model")]
+    gespeichert = (["--build-cli", paar[0], "--build-model", paar[1]]
+                   if quittung_art == "voll" else
+                   ["--build-cli", paar[0]] if quittung_art == "halb_cli" else
+                   ["--build-model", paar[1]] if quittung_art == "halb_modell" else [])
+    lade_echt = gs._lade_quittung
+    # Alte Quittung: der fruehere Schalter muss lesbar bleiben, nicht aufrufbar.
+    gespeichert += ["--wahl-grund", "Altgrund"]
+    monkeypatch.setattr(gs, "_lade_quittung", lambda *a: {
+        "run_id": "quelle", "start_angaben": gespeichert})
+    faden = {"build_cli": paar[0], "build_model": paar[1], "wahl_grund": "Fadengrund"}
+    monkeypatch.setattr(gs._gp(), "faden_steuere_stand", lambda *a: {
+        "fehler": None, "vorhanden": True, "werte": faden,
+        "wartender_halt_grund": None})
+    argv = _ohne_schalter(_ohne_schalter(basis, "--build-cli"), "--build-model")
+    if startart == "teil":
+        argv += ["--von", "bau", "--bis", "bau"]
+    elif startart == "pruefung":
+        argv += ["--von", "pruefung", "--bis", "pruefung"]
+    elif startart == "fortsetzen":
+        argv += ["--fortsetzen", "go"]
+    if angabe in {"paar", "halb_cli"}:
+        argv += ["--build-cli", "claude" if (
+            startart == "fortsetzen" and angabe == "paar") else paar[0]]
+    if angabe in {"paar", "halb_modell"}:
+        argv += ["--build-model", "claude-sonnet-5-5" if (
+            startart == "fortsetzen" and angabe == "paar") else paar[1]]
+    zuege = []
+    def waehle(*, wahl_info):
+        zuege.append(True)
+        wahl_info["wahl_grund"] = "Neugrund"
+        return tuple(paar)
+    monkeypatch.setattr(build, "_waehle_bau_modell", waehle)
+    geschrieben = []
+    original_write = gs._schreibe_json_atomar
+    def schreibe(pfad, wert):
+        geschrieben.append(wert)
+        original_write(pfad, wert)
+    monkeypatch.setattr(gs, "_schreibe_json_atomar", schreibe)
+    rc, rec = _run(monkeypatch, argv)
+    abweisung = (angabe.startswith("halb_") if startart != "pruefung" else
+                 angabe == "halb_cli" or (angabe == "keine"
+                     and quittung_art not in {"voll", "halb_modell"}))
+    assert rc == (2 if abweisung else 0)
+    if abweisung:
+        assert not zuege and not rec.calls and not geschrieben
+        return
+    zieht = (startart in {"frisch", "teil"} and angabe == "keine"
+             and (startart == "frisch" or quittung_art != "voll"))
+    assert len(zuege) == int(zieht)
+    cmd = rec.call_for("graph")
+    cli_fehlt = (startart == "pruefung" and (
+        (angabe == "keine" and quittung_art == "halb_modell")
+        or (angabe == "halb_modell" and quittung_art != "voll")))
+    if cli_fehlt:
+        assert "--build-cli" not in cmd
+    else:
+        assert _wert(cmd, "--build-cli") == paar[0]
+    assert _wert(cmd, "--build-model") == paar[1]
+    grund = ("Fadengrund" if startart == "fortsetzen" else "Neugrund" if zieht else
+             "Altgrund" if startart != "frisch" and angabe == "keine"
+             and quittung_art == "voll" else None)
+    if grund is None:
+        assert "--wahl-grund" not in cmd
+    else:
+        assert _wert(cmd, "--wahl-grund") == grund
+    assert geschrieben[-1]["wahl_grund"] == grund
+    assert "--wahl-grund" not in geschrieben[-1]["start_angaben"]
+    ausgabe = capsys.readouterr().out
+    if startart == "pruefung":
+        assert "einmalige Bau-Wahl" not in ausgabe
+    if (startart, quittung_art, angabe) == ("frisch", "voll", "paar"):
+        monkeypatch.setattr(gs, "_lade_quittung", lade_echt)
+        monkeypatch.setattr(gs, "_LAUF_DIR", str(tmp_path / "rundlauf"))
+        _3473_konsument_rundlauf(tmp_path, monkeypatch)
+
+
+def _3473_konsument_rundlauf(tmp_path, monkeypatch):
     import build
     monkeypatch.setattr(build, "_waehle_bau_modell",
                         lambda **kw: pytest.fail("Gespeichertes Paar darf nicht neu ziehen"))
     monkeypatch.setattr(gs, "_ticket_identitaet", lambda: ("42", "ticket-42"))
     monkeypatch.setattr(gs, "_teil_aus_faden", lambda *a: None)
-    rc, erster = _run(monkeypatch, _basis_args(tmp_path) + ["--wahl-grund", "Grund der Wahl"])
+    basis = _basis_args(tmp_path)
+    monkeypatch.setattr(gs._gp(), "faden_steuere_stand", lambda *a: {
+        "fehler": None, "vorhanden": True, "werte": {
+            "build_cli": _wert(basis, "--build-cli"),
+            "build_model": _wert(basis, "--build-model")}})
+    rc, erster = _run(monkeypatch, basis)
     assert rc == 0
     rc, zweiter = _run(monkeypatch, ["--fortsetzen", "go"])
     assert rc == 0
@@ -4092,7 +4189,8 @@ def test_3473_konsument_start_fortsetzen_neustart_mit_echten_quittungen(tmp_path
     quittung = gs._lade_quittung("ticket-42", "ticket-42", None)
     assert "--build-task-file" in quittung["start_angaben"]
     assert "--plan-modell" in quittung["start_angaben"]
-    assert _wert(quittung["start_angaben"], "--wahl-grund") == "Grund der Wahl"
+    assert quittung["wahl_grund"] is None
+    assert "--wahl-grund" not in quittung["start_angaben"]
     rc, dritter = _run(monkeypatch, ["--von", "bau"])
     assert rc == 0
     cmd = dritter.call_for("graph")
@@ -4253,6 +4351,7 @@ def test_auftrags_pruefung_gruen_oder_nicht_noetig(tmp_path, monkeypatch, capsys
     if modus == "test":
         argv += ["--von", "test", "--bis", "test"]
     elif modus == "fortsetzen":
+        _faden_mit_teil(monkeypatch, None)
         argv += ["--fortsetzen", "go"]
     aufrufe = []
 
