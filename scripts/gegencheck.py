@@ -1344,10 +1344,6 @@ def waehle_pairing(key, pruefer_override=None, kandidaten_fn=None,
                                        freigabe_fn=freigabe_fn, kontingent=kontingent_wert,
                                        kontingent_gegenrechnung=gegenrechnung,
                                        _sperren=sperren)
-        # Wahl-Grund je Start-Paar, fuer `--wahl-grund` an jedem Pruefer-Start.
-        statistik["gruende"] = {(k["cli"], k["model"]): k["wahl_grund"]
-                                for k in geordnet if k.get("wahl_grund")}
-        statistik["gruende"].update(override_gruende)
         ausgenommen = _einzelpruefer_familiensperren(
             key, pruef_art, pruef_stufe, bau_modell)
         if ausgenommen:
@@ -1361,6 +1357,14 @@ def waehle_pairing(key, pruefer_override=None, kandidaten_fn=None,
             for feld in ("kontingent_leer", "kontingent_ausgeschlossen"):
                 statistik[feld] = [e for e in (statistik.get(feld) or [])
                                    if e[2] not in ausgenommen]
+        # Wahl-Grund je Start-Paar, fuer `--wahl-grund` an jedem Pruefer-Start:
+        # wie bei `plaetze` zaehlt der erste Eintrag der geordneten Reihe, erst
+        # nach der Familiensperre; gesetzte Pruefer haben Vorrang.
+        gruende = {}
+        for k in geordnet:
+            if k.get("wahl_grund"):
+                gruende.setdefault((k["cli"], k["model"]), k["wahl_grund"])
+        statistik["gruende"] = {**gruende, **override_gruende}
         # Gesetzte Slots duerfen den Belegfilter der Kandidaten nicht umgehen.
         if pruefer_override:
             karte = _pruefkarte(karte_fn)

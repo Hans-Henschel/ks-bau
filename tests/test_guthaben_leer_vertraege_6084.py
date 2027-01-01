@@ -340,6 +340,8 @@ def test_konsumenten_und_rueckkehr(welt, monkeypatch, tmp_path, capsys):
 
         def gegencheck_start(cmd, **kwargs):
             aufrufe.append(cmd)
+            if cmd[0] == "git":  # #6303: die Pruef-Unterlagen lesen Bytes
+                return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
             return SimpleNamespace(returncode=0, stdout="{}", stderr="")
 
         grenze.setattr(gp, "_auftrag_mit_diff", lambda *a: "")

@@ -109,11 +109,28 @@ def test_override_ohne_pruef_freigabe_startet_nicht(monkeypatch, tmp_path):
 
 
 def test_pruefer_traegt_wahl_grund_in_die_spur(monkeypatch, tmp_path):
-    code, starts = lauf(monkeypatch, tmp_path)
+    # Zwei Karten-Zeilen unter demselben Startnamen (wie die Neon-Stufen): an
+    # den Start geht der Grund der ersten der geordneten Reihe.
+    zweit = ("opencode", SOL[1] + "-zweit")
+    echt_name, echt_reihe, reihen = mr.startname, gc.kandidaten_pruefer, []
+
+    def merke(*a, **kw):
+        reihen.append(echt_reihe(*a, **kw))
+        return reihen[-1]
+
+    with monkeypatch.context() as doppelt:
+        doppelt.setitem(globals(), "PAARE", (SOL, zweit, DEEP))
+        doppelt.setattr(mr, "startname", lambda model, aufgabe=None:
+                        SOL[1] if model == zweit[1] else echt_name(model, aufgabe))
+        doppelt.setattr(gc, "kandidaten_pruefer", merke)
+        code, starts = lauf(monkeypatch, tmp_path)
     assert code == gc.EX_GO and len(starts) == 2
     assert len({gc.familie(model) for _c, model, _g in starts}) == 2
+    gleiche = [k["wahl_grund"] for k in reihen[0] if (k["cli"], k["model"]) == SOL]
+    assert len(gleiche) == 2 and gleiche[0] != gleiche[1]
     for cli, model, grund in starts:
-        assert grund.startswith("Wahl pruefer-plan: %s/%s ·" % (cli, model))
+        assert grund == next(k["wahl_grund"] for k in reihen[0]
+                             if (k["cli"], k["model"]) == (cli, model))
 
     # Gesetzter Pruefer: fester Wunsch in derselben Form; der Ersatz des
     # ausgefallenen zweiten Platzes nennt seinen eigenen Grund.
