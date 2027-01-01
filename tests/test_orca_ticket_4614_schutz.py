@@ -609,6 +609,79 @@ Nachbar: test_werkstueck_orca_rm_verweigert_handgriff (tests/test_orca_ticket_46
     assert handgriffe3 and any("Orca-Eintrag nach rm noch da" in " ".join(h) for h in handgriffe3)
 
 
+def _rm_meldet_unbekannt(w, monkeypatch, *, austragen=True, gekuerzt=False, ablauf=None):
+    """Attrappe: `orca worktree rm` des Werkstueck-Eintrags scheitert in der Orca-Fehlerform
+    (`w.selektor_fehler_code`); `austragen` = Orca hat den Eintrag dabei nicht mehr."""
+    orca = w.orca
+
+    def ersatz(*args):
+        if args[:3] == ("worktree", "rm", "--worktree") and args[3] == "id:" + w.wt_id:
+            w.orca_calls.append(("orca", *args))
+            if austragen:
+                w.wt_entry = False
+            w._selektor_unbekannt(args[3])
+        daten = orca(*args)
+        if args[:2] == ("worktree", "list"):
+            if ablauf is not None:
+                ablauf.append("gegenlesung")
+            daten["truncated"] = gekuerzt
+        return daten
+
+    monkeypatch.setattr(w, "orca", ersatz)
+
+
+def test_rest_eintrag_von_orca_selbst_ausgetragen_raeumt_weiter(tmp_path, monkeypatch, capsys):
+    """Orca hat den Eintrag selbst ausgetragen, der Ordner ist weg: `ende` raeumt im selben Lauf
+    weiter; beim `ruhen`-Aufruf laeuft der Wirkungs-Merker erst nach der Gegenlesung.
+    Nachbar: test_werkstueck_orca_eintrag_ausgetragen; nur dieser faengt: `rm` meldet `selector_not_found` und der Lauf bricht ab.
+    Rueckverfolgung: tests/test_orca_ticket_4614_schutz.py::test_rest_eintrag_von_orca_selbst_ausgetragen_raeumt_weiter
+    | Uebergabe #3023, issuecomment-8284003113 | „Ist der Ordner weg und kennt Orca den Eintrag nicht mehr, gilt er als ausgetragen, und `ende` räumt weiter.“
+    """
+    handgriffe = _handgriffe_abfangen(monkeypatch)
+    w = Welt(tmp_path / "ende", monkeypatch, langdatei=False)
+    _rm_meldet_unbekannt(w, monkeypatch)
+    assert w.lauf("--hans-wort", "ja") == 0, "".join(capsys.readouterr())
+    assert len(w.wt_rm_aufrufe()) == 1
+    assert not w.wt.exists() and not w.zweig_da() and not w.steuer.exists()
+    assert w.steuer_entry is False
+    assert handgriffe == []
+
+    w2 = Welt(tmp_path / "ruhen", monkeypatch, langdatei=False)
+    w2.baue_ordner_weg()
+    eintrag = next(e for e in w2._entries() if e["id"] == w2.wt_id)
+    ablauf = []
+    _rm_meldet_unbekannt(w2, monkeypatch, ablauf=ablauf)
+    ot._orca_rest_raeumen(w2, NR, eintrag, vorbereitet="Marke ab, Zweig gesichert",
+                          arbeitet=lambda: None, nach_rm=lambda: ablauf.append("wirkung"))
+    assert ablauf == ["gegenlesung", "wirkung"]
+    assert handgriffe == []
+
+
+@pytest.mark.parametrize("fall", ["anderer_code", "ordner_steht", "noch_in_liste",
+                                  "liste_unvollstaendig", "fremder_rechner"])
+def test_rest_eintrag_unbekannt_bricht_sonst_weiter_ab(tmp_path, monkeypatch, fall):
+    """Jeder andere Stand bleibt Abbruch ohne Wirkungs-Merker.
+    Nachbar: test_werkstueck_orca_rm_verweigert_handgriff; nur dieser faengt: eine echte Verweigerung oder ein unklarer Stand gilt als ausgetragen.
+    Rueckverfolgung: tests/test_orca_ticket_4614_schutz.py::test_rest_eintrag_unbekannt_bricht_sonst_weiter_ab
+    | Uebergabe #3023, issuecomment-8284003113 | „Alle anderen Orca-Fehler brechen weiter laut ab.“
+    """
+    _handgriffe_abfangen(monkeypatch)
+    w = Welt(tmp_path / fall, monkeypatch, langdatei=False)
+    if fall != "ordner_steht":
+        w.baue_ordner_weg()
+    eintrag = next(e for e in w._entries() if e["id"] == w.wt_id)
+    if fall == "anderer_code":
+        w.selektor_fehler_code = "runtime_error"
+    if fall == "fremder_rechner":
+        eintrag = dict(eintrag, hostId="runtime:fremder-host")
+    _rm_meldet_unbekannt(w, monkeypatch, austragen=fall != "noch_in_liste",
+                         gekuerzt=fall == "liste_unvollstaendig")
+    wirkungen = []
+    with pytest.raises(ot.Abbruch):
+        ot._orca_rest_raeumen(w, NR, eintrag, nach_rm=lambda: wirkungen.append("wirkung"))
+    assert wirkungen == []
+
+
 def test_zweig_quelle_papier_und_werkstueck_je_ein_fund(tmp_path, monkeypatch):
     """T35/L5: Papier-Grundkopie liegt ausserhalb der Ablage; nur Werkstueck wird gefunden.
     Nachbar: test_zweig_ohne_ordner_und_eintrag_gefunden; nur dieser baut echten Papier-Ort.
