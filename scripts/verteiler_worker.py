@@ -668,8 +668,9 @@ def ausfuehren(angaben, *, pause=time.sleep):
             env.pop(name, None)
         if 'KS_FAKE_CLI' in env:
             env['KS_FAKE_CLI'] = ersetzen(env['KS_FAKE_CLI'], karte)
-        _status(status, zustand='laeuft', grund='Adapter laeuft', rechner=rechner,
-                zuweisung=alloc, kopie=str(kopie))
+        _status(status, zustand='laeuft',
+                grund='Testlauf laeuft' if 'lauf' in paket else 'Adapter laeuft',
+                rechner=rechner, zuweisung=alloc, kopie=str(kopie))
         (kopie / paket['arbeits_rel']).mkdir(parents=True, exist_ok=True)
         # Ab HIER darf keine Exception einen Neustart des Modell-Laufs ausloesen.
         begonnen = True

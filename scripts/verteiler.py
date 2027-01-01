@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""E1: Stand packen, Auftragsliste bedienen und konfliktfrei uebernehmen.
+"""E1-E4: Stand packen, Auftraege verteilen, `lauf`-Testbefehle und Uebernahme.
 
 Betroffene Stellen/Abhaengigkeiten: verteiler_worker (Transport), secret_scan,
 Namens-Riegel und adapter_puls (benutzt); startkoordination (Worker-Einlass).
-cli_adapter.cmd_run verzweigt hierher; build und gegencheck geben am Einlass frei.
-Externe Liste: Python-Datei mit einreichen(auftrag, angaben), lage(auftrag),
-abbrechen(auftrag). Keine Liste bedeutet lauten Fehler, niemals lokalen Lauf.
+cli_adapter.cmd_run und der Graph (`lauf_befehl`) verteilen hierher; build,
+gegencheck und verteilte graph_pytest-Laeufe geben am Einlass frei; `lauf`
+fuehrt freie Testbefehle aus. Externe Liste: Python-Datei mit
+einreichen(auftrag, angaben), lage(auftrag), abbrechen(auftrag). Keine Liste
+bedeutet lauten Fehler, niemals lokalen Lauf.
 """
 from __future__ import annotations
 
@@ -1304,10 +1306,15 @@ def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetze
         elif voll.exists() and voll.is_file() and not any(voll.as_posix().startswith(b['quelle']) for b in beigaben):
             raise VerteilerFehler('Genannter Pfad ausserhalb des Pakets: ' + str(voll))
     # Nur offene Aenderungen/Beigaben scannen, nicht den unveraenderten Bestand
-    # (dieser enthaelt die eigenen Muster des Scanners).
+    # (dieser enthaelt die eigenen Muster des Scanners). Bei `lauf` reist eine
+    # genannte Datei, die versioniert und gegen HEAD unveraendert ist, nur als
+    # Bestand; neu, geaendert und ignoriert wird weiterhin geprueft.
+    unveraenderter_bestand = (set(pfade) - geaendert) if lauf is not None else set()
     geaendert.update(texte)
     geaendert.update(pruef_extra)
-    pruefdaten = {p: d for p, d in daten.items() if p in geaendert or p.startswith('_runtime/')}
+    pruefdaten = {p: d for p, d in daten.items()
+                  if (p in geaendert or p.startswith('_runtime/'))
+                  and p not in unveraenderter_bestand}
     for nr, b in enumerate(beigaben):
         pruefdaten.update({f'beigabe/{nr}/{p}': base64.b64decode(d) for p, d in b['dateien'].items()})
     pruefdaten['befehl'] = json.dumps(befehl).encode()
