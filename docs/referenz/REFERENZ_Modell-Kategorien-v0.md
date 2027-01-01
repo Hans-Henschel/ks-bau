@@ -305,11 +305,10 @@ Die Zeile entfällt, sobald der Katalog den Namen führt. Tabelle D dokumentiert
 
 Optionale Einstellung, keine Freigabe und keine neue Messung. Ohne passende
 Zeile gilt der bisherige Startname; die Freigabe-Messung für Neon lief auf medium.
-Eine andere gültige Stufe wird nur hier eingetragen, nicht im Code oder als Regel.
+Eine andere gültige Stufe wird nur hier eingetragen, nicht im Code oder als Regel. Zurzeit keine Zeile: Neon prüft seit 2027-01-01 wieder auf medium (Hans, #6084; Messung #6096).
 
 | basismodell | aufgabe | startet_als | beleg |
 |---|---|---|---|
-| Gemini 4 Neon | pruefung | agy/gemini-4-neon-high | Hans 2026-12-30; Übergang bis #5540 |
 
 ## Google-Einordnung 2026-08-18 (Hans' Hypothese belegt geprüft)
 
