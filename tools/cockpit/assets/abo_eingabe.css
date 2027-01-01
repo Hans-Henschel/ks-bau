@@ -27,6 +27,7 @@ html[data-abo-eingabe] .teil.panel{background:none;border:0;box-shadow:none}
 .ae .ae-text.ae-falsch{border-color:var(--bad)}
 .ae .ae-fehler{color:var(--bad);flex-basis:100%}
 .ae .ae-ungespeichert{color:var(--warn);align-self:flex-end;line-height:36px}
+.ae .ae-gespeichert{align-self:flex-end;line-height:36px}
 .ae fieldset{border:0;margin:0;padding:0;min-width:0}
 .ae legend{padding:0}
 .ae .ae-chips{display:flex;flex-wrap:wrap;gap:6px}

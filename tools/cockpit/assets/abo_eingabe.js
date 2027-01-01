@@ -12,10 +12,10 @@
   let ohneStand = false;
   const SPERRSATZ = 'Speichern ist gesperrt, bis der neue Stand gelesen ist.';
   let verbunden = false;
-  // Bestaetigt gespeichert, der neue Stand aber noch nicht gelesen: {satz, betrag, felder}.
+  // Bestaetigt gespeichert, der neue Stand aber noch nicht gelesen: {satz}. Das
+  // abgeschickte Formular bleibt so lange gesperrt in `e` (x.gespeichert).
   let nachher = null;
   const BLEIBT = 'Dein angefangenes Abo bleibt stehen. Bitte erst speichern oder verwerfen.';
-  const fest = k => nachher?.felder.includes(k) ? nachher.betrag : undefined;
   function schutz() {
     if (verbunden || e.size || laeuft || nachher) wurzel.dataset.aboEingabe = 'geschuetzt';
     else delete wurzel.dataset.aboEingabe;
@@ -48,7 +48,8 @@
   const wahlEnde = () => [['ja', `Ja, Ende ${esc(st.monat)} ist Schluss`], ['nein', 'Nein, schon vorher beendet'], ['anders', 'Anderer Tag']];
   const rueckfrage = (k, x) => `<span class="ae-frage" role="alert">${esc(x.doppel || x.hoch)}</span><span class="ae-tun"><button type="button" class="ae-knopf ae-haupt" ${aid('doppelja', k)} data-act="doppelja" data-k="${esc(k)}">${x.doppel ? 'Ja, zweite Aufladung' : 'Ja, stimmt'}</button><button type="button" class="ae-knopf" ${aid('zu', k)} data-act="zu" data-k="${esc(k)}" ${x.doppel ? '' : 'data-nur-frage'}>Nein</button></span>`;
   const offen = x => x?.geaendert ? '<span class="ae-ungespeichert">noch nicht gespeichert</span>' : '';
-  const tun = (k, t = 'Speichern') => e.get(k)?.hoch ? rueckfrage(k, e.get(k)) : `${offen(e.get(k))}<span class="ae-tun"><button type="button" class="ae-knopf ae-haupt" ${aid('sichern', k)} data-act="sichern" data-k="${esc(k)}">${t}</button><button type="button" class="ae-leise" ${aid('zu', k)} data-act="zu" data-k="${esc(k)}">Verwerfen</button></span>`;
+  const GESPEICHERT = '<span class="ae-gespeichert">gespeichert</span>';
+  const tun = (k, t = 'Speichern') => e.get(k)?.gespeichert ? GESPEICHERT : e.get(k)?.hoch ? rueckfrage(k, e.get(k)) : `${offen(e.get(k))}<span class="ae-tun"><button type="button" class="ae-knopf ae-haupt" ${aid('sichern', k)} data-act="sichern" data-k="${esc(k)}">${t}</button><button type="button" class="ae-leise" ${aid('zu', k)} data-act="zu" data-k="${esc(k)}">Verwerfen</button></span>`;
   const auf = (k, text, klasse, label) => `<button type="button" class="${klasse}" ${aid('auf', k)} data-act="auf" data-k="${esc(k)}" ${label ? `aria-label="${esc(label)}"` : ''} aria-expanded="${e.has(k)}">${text}</button>`;
   const panel = (k, inhalt) => `<div class="ae-form" role="group" data-panel="${esc(k)}">${inhalt}</div>`;
   const ladenPanel = (k, p) => { const x = e.get(k); return panel(k, x.doppel || x.hoch ? rueckfrage(k, x) : `<label class="ae-f">Aufgeladen mit${geldfeld(k, x, p + ' aufgeladen mit', x.betrag)}</label>${auswahl(k, x, 'Wann?', wahlLaden)}${tun(k)}${fehlertext(k, x)}`); };
@@ -74,7 +75,7 @@
     const notiz = st.heute.slice(5, 7) === '12' ? a.notiz.replace(new RegExp('(ab \\d+\\. Januar) ' + (jahr + 1) + ' ', 'g'), '$1 ') : a.notiz;
     const k = K('preis', p.name, a.name), x = e.get(k), ke = K('ende', p.name, a.name), n = a.preis;
     const akt = a.doch_nicht ? `<button type="button" class="ae-leise" ${aid('undo', ke, a.doch_nicht)} data-act="undo" data-zeit="${esc(a.doch_nicht)}" data-k="${esc(ke)}" aria-label="${esc(a.titel)} doch nicht">Doch nicht</button>` : n === null ? '' : a.endet ? `<button type="button" class="ae-leise" ${aid('weiter', ke)} data-act="weiter" data-k="${esc(ke)}">Doch behalten</button>` : auf(ke, 'Beenden', 'ae-leise', a.titel + ' beenden');
-    return `<div><div class="ae-zeile${kopf ? '' : ' ae-unter'}">${kopf ? `<h3>${esc(p.name)}</h3>${balken}` : `<span class="ae-name">${esc(a.name)}</span><span class="ae-notiz">${esc(notiz)}</span>`}<span class="ae-aktion">${akt}</span>${geldfeld(k, x, a.titel + ', Preis im Monat', x?.betrag ?? fest(k) ?? (n ?? ''), n === null ? 'offen' : '')}</div>${kopf && notiz ? `<p class="ae-notiz" style="padding-bottom:8px">${esc(notiz)}</p>` : ''}${x ? panel(k, (n === null ? '' : auswahl(k, x, 'Ab wann gilt der neue Preis?', wahlAb(a))) + tun(k) + fehlertext(k, x)) : ''}${e.has(ke) ? panel(ke, auswahl(ke, e.get(ke), `${esc(a.titel)}: Hast Du ${esc(st.monat)} noch bezahlt?`, wahlEnde()) + tun(ke, 'Abo beenden') + fehlertext(ke, e.get(ke))) : ''}</div>`;
+    return `<div><div class="ae-zeile${kopf ? '' : ' ae-unter'}">${kopf ? `<h3>${esc(p.name)}</h3>${balken}` : `<span class="ae-name">${esc(a.name)}</span><span class="ae-notiz">${esc(notiz)}</span>`}<span class="ae-aktion">${akt}</span>${geldfeld(k, x, a.titel + ', Preis im Monat', x?.betrag ?? n ?? '', n === null ? 'offen' : '')}</div>${kopf && notiz ? `<p class="ae-notiz" style="padding-bottom:8px">${esc(notiz)}</p>` : ''}${x ? panel(k, (n === null ? '' : auswahl(k, x, 'Ab wann gilt der neue Preis?', wahlAb(a))) + tun(k) + fehlertext(k, x)) : ''}${e.has(ke) ? panel(ke, auswahl(ke, e.get(ke), `${esc(a.titel)}: Hast Du ${esc(st.monat)} noch bezahlt?`, wahlEnde()) + tun(ke, 'Abo beenden') + fehlertext(ke, e.get(ke))) : ''}</div>`;
   }
   const lageText = () => st.uebersicht.meldung;
   // Hat der aktuelle Stand noch eine Stelle, an der dieses Formular erscheint?
@@ -118,7 +119,7 @@
         aufg.push(`<li><span class="ae-frage">${a.offen ? 'Deine noch offene Eingabe für ' + esc(a.anbieter) : esc(a.anbieter) + ': noch keine Aufladung eingetragen'}</span>${e.has(k) ? ladenPanel(k, a.anbieter) : `<span class="ae-tun">${auf(k, 'Jetzt eintragen', 'ae-knopf ae-haupt')}<button type="button" class="ae-knopf" ${aid('keine', k)} data-act="keine" data-k="${esc(k)}">Es gab keine</button></span>`}</li>`);
       } else if (a.art === 'erstpreis') {
         const k = erstKey(a), x = e.get(k);
-        aufg.push(`<li><span class="ae-frage">${esc(a.text)}</span><span class="ae-tun" data-panel="${esc(k)}">${geldfeld(k, x, a.text + ', Preis im Monat', x?.betrag ?? fest(k) ?? '')}${x?.hoch ? rueckfrage(k, x) : `<button type="button" class="ae-knopf" ${aid('sichern', k)} data-act="sichern" data-k="${esc(k)}">Speichern</button>${offen(x)}`}${fehlertext(k, x)}</span></li>`);
+        aufg.push(`<li><span class="ae-frage">${esc(a.text)}</span><span class="ae-tun" data-panel="${esc(k)}">${geldfeld(k, x, a.text + ', Preis im Monat', x?.betrag ?? '')}${x?.gespeichert ? GESPEICHERT : x?.hoch ? rueckfrage(k, x) : `<button type="button" class="ae-knopf" ${aid('sichern', k)} data-act="sichern" data-k="${esc(k)}">Speichern</button>${offen(x)}`}${fehlertext(k, x)}</span></li>`);
       } else if (a.art === 'neu') {
         aufg.push(`<li><span class="ae-frage">${esc(a.text)}</span><button type="button" class="ae-knopf" ${aid('neu', a.anbieter)} data-act="neu" data-anbieter="${esc(a.anbieter)}">Jetzt eintragen</button></li>`);
       }
@@ -150,6 +151,11 @@
     // Angleichen statt austauschen: gedrueckte Knoepfe, Felder und Fokus bleiben
     // dieselben Elemente, Klick, Tipp und Auswahl ueberleben jeden neuen Stand.
     Idiomorph.morph(host.firstElementChild, zeichnen(), {morphStyle: 'innerHTML'});
+    // Gespeichert ohne neuen Stand: Das Gesendete bleibt lesbar, aber gesperrt.
+    for (const n of host.querySelectorAll('input[data-k]')) {
+      if (!e.get(n.dataset.k)?.gespeichert) continue;
+      if (n.type === 'radio' || n.type === 'checkbox') n.disabled = true; else n.readOnly = true;
+    }
     const alle = [...host.querySelectorAll('[data-k],[data-act]')];
     if (ziel) { const n = ziel.map(z => alle.find(a => z(a))).find(Boolean) || host.querySelector('[data-titel]'); n.focus({preventScroll: true}); if (n.type === 'text') n.select(); n.closest('.ae-form')?.scrollIntoView({block: 'nearest'}); }
     else { const n = alle.find(a => kennung(a) === war); if (n && n !== d.activeElement && war !== K('', '', '', '')) { n.focus({preventScroll: true}); if (pos) n.setSelectionRange(...pos); } }
@@ -185,6 +191,7 @@
     if (nr !== folge) return;
     if (r.code !== 200) { aus('Eintragen geht gerade nicht: ' + r.daten.meldung); return; }
     const war = nachher; nachher = null;
+    if (war) for (const [k, x] of e) if (x.gespeichert) e.delete(k);
     verbunden = true; ohneStand = false; schutz(); d.querySelector('.ae-aus')?.remove(); uebernehmen(r.daten);
     if (war && host) male();
   }
@@ -215,7 +222,7 @@
   }
   const start = k => ({preis: () => ({wahl: 'monat'}), erstpreis: () => ({}), laden: () => ({wahl: 'heute', betrag: st.anbieter.find(a => a.name === JSON.parse(k)[1]).aufladungen.letzter_betrag ?? ''}), ende: () => ({wahl: 'ja'}), neu: () => ({wahl: 'monat', name: '', betrag: ''})})[JSON.parse(k)[0]]();
   const abschnitt = (p, n) => st.anbieter.find(a => a.name === p)?.abos.find(a => a.name === n);
-  const wertAlt = k => { const [, p, n] = JSON.parse(k); return fest(k) ?? abschnitt(p, n)?.preis ?? ''; };
+  const wertAlt = k => { const [, p, n] = JSON.parse(k); return abschnitt(p, n)?.preis ?? ''; };
   function eingabe(ev) {
     const n = ev.target, k = n.dataset.k, feldname = n.dataset.f; if (!k || n.type === 'radio' || n.type === 'checkbox') return;
     // Nur die Preisfelder stehen ohne Formular da und oeffnen es beim Tippen.
@@ -232,6 +239,7 @@
     // Ein Klick auf schon markierten Betrag hebt die Markierung erst nach dem Klick auf; Tippen ergäbe 190200.
     const n = ev.target; if (n.dataset.f === 'betrag' && !e.has(n.dataset.k)) n.select();
     const b = ev.target.closest('button'); if (!b) return; const {act, k, zeit} = b.dataset;
+    if (e.get(act === 'neu' ? K('neu') : k)?.gespeichert) { melde(SPERRSATZ); return; }
     if (act === 'neu') { const kn = K('neu'); if (!e.has(kn)) e.set(kn, {...start(kn), name: b.dataset.anbieter}); else melde(BLEIBT); male([feld(kn, 'betrag')]); }
     else if (act === 'auf') { if (!e.has(k)) e.set(k, start(k)); else if (e.get(k).geaendert) melde(BLEIBT); else e.delete(k); const art = JSON.parse(k)[0]; male([a => a.dataset.k === k && (art === 'ende' ? a.dataset.f === 'wahl' : a.dataset.f === (art === 'neu' ? 'name' : 'betrag')), knopf(k, 'auf')]); }
     else if (act === 'zu') { if (b.dataset.nurFrage === undefined) schliesse(k); else frageZu(k); }
@@ -252,12 +260,12 @@
     // Eine gehaltene Taste loest nichts Neues aus: der Fokus kann inzwischen woanders stehen.
     if (ev.key === 'Enter' && ev.repeat) { ev.preventDefault(); return; }
     if (ev.key === 'Enter' && n.matches('input') && k) { ev.preventDefault(); sichern(k); }
-    if (ev.key === 'Escape' && k && e.has(k)) { ev.preventDefault(); schliesse(k); }
+    if (ev.key === 'Escape' && k && e.has(k)) { ev.preventDefault(); if (e.get(k).gespeichert) melde(SPERRSATZ); else schliesse(k); }
   }
   function sichern(k, ja) {
     if (!hatOrt(k)) return;
-    // Enter in einem schon gespeicherten Feld: nichts Neues, nur die Sperre nennen.
-    if (nachher && !e.has(k)) { melde(SPERRSATZ); return; }
+    // Enter im gespeicherten Formular oder vor dem neuen Stand: nur die Sperre nennen.
+    if (e.get(k)?.gespeichert || (nachher && !e.has(k))) { melde(SPERRSATZ); return; }
     if (!e.has(k)) {
       // Nur die offene Erstpreis-Aufgabe speichert ohne Formular. Enter in einem
       // unveraenderten Preisfeld darf nichts mit Vorgabewerten buchen.
@@ -337,15 +345,14 @@
     const x = k ? e.get(k) : null, unveraendert = x === gesendet && formstand(x) === vor;
     if (r.code === 200) {
       const zurueck = koerper.aktion === 'zuruecknehmen';
-      if (k && unveraendert) e.delete(k);
+      // Auch das Nachlesen scheiterte: Das Abgeschickte bleibt stehen, der Rest ist letzter Stand.
+      const ohneAnzeige = !r.daten.stand && !gelesen;
+      if (k && unveraendert) { if (ohneAnzeige) Object.assign(x, {gespeichert: true, geaendert: false}); else e.delete(k); }
       if (!zurueck) letztesZiel = ziel;
       const g = r.daten.gespeichert;
-      if (!r.daten.stand && !gelesen) {
-        // Auch das Nachlesen scheiterte: Bestaetigtes bleibt sichtbar, der Rest ist letzter Stand.
-        const gilt = (koerper.ab ?? '') <= st.heute, preisfeld = K('preis', koerper.anbieter, koerper.name);
-        const felder = koerper.aktion === 'erstpreis' ? [k, ...(gilt ? [preisfeld] : [])] : koerper.aktion === 'preis' && gilt ? [k] : [];
+      if (ohneAnzeige) {
         const satz = g ? (zurueck ? g.text : 'Gespeichert: ' + g.text) : 'Gespeichert';
-        nachher = {satz: satz.replace(/\.$/, ''), betrag: koerper.betrag, felder}; schutz();
+        nachher = {satz: satz.replace(/\.$/, '')}; schutz();
       }
       rechenwegAlt();
       if (r.daten.stand) uebernehmen({...r.daten.stand, merkmal: st.merkmal}, unveraendert ? ort : undefined); else male(unveraendert ? ort : undefined);

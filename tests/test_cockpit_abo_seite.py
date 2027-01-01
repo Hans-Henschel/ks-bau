@@ -10,6 +10,7 @@ from datetime import datetime
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import subprocess
 import threading
@@ -1370,6 +1371,75 @@ def test_w16_gespeichert_auch_wenn_nachlesen_scheitert(welt, monkeypatch):
     aufladen(p, '50')
     expect(oben).to_contain_text('letzte Stand')
     expect(oben).to_contain_text('50\u00a0€')
+
+
+def test_w16_gespeichert_ohne_stand_zeigt_das_gesendete(welt, monkeypatch):
+    # Nachbar: test_w16_gespeichert_auch_wenn_nachlesen_scheitert; dort nur das
+    # laufende Abo, nicht ein geplantes oder ein frueherer Abschnitt.
+    d = welt.preise()
+    d['abos'] = [a for a in d['abos'] if a['bezeichnung'] != 'Claude B']
+    d['abos'] += [dict(anbieter='Claude', bezeichnung=n, betrag=b, ab=ab, bis=bis) for n, b, ab, bis in [
+        ('Claude B', None, None, '2026-12-09'), ('Claude B', 180, '2026-12-10', None),
+        ('Claude D', 50, '2027-01-01', None)]]
+    assert az.aendere(rk.ABLAGE_NAME, lambda _: d, lambda t: pytest.fail(t))
+    echt = ad.stand
+    def stand(ziel, nachzug, **kw):
+        if 'jetzt' in kw:  # Nur die Antwort auf das Speichern, nicht das Lesen.
+            raise OSError('erfunden: Stand nicht lesbar')
+        return echt(ziel, nachzug)
+    monkeypatch.setattr(ad, 'stand', stand)
+    p = welt.page
+    posts = []
+    p.on('request', lambda r: posts.append(r.url) if r.method == 'POST' else None)
+    def nur_vorher(route):
+        route.abort() if posts else route.continue_()
+    p.goto(welt.url + '/rk_zahlt-detail')
+    summe_feld, oben = p.locator('[data-summe]'), p.locator('.ae-a-oben .ae-stand')
+    expect(summe_feld).to_contain_text('€')
+    geplant = p.get_by_label('Claude D, Preis im Monat', exact=True)
+    frueher = p.locator('.ae-fehlt').get_by_label(re.compile('^Claude B: Was kostet es'))
+    zeile = p.get_by_label('Claude B, Preis im Monat', exact=True)
+
+    def gesperrt(f, wert):
+        expect(p.locator('#ae-meldung')).to_contain_text('Gespeichert, aber die Anzeige')
+        expect(p.locator('.ae[aria-busy]')).to_have_count(0)
+        expect(oben).to_contain_text('letzte Stand')
+        expect(f).to_have_value(wert)
+        expect(f).not_to_be_editable()
+        expect(p.locator('.ae-gespeichert')).to_have_count(1)
+        expect(p.locator('.ae-ungespeichert')).to_have_count(0)
+        f.press('Enter')
+        expect(p.locator('#ae-meldung')).to_contain_text('Speichern ist gesperrt')
+        f.press('Escape')
+        expect(f).to_have_value(wert)
+        assert len(posts) == 1
+
+    def neuer_stand():
+        p.unroute('**/stand')
+        p.clock.run_for(60000)  # der Takt liest wieder einen Stand
+        expect(oben).not_to_contain_text('letzte Stand')
+        expect(p.locator('.ae-gespeichert')).to_have_count(0)
+        posts.clear()
+
+    vorher = summe_feld.inner_text()
+    p.route('**/stand', nur_vorher)
+    geplant.fill('60')
+    geplant.press('Enter')
+    gesperrt(geplant, '60')
+    expect(summe_feld).to_have_text(vorher)
+    neuer_stand()
+    expect(geplant).to_have_value('60')
+    expect(geplant).to_be_editable()
+
+    p.route('**/stand', nur_vorher)
+    frueher.fill('170')
+    frueher.press('Enter')
+    gesperrt(frueher, '170')
+    expect(zeile).to_have_value('180')  # Der laufende Abschnitt behaelt seinen Preis.
+    expect(summe_feld).to_have_text(vorher)
+    neuer_stand()
+    expect(frueher).to_have_count(0)
+    expect(zeile).to_have_value('180')
 
 
 def test_w16_hoher_betrag_nein_behaelt_formular(welt):

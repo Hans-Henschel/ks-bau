@@ -238,8 +238,8 @@ def lade_preisliste() -> dict:
 def lade_preisliste_gesperrt() -> dict:
     """Wie lade_preisliste, aber unter dem Ablage-Schloss, unter dem geschrieben wird.
 
-    Fuer den Dauerprozess des Dienstes: Ein offener Leser laesst unter Windows
-    `os.replace` des Schreibers scheitern. Es wird nichts geschrieben, weil die
+    Fuer Dienst, Takt und Quellenlauf des Cockpits: Ein offener Leser laesst unter
+    Windows `os.replace` des Schreibers scheitern. Es wird nichts geschrieben, weil die
     Funktion `aendere` keinen neuen Inhalt liefert.
     """
     meldungen, gelesen = [], []

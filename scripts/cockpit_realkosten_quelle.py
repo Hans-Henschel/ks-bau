@@ -737,12 +737,13 @@ def preisteil(*, jetzt=None, liste=None, konten=None, laden=None):
 
     konten ist der letzte bekannte Sammler-Wert, None bedeutet unbekannt.
     Eine uebergebene Liste vermeidet ein zweites Lesen im vollen Lauf.
-    laden ersetzt das Lesen; der Dienst liest damit unter dem Schreib-Schloss.
+    Ohne laden wird unter dem Schreib-Schloss gelesen, damit kein offener
+    Leser eine Eingabe scheitern laesst.
     """
     jetzt = datetime.now(rk.ANZEIGE_ZONE) if jetzt is None else jetzt.astimezone(rk.ANZEIGE_ZONE)
     heute = jetzt.date()
     try:
-        liste = (laden or rk.lade_preisliste)() if liste is None else liste
+        liste = (laden or rk.lade_preisliste_gesperrt)() if liste is None else liste
         journal, kurs = liste['journal'], liste['kurs']
         kosten = rk.monatskosten(liste, heute.year, heute.month)
         if konten is not None:
@@ -774,7 +775,7 @@ def lesen(*, jetzt=None, ende=None):
     ende = monotonic() + cq.LF_BUDGET_S if ende is None else ende
     liste = None
     try:
-        liste = rk.lade_preisliste()
+        liste = rk.lade_preisliste_gesperrt()
         preise = preisteil(jetzt=jetzt, liste=liste, konten=konten)
     except rk.QuelleNichtLesbar:
         preise = _preise_unlesbar()

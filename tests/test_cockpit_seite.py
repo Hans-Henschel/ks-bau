@@ -2971,7 +2971,7 @@ def e5b_seite(tmp_path, monkeypatch, e5b_quellen, e5b_limits):
                      ab=None, bis=None) for a, b in [('Agy', 20), ('opencode-go', 40), ('Command Code', 10)]],
              'aufladungen': [], 'aufladbar': ['Command Code'], 'kurs': None,
              'journal': [{'zeit': '2026-12-21T04:24:00+01:00'}]}
-    monkeypatch.setattr(rk, 'lade_preisliste', lambda: deepcopy(liste))
+    monkeypatch.setattr(rk, 'lade_preisliste_gesperrt', lambda: deepcopy(liste))
     for tag in c['tage']:
         c['tage'][tag] = {'claude-opus-5-6': {'usd': 29044.67 / 30, 'tokens': 100}}
     with glance_starten(tmp_path / 'e5b', True) as (url, ziel):
@@ -2988,9 +2988,9 @@ def e5b_seite(tmp_path, monkeypatch, e5b_quellen, e5b_limits):
             if preis_aus:
                 def kaputt():
                     raise rk.QuelleNichtLesbar('Fixture')
-                monkeypatch.setattr(rk, 'lade_preisliste', kaputt)
+                monkeypatch.setattr(rk, 'lade_preisliste_gesperrt', kaputt)
             else:
-                monkeypatch.setattr(rk, 'lade_preisliste', lambda: deepcopy(liste))
+                monkeypatch.setattr(rk, 'lade_preisliste_gesperrt', lambda: deepcopy(liste))
             # Drei erfundene Konten passend zu den drei Claude-Abos gelten
             # nur fuer diese Quelle, nie fuer die nachfolgende Limit-Antwort.
             with monkeypatch.context() as konten_patch:

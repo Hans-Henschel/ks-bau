@@ -23,13 +23,14 @@ def lauf(tmp_path, monkeypatch):
     env["KS_COCKPIT_ORDNER"] = str(tmp_path / "cockpit")
     protokoll = tmp_path / "aufrufe.json"
 
-    def starten(schalter="", antwort=True, status="nicht gesetzt", aufgabe=""):
+    def starten(schalter="", antwort=True, status="nicht gesetzt", aufgabe="", vorher=""):
         code = r"""
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()
 . $env:KS_TEST_SKRIPT
 $script:AntwortFristSekunden = 0.01 # V3: keine echte 20-s-Fehlerfrist abwarten.
 $script:aufrufe = [System.Collections.Generic.List[object]]::new()
+$script:echterBefehl = ${function:Invoke-AufgabenBefehl}
 $script:gestoppt = $false
 $script:nachStopp = 0
 $script:EndeTaktMillisekunden = 1
@@ -72,10 +73,11 @@ function Invoke-WebRequest {
     if ($env:KS_TEST_ANTWORT -eq 'kaputtes-json') { return @{StatusCode=200; Content='kein json'} }
     return @{StatusCode=200; Content='{"merkmal":"test-merkmal","abos":[]}'}
 }
+VORHER
 $rc = Invoke-AboEinrichtung SCHALTER
 ConvertTo-Json -InputObject @($script:aufrufe) -Depth 20 | Set-Content -LiteralPath $env:KS_TEST_LOG -Encoding UTF8
 exit $rc
-""".replace("SCHALTER", schalter)
+""".replace("SCHALTER", schalter).replace("VORHER", vorher)
         e = dict(env, KS_TEST_SKRIPT=str(SKRIPT), KS_TEST_ORT=str(tmp_path),
                  KS_TEST_LOG=str(protokoll), KS_TEST_LANGFUSE=status,
                  KS_TEST_ANTWORT="ja" if antwort is True else str(antwort),
@@ -149,7 +151,9 @@ def test_w16_dienst_antwortet_nicht_wird_gemeldet(lauf, antwort):
 def test_w16_entfernen_nimmt_nur_diese_aufgabe(lauf):
     p, calls = lauf("-Entfernen")
     assert p.returncode == 0, p.stdout + p.stderr
-    assert [c["name"] for c in calls] == ["Stop-ScheduledTask", "Unregister-ScheduledTask"]
+    # Erst nachsehen (liest nur), dann stoppen und entfernen.
+    assert [c["name"] for c in calls] == ["Get-ScheduledTask", "Stop-ScheduledTask",
+                                          "Unregister-ScheduledTask"]
     for c in calls:
         assert c["args"]["TaskName"] == "KS_cockpit_abo"
         assert c["args"]["TaskPath"] == "\\"
@@ -174,3 +178,54 @@ def test_w16_erneut_einrichten_beendet_alten_dienst(lauf, aufgabe):
     register = namen.index("Register-ScheduledTask")
     assert namen[stopp + 1:register].count("Get-ScheduledTask") == 2
     assert namen.index("Start-ScheduledTask") > register
+
+
+# Echter Invoke-AufgabenBefehl, ersetzt sind die Befehle dahinter. Als Modul, weil
+# sie wie die CIM-Befehle $ErrorActionPreference des Skripts nicht erben duerfen.
+PLANER = r"""
+Set-Item function:Invoke-AufgabenBefehl $script:echterBefehl
+New-Module -ScriptBlock {
+    $ErrorActionPreference = 'Continue'
+    function Melde($Name) {
+        $global:aufrufe.Add(@{name=$Name})
+        $fehler = 'FEHLER'.Split(':')
+        if ($fehler[0] -ne $Name) { return }
+        if ($fehler[1] -eq 'fehlt') {
+            Write-Error -Message 'erfunden' -Category ObjectNotFound -ErrorId 'CmdletizationQuery_NotFound_TaskName'
+        } else {
+            Write-Error -Message 'erfunden' -Category PermissionDenied -ErrorId 'erfunden'
+        }
+    }
+    function Get-ScheduledTask { [CmdletBinding()] param($TaskName, $TaskPath) Melde 'Get-ScheduledTask' }
+    function Stop-ScheduledTask { [CmdletBinding()] param($TaskName, $TaskPath) Melde 'Stop-ScheduledTask' }
+    function Start-ScheduledTask { [CmdletBinding()] param($TaskName, $TaskPath) Melde 'Start-ScheduledTask' }
+    function Unregister-ScheduledTask { [CmdletBinding()] param($TaskName, $TaskPath, $Confirm) Melde 'Unregister-ScheduledTask' }
+    function Register-ScheduledTask {
+        [CmdletBinding()] param($TaskName, $TaskPath, $Action, $Trigger, $Principal, $Settings, [switch]$Force)
+        Melde 'Register-ScheduledTask'
+    }
+    function New-ScheduledTaskAction { 'aktion' }
+    function New-ScheduledTaskTrigger { 'takt' }
+    function New-ScheduledTaskPrincipal { 'konto' }
+    function New-ScheduledTaskSettingsSet { 'regeln' }
+} | Import-Module
+"""
+
+
+@pytest.mark.parametrize("schalter,fehler,rc,satz", [
+    ("-Entfernen", "Get-ScheduledTask:fehlt", 0, "war nicht eingerichtet"),
+    ("-Entfernen", "Get-ScheduledTask:verweigert", 1, "fehlgeschlagen"),
+    ("-Entfernen", "Stop-ScheduledTask:verweigert", 1, "fehlgeschlagen"),
+    ("-Entfernen", "Unregister-ScheduledTask:verweigert", 1, "fehlgeschlagen"),
+    ("", "Register-ScheduledTask:verweigert", 1, "fehlgeschlagen"),
+    ("", "Start-ScheduledTask:verweigert", 1, "fehlgeschlagen"),
+    ("-Pruefen", "Get-ScheduledTask:fehlt", 1, "fehlgeschlagen"),
+])
+def test_w16_fehler_der_aufgabenplanung_ist_kein_erfolg(lauf, schalter, fehler, rc, satz):
+    # Nachbar: test_w16_entfernen_nimmt_nur_diese_aufgabe; dort gelingt jeder Befehl.
+    p, calls = lauf(schalter, vorher=PLANER.replace("FEHLER", fehler))
+    assert fehler.split(":")[0] in [c["name"] for c in calls]
+    assert p.returncode == rc, p.stdout + p.stderr
+    assert satz in p.stdout
+    assert "entfernt;" not in p.stdout
+    assert "Dienst antwortet:" not in p.stdout

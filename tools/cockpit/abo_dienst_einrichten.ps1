@@ -19,6 +19,9 @@ $script:EndeTaktMillisekunden = 500
 # Einzige Aufgabenplaner-Grenze; Tests ersetzen sie, nicht den Kontrollfluss.
 function Invoke-AufgabenBefehl {
     param([string]$Name, [hashtable]$Argumente)
+    # CIM-Befehle erben $ErrorActionPreference des Skripts nicht: ohne diesen
+    # Zusatz liefe ein Fehler der Aufgabenplanung als Erfolg durch.
+    if (-not $Argumente.ContainsKey('ErrorAction')) { $Argumente = $Argumente + @{ErrorAction='Stop'} }
     & $Name @Argumente
 }
 
@@ -110,6 +113,14 @@ function Invoke-AboEinrichtung {
         $zielAufgabe = @{TaskName=$script:Aufgabe; TaskPath='\'}
         if ($Entfernen) {
             if ($NurZeigen) { Write-Host "NUR ZEIGEN: nur $script:Aufgabe in \ stoppen und entfernen."; return 0 }
+            try {
+                Invoke-AufgabenBefehl 'Get-ScheduledTask' $zielAufgabe | Out-Null
+            } catch {
+                # Nur diese Kennung heisst "gibt es nicht"; alles andere bleibt ein Fehler.
+                if ($_.FullyQualifiedErrorId -notlike 'CmdletizationQuery_NotFound*') { throw }
+                Write-Host "$script:Aufgabe war nicht eingerichtet; nichts geaendert."
+                return 0
+            }
             Invoke-AufgabenBefehl 'Stop-ScheduledTask' $zielAufgabe | Out-Null
             Invoke-AufgabenBefehl 'Unregister-ScheduledTask' ($zielAufgabe + @{Confirm=$false}) | Out-Null
             Write-Host "$script:Aufgabe entfernt; keine andere Aufgabe oder Preisliste geaendert. Seite bleibt lesbar."

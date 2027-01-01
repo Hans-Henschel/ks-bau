@@ -115,7 +115,8 @@ Einrichtung deshalb die Umgebung gegenüber `KS_cockpit_takt`, Langfuse-Nachlauf
 bytegleiche Preisliste und Rückkehr nach Dienstende prüfen/messen. Das ist
 hier nicht durchgeführt. Entfernen stoppt zuerst die eigene Aufgabe; die Seite
 bleibt als Leseansicht mit Ausfallhinweis erhalten. Fehlende Aufgabe beim
-Prüfen/Entfernen ergibt einen Fehler statt stillen Erfolg.
+Prüfen ergibt einen Fehler; `-Entfernen` ohne Aufgabe meldet „war nicht
+eingerichtet“ mit Exit 0. Jeder andere Fehler der Aufgabenplanung ergibt Exit 1.
 
 Tests: `python -m pytest tests/test_cockpit_abo_einrichten.py --durations=10`.
 Der echte PowerShell-Kontrollfluss läuft mit ersetzter Aufgabenplaner- und
@@ -269,7 +270,11 @@ HTTP-Grenze; kein Test legt Aufgaben an oder startet den Dienst dauerhaft.
   liest zuerst neu und öffnet „Letzte Eingaben“. Nach „unklar“, Merkmal-Abweisung
   oder Monatswechsel bleibt die Eingabe bis zum gelesenen Stand beschäftigt (der
   Takt bricht dieses Lesen nicht ab); gelingt das Lesen nicht, ist Speichern mit
-  sichtbarem Satz gesperrt, bis wieder ein Stand da ist.
+  sichtbarem Satz gesperrt, bis wieder ein Stand da ist. Dasselbe gilt nach
+  bestätigtem Speichern ohne lesbaren Stand: Das abgeschickte Formular bleibt
+  mit dem Gesendeten gesperrt als „gespeichert“ stehen, alles Übrige ist als
+  letzter Stand gekennzeichnet; die Seite rechnet nichts nach. Takt und
+  Quellenlauf lesen die Preisliste unter dem Schreib-Schloss.
 - Gezeichnet wird durch Angleichen des vorhandenen DOM (`Idiomorph.morph`,
   `morphStyle: 'innerHTML'`), nicht durch Austausch: Elemente mit `data-k` oder
   `data-act` tragen eine feste `id` aus Schlüssel und Rolle, Knöpfe, Felder,

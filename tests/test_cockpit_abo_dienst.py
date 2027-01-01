@@ -28,7 +28,7 @@ import langfuse_modelle as lm
 from test_cockpit_realkosten_quelle import daten as daten
 from test_cockpit_claude_verbrauch import JETZT
 
-_LADER = rk.lade_preisliste
+_LADER, _GESPERRT = rk.lade_preisliste, rk.lade_preisliste_gesperrt
 __all__ = ['daten']
 # Grosszuegige reine Test-Deckel, keine Produktions-Wartezeit/Synchronisation.
 # Auftrag / Review s1-v0-2: oberhalb der Produkt-Verbindungsfrist, kein
@@ -42,6 +42,7 @@ def welt(tmp_path, monkeypatch, daten):
     # echte Schreibtests nutzen den durch conftest bewachten Test-Ort.
     monkeypatch.setenv('KS_ABLAGE_ORDNER', str(tmp_path / 'ablage_zustand'))
     monkeypatch.setattr(rk, 'lade_preisliste', _LADER)
+    monkeypatch.setattr(rk, 'lade_preisliste_gesperrt', _GESPERRT)
     monkeypatch.setattr(rk, '_jetzt', lambda: JETZT.isoformat())
     # Dieselbe Uhr fuer den Preisteil des Sammlers, sonst kippen die
     # Dezember-Erwartungen am Monatswechsel.
