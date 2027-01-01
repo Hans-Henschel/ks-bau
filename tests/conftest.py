@@ -405,7 +405,8 @@ def monkeypatch(_rot_tor_isoliert, _build_rohausgabe_isoliert, _e9_altwelt_einga
     Original her.
 
     Dasselbe gilt fuer Audit-Altwelt, hermetischen Auftrag und
-    Checkpoint-Vorgabe mit eigenen MonkeyPatch-Kontexten. Auch die manuellen Snapshots von Umgebung,
+    Checkpoint- und Repo-Papier-Vorgabe mit eigenen MonkeyPatch-Kontexten.
+    Auch die manuellen Snapshots von Umgebung,
     Suchpfad und Profil-Slots muessen zuletzt abbauen: sonst koennte undo()
     einen vom Test vor seiner Ersetzung veraenderten Wert zurueckschreiben.
     Fixtures, die selbst monkeypatch brauchen, sind keine Vorgaenger (Kreis).
@@ -874,11 +875,28 @@ _GRAPH_TESTDATEIEN = {}
 def _papier_ort_repo_vorgabe(request):
     # #6346: Graph-Repo-Papier wie in der Warteschlange, ohne Git bei run-Fakes.
     # Andere Testdateien und fremde Ordner suchen ihr Papier weiterhin echt.
-    datei = request.module.__file__
-    if datei not in _GRAPH_TESTDATEIEN:
-        _GRAPH_TESTDATEIEN[datei] = (
-            "graph_prototype_w_graph2" in Path(datei).read_text(encoding="utf-8"))
-    if not _GRAPH_TESTDATEIEN[datei]:
+    import types
+
+    def nennt_graph(modul):
+        datei = vars(modul).get("__file__")
+        if datei is None:
+            return False
+        if datei not in _GRAPH_TESTDATEIEN:
+            _GRAPH_TESTDATEIEN[datei] = (
+                "graph_prototype_w_graph2" in Path(datei).read_text(encoding="utf-8"))
+        return _GRAPH_TESTDATEIEN[datei]
+
+    betroffen = nennt_graph(request.module)
+    if not betroffen:
+        for wert in request.module.__dict__.values():
+            modul = (wert if isinstance(wert, types.ModuleType)
+                     else sys.modules.get(getattr(wert, "__module__", None)))
+            if (isinstance(modul, types.ModuleType)
+                    and modul.__name__.split(".")[-1].startswith("test_")
+                    and nennt_graph(modul)):
+                betroffen = True
+                break
+    if not betroffen:
         yield
         return
 
@@ -899,8 +917,17 @@ def _papier_ort_repo_vorgabe(request):
         patch.syspath_prepend(str(_SCRIPTS))
         import wurzeln
 
-        for modul in set(sys.modules.values()) | {wurzeln}:
-            datei = getattr(modul, "__file__", None)
+        module = {m for m in sys.modules.values() if isinstance(m, types.ModuleType)}
+        # regeln_index laedt pfadgenaue Kopien unter demselben sys.modules-Key;
+        # beide Besitzer behalten trotzdem ihre eigene wurzeln-Referenz.
+        for name in ("regeln_index", "scripts.regeln_index"):
+            if name in sys.modules:
+                module.add(sys.modules[name].wurzeln)
+        for modul in module | {wurzeln}:
+            datei = vars(modul).get("__file__")
+            if (datei is not None and Path(datei).name == "graph_prototype_w_graph2.py"
+                    and vergleich(datei) == vergleich(_SCRIPTS / "graph_prototype_w_graph2.py")):
+                patch.setattr(modul, "_PLAN_WURZEL_CACHE", {})
             if (datei is None or Path(datei).name != "wurzeln.py"
                     or vergleich(datei) != quelle):
                 continue

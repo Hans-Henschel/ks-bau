@@ -24,7 +24,7 @@ def _plugin():
     # Alles, was die echte monkeypatch-Fixture vor sich aufbaut.
     for name in ("_rot_tor_isoliert", "_build_rohausgabe_isoliert", "_e9_altwelt_eingaben",
                  "_e3_auftrag_mit_diff_hermetisch", "_spuren_umgebung_je_test",
-                 "_isolate_sys_path", "_isolate_process_wide_profile_slots"):
+                 "_isolate_sys_path", "_isolate_process_wide_profile_slots", "_papier_ort_repo_vorgabe"):
         setattr(plugin, name, getattr(conftest, name))
     fixture = vars(conftest).get("_graph_checkpoint_je_test")
     if fixture is not None:
