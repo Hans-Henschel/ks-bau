@@ -1213,8 +1213,11 @@ class _Kette:
             return json.dumps([{"id": i, "node_id": "n%d" % i, "body": text, "created_at": wann,
                                 "html_url": "https://example.test/%d" % i, "user": None}
                                for i, (text, wann) in enumerate(t["zeilen"], 1)]), None
-        return json.dumps({"body": "", "comments": len(t["zeilen"]), "labels": [{"name": m} for m in t["marken"]],
-                           "parent_issue_url": AB3_API + str(t["eltern"]) if t["eltern"] else None}), None
+        kopf = {"body": "", "comments": len(t["zeilen"]), "labels": [{"name": m} for m in t["marken"]],
+                "parent_issue_url": AB3_API + str(t["eltern"]) if t["eltern"] else None}
+        if t.get("ohne_eltern_feld"):
+            del kopf["parent_issue_url"]
+        return json.dumps(kopf), None
 
 
 @pytest.fixture
@@ -1268,6 +1271,25 @@ def test_ab3_lesefehler_der_kette_bleibt_offen(kette):
     kette.tickets[7003]["marken"] = [None]                  # Marken unlesbar
     st, _, meldungen = ht.stellung(7004, "abschluss")
     assert st == "an" and meldungen
+    # Fehlt das Feld, ist die Antwort unvollstaendig - nicht "kein Eltern-Ticket": sonst entscheidet die Tafel am
+    # Planer vorbei.
+    kette.zeile(int(TAFEL), "abschluss=aus")
+    kette.ticket(7003, eltern=878)
+    kette.tickets[7003]["ohne_eltern_feld"] = True
+    st, _, meldungen = ht.stellung(7004, "abschluss")
+    assert st == "an" and meldungen
+
+
+def test_ab3_fremde_ungueltige_zeile_am_planer_sperrt_nicht(kette, capsys):
+    ht = kette.ht
+    kette.zeile(878, "h4=auss", "2026-11-14T00:00:00Z")             # fremder Schalter, auch als juengste Zeile
+    assert ht.stellung(7003, "abschluss") == ("aus", "Planer #878", [])
+    assert "h4=auss" in capsys.readouterr().err                     # Warnung bleibt sichtbar
+    kette.zeile(878, "abschluss=auss", "2026-11-15T00:00:00Z")      # juengster abschluss-Eintrag ungueltig
+    st, _, meldungen = ht.stellung(7003, "abschluss")
+    assert st == "an" and meldungen
+    kette.zeile(878, "abschluss=semi", "2026-11-16T00:00:00Z")      # spaeter gueltig: der alte Fehler ist ueberholt
+    assert ht.stellung(7003, "abschluss") == ("semi", "Planer #878", [])
 
 
 def test_ab3_messen_kennt_planer_zeile(kette, monkeypatch, capsys):

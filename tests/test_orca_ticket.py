@@ -10,6 +10,7 @@ ihre Erwartungen (Exit-Codes, Meldungen, log-Tupel) bleiben unveraendert, weil `
 fuer `issue list` eine leere Liste liefert. Neue Melde-Faelle: test_orca_ticket_doppel.py.
 """
 
+import contextlib
 import json
 import os
 import re
@@ -16070,33 +16071,73 @@ def test_ab3_aus_am_ticket_selbst_braucht_keinen_eintrag(tmp_path, monkeypatch, 
     assert welt.zustand(b.FERTIG) == "CLOSED"
 
 
-@pytest.mark.parametrize("weg", ["hans_wort", "pruefen", "alle_pruefen", "geschlossen"])
+@pytest.mark.parametrize("weg", ["hans_wort", "pruefen", "alle_pruefen", "geschlossen", "verworfen", "wegwerf"])
 def test_ab3_andere_wege_unveraendert(tmp_path, monkeypatch, capsys, weg):
-    """Ohne Eintrag und bei einer Initiative: diese Wege rufen die Pruefung nie und lesen keine Abnahme-Seite."""
+    """Ohne Eintrag, bei einer Initiative und unlesbarem Planer: diese Wege rufen die Pruefung nie, lesen weder den
+    Planer noch eine Abnahme-Seite und werden vom Lesefehler nicht aufgehalten."""
     b, welt = _ab3_welt(tmp_path, monkeypatch)
+    nr = b.NUR_HAUPTPLAN
+    echt, planer_lesungen, tafel_lesungen = welt.gh_prozess, [], []
+
+    def kaputt(args, eingabe=None):
+        ziel = args[1] if args[0] == "api" else ""
+        if re.search(r"/issues/%d(/|$)" % b.PLANER, ziel):
+            planer_lesungen.append(ziel)
+            return 1, "", "Netz weg"
+        if re.search(r"/issues/%d(/|$)" % b.TAFEL, ziel):
+            tafel_lesungen.append(ziel)
+        if list(args[:2]) == ["issue", "list"]:
+            return 0, json.dumps([{"number": nr}]), ""
+        return echt(args, eingabe)
 
     def nie(*_args):
         raise AssertionError("AB-3-Pruefung auf fremdem Weg")
 
+    monkeypatch.setattr(welt, "gh_prozess", kaputt)
     monkeypatch.setattr(ot, "ohne_wort_pruefen", nie)
-    nr = b.NUR_HAUPTPLAN
     welt.zweig = "ticket/%d-test" % nr
     welt.ziele = [(welt.target, welt.zweig)]
-    if weg == "geschlossen":
+    if weg in ("geschlossen", "wegwerf"):
         welt.github.tickets[nr].update(state="CLOSED", closedAt="2027-01-01T12:00:00Z")
-    argumente = {"hans_wort": ["ende", "--ticket", str(nr), "--hans-wort", "ja"],
-                 "pruefen": ["ende", "--ticket", str(nr), "--pruefen"],
-                 "alle_pruefen": ["ende", "--alle-pruefen"],
-                 "geschlossen": ["ende", "--ticket", str(nr)]}[weg]
-    assert ot.main(argumente, naht=welt) == 0, capsys.readouterr().err
+    if weg == "wegwerf":
+        monkeypatch.setattr(ot, "steuer_auf_hauptordner", contextlib.nullcontext)
+        monkeypatch.setattr(ot, "raeum_liste_lesen", lambda pfad=None: [
+            {"id": "O1", "mechanik": "orca-worktree-rm", "stellung": "raeumen", "wurzel": str(welt.target.parent)}])
+        monkeypatch.setattr(ot, "orca_repo_wurzeln", lambda naht: {})
+        monkeypatch.setattr(ot, "werkstuecke_pruefen", lambda naht, befund, *a, **kw: befund)
+        assert ot.wegwerf(welt, ausfuehren=True)["kandidaten"] == 1
+    elif weg == "verworfen":
+        gesehen = []
+
+        def ablegen(*_args, **kw):       # ab hier nur noch Git-Sicherung, die diese Welt nicht abbildet
+            gesehen.append(kw["stellung"])
+            raise ot.Abbruch("Ende der Probe")
+
+        monkeypatch.setattr(ot, "verworfen_ablegen", ablegen)
+        _ab3_ohne_ordner(welt)
+        welt.branch, welt.ancestor = True, 1
+        assert _ab3_ende_ohne_ordner(welt, nr, "--verworfen", "--hans-wort", "ja") == 1
+        assert gesehen == ["an"]
+    else:
+        argumente = {"hans_wort": ["ende", "--ticket", str(nr), "--hans-wort", "ja"],
+                     "pruefen": ["ende", "--ticket", str(nr), "--pruefen"],
+                     "alle_pruefen": ["ende", "--alle-pruefen"],
+                     "geschlossen": ["ende", "--ticket", str(nr), "--hans-wort", "ja"]}[weg]
+        assert ot.main(argumente, naht=welt) == 0, capsys.readouterr().err
+        assert welt.zustand(nr) == ("CLOSED" if weg in ("hans_wort", "geschlossen") else "OPEN")
+    ausgabe = capsys.readouterr()
+    assert tafel_lesungen, ausgabe.err                  # der Weg ist bis zur Stellung gekommen
+    assert not planer_lesungen and "Planer" not in ausgabe.err + ausgabe.out
     assert not any("contents" in " ".join(a) for a in welt.github.aufrufe)
-    assert welt.zustand(nr) == ("CLOSED" if weg in ("hans_wort", "geschlossen") else "OPEN")
 
 
 def test_ab3_an_beim_anderen_planer(tmp_path, monkeypatch, capsys):
+    """Nicht eingetragen: bei `an` bricht der bestehende Weg ab, bevor Initiative oder Eintrag geprueft werden."""
     b, welt = _ab3_welt(tmp_path, monkeypatch)
     assert welt.ende(b.FREMD) == 1
     assert welt.unberuehrt(b.FREMD)
-    assert "Schließen braucht Hans' Wort" in capsys.readouterr().err
+    fehler = capsys.readouterr().err
+    assert "Hans' Wort" in fehler and "abnahme_seite.py" not in fehler
+    assert not any("contents" in " ".join(a) for a in welt.github.aufrufe)
     assert welt.ende(b.FREMD, "--hans-wort", "ja") == 0
     assert welt.zustand(b.FREMD) == "CLOSED"

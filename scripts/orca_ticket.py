@@ -748,14 +748,18 @@ class Naht:
                 or bool(CACHE_KOMPONENTEN.intersection(teile))
                 or p.endswith(CACHE_ENDUNGEN))
 
+    # #6418 AB-3: True nur, waehrend `abschluss_stellung()` fuer ein offenes Ticket ohne Hans' Wort liest.
+    mit_planer = False
+
     def stellung(self, nr):
         return self.halte_stellung(nr, "abschluss")
 
     def halte_stellung(self, nr, schluessel):
         """Stellung einer Halte-Tafel-Zeile; `abschluss` fuer `ende`, `h7` fuer `neustart`
         (E7.11h). Dieselbe Lesung und dieselben Meldungen wie bisher."""
+        ohne_planer = {"planer": False} if schluessel == "abschluss" and not self.mit_planer else {}
         with self.gebunden():
-            st, herkunft, meldungen = self.tafel.stellung(str(nr), schluessel)
+            st, herkunft, meldungen = self.tafel.stellung(str(nr), schluessel, **ohne_planer)
         if meldungen:
             raise Abbruch("Halte-Tafel: " + "; ".join(meldungen))
         if st not in ("an", "semi", "aus"):
@@ -3445,6 +3449,17 @@ def ohne_wort_pruefen(naht, nr, herkunft):
                   '--satz "<Satz>" --ziel "ja|teils · <Grund>|nicht geprüft"`, dann `ende` wiederholen')
 
 
+def abschluss_stellung(naht, nr, ohne_wort):
+    """(stellung, herkunft) von `abschluss`. Die Planer-Stufe (#6418 AB-3) wird nur gelesen, wenn `ohne_wort` gilt:
+    ein offenes Ticket soll ohne Hans' Wort geschlossen werden. Alle anderen Wege lesen wie zuvor Ticket und Tafel;
+    ein Lesefehler der Eltern-Kette haelt sie nicht auf."""
+    naht.mit_planer = ohne_wort
+    try:
+        return naht.stellung(nr)
+    finally:
+        naht.mit_planer = False
+
+
 def pruefen(naht, ziel, wort, lesend, *, sammel=False, repo_wurzeln=None):
     if repo_wurzeln is None:
         repo_wurzeln = orca_repo_wurzeln(naht)
@@ -3459,10 +3474,17 @@ def pruefen(naht, ziel, wort, lesend, *, sammel=False, repo_wurzeln=None):
     nr = ziel.nr
     if nr is None:
         return Befund(ziel, "kein Ticket-Zweig", "nicht zugeordnet", "an", "kein Ticket")
-    st, herkunft = naht.stellung(nr)
+    # Nur ein solcher Lauf kann ohne Hans' Wort schliessen (Sammel-Laeufe ueberspringen offene Tickets in `beenden`).
+    # Nur er braucht den Zustand vor der Stellung; alle anderen Wege lesen in der bisherigen Reihenfolge.
+    kann_ohne_wort = not lesend and not wort and not sammel
+    if not kann_ohne_wort:
+        st, herkunft = naht.stellung(nr)
     zustand = json.loads(naht.gh("issue", "view", nr, "--json", "state"))["state"]
     if zustand not in ("OPEN", "CLOSED"):
         raise Abbruch(f"Ticket #{nr}: ungueltiger Zustand {zustand}")
+    ohne_wort = kann_ohne_wort and zustand == "OPEN"
+    if kann_ohne_wort:
+        st, herkunft = abschluss_stellung(naht, nr, ohne_wort)
     try:
         doppelt = zweiter_code_ordner(naht, nr)
     except PfadUnlesbar as exc:
@@ -3477,7 +3499,7 @@ def pruefen(naht, ziel, wort, lesend, *, sammel=False, repo_wurzeln=None):
     # Halt 8: nur ein OPEN-Ticket wird geschlossen; ein schon geschlossenes braucht kein Wort (B2).
     if not lesend and st == "an" and not wort and zustand == "OPEN":
         raise Abbruch("Schließen braucht Hans' Wort")
-    if not lesend and st != "an" and not wort and zustand == "OPEN":
+    if ohne_wort and st != "an":
         ohne_wort_pruefen(naht, nr, herkunft)
     if not lesend:
         naht.git("fetch", "origin", **steuer_cwd(ziel))
@@ -8759,13 +8781,18 @@ def _ohne_ordner_beenden_markiert(naht, nr, wort, lesend, ort=None, verworfen=Fa
         raise Abbruch(f"Ticket #{nr}: Git-Worktree vorhanden; nichts geaendert")
     if naht.werkstuecke(nr):
         raise Abbruch(f"Ticket #{nr}: Werkstueck auf Platte, aber kein Steuer-Ordner; nichts geraeumt")
-    st, herkunft = naht.stellung(nr)
-    if not lesend and st == "an" and not wort:
-        raise Abbruch("Schliessen braucht Hans' Wort")
+    kann_ohne_wort = not lesend and not wort
+    if not kann_ohne_wort:
+        st, herkunft = naht.stellung(nr)
     zustand = json.loads(naht.gh("issue", "view", nr, "--json", "state"))["state"]
     if zustand not in ("OPEN", "CLOSED"):
         raise Abbruch(f"Ticket #{nr}: ungueltiger Zustand {zustand}")
-    if not lesend and st != "an" and not wort and zustand == "OPEN":
+    ohne_wort = kann_ohne_wort and zustand == "OPEN"
+    if kann_ohne_wort:
+        st, herkunft = abschluss_stellung(naht, nr, ohne_wort)
+        if st == "an":
+            raise Abbruch("Schliessen braucht Hans' Wort")
+    if ohne_wort and st != "an":
         ohne_wort_pruefen(naht, nr, herkunft)
     sperre = None
     if zustand == "CLOSED":

@@ -448,9 +448,12 @@ def wirksam(ticket_daten, tafel_daten, ticket_grund=None, tafel_grund=None):
 
 
 def _eltern_nummer(daten):
-    """Nummer des Eltern-Tickets aus der REST-Antwort (`parent_issue_url`; fehlt oder null = kein Eltern-Ticket)."""
+    """Nummer des Eltern-Tickets aus der REST-Antwort (`parent_issue_url`; null = kein Eltern-Ticket).
+    GitHub liefert das Feld immer; fehlt es, ist die Antwort unvollstaendig: ValueError, nie "kein Eltern-Ticket"."""
     from welle_merge import TICKET_REPO
-    url = daten.get("parent_issue_url")
+    if "parent_issue_url" not in daten:
+        raise ValueError("Eltern-Verweis fehlt in der Antwort")
+    url = daten["parent_issue_url"]
     if url is None:
         return None
     treffer = re.fullmatch(r"https://api\.github\.com/repos/([^/]+/[^/]+)/issues/(\d+)", str(url))
@@ -510,7 +513,15 @@ def _planer_anwenden(nr, erg, meldungen, ticket_daten, tafel_daten, ende=None):
     if planer is None:
         return
     stand, m = journal_lesen(daten["comments"])
-    meldungen += ["Planer #%d: %s" % (planer, x) for x in m]
+    # Nur ein ungueltiger juengster `abschluss`-Eintrag haelt an; alte oder fremde ungueltige Zeilen am Planer
+    # sperren seine Tickets nicht (Warnung). "9999": kein Kommentar ist juenger, also zaehlt der ganze Stand.
+    juengster = _juengster_stand(daten["comments"], "9999").get("abschluss")
+    if juengster is not None and juengster[0] == "schlecht":
+        erg["abschluss"] = (GRUND_STELLUNG, "Grundstellung")
+        meldungen.append("Planer #%d: juengster abschluss-Eintrag '%s' ungueltig, abschluss an" % (planer, juengster[1]))
+        return
+    for x in m:
+        sys.stderr.write("WARNUNG Halte-Tafel: Planer #%d: %s\n" % (planer, x))
     if "abschluss" in stand:
         erg["abschluss"] = (stand["abschluss"], "Planer #%d" % planer)
 
@@ -556,12 +567,15 @@ def _schluessel_pruefen(roh):
     return s, None
 
 
-def stellung(nr, schluessel, zeit=None):
+def stellung(nr, schluessel, zeit=None, *, planer=True):
     """Wirksame Stellung eines Schluessels: (stellung, herkunft, meldungen). Unlesbar -> ("an", ..., [Meldung]) (S2).
 
     `zeit` (#4033, E2; Vorgabe None = unveraendert, je Lesung `LESE_ZEIT`): eine Gesamt-Grenze in Sekunden fuer
     beide gh-Lesungen zusammen. Die erste bekommt `zeit`, die zweite die Restzeit (Uhr: `time.monotonic()`);
-    ist sie aufgebraucht, entfaellt die zweite mit der Meldung "Zeitgrenze erreicht" (Folge: Stellung `an`, S2)."""
+    ist sie aufgebraucht, entfaellt die zweite mit der Meldung "Zeitgrenze erreicht" (Folge: Stellung `an`, S2).
+
+    `planer=False` (#6418): die Planer-Stufe von `abschluss` bleibt aus und die Eltern-Kette ungelesen; so lesen die
+    Wege, die kein offenes Ticket ohne Hans' Wort schliessen (`orca_ticket.abschluss_stellung`)."""
     if schluessel == "vertretung":
         raise ValueError("vertretung ist kein Halt-Schalter; Wahrheit nur in vertretung_schalter.py")
     ende = None
@@ -577,7 +591,7 @@ def stellung(nr, schluessel, zeit=None):
         else:
             ticket, ticket_grund = ticket_lesen(nr, rest)
     erg, meldungen = wirksam(ticket, tafel, ticket_grund, tafel_grund)
-    if schluessel == "abschluss":
+    if schluessel == "abschluss" and planer:
         _planer_anwenden(nr, erg, meldungen, ticket, tafel, ende)
     return erg[schluessel][0], erg[schluessel][1], meldungen
 
