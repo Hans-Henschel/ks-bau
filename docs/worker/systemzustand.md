@@ -26,7 +26,7 @@ Du bekommst die Ausgabe des festen Skripts `scripts/worker_systemzustand.py` (JS
 - Nichts, was nach Auftrag zum Ändern klingt: kein „starte neu“, kein „lösche“, kein „räume auf“ als Anweisung.
 
 ## Harte Grenzen des Workers (Bauplan SYS-WORKER-01, Worker-Muster Punkt 7; Bauplan W6 „Grenzen“)
-Der Worker meldet und schlägt vor, ändert nichts: kein Start, Stopp oder Neustart von Docker-Behältern, Windows-Diensten, Prometheus, Grafana, Runnern oder Aufgaben; keine Löschung; keine Änderung an Konfigurationen, Compose-Datei oder Prometheus-Regeln; kein Öffnen von Schlüssel-Dateien; keine Schreib-Aufrufe an GitHub außer dem Bericht-Kommentar und der Marke des Starters; kein Repo-File ändern (kein Commit, kein Push); keine weiteren Aufgaben anlegen. Das Recht `admin:org` für die Organisations-Runner wird nicht angefordert (nur @@{EIGENTUEMER_NAME}).
+Der Worker meldet und schlägt vor, ändert nichts: kein Start, Stopp oder Neustart von Docker-Behältern, Windows-Diensten, Prometheus, Grafana, Runnern oder Aufgaben; keine Löschung; keine Änderung an Konfigurationen, Compose-Datei oder Prometheus-Regeln; kein Öffnen von Schlüssel-Dateien; keine Schreib-Aufrufe an GitHub; kein Repo-File ändern (kein Commit, kein Push); keine weiteren Aufgaben anlegen. Das Recht `admin:org` für die Organisations-Runner wird nicht angefordert (nur @@{EIGENTUEMER_NAME}).
 
 ## Einordnung
 Der Lauf ist für eine von @@{EIGENTUEMER_NAME} eingerichtete Aufgabe der Windows-Aufgabenplanung gedacht (Z7). Die Kern-Ausnahme dafür gilt: `regeln/vor-jedem-bau-schritt-ueberhaupt/regel_ticket_start_auftrag_mini_2026-11-15_ticket-1978.md`, Absatz „Geplante Aufgaben der Windows-Aufgabenplanung“. Angelegt wird die Aufgabe nach @@{EIGENTUEMER_NAME}' Ja von einer Ticket-Sitzung (Befehl im Kopf von `systemzustand.task.xml`); die Uhrzeit wählt er dabei.
@@ -36,7 +36,7 @@ Immer gilt: kein Push, kein Remote-Löschen, kein Commit, kein `--force`; versio
 
 **A. Starter** (`worker_start.py`)
 - `git fetch origin`, ohne `--prune`, nur ohne `--trocken`.
-- Ein öffentlicher Bericht-Kommentar an #@@{BERICHT_TICKET} je Lauf; die Marke `wartet-auf-hans` an #@@{BERICHT_TICKET} nur bei neuen oder verschärften Störungen (neuer Schlüssel); bei Fehlschlag Fehlerkommentar und Marke. Keine anderen Schreib-Aufrufe an GitHub.
+- Der Starter schreibt nur in die lokale Ablage (`worker.sqlite`) und in den Chat (Bericht und `ERGEBNIS`-Block); er schreibt keinen Ticket-Kommentar und setzt keine Marke (der Kopf hat kein `meldeziel`). Handlungsbedarf meldet er nur bei neuen oder verschärften Störungen (neuer Schlüssel); bei Fehlschlag stehen eine Fehlerzeile in Ablage und Chat und Exit != 0 (scheitert die Ablage selbst, nur im Chat). Keine Schreib-Aufrufe an GitHub.
 - Mit `modell: ja` (auch trocken): Temp-Datei `worker_prompt_*.txt` im System-Temp, angelegt und sofort gelöscht; Modell-Aufruf über `cli_adapter` (Kosten, Netz).
 
 **B. Festes Skript** (`worker_systemzustand.py`), nur lesend:
