@@ -3,8 +3,8 @@
 Testgrenze: faengt die falsche Ableitung in den genannten Stellen; faengt nicht fest eingetragene
 Pfade ausserhalb des Repos (Aufgaben, Codex-Datei, Freigabelisten). Alles in tmp_path.
 """
+import importlib
 import json
-import sys
 from pathlib import Path
 
 import pytest
@@ -14,9 +14,7 @@ from tests import test_umzug_zwei_orte as zwei
 welt, gleich, ordner = zwei.welt, zwei.gleich, zwei.ordner
 
 REPO = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO / "scripts" / "hooks"))
 
-import absender_marke_adapter as adapter  # noqa: E402
 import cockpit_eingabe  # noqa: E402
 import ks_abgleich_rechner as kar  # noqa: E402
 import ks_aussen_bindungen  # noqa: E402
@@ -26,6 +24,13 @@ import orca_ticket as ot  # noqa: E402
 import worker_automationen  # noqa: E402
 import worker_tafel  # noqa: E402
 import wurzeln as w  # noqa: E402
+
+
+@pytest.fixture
+def adapter(monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO / "scripts"))
+    monkeypatch.syspath_prepend(str(REPO / "scripts" / "hooks"))
+    return importlib.import_module("absender_marke_adapter")
 
 
 def klon(pfad):
@@ -86,6 +91,12 @@ def _rts_br_umgebung(welt, monkeypatch, lage):
     return ks_aussen_bindungen._fremd_venv(None), welt.ablage / "RTS-BR" / "_jev_venv"
 
 
+def _rts_br_mit_hauptordner(welt, monkeypatch, lage):
+    """`--hauptordner` auf die umbenannte Grundkopie nennt dieselbe Ablage."""
+    haupt = welt.ort / "kalter-stern" / "_haupt" if lage == "neu" else welt.ort / "Bau_System"
+    return ks_aussen_bindungen._fremd_venv(str(haupt)), welt.ablage / "RTS-BR" / "_jev_venv"
+
+
 def _raeum_quelle(welt, monkeypatch, lage):
     """Der leere Rest des alten Projekt-Ordners haelt nicht an; Quelle ist die umbenannte Grundkopie."""
     soll = _werkzeug_klon(welt, lage)
@@ -116,7 +127,7 @@ def _eltern_ordner(welt, monkeypatch, lage):
 
 @pytest.mark.parametrize("lage", ["alt", "neu"])
 @pytest.mark.parametrize("werkzeug", [_worker, _symbol, _abgleich, _handgriff, _haken, _rts_br_umgebung,
-                                      _raeum_quelle, _eltern_ordner])
+                                      _rts_br_mit_hauptordner, _raeum_quelle, _eltern_ordner])
 def test_werkzeuge_finden_die_umbenannte_werkzeug_kopie(welt, monkeypatch, werkzeug, lage):
     ist, soll = werkzeug(welt, monkeypatch, lage)
     if isinstance(soll, Path):
@@ -136,7 +147,7 @@ def arbeitsbaum(grundkopie, ziel):
 
 @pytest.mark.parametrize("lage", ["alt", "neu"])
 @pytest.mark.parametrize("projekt", ["ks-bau", "kalter-stern"])
-def test_absender_marke_erkennt_umbenannte_grundkopien(welt, monkeypatch, projekt, lage):
+def test_absender_marke_erkennt_umbenannte_grundkopien(welt, adapter, monkeypatch, projekt, lage):
     for name in ("KS_MAIN_ROOT", "MAIN_ROOT", "KS_FREMD_ABLAGE"):
         monkeypatch.delenv(name, raising=False)
     alt = welt.ablage / "ks-bau" / "_haupt" if projekt == "ks-bau" else welt.ort / "Bau_System"
@@ -145,3 +156,35 @@ def test_absender_marke_erkennt_umbenannte_grundkopien(welt, monkeypatch, projek
     fremd = arbeitsbaum(klon(welt.ort / "anderes" / "_haupt"), welt.ort / "baum" / "8")
     assert adapter._bau_system(baum) is True
     assert adapter._bau_system(fremd) is False
+
+
+@pytest.mark.parametrize("lage", ["beide_neu", "nur_ks_bau_neu", "beide_alt"])
+@pytest.mark.parametrize("aufruf", ["ks-bau", "kalter-stern"])
+def test_absender_marke_ohne_ortsvariable(welt, adapter, monkeypatch, aufruf, lage):
+    for name in ("KS_SYSTEM_ORT", "KS_MAIN_ROOT", "MAIN_ROOT", "KS_FREMD_ABLAGE"):
+        monkeypatch.delenv(name, raising=False)
+    orte = {"ks-bau": welt.ablage / "ks-bau" / "_haupt", "kalter-stern": welt.ort / "Bau_System"}
+    umbenannt = {"beide_neu": ("ks-bau", "kalter-stern"), "nur_ks_bau_neu": ("ks-bau",), "beide_alt": ()}
+    for projekt in umbenannt[lage]:
+        orte[projekt] = welt.ort / projekt / "_haupt"
+    baeume = [arbeitsbaum(klon(pfad), welt.ort / "baum" / projekt) for projekt, pfad in orte.items()]
+    fremd = arbeitsbaum(klon(welt.ort / "anderes" / "_haupt"), welt.ort / "baum" / "8")
+    monkeypatch.setattr(adapter, "__file__", str(orte[aufruf] / "scripts" / "hooks" / "absender_marke_adapter.py"))
+    for baum in baeume:
+        assert adapter._bau_system(baum) is True, baum
+    assert adapter._bau_system(fremd) is False
+
+
+def test_belegter_rest_sperrt_weiter(welt, monkeypatch):
+    _werkzeug_klon(welt, "neu")
+    ordner(welt.ablage, "ks-bau", "inhalt")
+    klon(welt.ablage / "RTS-BR" / "_haupt")
+
+    def repo_name(pfad):
+        if not Path(pfad, ".git").is_dir():
+            raise mr.NichtPruefbar("Grundkopie fehlt")
+        return "Hans-Henschel/" + Path(pfad).parent.name
+
+    monkeypatch.setattr(mr, "_repo_name", repo_name)
+    with pytest.raises(mr.NichtPruefbar):
+        mr.umgebung(gh=lambda _: [])
