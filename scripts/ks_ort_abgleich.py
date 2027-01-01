@@ -516,8 +516,8 @@ def orca_text(haupt: str, arbeitsordner: list, fremd: list) -> str:
 
 
 def werkzeug_klon(so) -> str:
-    """Von dort laufen die Codex-Haken (`<Fremd-Ordner>/ks-bau/_haupt`)."""
-    return os.path.join(so.fremd_ordner, *wurzeln.KLON_PAAR)
+    """Von dort laufen die Codex-Haken (`<Fremd-Ordner>/ks-bau/_haupt`, umbenannt `<Ort>/ks-bau/_haupt`)."""
+    return wurzeln.code_grundkopie(so.fremd_ordner, system_ort=so.system_ort, env={})
 
 
 def codex_trockenlauf(repo: str, klon: str, datei) -> str:
@@ -615,7 +615,9 @@ def handgriffe(ort: str, ziel_text: str, namen: list, haupt: str, alt: str = ALT
         {"befehl": "python scripts/codex_haken_einrichten.py --schreiben",
          "vorbereitet": "%s\\codex\\trockenlauf.json (Trockenlauf des vorhandenen Einrichters, zeigt nur die System-Datei der Haken); "
                         "Aufruf im Werkzeug-Klon %s; nach dem Setzen von KS_SYSTEM_ORT erst eine neue Shell öffnen"
-                        % (z, ort_win(os.path.join(ort, wurzeln.HAUPTORDNER_NAME + wurzeln.FREMD_ENDUNG, *wurzeln.KLON_PAAR))),
+                        % (z, ort_win(wurzeln.grundkopie_ort(   # `ort` muss hier noch nicht stehen
+                            os.path.join(ort, wurzeln.HAUPTORDNER_NAME + wurzeln.FREMD_ENDUNG, *wurzeln.KLON_PAAR),
+                            os.path.join(ort, wurzeln.CODE_ORDNERNAME, wurzeln.KLON_PAAR[1])))),
          "grund": "--schreiben schreibt die System-Datei, nimmt danach die KS-Einträge aus den Benutzer-Dateien und "
                   "setzt die zwei Fensterwerte in der System-config.toml, nur Hans",
          "rueckweg": "neu angelegte System-Datei beiseitelegen, bestand sie schon: ihre Sicherungskopie zurücklegen "

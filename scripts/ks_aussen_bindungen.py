@@ -673,6 +673,14 @@ def text_ausgabe(erg: dict) -> str:
     return "\n".join(z)
 
 
+def _fremd_venv(hauptordner) -> str:
+    """Fremd-Umgebung (Bauplan 8.6) in der Fremd-Ablage der echten Lage (bleibt am alten Namen, auch bei
+    umbenannter Grundkopie); mit `--hauptordner` neben diesem."""
+    fremd = (os.path.join(os.path.dirname(os.path.abspath(hauptordner)), "Bau_System.fremd") if hauptordner
+             else wurzeln.systemorte(env={}).fremd_ordner)
+    return os.path.join(os.path.abspath(fremd), "RTS-BR", "_jev_venv")
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--modus", choices=("echt", "probe"), required=True)
@@ -709,10 +717,7 @@ def main(argv=None) -> int:
             k.benutzer_dateien.append(str(codex_system))
         if a.modus == "echt":
             lokal = os.environ.get("LOCALAPPDATA")
-            # Fremd-Umgebung (Bauplan 8.6): neben dem Hauptordner der echten Lage
-            fremd_venv = os.path.join(os.path.dirname(os.path.abspath(haupt)),
-                                      "Bau_System.fremd", "RTS-BR", "_jev_venv")
-            k.venv_ordner = list(_VENV_FEST) + [fremd_venv] + a.venv
+            k.venv_ordner = list(_VENV_FEST) + [_fremd_venv(a.hauptordner)] + a.venv
             if lokal:
                 k.venv_ordner.append(os.path.join(lokal, "ks-worker-venv"))
         else:

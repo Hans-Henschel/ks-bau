@@ -3744,8 +3744,9 @@ def eintrag_finden(eintraege, pfad):
 
 def github_eltern_ordner(eltern_nr, eintraege, basis):
     """Oertlicher Ticket-Beleg: Pfad, Platte, Host und Zweig; Repo unabhaengig. Gesucht am alten und
-    am neuen Ort, zwei Treffer brechen ab."""
-    treffer = []
+    am neuen Ort, zwei Treffer brechen ab. Ein Eintrag ohne Ordner zaehlt nicht gegen den lebenden
+    am anderen Ort; ohne lebenden bricht er ab."""
+    treffer, reste = [], []
     for pfad in _ticket_orte(wurzeln.CODE_ORDNERNAME, eltern_nr, basis):
         eintrag = eintrag_finden(eintraege, pfad)
         with _orts_fehler():
@@ -3755,7 +3756,8 @@ def github_eltern_ordner(eltern_nr, eintraege, basis):
                 raise Abbruch(f"Ticket #{eltern_nr}: {pfad} steht ohne Orca-Eintrag; nichts gesetzt")
             continue
         if not vorhanden:
-            raise Abbruch(f"Ticket #{eltern_nr}: oertlicher Eintrag ohne Ordner auf der Platte: {pfad}; nichts gesetzt")
+            reste.append(pfad)
+            continue
         if eintrag.get("hostId") != "local":
             raise Abbruch(f"Ticket #{eltern_nr}: {pfad} hat hostId {eintrag.get('hostId')!r} statt local; nichts gesetzt")
         zweig = eintrag.get("branch")
@@ -3766,6 +3768,8 @@ def github_eltern_ordner(eltern_nr, eintraege, basis):
     if len(treffer) > 1:
         raise Abbruch(f"Ticket #{eltern_nr} steht an beiden Orten: {treffer[0]['path']} UND "
                       f"{treffer[1]['path']}; nichts gesetzt")
+    if reste and not treffer:
+        raise Abbruch(f"Ticket #{eltern_nr}: oertlicher Eintrag ohne Ordner auf der Platte: {reste[0]}; nichts gesetzt")
     return "id:" + treffer[0]["id"] if treffer else None
 
 
