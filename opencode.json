@@ -59,8 +59,20 @@
       "**/site-packages/**": "allow"
     },
     "doom_loop": "allow",
-    "task": "deny",
+    "task": "allow",
     "question": "deny"
+  },
+  "agent": {
+    "plan": {
+      "permission": {
+        "task": "deny"
+      }
+    },
+    "ks-pruefer": {
+      "permission": {
+        "task": "deny"
+      }
+    }
   },
   "tools": {
     "question": false

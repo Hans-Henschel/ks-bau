@@ -3,6 +3,7 @@ description: Mess-eigene Rolle des Prüfgut-Baus (SYS-BEWERTUNG-01 Prüfreihe 2,
 mode: all
 temperature: 0
 permission:
+  task: deny
   edit: deny
   bash: deny
   webfetch: deny

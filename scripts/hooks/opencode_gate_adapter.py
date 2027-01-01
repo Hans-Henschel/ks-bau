@@ -3,13 +3,13 @@
 
 Ruft AUSSCHLIESSLICH bestehende Pruef-Kerne auf - KEINE eigene Erkennungslogik hier:
   - checks.git_verwerfen.verwerfen_grund                     -> Verlust ungesicherter Arbeit
-    (lazy bei git+Verb; eigener Ausfall blockiert sichtbar wie ein Plugin-Ausfall)
+    (lazy bei git+Verb; eigener Ausfall sperrt Verwerfen per Wortfilter)
   - checks.mainfolder.pruefe_edit / pruefe_shell               -> Hauptordner-Schreib-Sperre
     (beide Stufen: Hauptordner-Riegel + fremde Set-Arbeitskopie; SYS-SPERRABRISS-01 E4 - die
     Pruefung liegt im Kern, dieser Adapter liefert nur Nutzlast und Failure-Policy)
   - checks.git_stash                                           -> Stash-Riegel am Shell-Kanal
   - checks.prozess_ende                                        -> direkte Namens-Beendigung
-    (wie Stash: bei eigenem Lade-/Prueffehler fail-open)
+    (eigener Lade-/Prueffehler wird der Sitzung gemeldet)
   - checks.secret._is_secret -> read-Dateiziel (E2, #575; kein Such-Riegel)
     Suchen bleiben frei (W-SPERRABRISS-E1A).
 Der Persona-Schutz (checks.persona + Shell-Scan auf prompts/*.md) ist entfernt
@@ -35,11 +35,17 @@ PascalCase `Edit`/`Write`/`Bash`). Falls ein zukuenftiges opencode-Release ander
 ist dieser Adapter FAIL-OPEN bei unbekanntem `tool`-Wert (Zeile im Skript: unbekannt -> exit 0),
 schweigt also lieber, statt falsch zu blocken.
 
-FAILURE-POLICY:
-  - Hauptordner-Kern (Datei-Edit-Tools + Shell) = fail-OPEN bei EIGENEM internen Fehler (Zusatzgurt;
-    ein Crash darf NIE die ganze OpenCode-Session lahmlegen). NUR ein positiv erkannter Treffer blockt.
-  - apply_patch-Struktur = fail-CLOSED: Tool erkannt, aber Patch-Text nicht extrahierbar oder der
-    V4A-Parser nicht ladbar -> BLOCK (Ziel unbestimmbar, koennte Hauptordner-Datei sein).
+FAILURE-POLICY (nur bei eigenem Ausfall, W13-C3a):
+  - Schluessel-Lesen bleibt gesperrt, wenn Ziel oder Policy unpruefbar sind.
+  - Hauptordner: Shell sperrt Loeschwoerter; Patch sperrt Delete-File-Marken;
+    edit/write melden. Parser-Ausfall prueft Loeschen im Rohtext.
+  - Unpruefbare workdir: Loeschen/Verwerfen; Stash-Ausfall: Stash;
+    Namens-Ende-Ausfall: nur melden; Verwerfen-Ausfall: Verwerfen sperren.
+  - Unlesbare Eingabe/unerwarteter Shell-Fehler: alle Wortfilter-Arten sperren.
+  - Sonst Exit 0 mit EINEM JSON {decision: allow, meldung: Text}; gesunde
+    Pruefungen laufen weiter und positive Treffer sperren weiterhin immer.
+  - Filter selbst unladbar/defekt: Shell/Patch/unlesbare Eingabe sperren beim
+    Ausfall, edit/write melden. JS-/Python-Transportausfall bleibt fail-closed.
 
 EXIT-KONVENTION: 0 = ALLOW, 2 = DENY (Grund auf stderr). Der V2-JS-Adapter
 (.opencode/plugins/ks_gate_hook/index.js) wirft bei Exit != 0 ein Error(reason).
@@ -47,10 +53,11 @@ Der Block im ctx.tool.hook("execute.before") ist am Produktionsplugin live beleg
 (tests/live_oc_gate_v2.py; MEMO_SYS-OPENCODE2-01_Messung-E2-Plugins-2.4.4.md, Runde 4).
 apply_patch/patchText oben ist ein historischer V1-Beleg. Runde 5 mit 2.4.4:
 apply_patch ist im echten Toolset nicht vorhanden (MEMO_SYS-OPENCODE2-01_Messung-E2-Plugins-2.4.4.md).
-Kein erfundenes V2-Feld: sollte es spaeter auftauchen, bleibt der Parser fail-closed.
+Kein erfundenes V2-Feld: sollte es spaeter auftauchen, gilt die Failure-Policy oben.
 """
 import json
 import os
+import re
 import shutil
 import sys
 
@@ -59,27 +66,92 @@ sys.path.insert(0, _HERE)
 
 try:
     from checks import mainfolder as _mainfolder
-except Exception:
+except Exception:  # noqa: BLE001 - import is a guard failure boundary.
     _mainfolder = None
 
 try:
     from checks.git_stash import uses_git_stash as _uses_git_stash
-except Exception:
-    _uses_git_stash = None  # fail-open: Kern nicht ladbar -> Stash-Scan laesst durch
+except Exception:  # noqa: BLE001 - import is a guard failure boundary.
+    _uses_git_stash = None  # Ausfall-Entscheidung erst beim betroffenen Aufruf
 
 try:
     from checks.prozess_ende import beendet_nach_namen as _beendet_nach_namen
-except Exception:
-    _beendet_nach_namen = None  # fail-open wie die Stash-Pruefung
+except Exception:  # noqa: BLE001 - import is a guard failure boundary.
+    _beendet_nach_namen = None  # Ausfall-Entscheidung erst beim betroffenen Aufruf
 
 # Geteilter V4A-Patch-Parser (scripts/hooks/_v4a_patch.py) - OpenCodes apply_patch-Tool sendet
 # denselben V4A-Text wie Codex' apply_patch (WebFetch-verifiziert gegen packages/core/src/patch.ts
 # im echten OpenCode-Quellcode). EIN Parser statt zweier fast identischer Kopien.
 try:
     from _v4a_patch import split_patch_sections as _split_patch_sections, split_move_targets as _split_move_targets
-except Exception:
+except Exception:  # noqa: BLE001 - import is a guard failure boundary.
     _split_patch_sections = None
     _split_move_targets = None
+
+try:
+    from checks.ausfall_filter import gefaehrlich as _gefaehrlich
+    from checks.ausfall_filter import json_rohtext as _json_rohtext
+except Exception:  # noqa: BLE001 - import is a guard failure boundary.
+    _gefaehrlich = None
+    _json_rohtext = None
+
+_ARTEN = ("loeschen", "stash", "verwerfen")
+
+
+class _Bedienfehler(ValueError):
+    """Invalid external tool argument, not an unavailable guard."""
+
+
+class _Ausfaelle:
+    """One failure decision at the external guard boundary; never expose payloads."""
+
+    def __init__(self, kanal):
+        self.kanal = kanal
+        self.meldungen = []
+
+    def fehler(self, name, text, arten, exc=None, read=False, angabe=None):
+        typ = f" ({type(exc).__name__})" if exc is not None else ""
+        if isinstance(exc, _Bedienfehler):
+            angabe = str(exc)  # Only adapter-authored field names, never payloads.
+        try:
+            if _gefaehrlich is None:
+                raise ImportError("Ausfall-Filter")
+            art = _gefaehrlich(text, arten) if arten else None
+        except Exception:  # noqa: BLE001 - the failure filter is itself a failure boundary.
+            name += "/Ausfall-Filter"
+            art = "Ausfall-Filter" if self.kanal != "edit" else None
+            angabe = None  # A genuinely broken filter still requires guard repair.
+        if angabe is not None:
+            if read or art:
+                return (f"{name}: Angabe {angabe} fehlt oder ist ungueltig: ungeprueft, "
+                        "blockiert (fail-closed). Angabe korrigieren.")
+            meldung = (f"{name}: Angabe {angabe} fehlt oder ist ungueltig: Aufruf lief ungeprueft. "
+                       "Angabe korrigieren und dem Nutzer in einem Satz sagen.")
+        else:
+            if read or art:
+                return (f"{name} fehlgeschlagen{typ}: ungeprueft, "
+                        "blockiert (fail-closed). Waechter reparieren.")
+            meldung = (f"{name} ausgefallen{typ}: Aufruf lief ungeprueft. "
+                       "Waechter reparieren und dem Nutzer in einem Satz sagen.")
+        if meldung not in self.meldungen:
+            self.meldungen.append(meldung)
+        return None
+
+    def pruefe(self, name, text, arten, funktion):
+        try:
+            return funktion()
+        except Exception as exc:  # noqa: BLE001 - invoked guard is a failure boundary.
+            return self.fehler(name, text, arten, exc)
+
+    def blockieren(self, reason):
+        return _emit_block(" ".join([reason, *self.meldungen]))
+
+    def erlauben(self):
+        if self.meldungen:
+            sys.stdout.write(json.dumps({"decision": "allow", "meldung":
+                                         "KS-Waechter (OpenCode): " + " ".join(self.meldungen)}))
+        return 0
+
 
 _EDIT_TOOLS = {"edit"}     # opencode 'edit' = In-Place-Aenderung (old/newString), Vertrag wie "Edit"
 _WRITE_TOOLS = {"write"}   # opencode 'write' = Voll-Inhalt-Schreiben, Vertrag wie "Write"
@@ -96,7 +168,7 @@ def _check_read(args, cwd):
             return "read: Dateiziel fehlt -> blockiert (fail-closed)."
         if _is_secret(path, cwd):
             return "Geheimnis-Datei lesen -> blockiert (deny_policy.json)."
-    except Exception:
+    except Exception:  # noqa: BLE001 - unreadable secret policy must deny.
         return "read: Schluessel-Policy nicht pruefbar -> blockiert (fail-closed)."
     return None
 
@@ -104,7 +176,8 @@ def _check_read(args, cwd):
 def _emit_block(reason):
     try:
         sys.stdout.write(json.dumps({"decision": "block", "reason": reason}))
-    except Exception:
+    except (OSError, UnicodeError):
+        # stderr below remains the visible denial when stdout cannot be written.
         pass
     sys.stderr.write("SYS-NEUTRAL-01 KS-Gate (OpenCode): " + reason + "\n")
     return 2
@@ -120,44 +193,56 @@ def _file_path_of(args):
     return None
 
 
-def _check_mainfolder_edit(args, cwd):
-    """Datei-Edit-Tool gegen den einen Hauptordner-Prüf-Kern (Stufe 1 + fremde Set-Kopie).
-    fail-open, solange der Kern selbst nicht ladbar ist (Hauptordner ist Zusatzgurt)."""
+def _mainfolder_edit_grund(path, cwd):
+    """Distinguish a real hit from the core's own fail-closed error verdict."""
     if _mainfolder is None:
+        raise ImportError("Hauptordner-Kern")
+    urteil = _mainfolder.pruefe_edit(path, cwd)
+    if not urteil.blockiert:
         return None
+    if urteil.grund == _mainfolder.HAUPTORDNER_GRUND:
+        return urteil.grund
+    # Never carry the core's path/exception text into an adapter notice.
+    raise RuntimeError("Hauptordner-Kern ausgefallen")
+
+
+def _check_mainfolder_edit(args, cwd):
+    """Datei-Edit-Tool gegen den Hauptordner-Kern; Ausfall entscheidet der Aufrufer."""
+    if _mainfolder is None:
+        raise ImportError("Hauptordner-Kern")
     file_path = _file_path_of(args)
     if not file_path:
         return None
-    urteil = _mainfolder.pruefe_edit(file_path, cwd)
-    return urteil.grund if urteil.blockiert else None
+    return _mainfolder_edit_grund(file_path, cwd)
 
 
 def _patch_sections(args):
-    """Datei-Sektionen eines opencode apply_patch-Aufrufs (args.patchText) ueber denselben
-    V4A-Parser wie Codex (scripts/hooks/_v4a_patch.py). Returns (sections, reason) - reason
-    (str) = fail-closed-Block, dann sections None."""
+    """Gemeinsamer V4A-Parser; unpruefbare Struktur geht zur Ausfall-Entscheidung."""
     if _split_patch_sections is None or _split_move_targets is None:
-        return None, ("V4A-Patch-Parser (_v4a_patch) nicht ladbar -> apply_patch im Zweifel "
-                      "blockiert (fail-closed).")
-    patch_text = args.get("patchText") if isinstance(args, dict) else None
+        raise ImportError("V4A-Patch-Parser")
+    patch_text = args.get("patchText")
     if not isinstance(patch_text, str) or not patch_text.strip():
-        # FIX 2026-07-20 (GLM-5.2-Gegencheck M1): 'apply_patch' wurde als Tool erkannt, aber der
-        # Patch-Text ist aus dem erwarteten Feld nicht extrahierbar (fehlt/leer/Schema-Drift, z.B.
-        # opencode benennt 'patchText' kuenftig um). Hier steht bereits fest, dass geschrieben
-        # werden soll, nur das Ziel ist unbekannt. Silent-ALLOW wuerde bei Feldnamen-Drift JEDEN
-        # apply_patch-Aufruf auf eine Hauptordner-Datei lautlos durchlassen -> fail-closed.
-        return None, ("apply_patch: Patch-Inhalt nicht extrahierbar, Ziel koennte Hauptordner-"
-                      "Datei sein -> fail-closed.")
-    return _split_patch_sections(patch_text) + [("move", t, "") for _, t in _split_move_targets(patch_text)], None
+        raise _Bedienfehler("patchText")
+    return _split_patch_sections(patch_text) + [("move", ziel, "") for _, ziel in _split_move_targets(patch_text)]
 
 
 def _check_apply_patch_mainfolder(sections, cwd):
     if _mainfolder is None:
-        return None
+        raise ImportError("Hauptordner-Kern")
+    treffer = None
+    ausfall = None
     for _kind, path, _body in sections:
-        urteil = _mainfolder.pruefe_edit(path, cwd)
-        if urteil.blockiert:
-            return "%s (%s)" % (urteil.grund, path)
+        try:
+            grund = _mainfolder_edit_grund(path, cwd)
+        except Exception as exc:  # noqa: BLE001 - core failure must not hide another section's hit.
+            ausfall = exc
+        else:
+            if grund and treffer is None:
+                treffer = f"{grund} ({path})"
+    if treffer:
+        return treffer
+    if ausfall is not None:
+        raise ausfall
     return None
 
 
@@ -193,131 +278,168 @@ def _shell_name():
     return "bash"
 
 
-def _check_bash(args, cwd=None):
-    if not isinstance(args, dict):
-        return None
+def _check_stash(command):
+    if _uses_git_stash is None:
+        raise ImportError("Stash-Kern")
+    if _uses_git_stash(command):
+        return ("Shell-Befehl wuerde eine Git-Stash-Operation ausfuehren (push/save/pop/"
+                "apply/drop/clear/branch/create/store/export/import o.ae.) -> blockiert. "
+                "Kein git stash in keiner Form (Hans-Direktive, checks/git_stash.py).")
+    return None
+
+
+def _check_name(command):
+    if _beendet_nach_namen is None:
+        raise ImportError("Namens-Ende-Kern")
+    return _beendet_nach_namen(command)
+
+
+def _check_shell_mainfolder(command, cwd):
+    if _mainfolder is None:
+        raise ImportError("Hauptordner-Kern")
+    urteil = _mainfolder.pruefe_shell(command, cwd)
+    return urteil.grund if urteil.blockiert else None
+
+
+def _check_verwerfen(command, cwd):
+    from checks.git_verwerfen import verwerfen_grund
+    return verwerfen_grund(command, cwd, _shell_name())
+
+
+def _check_bash(args, cwd, ausfaelle):
+    command = args["command"]
     command_cwd = cwd
-    # V2 shell.workdir selects a directory independently of command. The shared
-    # shell scanner intentionally ignores base, so judge the directory itself
-    # through the existing edit-path core before scanning the command.
-    if "workdir" in args:
+    # V2 workdir is independent of command. Even after an uncheckable directory,
+    # every remaining healthy scanner still judges the command.
+    def workdir_pruefen():
+        nonlocal command_cwd
         workdir = args["workdir"]
         if not isinstance(workdir, str) or not workdir.strip():
-            return "shell.workdir: ungueltiger Pfad -> blockiert (fail-closed)."
+            raise _Bedienfehler("shell.workdir")
+        if _mainfolder is None:
+            raise ImportError("Hauptordner-Kern")
+        grund = _mainfolder_edit_grund(workdir, cwd)
+        if grund:
+            return "shell.workdir: " + grund
+        if not os.path.isabs(workdir) and (not cwd or not os.path.isabs(cwd)):
+            raise _Bedienfehler("shell.workdir (relativ ohne Sitzungs-Ordner)")
+        path = workdir if os.path.isabs(workdir) else os.path.join(cwd, workdir)
         try:
-            if _mainfolder is None:
-                raise ValueError("Hauptordner-Kern nicht ladbar")
-            if not os.path.isabs(workdir) and (not cwd or not os.path.isabs(cwd)):
-                raise ValueError("relative workdir ohne absolutes Sitzungs-CWD")
-            urteil = _mainfolder.pruefe_edit(workdir, cwd)
-            if urteil.blockiert:
-                return "shell.workdir: " + urteil.grund
-            path = workdir if os.path.isabs(workdir) else os.path.join(cwd, workdir)
             resolved = os.path.realpath(path, strict=True)
-            command_cwd = resolved
-            if not os.path.isdir(resolved):
-                raise ValueError("kein Arbeitsverzeichnis")
-            urteil = _mainfolder.pruefe_edit(resolved, cwd)
-            if urteil.blockiert:
-                return "shell.workdir: " + urteil.grund
-        except Exception:
-            return "shell.workdir: nicht aufloesbar/pruefbar -> blockiert (fail-closed)."
-    command = args.get("command")
-    if not isinstance(command, str) or not command:
+        except (FileNotFoundError, NotADirectoryError) as exc:
+            raise _Bedienfehler("shell.workdir") from exc
+        if not os.path.isdir(resolved):
+            raise _Bedienfehler("shell.workdir")
+        grund = _mainfolder_edit_grund(resolved, cwd)
+        if grund:
+            return "shell.workdir: " + grund
+        command_cwd = resolved
         return None
-    # Hauptordner am Shell-Kanal: derselbe Pruef-Kern wie der Claude-Hook (pruefe_shell),
-    # kein zweiter Scanner (SYS-SPERRABRISS-01 E4). fail-open (Mainfolder ist Zusatzgurt).
-    if _mainfolder is not None:
-        try:
-            urteil = _mainfolder.pruefe_shell(command, cwd)
-            if urteil.blockiert:
-                return urteil.grund
-        except Exception:
-            pass
-    # W-SKILLS-KERN-1: git-stash-Paritaet zum Claude-Kanal (checks/git_stash.py, stash_block.py).
-    # uses_git_stash(command) ist eine reine Text-Pruefung ohne Datei-Ziel-Praedikat.
-    if _uses_git_stash is not None:
-        try:
-            if _uses_git_stash(command):
-                return ("Shell-Befehl wuerde eine Git-Stash-Operation ausfuehren (push/save/pop/"
-                        "apply/drop/clear/branch/create/store/export/import o.ae.) -> blockiert. "
-                        "Kein git stash in keiner Form (Hans-Direktive, checks/git_stash.py).")
-        except Exception:
-            pass  # fail-open pro Scanner: ein Crash blockt nicht die Session
-    if _beendet_nach_namen is not None:
-        try:
-            grund = _beendet_nach_namen(command)
-            if grund:
-                return grund
-        except Exception:
-            pass  # fail-open wie Stash: nur positiv erkannte Treffer blockieren
+
+    if "workdir" in args:
+        reason = ausfaelle.pruefe("shell.workdir", command, ("loeschen", "verwerfen"), workdir_pruefen)
+        if reason:
+            return reason
+    reason = ausfaelle.pruefe("Hauptordner", command, ("loeschen",),
+                             lambda: _check_shell_mainfolder(command, cwd))
+    if reason:
+        return reason
+    reason = ausfaelle.pruefe("Stash", command, ("stash",), lambda: _check_stash(command))
+    if reason:
+        return reason
+    reason = ausfaelle.pruefe("Namens-Ende", command, (), lambda: _check_name(command))
+    if reason:
+        return reason
+    # Keep the existing lazy prefilter: no new check outside failure handling.
     lower = command.lower()
     if "git" in lower and any(verb in lower for verb in (
         "reset", "clean", "checkout", "switch", "restore", "worktree",
     )):
-        try:
-            from checks.git_verwerfen import verwerfen_grund
-            return verwerfen_grund(command, command_cwd, _shell_name())
-        except Exception as exc:  # noqa: BLE001 - Exit 0 verwirft stderr im Plugin.
-            return (f"Verwerfen-Pruefung fehlgeschlagen ({type(exc).__name__}) "
-                    "- blockiert (fail-closed).")
+        return ausfaelle.pruefe("Verwerfen-Pruefung", command, ("verwerfen",),
+                               lambda: _check_verwerfen(command, command_cwd))
     return None
 
 
-def main():
+def _eingabe_ausfall(raw, exc=None, tool=None, angabe=None):
+    ausfaelle = _Ausfaelle("eingabe")
     try:
-        # Hook-JSON ist UTF-8; sys.stdin.read() nutzt unter Windows cp1252 und verfaelscht Nicht-ASCII (#2477). Bytes selbst dekodieren.
+        raw = _json_rohtext(raw)
+    except Exception:  # noqa: BLE001 - unavailable failure filter remains fail-closed.
+        return _emit_block("Eingabe/Ausfall-Filter fehlgeschlagen: ungeprueft, "
+                           "blockiert (fail-closed). Waechter reparieren.")
+    # Only malformed JSON needs a guess, including a truncated read name.
+    read = tool == "read" if tool is not None else bool(
+        re.search(r'(?<![\w-])read(?![\w-])', raw, re.IGNORECASE)
+        or re.search(r'"tool"\s*:\s*"(?:r|re|rea|read)?\s*$', raw, re.IGNORECASE))
+    reason = ausfaelle.fehler("Eingabe", raw, _ARTEN, exc, read=read, angabe=angabe)
+    return _emit_block(reason) if reason else ausfaelle.erlauben()
+
+
+def main():
+    raw = ""
+    try:
+        # Hook-JSON ist UTF-8; Windows' cp1252 darf die Nutzlast nicht verfaelschen.
         raw = sys.stdin.buffer.read().decode("utf-8", errors="replace")
-        payload = json.loads(raw) if raw.strip() else {}
-    except Exception:
-        return 0  # fail-open: kein lesbares Payload -> nichts zu pruefen
+        payload = json.loads(raw)
+        if not isinstance(payload, dict):
+            raise TypeError("kein JSON-Objekt")
+    except Exception as exc:  # noqa: BLE001 - external stdin failure, no payload in notice.
+        return _eingabe_ausfall(raw, exc)
     tool = str(payload.get("tool") or "").strip().lower()
-    args = payload.get("args") or {}
+    args = payload.get("args")
     cwd = payload.get("cwd") or None
 
     if tool == "execute":
         return _emit_block("execute: Code Mode ohne belegte innere Schreib-/Shell-Hooks "
                            "-> blockiert (fail-closed); direkte Werkzeuge benutzen.")
-
     if tool == "read":
         reason = _check_read(args, cwd)
         return _emit_block(reason) if reason else 0
 
-    if tool in _EDIT_TOOLS or tool in _WRITE_TOOLS:
-        try:
-            reason = _check_mainfolder_edit(args, cwd)
-        except Exception:
-            reason = None  # fail-open (Mainfolder ist Zusatzgurt)
-        if reason:
-            return _emit_block(reason)
-        return 0
+    known = _EDIT_TOOLS | _WRITE_TOOLS | _PATCH_TOOLS | _BASH_TOOLS
+    if tool not in known:
+        return 0  # unbekanntes/irrelevantes Tool mit lesbarer Eingabe -> durchlassen
+    if not isinstance(args, dict):
+        return _eingabe_ausfall(raw, tool=tool)
+    if tool in _EDIT_TOOLS | _WRITE_TOOLS and not _file_path_of(args):
+        return _eingabe_ausfall(raw, tool=tool, angabe="Dateiziel")
+    if tool in _BASH_TOOLS and (not isinstance(args.get("command"), str) or not args["command"].strip()):
+        return _eingabe_ausfall(raw, tool=tool, angabe="command")
 
-    if tool in _PATCH_TOOLS:
+    kanal = "edit" if tool in _EDIT_TOOLS | _WRITE_TOOLS else "patch" if tool in _PATCH_TOOLS else "shell"
+    ausfaelle = _Ausfaelle(kanal)
+    if kanal == "edit":
+        reason = ausfaelle.pruefe("Hauptordner", "", (), lambda: _check_mainfolder_edit(args, cwd))
+    elif kanal == "patch":
+        sections = None
         try:
-            sections, reason = _patch_sections(args)
-        except Exception:
-            return _emit_block("apply_patch-Struktur intern nicht zerlegbar -> blockiert "
-                                "(fail-closed).")
+            sections = _patch_sections(args)
+            reason = None
+        except Exception as exc:  # noqa: BLE001 - external patch parser failure boundary.
+            try:
+                text = _json_rohtext(raw)
+            except Exception:  # noqa: BLE001 - failure filter itself is unavailable.
+                return _emit_block("V4A-Patch-Parser/Ausfall-Filter fehlgeschlagen: ungeprueft, "
+                                   "blockiert (fail-closed). Waechter reparieren.")
+            reason = ausfaelle.fehler("V4A-Patch-Parser", text, ("loeschen",), exc)
         if reason:
-            return _emit_block(reason)
-        try:
-            reason = _check_apply_patch_mainfolder(sections, cwd)
-        except Exception:
-            reason = None  # fail-open (Mainfolder ist Zusatzgurt)
-        if reason:
-            return _emit_block(reason)
-        return 0
-
-    if tool in _BASH_TOOLS:
-        try:
-            reason = _check_bash(args, cwd)
-        except Exception:
-            reason = None  # fail-open
-        if reason:
-            return _emit_block(reason)
-        return 0
-
-    return 0  # unbekanntes/irrelevantes Tool -> durchlassen
+            return ausfaelle.blockieren(reason)
+        # Parsed section kinds win over marker-like text in file content.
+        patch = args.get("patchText")
+        if sections:
+            loescht = any(kind == "Delete File" for kind, _path, _body in sections)
+        else:
+            loescht = isinstance(patch, str) and bool(re.search(r"\*\*\*\s*Delete File:", patch, re.IGNORECASE))
+        loeschmarke = "*** Delete File:" if loescht else ""
+        if sections is not None:
+            reason = ausfaelle.pruefe("Hauptordner", loeschmarke, ("loeschen",),
+                                     lambda: _check_apply_patch_mainfolder(sections, cwd))
+        elif _mainfolder is None:
+            reason = ausfaelle.fehler("Hauptordner", loeschmarke, ("loeschen",))
+    else:
+        reason = ausfaelle.pruefe("Shell", args["command"], _ARTEN,
+                                 lambda: _check_bash(args, cwd, ausfaelle))
+    return ausfaelle.blockieren(reason) if reason else ausfaelle.erlauben()
 
 
 if __name__ == "__main__":
