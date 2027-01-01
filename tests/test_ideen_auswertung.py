@@ -152,6 +152,18 @@ def test_zu_lange_felder_werden_gekuerzt(aw):
     assert '"titel": hoechstens 60 Zeichen' in aw.baue_prompt("", "", themen, [])
 
 
+def test_namen_nur_aus_dem_beitrag(aw):
+    prompt = aw.baue_prompt("", "", ["Sonstiges"], [])
+    # nur der Eintrag zu "namen" samt eingerueckten Folgezeilen
+    eintrag = " ".join(prompt.split('\n- "namen":')[1].split('\n- "')[0].split())
+    quelle, trenner, ausschluss = eintrag.partition(" nicht ")
+    assert trenner, eintrag
+    for wort in ("nur", "Beitrag selbst", "Text", "Ton", "Bilder"):
+        assert wort in quelle, eintrag
+    for wort in ("Zweck", "Themen-Liste"):
+        assert wort in ausschluss, eintrag
+
+
 # Ueberlaenge (Titel 71, Text 601, 31 Namen) steht hier nicht mehr: seit der Nachbesserung W3b wird
 # gekuerzt statt abgelehnt, das prueft test_zu_lange_felder_werden_gekuerzt.
 @pytest.mark.parametrize("roh", [
