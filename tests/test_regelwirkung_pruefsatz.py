@@ -178,7 +178,7 @@ def test_e_stand_ohne_gruppe_enthaelt_deren_anker_nicht_die_anderen_schon(gruppe
     for datei, anker in weg:
         assert anker not in text, f"{gruppe}: Anker {anker!r} sollte fehlen"
     for datei, anker in behalten:
-        # Titel 2 teilen sich zwei Gruppen; nur prüfen, was nicht zur ausgeschalteten Gruppe gehört.
+        # Eine AGENTS.md-Zeile teilen sich zwei Gruppen; nur prüfen, was nicht zur ausgeschalteten Gruppe gehört.
         assert anker in text, f"{gruppe}: Anker {anker!r} sollte bleiben"
     assert regelstaende.K0_REGEL in text
 
@@ -302,11 +302,10 @@ def test_n4_weitere_traeger_der_gruppen_werden_mit_entfernt():
     triage = regelstaende.regeltext("ohne_bestandteil_triage")
     assert "Die stehenden Prozess-Tore" not in triage and "Keine eigene Prüfung:** Triage" not in triage
     ende = regelstaende.regeltext("ohne_stopp_ende")
-    assert "5. WELLE-BILANZ = STOPP-ZUSAMMENFASSUNG" not in ende
     assert "- Inhalt nur mit Wirkung auf Ziel, Umfang" not in ende
-    assert "2. ZUSAMMENFASSUNG NUR AM STOPP" not in ende  # geteilter Träger, Gruppen gekoppelt (README)
+    assert "3. ZUSAMMENFASSUNG NUR AM STOPP" in ende  # Titel 3 nennt die Form des Stopp-Endes nicht
     zwischen = regelstaende.regeltext("ohne_stopp_zwischenstand")
-    assert "5. WELLE-BILANZ" in zwischen and "- **Stopp-Ende:**" in zwischen
+    assert "3. ZUSAMMENFASSUNG NUR AM STOPP" not in zwischen and "- **Stopp-Ende:**" in zwischen
 
 
 def test_n5_jeder_stand_prueft_alle_anker_laut(monkeypatch):

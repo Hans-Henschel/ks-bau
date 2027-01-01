@@ -6687,7 +6687,7 @@ def cmd_run(args):
             # V2 directory packages, same IDs/absolute paths as auto-discovery.
             # Host deduplication is measured in live_oc_plugins_v2.py.
             plugins = [gate, *(gate.parent / name for name in (
-                "ks_disziplin_reminder", "ks_kontext_melder", "ks_wieder",
+                "ks_kontext_melder", "ks_wieder",
                 "ks_session_title", "ks_bericht"))]
             for plugin in plugins:
                 if not (plugin / "package.json").is_file() or not (plugin / "index.js").is_file():
@@ -6702,8 +6702,13 @@ def cmd_run(args):
                     plugins.append(orte_plugin)
                 else:
                     sys.stderr.write("OpenCode-Orts-Hinweis fehlt: %s - Lauf ohne Hinweis.\n" % orte_plugin)
-            overlay["plugins"] = list(dict.fromkeys([*overlay.get("plugins", []),
-                                                     *(str(p) for p in plugins)]))
+            # Helfer ohne Disziplin-Erinnerung: OpenCode findet das Plugin im Projektordner
+            # selbst, Streichen allein reicht nicht (gemessen mit 2.6.7). Der Abschalter ist
+            # kein Pfad und steht zuletzt; ein spaeterer Eintrag schaltete wieder ein.
+            ohne_erinnerung = "-ks-disziplin-reminder"
+            overlay["plugins"] = [*(p for p in dict.fromkeys(
+                [*overlay.get("plugins", []), *(str(p) for p in plugins)])
+                if p != ohne_erinnerung), ohne_erinnerung]
         # OTEL's V1 entry must not be injected into a V2 host until compatible.
         # Ticket #3452: Titel-Modell als Daten aus der Registry, keine Modellwahl hier.
         overlay["small_model"] = model_registry.OPENCODE_TITEL_MODELL
