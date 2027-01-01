@@ -2638,7 +2638,8 @@ def worktrees(naht, zeit=None, lesend=False, nr=None, sammel=False):
         except (Abbruch, OSError) as exc:
             if repo is None:
                 raise
-            if not lesend and not sammel and not _weg_schon_alt(naht, nr, ziele.values()):
+            if not lesend and not sammel and (isinstance(naht, _AltEndeNaht)
+                                             or not _weg_schon_alt(naht, nr, ziele.values())):
                 raise Abbruch(f"ks-bau-Klon {repo} nicht lesbar (git worktree list: {exc}); "
                               "nichts geaendert") from exc
             # reiner Lese-Weg, Ticket mit eindeutigem Alt-Weg (Runde 2, cr-7) oder Sammellauf ohne `nr` (Runde 3, cr-4): keine

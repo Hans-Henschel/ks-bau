@@ -19,6 +19,12 @@ from test_orca_ticket_4763_beispiele import Ende4763
 from utils import atomic_write_text
 
 
+pytestmark = pytest.mark.schwer(
+    warum_nicht_leichter="Echte Git-Worktrees belegen repo-uebergreifende Sperren und Raeumung; Fakes verdecken falsche Repo-Wahl.",
+    zustaendig="Ticket #6466",
+)
+
+
 def git(cwd, *args):
     return subprocess.run(["git", *args], cwd=cwd, stdin=subprocess.DEVNULL,
                           capture_output=True, text=True, encoding="utf-8",
@@ -52,7 +58,7 @@ class Welt(Ende4763):
         self.target = tmp_path / "alt.worktrees" / self.nr
         self.neu = self.klon.parent / self.nr
         self.st = "an"
-        self.liste_fehler = self.falsche_herkunft = False
+        self.liste_fehler = self.ks_bau_liste_fehler = self.falsche_herkunft = False
         self.git_calls, self.orca_ordner = [], []
         self.commit = git(self.haupt, "rev-parse", "HEAD").strip()
         monkeypatch.setattr(ot, "_STEUER_WURZEL", self.klon)
@@ -82,6 +88,8 @@ class Welt(Ende4763):
                 "https://github.com/Hans-Henschel/" + repo + ".git", "")
         if self.liste_fehler and p == self.haupt and args[:2] == ("worktree", "list"):
             raise ot.Abbruch("alte Ordnerliste unlesbar")
+        if self.ks_bau_liste_fehler and p == self.klon and args[:2] == ("worktree", "list"):
+            raise ot.Abbruch("Code-Ordnerliste unlesbar")
         r = subprocess.run(["git", *args], cwd=p, stdin=subprocess.DEVNULL,
                            capture_output=True, text=True, encoding="utf-8", timeout=30)
         if r.returncode not in erlaubt:
@@ -226,16 +234,41 @@ def test_ks_bau_ticket_unveraendert(welt, capsys, monkeypatch, lage):
         assert not any(a[:2] == ("status", "--porcelain") and p == w.target for a, p in w.git_calls)
 
 
-@pytest.mark.parametrize("fehler", ["herkunft", "liste"])
-@pytest.mark.parametrize("lesend", [False, True])
-def test_herkunft_und_liste_sperren(welt, capsys, fehler, lesend):
+@pytest.mark.parametrize("fehler,lesend,fern", [
+    ("herkunft", False, False), ("herkunft", True, False),
+    ("liste", False, False), ("liste", True, False),
+    ("ks-bau-liste", False, False), ("ks-bau-liste", False, True),
+])
+def test_herkunft_und_liste_sperren(welt, capsys, fehler, lesend, fern):
     w = welt
     w.anlegen()
     w.falsche_herkunft = fehler == "herkunft"
     w.liste_fehler = fehler == "liste"
-    assert ende(w, *(["--pruefen"] if lesend else [])) == 1
-    assert ("Herkunft nicht" if fehler == "herkunft" else "alte Ordnerliste unlesbar") in capsys.readouterr().err
+    if fehler == "ks-bau-liste":
+        # Vor RED: Alt-Beleg umgeht die unlesbare zweite Quelle und raeumt trotz Doppelziel.
+        w.neu = w.klon.parent.parent / "anderes-dach" / w.nr
+        w.anlegen(alt=False)
+        w.ks_bau_liste_fehler = True
+        assert not ot._ks_bau_marke_gesetzt(w, w.nr)
+        assert not w.papier_soll(w.nr).exists()
+    vorher = (git(w.haupt, "show-ref"), git(w.klon, "show-ref"))
+    original = w.orca
+    meldung = ("Herkunft nicht" if fehler == "herkunft" else
+               "ks-bau-Klon" if fehler == "ks-bau-liste" else "alte Ordnerliste unlesbar")
+    if fern:
+        with pytest.raises(ot.Abbruch, match=meldung):
+            ot.fern_beenden_vor_ort(w, w.nr, "ja", False)
+    else:
+        assert ende(w, *(["--pruefen"] if lesend else [])) == 1
+        ausgabe = capsys.readouterr().err
+        assert meldung in ausgabe
+        if fehler == "ks-bau-liste":
+            assert "nicht lesbar" in ausgabe and "nichts geaendert" in ausgabe
+    assert w.orca == original
     unveraendert(w)
+    assert (git(w.haupt, "show-ref"), git(w.klon, "show-ref")) == vorher
+    if fehler == "ks-bau-liste":
+        assert w.neu.is_dir() and git(w.klon, "branch", "--list", w.zweig).strip()
     assert not any(a[0] == "fetch" for a, _ in w.git_calls)
 
 
