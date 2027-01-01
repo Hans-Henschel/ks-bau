@@ -972,4 +972,19 @@ def test_5448_trocken_und_lage(welt, monkeypatch, capsys):
     welt.issue["body"] = "Planer: #100"
     welt.run(kommentar_id="302", text="x" * 4000 + "ENDE")
     body = welt.sends[-1]["--body"]
-    assert "ENDE" not in body and "4000" in body and "gekürzt" in body
+    assert "ENDE" not in body and "4000" in body and "gekürzt" in body
+
+
+def test_ab1_herzschlag_weckt_nicht_wegen_bilanz(welt, monkeypatch):
+    """#6418: "BLOCKER" im Erzaehlten erreicht weder die Weck-Entscheidung noch die Nachricht an den Planer."""
+    import wartet_marke
+    gesehen = []
+    monkeypatch.setattr(hz, "_weiche", lambda kid, text, marke: gesehen.append(text) or {
+        "ablegen": False, "weiche_grund": "probe", "weiche_s": 0, "modell_grund": None})
+    welt.ordner(100, session="plan")
+    stand = ("## Stand 2026-12-28 (ticket-200) — fertig gemeldet\nQuelle: FERTIG-Meldung (nachzug)\n"
+             "Fertig: gebaut\nWartet auf Hans: Nichts")
+    welt.run(text=wartet_marke.bilanz_anhaengen(stand, 200, "BLOCKER war gestern"))
+    assert gesehen and all("BLOCKER" not in text for text in gesehen)
+    [send] = welt.sends
+    assert "Fertig: gebaut" in send["--body"] and "BLOCKER" not in send["--body"]

@@ -1861,8 +1861,9 @@ def _abschluss_stand(ordner, cwd, merk, text):
     nach ungewisser Zustellung kein zweiter Versuch (sonst Doppelkommentar)."""
     try:
         koerper = _abschluss_stand_text(ordner, cwd, text)
-    except ValueError as exc:
-        return "fehler", "FERTIG zugestellt, aber Abschluss-Stand am Ticket nicht geschrieben (%s); Gegenprobe bleibt S5" % exc
+    except Exception as exc:  # AB-2: nach der Zustellung darf auch ein Importfehler nicht "nicht gesendet" melden
+        ursache = exc if isinstance(exc, ValueError) else "%s: %s" % (type(exc).__name__, exc)
+        return "fehler", "FERTIG zugestellt, aber Abschluss-Stand am Ticket nicht geschrieben (%s); Gegenprobe bleibt S5" % ursache
     merk_auto = merk[:-len(".meldung.json")] + ".autostand.json"
     schluessel = _abschluss_schluessel(koerper, text)
     if (_merk_lesen(merk_auto) or "") == schluessel:
