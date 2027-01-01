@@ -132,13 +132,16 @@ def station_lief(teil, station) -> bool:
 
 
 def teil_pruefen(von=None, bis=None, angaben: Optional[Mapping] = None,
-                 schalter: Optional[Mapping] = None) -> dict:
+                 schalter: Optional[Mapping] = None, *,
+                 bauwahl_ausstehend: bool = False) -> dict:
     """Prueft und loest einen Teil auf. Wirft `TeilFehler` mit Klartext.
 
     `von`/`bis`: Stationsnamen oder None (Vorgabe `plan` bzw. `landung`).
     `angaben`: Feld -> Wert der Mitgaben (Felder wie in `MITGABE`); fehlt ein
     Feld oder ist der Wert leer, fehlt die Mitgabe. `angaben=None` prueft die
     Mitgaben nicht (nur Aufloesung und Reihenfolge).
+    `bauwahl_ausstehend`: nur der Starter schiebt Bau-Paar-Pflichten bis
+    zu seiner Wahl auf; reine Pruef-Teile behalten ihre Herkunftspflicht.
     `schalter`: Feld -> anderer Schalter-Name fuer die Meldung (der Graph
     heisst `--plan-docs`, der Starter `--plan-doc`).
 
@@ -176,6 +179,9 @@ def teil_pruefen(von=None, bis=None, angaben: Optional[Mapping] = None,
             raise TeilFehler(fehler)
         for station in laeuft:
             for feld, standard in MITGABE[station]:
+                if (bauwahl_ausstehend and {"plan", "bau"}.intersection(laeuft)
+                        and feld in {"build_cli", "build_model"}):
+                    continue
                 if _leer(angaben.get(feld)):
                     raise TeilFehler(
                         "Station %s braucht %s — fehlt (Teil von %s bis %s)."

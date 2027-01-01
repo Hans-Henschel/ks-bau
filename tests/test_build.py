@@ -1912,9 +1912,12 @@ def test_ba1_f_bericht_gezogen_enthaelt_adapter_paar_auch_wenn_lauf_scheitert():
         felder={"wahl_bericht": bericht})
     assert code == build.EX_RUN_ERROR, code
     assert chosen == ("opencode", "opencode/x"), chosen
-    assert _lies_json(bericht) == {build.WAHL_BERICHT_FELD_WAHL: build.WAHL_GEZOGEN,
-                                   build.WAHL_BERICHT_FELD_CLI: chosen[0],
-                                   build.WAHL_BERICHT_FELD_MODEL: chosen[1]}
+    daten = _lies_json(bericht)
+    grund = daten.pop("wahl_grund")
+    assert grund.startswith("Wahl bauer: %s/%s" % chosen)
+    assert daten == {build.WAHL_BERICHT_FELD_WAHL: build.WAHL_GEZOGEN,
+                     build.WAHL_BERICHT_FELD_CLI: chosen[0],
+                     build.WAHL_BERICHT_FELD_MODEL: chosen[1]}
     assert [p for p in os.listdir(os.path.dirname(bericht)) if p.endswith(".tmp")] == []
 
 
