@@ -1948,7 +1948,8 @@ def _war8_lauf(repo, lauf_id, roh, *, monkeypatch, antwort, stufe="leicht",
 
 def _5971_handlauf(werk, issue, monkeypatch, capsys, *, abschnitt=False,
                   fehlt=False, schreibfehler=False, kollision=None, selbstpfad=False,
-                  geheimnis=False, lesefehler=False, pfade=None, relativ=False):
+                  geheimnis=False, lesefehler=False, pfade=None, relativ=False,
+                  schluessel=False, laengere_pfade=False):
     """Echter Handweg bis zu den gemeinsamen, an Modelle gesendeten Papieren."""
     repo, _ = werk
     _gc_grenzen(monkeypatch, issue, "GO", "erfolgreich")
@@ -1956,7 +1957,7 @@ def _5971_handlauf(werk, issue, monkeypatch, capsys, *, abschnitt=False,
         [("opencode", "openai/gpt-6.1-sol"),
          ("opencode", "opencode-go/deepseek-v4.1-flash")], "probe", []))
     ziel = repo / "_runtime/audit/3392/probe5971/auftrag_mit_berichten.md"
-    prompt = ziel if kollision == "prompt" else repo / "plan.md"
+    prompt = ziel if kollision == "prompt" else repo / (".env" if schluessel else "plan.md")
     prompt.parent.mkdir(parents=True, exist_ok=True)
     kopf = "## Bau-Bericht" if abschnitt is True else abschnitt
     prompt.write_bytes(b"# Handauftrag\r\n" + (
@@ -1965,6 +1966,11 @@ def _5971_handlauf(werk, issue, monkeypatch, capsys, *, abschnitt=False,
     if relativ:
         monkeypatch.chdir(repo)
         prompt.write_bytes(prompt.read_bytes() + b"docs/bauplan.md\n")
+    if laengere_pfade:
+        prompt.write_bytes(prompt.read_bytes() + "\n".join(
+            p + endung for p in (str(prompt), prompt.as_posix())
+            for endung in (".backup", "-alt", "_alt", "/kind", "\\kind", "x")
+        ).encode() + ("\n" + str(prompt) + ".\n").encode())
     vorher = prompt.read_bytes()
     (repo / ".git/info/exclude").write_text("_runtime/\n", encoding="utf-8")
     runtime = repo / "_runtime"
@@ -2019,8 +2025,31 @@ def _5971_handlauf(werk, issue, monkeypatch, capsys, *, abschnitt=False,
     args.papier_datei = [str(prompt), str(zusatz)]
     if kollision == "papier":
         args.papier_datei[1] = str(zusatz.parent / ".." / zusatz.parent.name / zusatz.name)
+    gelesen = []
+    if schluessel:
+        echt_text, echt_bytes = Path.read_text, Path.read_bytes
+
+        def text_lesen(pfad, *a, **kw):
+            if pfad == prompt:
+                gelesen.append([f.function for f in __import__("inspect").stack()])
+            return echt_text(pfad, *a, **kw)
+
+        def bytes_lesen(pfad, *a, **kw):
+            if pfad == prompt:
+                gelesen.append([f.function for f in __import__("inspect").stack()])
+            return echt_bytes(pfad, *a, **kw)
+
+        monkeypatch.setattr(Path, "read_text", text_lesen)
+        monkeypatch.setattr(Path, "read_bytes", bytes_lesen)
     code = gc.cmd_check(args)
     ausgabe = capsys.readouterr()
+    if schluessel:
+        assert gelesen == []
+        assert code == gc.EX_SECRET
+        assert gesendet == []
+        assert not ziel.exists()
+        assert "pruef_unterlagen.py" not in ausgabe.err
+        return
     assert code == 0, ausgabe.err + ausgabe.out
     report = json.loads(ausgabe.out)
     assert prompt.read_bytes() == vorher
@@ -2145,7 +2174,22 @@ def test_5971_geheimnis_im_bericht_wird_nicht_angehaengt(werk, issue, monkeypatc
     assert "prompt_file_ergaenzt" not in report
     assert not list((repo / "_runtime/audit").rglob("auftrag_mit_berichten.md"))
     assert ("gh" + "p_" + "A" * 36) not in (prompt.decode() + err)
-    assert "Geheimnis-Muster" in err and "Unterlagen erstellen mit: python " in err
+    # Der bisherige Befehl würde das Geheimnis in die Unterlagen einbetten.
+    assert "Geheimnis-Muster" in err
+    assert "Bau-Ausgabe unter _runtime bereinigen, dann neu starten." in err
+    assert "pruef_unterlagen.py" not in err
+
+
+def test_5971_schluessel_datei_als_auftrag_wird_nie_gelesen(werk, issue, monkeypatch, capsys):
+    _5971_handlauf(werk, issue, monkeypatch, capsys, schluessel=True)
+
+
+def test_5971_laengerer_dateiname_bleibt_unveraendert(werk, issue, monkeypatch, capsys):
+    _, vorher, (_, papiere), report, _ = _5971_handlauf(
+        werk, issue, monkeypatch, capsys, laengere_pfade=True)
+    for zeile in vorher.splitlines()[1:-1]:
+        assert zeile in papiere[0].splitlines()
+    assert (report["prompt_file_ergaenzt"] + ".").encode() in papiere[0].splitlines()
 
 
 def test_5971_unlesbarer_auftrag_nennt_befehl(werk, issue, monkeypatch, capsys):

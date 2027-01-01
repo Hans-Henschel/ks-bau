@@ -5199,10 +5199,14 @@ def _audit_start(args, pruefung_id, pairing):
                     bericht, blockade = bau_bericht_pruefen(str(repo), "")
                     import secret_scan
                     if secret_scan.scan_text(bericht, immer_fenster=True):
+                        befehl = None
                         raise ValueError("Geheimnis-Muster im Bericht gefunden")
                     ziel = lauf._laufordner() / "auftrag_mit_berichten.md"
-                    prueftext = prueftext.replace(str(prompt.resolve()), str(ziel))
-                    prueftext = prueftext.replace(prompt.resolve().as_posix(), ziel.as_posix())
+                    grenze = r"(?![\w/\\-]|\.[\w-])"
+                    prueftext = re.sub(re.escape(str(prompt.resolve())) + grenze,
+                                       lambda m: str(ziel), prueftext)
+                    prueftext = re.sub(re.escape(prompt.resolve().as_posix()) + grenze,
+                                       lambda m: ziel.as_posix(), prueftext)
                     text = (prueftext + "\n\n## Bau-Bericht (vom Werkzeug angehängt; #5971)\n\n"
                             "Der Auftrag trug keinen Abschnitt „Bau-Bericht“. Nennt er oben "
                             "selbst lesbare Berichte mit Fundort, gelten sie ebenso als Prüfmaterial; "
@@ -5227,8 +5231,10 @@ def _audit_start(args, pruefung_id, pairing):
                     lauf.ergaenzter_auftrag = ziel
                 except Exception as exc:
                     # Dateisystem/Berichtsuche: kein neues Tor am Hand-Eingang.
-                    _stderr("[AUDIT] Hinweis: Abschnitt '## Bau-Bericht' fehlt; Unterlagen "
-                            "erstellen mit: %s — Anhängen gescheitert: %s\n" % (befehl, exc))
+                    rat = ("Unterlagen erstellen mit: %s" % befehl if befehl is not None else
+                           "Bau-Ausgabe unter _runtime bereinigen, dann neu starten.")
+                    _stderr("[AUDIT] Hinweis: Abschnitt '## Bau-Bericht' fehlt; %s "
+                            "— Anhängen gescheitert: %s\n" % (rat, exc))
     return lauf
 
 
@@ -5261,6 +5267,11 @@ def cmd_check(args, register=None):
     if not prompt_path.is_file():
         sys.stderr.write("FEHLER: Prompt-Datei nicht gefunden: %s\n" % prompt_path)
         return EX_RUN_ERROR
+
+    from hooks.checks.secret import _is_secret
+    if _is_secret(str(prompt_path.resolve())):
+        sys.stderr.write("GEHEIMNIS-RIEGEL: Gesperrter Papierpfad — nichts gelesen: %s\n" % prompt_path.resolve())
+        return EX_SECRET
 
     # SYS-ZIELFADEN-01 W5: Freigabe-Topf und Blindheit kommen allein aus der
     # Tabelle `PRUEF_ART_VERHALTEN` (eine Stelle).
