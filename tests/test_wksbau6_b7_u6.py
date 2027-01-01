@@ -778,6 +778,7 @@ class _Auf(_FakeAufRuhe):
         self.lokal = set()
         self.belegt = True
         self.auf_git = []
+        self.angelegte_zweige = {}          # (Repo, Name) -> Kopf aus `git branch <name> <sha>`
 
     def weg_kommentare(self, nr):
         return super().weg_kommentare(nr) if self.ruhe_vermerk else []
@@ -791,6 +792,12 @@ class _Auf(_FakeAufRuhe):
     def git(self, *args, cwd=ot.ROOT, **kw):
         p = Path(cwd)
         self.auf_git.append((args, p))
+        if args[0] == "branch" and len(args) == 3 and not args[1].startswith("-"):
+            self.angelegte_zweige[(p, args[1])] = args[2]
+            return SimpleNamespace(stdout="", returncode=0)
+        if args[:3] == ("rev-parse", "--verify", "--quiet"):
+            sha = self.angelegte_zweige.get((p, args[3].removeprefix("refs/heads/")), "")
+            return SimpleNamespace(stdout=sha, returncode=0 if sha else 1)
         if args[:2] == ("branch", "--list"):
             return SimpleNamespace(stdout=self.zweig if p in self.lokal else "", returncode=0)
         if args[:3] == ("ls-remote", "--heads", "origin"):

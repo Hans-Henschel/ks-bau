@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import time
 from datetime import UTC, datetime
+from pathlib import Path
 from subprocess import run as run_echt
 from types import SimpleNamespace
 
@@ -1952,9 +1953,28 @@ def test_t22(tmp_path, monkeypatch, capsys):
 
 
 # ---------------------------------------------------------------------------------------------- E4: `auf`
+class _AufZweig(FakeAuf):
+    """`FakeAuf` plus `git branch <name> <sha>` und die Lesung dazu."""
+
+    def __init__(self, tmp_path, monkeypatch):
+        super().__init__(tmp_path, monkeypatch)
+        self.angelegte_zweige = {}          # (Repo, Name) -> Kopf
+
+    def git(self, *args, **kwargs):
+        repo = Path(kwargs.get("cwd", ot.ROOT))
+        if args[0] == "branch" and len(args) == 3 and not args[1].startswith("-"):
+            self.calls.append(("git", *args))
+            self.angelegte_zweige[(repo, args[1])] = args[2]
+            return SimpleNamespace(stdout="", returncode=0)
+        if args[:3] == ("rev-parse", "--verify", "--quiet"):
+            sha = self.angelegte_zweige.get((repo, args[3].removeprefix("refs/heads/")), "")
+            return SimpleNamespace(stdout=sha, returncode=0 if sha else 1)
+        return super().git(*args, **kwargs)
+
+
 def auf_welt(tmp_path, monkeypatch):
     tmp_path.mkdir(parents=True, exist_ok=True)
-    w = FakeAuf(tmp_path, monkeypatch)
+    w = _AufZweig(tmp_path, monkeypatch)
     monkeypatch.setenv("KS_TICKET_WEG", "alt")   # V7 (B′7.3 (c)): Alt-Weg ausdruecklich; die Vorgabe ist jetzt `ks-bau`
     return w
 
