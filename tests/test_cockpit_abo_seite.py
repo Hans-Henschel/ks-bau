@@ -1373,6 +1373,54 @@ def test_w16_gespeichert_auch_wenn_nachlesen_scheitert(welt, monkeypatch):
     expect(oben).to_contain_text('50\u00a0€')
 
 
+def test_w16_summenwechsel_nach_nachlesen_sichtbar(welt, monkeypatch):
+    # Nachbar: test_w16_gespeichert_auch_wenn_nachlesen_scheitert; dort nur die
+    # neue Summe, nicht die angezeigte Aenderung.
+    p = oeffne(welt)
+    echt = ad.stand
+    def stand(ziel, nachzug, **kw):
+        if 'jetzt' in kw:  # Nur die Antwort auf das Speichern, nicht das Lesen.
+            raise OSError('erfunden: Stand nicht lesbar')
+        return echt(ziel, nachzug)
+    monkeypatch.setattr(ad, 'stand', stand)
+    posts = []
+    p.on('request', lambda r: posts.append(r.url) if r.method == 'POST' else None)
+    p.route('**/stand', lambda route: route.abort() if posts else route.continue_())
+    f = p.get_by_label('Claude A, Preis im Monat', exact=True)
+    f.fill('200')
+    f.press('Enter')
+    expect(p.locator('.ae-a-oben .ae-stand')).to_contain_text('letzte Stand')
+    expect(p.locator('.ae[aria-busy]')).to_have_count(0)
+    p.unroute('**/stand')
+    p.clock.run_for(60000)  # der Takt liest wieder einen Stand
+    summe(p, 730)
+    expect(p.locator('[data-delta]')).to_have_text('+20\u00a0€')
+
+
+def test_w16_hinweis_passt_zum_formular(welt):
+    # Nachbar: test_w16_zweiter_klick_verwirft_getipptes_nicht; dort nur
+    # „bleibt stehen“, nicht wovon der Satz spricht.
+    p = oeffne(welt)
+    hinweis = p.locator('#ae-meldung > span')
+    auf = p.get_by_role('button', name='Command Code aufgeladen', exact=True)
+    auf.click()
+    p.get_by_label('Command Code aufgeladen mit', exact=True).fill('55')
+    auf.click()
+    expect(hinweis).to_contain_text('Deine angefangene Aufladung bleibt stehen')
+    ende = p.get_by_role('button', name='Claude A beenden', exact=True)
+    ende.click()
+    form = p.locator('.ae-form', has_text='noch bezahlt')
+    form.get_by_label('Anderer Tag', exact=True).check()
+    form.get_by_label('Tag', exact=True).fill('2026-12-10')
+    ende.click()
+    expect(hinweis).to_contain_text('Deine Eingabe zum Ende bleibt stehen')
+    neu = p.get_by_role('button', name='Neues Abo', exact=True)
+    neu.click()
+    p.get_by_label('Anbieter', exact=True).fill('Angefangen')
+    neu.click()
+    expect(hinweis).to_contain_text('Dein angefangenes Abo bleibt stehen')
+
+
 def test_w16_gespeichert_ohne_stand_zeigt_das_gesendete(welt, monkeypatch):
     # Nachbar: test_w16_gespeichert_auch_wenn_nachlesen_scheitert; dort nur das
     # laufende Abo, nicht ein geplantes oder ein frueherer Abschnitt.

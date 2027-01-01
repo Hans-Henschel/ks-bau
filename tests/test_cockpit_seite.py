@@ -2455,7 +2455,10 @@ def test_konfiguration_12_bereiche_60_teile_und_zweite_seite():
     assert "auth" not in cfg
     assert cfg["document"]["head"] == (
         '<script src="/assets/cockpit.js?v=@@JS_V@@" defer></script>\n'
-        '<link rel="stylesheet" href="/assets/cockpit.css?v=@@CSS_V@@">\n')
+        '<link rel="stylesheet" href="/assets/cockpit.css?v=@@CSS_V@@">\n'
+        '<script src="/assets/idiomorph.min.js?v=@@IDIO_JS_V@@" defer></script>\n'
+        '<script src="/assets/abo_eingabe.js?v=@@ABO_JS_V@@" data-dienst="http://127.0.0.1:@@ABO_PORT@@" defer></script>\n'
+        '<link rel="stylesheet" href="/assets/abo_eingabe.css?v=@@ABO_CSS_V@@">\n')
     assert "custom-css-file" not in cfg["theme"]
     assert cfg["theme"]["disable-picker"] is True
 

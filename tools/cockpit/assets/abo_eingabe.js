@@ -15,7 +15,9 @@
   // Bestaetigt gespeichert, der neue Stand aber noch nicht gelesen: {satz}. Das
   // abgeschickte Formular bleibt so lange gesperrt in `e` (x.gespeichert).
   let nachher = null;
-  const BLEIBT = 'Dein angefangenes Abo bleibt stehen. Bitte erst speichern oder verwerfen.';
+  // Hinweis beim zweiten Klick, je Art des angefangenen Formulars.
+  const BLEIBT = {neu: 'Dein angefangenes Abo', laden: 'Deine angefangene Aufladung', ende: 'Deine Eingabe zum Ende'};
+  const bleibt = art => BLEIBT[art] + ' bleibt stehen. Bitte erst speichern oder verwerfen.';
   function schutz() {
     if (verbunden || e.size || laeuft || nachher) wurzel.dataset.aboEingabe = 'geschuetzt';
     else delete wurzel.dataset.aboEingabe;
@@ -192,8 +194,11 @@
     if (r.code !== 200) { aus('Eintragen geht gerade nicht: ' + r.daten.meldung); return; }
     const war = nachher; nachher = null;
     if (war) for (const [k, x] of e) if (x.gespeichert) e.delete(k);
-    verbunden = true; ohneStand = false; schutz(); d.querySelector('.ae-aus')?.remove(); uebernehmen(r.daten);
-    if (war && host) male();
+    verbunden = true; ohneStand = false; schutz(); d.querySelector('.ae-aus')?.remove();
+    const gezeichnet = uebernehmen(r.daten);
+    // Die gefallene Sperre muss auch ohne neuen Inhalt sichtbar werden. Ein
+    // zweites Zeichnen nähme die eben gezeigte Summen-Änderung wieder weg.
+    if (war && host && !gezeichnet) male();
   }
   const ohne = s => s && JSON.stringify({...s, uebersicht: 0, merkmal: 0});
   function uebernehmen(neu, ziel) {
@@ -201,8 +206,9 @@
     const geaendert = st && (st.liste_stand !== neu.liste_stand || JSON.stringify(st.kosten) !== JSON.stringify(neu.kosten));
     st = neu; aufbauen(); if (!host) return;
     if (geaendert) rechenwegAlt();
-    // Ohne Neues nicht zeichnen.
+    // Ohne Neues nicht zeichnen. Rückgabe: wurde gezeichnet?
     if (gleich) host.querySelector('[data-uebersicht]').textContent = lageText(); else male(ziel); schutz();
+    return !gleich;
   }
   function aufbauen() {
     if (host?.isConnected) return; host = null;
@@ -240,8 +246,8 @@
     const n = ev.target; if (n.dataset.f === 'betrag' && !e.has(n.dataset.k)) n.select();
     const b = ev.target.closest('button'); if (!b) return; const {act, k, zeit} = b.dataset;
     if (e.get(act === 'neu' ? K('neu') : k)?.gespeichert) { melde(SPERRSATZ); return; }
-    if (act === 'neu') { const kn = K('neu'); if (!e.has(kn)) e.set(kn, {...start(kn), name: b.dataset.anbieter}); else melde(BLEIBT); male([feld(kn, 'betrag')]); }
-    else if (act === 'auf') { if (!e.has(k)) e.set(k, start(k)); else if (e.get(k).geaendert) melde(BLEIBT); else e.delete(k); const art = JSON.parse(k)[0]; male([a => a.dataset.k === k && (art === 'ende' ? a.dataset.f === 'wahl' : a.dataset.f === (art === 'neu' ? 'name' : 'betrag')), knopf(k, 'auf')]); }
+    if (act === 'neu') { const kn = K('neu'); if (!e.has(kn)) e.set(kn, {...start(kn), name: b.dataset.anbieter}); else melde(bleibt('neu')); male([feld(kn, 'betrag')]); }
+    else if (act === 'auf') { if (!e.has(k)) e.set(k, start(k)); else if (e.get(k).geaendert) melde(bleibt(JSON.parse(k)[0])); else e.delete(k); const art = JSON.parse(k)[0]; male([a => a.dataset.k === k && (art === 'ende' ? a.dataset.f === 'wahl' : a.dataset.f === (art === 'neu' ? 'name' : 'betrag')), knopf(k, 'auf')]); }
     else if (act === 'zu') { if (b.dataset.nurFrage === undefined) schliesse(k); else frageZu(k); }
     else if (act === 'sichern') sichern(k); else if (act === 'doppelja') sichern(k, true);
     else if (act === 'keine') { const [, p] = JSON.parse(k); senden({aktion: 'keine', anbieter: p, monat: st.heute.slice(0, 7)}, null, [knopf(K('laden', p, 'liste'), 'auf')]); }

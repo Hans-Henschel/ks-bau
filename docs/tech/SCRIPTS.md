@@ -222,6 +222,16 @@ HTTP-Grenze; kein Test legt Aufgaben an oder startet den Dienst dauerhaft.
   der Gesamtindex läuft weiter. Die Kontenzahl-Abfrage liegt außerhalb des
   eigenen Langfuse-Budgets. Eine beim Zusammenführen unlesbare
   Liste ergibt wie beim Quellenleser einen unlesbaren Preisteil, keine Summe.
+  Ausnahme: Stammen die zusammengeführten Daten aus der letzten guten Hülle
+  (Quellenfehler oder überholter Lauf), sagt nur `rk_zahlt`, dass die Liste
+  nicht lesbar ist; `preisliste`, Verhältnisse, Annahme und `rk_bringt`, also
+  der Ertrag, bleiben stehen.
+  Dienst-Stand, Takt und Quellenlauf lesen die Preisliste unter dem
+  Schreib-Schloss (`lade_preisliste_gesperrt()`), damit kein offener Leser eine
+  Eingabe scheitern lässt.
+  Sind alle Anbieter eingetragen, läuft aber im Monat kein Abo und ist nichts
+  aufgeladen, nennt `/stand` **0 €** (Summe und Abo-Zwischensummen); `null`
+  („noch offen“) bleibt, solange ein Preis oder Eintrag fehlt.
   Der Sofortschritt schreibt die neue Summe vor der Antwort; er wartet weiterhin
   **0 s** auf die kurze Dateisperre (`SOFORT_SPERR_WARTEN_S`; Nachbesserung 1:
   höchstens 1 s). Nur im Störfall einer belegten Dateisperre meldet die Antwort

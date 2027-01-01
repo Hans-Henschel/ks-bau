@@ -290,6 +290,46 @@ def test_w16_platzhalter_fuer_eingabe(tmp_path, monkeypatch):
             assert hashlib.sha256(b'/* erfunden */').hexdigest()[:12] in text
 
 
+def test_w16_messung_ersetzt_alle_platzhalter(tmp_path, monkeypatch):
+    # Nachbar: test_w16_platzhalter_fuer_eingabe prueft nur den Erzeuger, nicht
+    # das Messwerkzeug. Glance und Browser sind die ersetzten Systemgrenzen.
+    import contextlib
+    import runpy
+    api = SimpleNamespace(sync_playwright=contextlib.nullcontext)
+    monkeypatch.setitem(sys.modules, 'playwright.sync_api', api)
+    monkeypatch.setattr(sys, 'path', list(sys.path))
+    monkeypatch.setenv('LOCALAPPDATA', str(tmp_path))
+    monkeypatch.delenv('KS_ABO_PORT', raising=False)
+    ausgabe = tmp_path / 'messung.md'
+    monkeypatch.setattr(sys, 'argv', ['messung_detailseiten.py', str(ausgabe)])
+    wurzel = Path(__file__).resolve().parents[1]
+    main = runpy.run_path(str(wurzel / 'tools/cockpit/messung_detailseiten.py'))['main']
+    live = tmp_path / 'live'
+    live.mkdir()
+    (live / 'halte.json').write_text('{}', encoding='utf-8')
+    geladen = []
+
+    class Glance:
+        def __init__(self, befehl, **kw):
+            geladen.append(Path(befehl[befehl.index('--config') + 1]).read_text(encoding='utf-8'))
+
+        def terminate(self):
+            pass
+
+        def wait(self):
+            return 0
+
+    for name, ersatz in {
+            'LIVE': live, 'STAENDE': [('live', None, None)], 'SEITEN': ('hg_tab-detail',), 'LAEUFE': 1,
+            'daten_schreiben': lambda *a: (1, 1), 'bereit': lambda *a: None, 'frei': lambda: 1,
+            'messen': lambda *a: dict(api=1, stehen=1, suche=1, umsortieren=1, cpu=None, eintraege=1, gruppen=1),
+            'subprocess': SimpleNamespace(Popen=Glance, STDOUT=subprocess.STDOUT)}.items():
+        monkeypatch.setitem(main.__globals__, name, ersatz)
+    main()
+    assert len(geladen) == 1 and '/assets/abo_eingabe.js?v=' in geladen[0]
+    assert '@@' not in geladen[0]
+
+
 @pytest.mark.parametrize('wert', [None, 0, 5, 'fehlt', True, -1, 1.5, '5', {}, []])
 def test_w16_konten_orca_wahlfrei(daten, wert):
     # Nachbar: test_e4d_schema_ausgeschrieben; neu: additive Feldpruefung.
