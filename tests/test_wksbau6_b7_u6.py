@@ -94,10 +94,16 @@ class _Ordnerlos(_FakeEnde):
     ],
 )
 def test_verworfen_ohne_ordner_bricht_bei_ks_bau_ab(tmp_path, monkeypatch, capsys, lage):
-    """T7-90: kein fetch/Sichern/Schliessen bei Code; Alt ohne Vermerk oder mit Alt-Vermerk bei unlesbarem Klon bleibt erreichbar."""
+    """T7-90: ks-bau geht in den Mehrseiten-Kern (B'5.5), nie ins Alt-Verwerfen; unklarer Weg ohne Alt-Beleg
+    bricht ohne fetch/Sichern/Schliessen ab; Alt ohne Vermerk oder mit Alt-Vermerk bei unlesbarem Klon bleibt
+    erreichbar."""
     weg = "ks-bau" if lage == "ks-bau" else ("alt" if lage == "alt-vermerk-klon-unlesbar" else None)
     w = _Ordnerlos(tmp_path, monkeypatch, weg=weg,
                    herkunft="ks-bau" if lage == "unklar-aus-ks-bau" else "kalter-stern")
+    # V7 B'5.5: Sperre entfaellt; Schutzabsicht bleibt: ks-bau erreicht nie Alt-Verwerfen.
+    def kern(*a, **kw):
+        raise ot.Abbruch("KS-BAU-KERN ERREICHT")
+    monkeypatch.setattr(ot, "verwerfen_ks_bau", kern)
     # Ein Papier-Zweig ohne Vermerk ist heute nicht eindeutig. Nur ohne Code/Marke darf der Alt-Weg weiterlaufen.
     original_git = w.git
 
@@ -131,7 +137,7 @@ def test_verworfen_ohne_ordner_bricht_bei_ks_bau_ab(tmp_path, monkeypatch, capsy
         with pytest.raises(ot.Abbruch) as exc:
             ot._verworfen_ohne_ordner(w, "2118", "ja")
         if lage == "ks-bau":
-            assert str(exc.value) == ot._VERWERFEN_KS_BAU
+            assert str(exc.value) == "KS-BAU-KERN ERREICHT"
         elif lage == "alt-mit-telemetrie":
             assert "nicht eindeutig" in str(exc.value)
         elif lage == "ohne-vermerk-klon-unlesbar":
@@ -318,6 +324,10 @@ def test_ruhen_ohne_ordner_ks_bau_belege_bleiben_zugeordnet(tmp_path, monkeypatc
     if befehl == "ruhen":
         assert ot._ruhe_ks_bau_ordnerlos(w, "2118") is erwartet
     else:
+        # V7 B'5.5: eigener Kern statt Sperre, niemals Alt-Verwerfen fuer Code-Belege.
+        def kern(*a, **kw):
+            raise ot.Abbruch("KS-BAU-KERN ERREICHT")
+        monkeypatch.setattr(ot, "verwerfen_ks_bau", kern)
         original_git = w.git
 
         def git(*args, **kw):
@@ -328,7 +338,7 @@ def test_ruhen_ohne_ordner_ks_bau_belege_bleiben_zugeordnet(tmp_path, monkeypatc
         monkeypatch.setattr(w, "git", git)
         with pytest.raises(ot.Abbruch) as exc:
             ot._verworfen_ohne_ordner(w, "2118", "ja")
-        assert str(exc.value) == (ot._VERWERFEN_KS_BAU if erwartet else "ALT-WEG ERREICHT")
+        assert str(exc.value) == ("KS-BAU-KERN ERREICHT" if erwartet else "ALT-WEG ERREICHT")
     assert w.state == "OPEN" and w.effects == []
 
 
@@ -747,13 +757,12 @@ def test_6049_gemergter_code_antrag_sperrt(tmp_path, monkeypatch, weg, lesend, b
         text = str(exc.value)
     if befund == "treffer":
         assert "projekt:ks-bau" in text and "fehlt" in text
-        if verworfen:
-            assert ot._VERWERFEN_KS_BAU in text
-        elif weg == "alt":
+        # V7 B'5.5: Verwerfen ist nicht mehr gesperrt; fehlende Weg-Marke bleibt Schutz.
+        if weg == "alt":
             assert "Ruhe-Vermerk" in text and "widersprechen" in text and "von Hand klaeren" in text
         else:
             assert "Marke setzen" in text and "derselbe Befehl" in text and "Code-Weg" in text
-        if verworfen or weg == "alt":
+        if weg == "alt":
             assert "Marke setzen" not in text and "derselbe Befehl" not in text
     assert any(c[:3] == ("gh", "pr", "list") and c[-2:] == ("--repo", CODE_REPO) for c in w.calls)
     assert w.state == "OPEN" and w.effects == []

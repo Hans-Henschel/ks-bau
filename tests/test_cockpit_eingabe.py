@@ -31,8 +31,26 @@ def args(*werte):
     return f.parser_bauen(rk.lade_preisliste()).parse_args(list(werte))
 
 
+def test_w16_neue_eingabe_im_journal():
+    # Nachbar: test_w16_zuruecknehmen; neu: altes Fenster nach Cockpit-Eingabe.
+    grundlage()
+    for befehl in (['preis', 'Command Code', 'A', '20', 'ab', '2027-01-01'],
+                   ['keine-aufladung', 'Command Code', '2027-01'],
+                   ['ende', 'Command Code', 'A', '2027-01-31'],
+                   ['weiter', 'Command Code', 'A']):
+        assert rk.ausfuehren(befehl)[0] == 0
+        if befehl[0] != 'ende':
+            assert f.befehl_anzeige(befehl) == 'Eingabe im Cockpit'
+            assert 'Eingabe im Cockpit' in '\n'.join(f.lesbare_liste(rk.lade_preisliste()))
+    zeit = rk.lade_preisliste()['journal'][-1]['zeit']
+    assert rk.ausfuehren(['zuruecknehmen', zeit])[0] == 0
+    assert 'Eingabe im Cockpit' in f.letzte_eingabe(rk.lade_preisliste())
+    assert f.befehl_anzeige(['zukuenftige-aktion']) == 'Eingabe im Cockpit'
+    assert args('zurueck').aktion == 'zurueck'
+
+
 def grundlage():
-    assert rk.ausfuehren(['abo', 'Command Code', 'A', '10', 'aufladbar'])[0] == 0
+    assert rk.ausfuehren(['abo', 'Command Code', 'A', '7', 'aufladbar'])[0] == 0
 
 
 @pytest.mark.parametrize('ab', ['01.01.2027', '2027-01-01'])

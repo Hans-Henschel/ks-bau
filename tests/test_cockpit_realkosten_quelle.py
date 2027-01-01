@@ -21,6 +21,28 @@ import cockpit_realkosten as rk
 from test_cockpit_claude_verbrauch import lesen as orca, quelle, zeile, JETZT, TAG, OPUS
 from test_cockpit_nichtclaude_verbrauch import welt as welt, preis, zeile as beobachtung, MODELL, MIO
 
+def test_w16_preisteil_gleich_vollem_lauf(daten, monkeypatch):
+    # Nachbar: test_realkosten_quelle_angeschlossen; neu: dieselbe Projektion
+    # fuer Sofort-Schritt und Voll-Lauf, ohne zweiten Orca-Aufruf.
+    import cockpit_realkosten_quelle as q
+    monkeypatch.setattr('cockpit_orca_limits.konten_zahl', lambda: 5)
+    aus = daten[0]()
+    monkeypatch.setattr('cockpit_orca_limits.konten_zahl', lambda: pytest.fail('Orca im Preisteil'))
+    p = q.preisteil(jetzt=JETZT, konten=5)
+    assert p == aus['preisliste']
+    assert q.preiskachel(p, 5) == aus['kacheln']['rk_zahlt']
+
+
+@pytest.mark.parametrize('konten', [None, 0, 5])
+def test_w16_konten_orca_im_ergebnis(daten, monkeypatch, konten):
+    # Nachbar: Kontenvergleich-Kachel; neu: maschinenlesbarer nullable Wert.
+    monkeypatch.setattr('cockpit_orca_limits.konten_zahl', lambda: konten)
+    aus = daten[0]()
+    assert 'konten_orca' in aus and aus['konten_orca'] == konten
+    if konten is None:
+        assert aus['konten_orca'] is None
+
+
 @pytest.fixture(autouse=True)
 def _w16_keine_echten_konten(monkeypatch):
     # Auch Quelltests ohne daten-Fixture duerfen die echte CLI nicht erreichen.
@@ -29,6 +51,8 @@ def _w16_keine_echten_konten(monkeypatch):
 
 
 __all__ = ['orca', 'welt']  # pytest-Fixture-Exports; keine unbenutzten Helfer-Importe.
+# Die echten Leser, bevor eine Fixture sie ersetzt.
+_LADER, _GESPERRT = rk.lade_preisliste, rk.lade_preisliste_gesperrt
 
 
 # W13 E5a2: betroffene Dateien: dieser Test, test_cockpit_nichtclaude_verbrauch,
@@ -79,7 +103,7 @@ def test_e5i_kein_abo_bleibt_kein_abo(daten, monkeypatch):
     for abo in liste['abos']:
         if abo['anbieter'] == 'ChatGPT/Codex':
             abo['bis'] = '2020-01-01'
-    monkeypatch.setattr(rk, 'lade_preisliste', lambda: deepcopy(liste))
+    monkeypatch.setattr(rk, 'lade_preisliste_gesperrt', lambda: deepcopy(liste))
     for tag in u['tage']:
         u['tage'][tag] = {MODELL: dict(usd=None, tokens=0, ohne_preis=0,
             ohne_menge=1, beobachtungen=1, anbieter='ChatGPT/Codex')}
@@ -507,7 +531,7 @@ def test_e4d_schema_ausgeschrieben(daten, monkeypatch):
     ce.schema_pruefen('realkosten', lauf())
     def kaputt():
         raise rk.QuelleNichtLesbar('Quelle nicht lesbar')
-    monkeypatch.setattr('cockpit_realkosten.lade_preisliste', kaputt)
+    monkeypatch.setattr('cockpit_realkosten.lade_preisliste_gesperrt', kaputt)
     ce.schema_pruefen('realkosten', lauf())
 
 
@@ -730,7 +754,7 @@ def test_w16_unlesbare_preisliste_mit_widerlegtem_nulltag(daten, monkeypatch):
     def unlesbar():
         raise rk.QuelleNichtLesbar('Preisliste nicht lesbar')
 
-    monkeypatch.setattr(rk, 'lade_preisliste', unlesbar)
+    monkeypatch.setattr(rk, 'lade_preisliste_gesperrt', unlesbar)
     aus = lauf()
     assert not aus['preisliste']['lesbar']
     assert tag.isoformat() in aus['indiz']['auffaellige_tage']
@@ -921,7 +945,7 @@ def test_w16_preis_heute_nicht_fehlend(daten, monkeypatch, scan_alter):
     liste = rk.lade_preisliste()
     liste['abos'].append(dict(anbieter='Claude', bezeichnung='Heute', betrag=20,
                               ab=JETZT.date().isoformat(), bis=None))
-    monkeypatch.setattr(rk, 'lade_preisliste', lambda: deepcopy(liste))
+    monkeypatch.setattr(rk, 'lade_preisliste_gesperrt', lambda: deepcopy(liste))
     monkeypatch.setattr('cockpit_orca_limits.konten_zahl', lambda: 2)
     aus = lauf()
     assert aus['preisliste']['kosten']['belastbar']
@@ -954,7 +978,7 @@ def test_w16_preisbeginn_nach_scanende(daten, monkeypatch, preis_alter):
     liste = rk.lade_preisliste()
     liste['abos'].append(dict(anbieter='Claude', bezeichnung='Zweites Abo', betrag=20,
                               ab=ab.isoformat(), bis=None))
-    monkeypatch.setattr(rk, 'lade_preisliste', lambda: deepcopy(liste))
+    monkeypatch.setattr(rk, 'lade_preisliste_gesperrt', lambda: deepcopy(liste))
     monkeypatch.setattr('cockpit_orca_limits.konten_zahl', lambda: 2)
     aus = lauf()
     verhaeltnis = aus['verhaeltnisse']['Claude']
@@ -1054,7 +1078,7 @@ def test_w16_konten_ohne_preis(daten, monkeypatch):
     liste = rk.lade_preisliste()
     liste['abos'].append(dict(anbieter='Claude', bezeichnung='Zweites', betrag=20,
                               ab=None, bis=None))
-    monkeypatch.setattr(rk, 'lade_preisliste', lambda: deepcopy(liste))
+    monkeypatch.setattr(rk, 'lade_preisliste_gesperrt', lambda: deepcopy(liste))
     monkeypatch.setattr(limits, 'konten_zahl', lambda: 5)
     aus = lauf()
     assert '5 Claude-Konten in Orca, 2 Preise in der Liste' in aus['kacheln']['rk_zahlt']['fehlt']
@@ -1086,7 +1110,7 @@ def test_w16_konten_grammatik(daten, monkeypatch, konten, preise, text):
     andere = [a for a in liste['abos'] if a['anbieter'] != 'Claude']
     claude = next(a for a in liste['abos'] if a['anbieter'] == 'Claude')
     liste['abos'] = andere + [dict(claude, bezeichnung=f'Abo-{i}') for i in range(preise)]
-    monkeypatch.setattr(rk, 'lade_preisliste', lambda: deepcopy(liste))
+    monkeypatch.setattr(rk, 'lade_preisliste_gesperrt', lambda: deepcopy(liste))
     monkeypatch.setattr('cockpit_orca_limits.konten_zahl', lambda: konten)
     aus = lauf()
     assert aus['annahme']['text'] == 'Keine Annahmerechnung: ' + text
@@ -1119,14 +1143,15 @@ def daten(tmp_path, monkeypatch):
          'modelle_ohne_preis': [], 'preis_stand': {},
          'heute': {'tag': heute, 'modelle': {MODELL: {'usd': 2., 'tokens': 100,
                     'anbieter': 'ChatGPT/Codex', 'ohne_preis': 0}}, 'text': 'heute bisher'}}
-    liste = {'abos': [{'anbieter': a, 'bezeichnung': a, 'betrag': 180 if a == 'Claude' else 20,
+    liste = {'abos': [{'anbieter': a, 'bezeichnung': a, 'betrag': 137 if a == 'Claude' else 17,
                        'ab': None, 'bis': None} for a in rk.BEKANNTE_ANBIETER],
              'aufladungen': [], 'aufladbar': [], 'kurs': None, 'journal': []}
     rows = [{'time_dimension': t.isoformat() + 'T00:00:00Z', 'providedModelName': OPUS,
              'sum_totalTokens': 100} for t in tage]
     monkeypatch.setattr('cockpit_claude_verbrauch.lesen', lambda **kw: deepcopy(c))
     monkeypatch.setattr('cockpit_nichtclaude_verbrauch.lesen', lambda **kw: deepcopy(u))
-    monkeypatch.setattr('cockpit_realkosten.lade_preisliste', lambda: deepcopy(liste))
+    for name in ('lade_preisliste', 'lade_preisliste_gesperrt'):
+        monkeypatch.setattr('cockpit_realkosten.' + name, lambda: deepcopy(liste))
     monkeypatch.setattr('cockpit_quellen._lf_block', lambda sb, query, ende: {'daten': deepcopy(rows)})
 
     def lauf():
@@ -1368,7 +1393,7 @@ def test_realkosten_ausfall_je_teil(daten, monkeypatch):
     assert lauf()['preisliste']['lesbar']
     def kaputt():
         raise rk.QuelleNichtLesbar('Quelle nicht lesbar')
-    monkeypatch.setattr('cockpit_realkosten.lade_preisliste', kaputt)
+    monkeypatch.setattr('cockpit_realkosten.lade_preisliste_gesperrt', kaputt)
     aus = lauf()
     assert not aus['preisliste']['lesbar'] and aus['verhaeltnisse'] == {}
 
@@ -1383,3 +1408,60 @@ def test_realkosten_quelle_angeschlossen(daten):
     aus['claude'] = {'lesbar': False, 'hinweis': '', 'heute_usd': 10}
     with pytest.raises(ValueError):
         ce.schema_pruefen('realkosten', aus)
+
+
+def test_w16_kurzer_lesefehler_loescht_ertrag_nicht(daten, tmp_path, monkeypatch):
+    # Nachbar: test_w16_preisteil_gleich_vollem_lauf; dort ist die Liste lesbar.
+    import subprocess
+    import cockpit_erzeuger as ce
+    import cockpit_realkosten_quelle as q
+    ziel = tmp_path / 'cockpit'
+    pfad = ziel / 'assets/daten/realkosten.json'
+    ce.json_schreiben(pfad, dict(schema=1, quelle='realkosten', erzeugt_um=JETZT.isoformat(),
+        versuch_um=JETZT.isoformat(), zustand='ok', dauer_s=0.1, fehler=None, daten=daten[0]()))
+    vorher = json.loads(pfad.read_text(encoding='utf-8'))['daten']
+    assert vorher['verhaeltnisse']
+    echt = q.preisteil
+    aufrufe = []
+
+    def kurz(**kw):
+        # Erstes Lesen gelingt, das vor dem Schreiben scheitert kurz.
+        aufrufe.append(1)
+        return echt(jetzt=JETZT, **kw) if len(aufrufe) == 1 else q._preise_unlesbar()
+
+    monkeypatch.setattr(q, 'preisteil', kurz)
+    monkeypatch.setattr(ce, 'quellprozess', lambda b, **kw: subprocess.CompletedProcess(b, 1))
+    h = ce.sammeln_quelle('realkosten', ['Test-Quelle'], ziel)
+    assert len(aufrufe) == 2
+    neu = h['daten']
+    for name in ('verhaeltnisse', 'annahme', 'preisliste'):
+        assert neu[name] == vorher[name], name
+    assert neu['kacheln']['rk_bringt'] == vorher['kacheln']['rk_bringt']
+    assert neu['kacheln']['rk_zahlt']['grund'] == 'Quelle nicht lesbar: Preisliste'
+
+
+def test_w16_quellenlauf_liest_unter_dem_schloss(daten, tmp_path, monkeypatch):
+    # Nachbar: test_w16_lesen_stoert_speichern_nicht (abo_dienst) prueft nur den
+    # Dienst; hier Takt (preisteil ohne laden) und Quellenlauf (lesen).
+    import ablage_zustand as az
+    lauf = daten[0]
+    monkeypatch.setattr(rk, 'lade_preisliste', _LADER)
+    monkeypatch.setattr(rk, 'lade_preisliste_gesperrt', _GESPERRT)
+    # Der Schreibwaechter aus conftest erlaubt nur diesen Ort.
+    monkeypatch.setenv('KS_ABLAGE_ORDNER', str(tmp_path / 'ablage_zustand'))
+    assert az.aendere(rk.ABLAGE_NAME, lambda _: rk._leer(), lambda t: pytest.fail(t))
+    rot, ziel = az._rotation(), az.pfad(rk.ABLAGE_NAME)
+    gesperrt = []
+
+    def laden(fh):
+        if fh.name == ziel:  # Solange die Liste offen ist, darf niemand schreiben.
+            with rot._Schloss(ziel, 0) as probe:
+                gesperrt.append(not probe.hat)
+        return json.load(fh)
+
+    monkeypatch.setattr(az, 'json', SimpleNamespace(load=laden, dump=json.dump, dumps=json.dumps))
+    q = importlib.import_module('cockpit_realkosten_quelle')
+    for weg in (lambda: q.preisteil(jetzt=JETZT), lambda: lauf()['preisliste']):
+        gesperrt.clear()
+        assert weg()['lesbar']
+        assert gesperrt and all(gesperrt), gesperrt

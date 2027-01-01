@@ -18,6 +18,7 @@ worker_tafel/Prometheus-Vertrag/Regeln bleiben unberührt. Notwendigkeit: muss.
 Playwright: context7 /microsoft/playwright-python, abgerufen 2026-11-29.
 """
 import argparse
+import ast
 import hashlib
 import json
 import os
@@ -370,6 +371,7 @@ def e13_markenwort_soll(roh):
     woerter = {'wartet-auf-hans': 'wartet auf Dich', 'laeuft': 'läuft',
         'halte-offen': 'Halt offen', 'geparkt': 'geparkt', 'idee': 'Idee',
         'dauer': 'Dauerticket', 'antrag-an-bot': 'Antrag an den Review-Bot',
+        'rolle:planer': 'Rolle: Planer',
         'queued': 'in der Warteschlange', 'dequeued': 'aus der Warteschlange',
         'ks-burst': 'Vorrang in der Warteschlange',
         'dringlichkeit:d1': 'Dringlichkeit: eilt (D1)',
@@ -1321,6 +1323,117 @@ def unabhaengige_werte(daten):
     return daten
 
 
+# E8c-3: strukturell begrenzter lokaler Eingabeweg, keine Artefakt-Hashes.
+Z5_ABO_AKTIONEN = frozenset(('preis', 'erstpreis', 'ende', 'weiter', 'neu',
+                            'aufladung', 'keine', 'zuruecknehmen'))
+Z5_ABO_KNOEPFE = frozenset(('sichern', 'zu', 'auf', 'doppelja', 'weiter',
+                           'keine', 'neu', 'undo', 'verlauf'))
+
+
+# Code-Stueck bzw. Stueck im Vorlagen-Text (Rueckstriche). Ein „//“ oder ein
+# Anfuehrungszeichen darin ist Inhalt, kein Kommentar und kein Zeichenketten-Beginn.
+JS_CODE = re.compile(r'''(?P<kommentar>//[^\n]*|/\*[\s\S]*?\*/)'''
+                     r'''|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"'''
+                     # Regex-Literal nur dort, wo keine Division stehen kann.
+                     r'''|(?<=[(,=:!&|?;{}\[>])[ \t]*/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\[\n])+/'''
+                     r'''|[\s\S]''')
+JS_VORLAGE = re.compile(r'\\[\s\S]|\$\{|[\s\S]')
+
+
+def js_ohne_kommentare(js):
+    """Entfernt nur Kommentare; auch in verschachtelten ${…}-Ausdruecken."""
+    aus, ebenen, i = [], [0], 0  # None: Vorlagen-Text; Zahl: offene { im Code
+    while i < len(js):
+        tiefe = ebenen[-1]
+        m = (JS_VORLAGE if tiefe is None else JS_CODE).match(js, i)
+        stueck, i = m[0], m.end()
+        if tiefe is not None and m['kommentar']:
+            continue
+        if stueck == '`':
+            if tiefe is None:
+                ebenen.pop()
+            else:
+                ebenen.append(None)
+        elif tiefe is None and stueck == '${':
+            ebenen.append(0)
+        elif tiefe is not None and stueck == '{':
+            ebenen[-1] += 1
+        elif tiefe is not None and stueck == '}':
+            if tiefe:
+                ebenen[-1] -= 1
+            elif len(ebenen) > 1:
+                ebenen.pop()
+        aus.append(stueck)
+    return ''.join(aus)
+
+
+def z5_abo_ausnahme(root):
+    """Einzige Z5-Ausnahme: feste Adresse, Aktionen, Knoepfe und ein fetch.
+
+    Kommentare und andere inhaltsneutrale Aenderungen brauchen keine Freigabe.
+    Dynamische Knoepfe/Aktionen und alternative Netzwege sind nicht erlaubt.
+    Die Python-Aktionsliste wird als AST gelesen, nie als Text ausgefuehrt.
+    """
+    try:
+        js = (root / 'tools/cockpit/assets/abo_eingabe.js').read_text(encoding='utf-8')
+        yml = (root / 'tools/cockpit/glance.yml').read_text(encoding='utf-8')
+        dienst = (root / 'scripts/cockpit_abo_dienst.py').read_text(encoding='utf-8')
+        baum = ast.parse(dienst)
+        aktionen = next(n.value for n in baum.body if isinstance(n, ast.Assign)
+                       and any(isinstance(t, ast.Name) and t.id == 'AKTIONEN' for t in n.targets))
+        namen = {ast.literal_eval(k) for k in aktionen.keys}
+        # Keine nachtraegliche Erweiterung, auch nicht per Subskript/update().
+        aktion_mutationen = [n for n in ast.walk(baum)
+            if isinstance(n, ast.Name) and n.id == 'AKTIONEN' and isinstance(n.ctx, ast.Store)]
+        indizierte_mutationen = [n for n in ast.walk(baum)
+            if isinstance(n, ast.Subscript) and isinstance(n.value, ast.Name)
+            and n.value.id == 'AKTIONEN' and isinstance(n.ctx, (ast.Store, ast.Del))]
+        methoden_mutationen = [n for n in ast.walk(baum)
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+            and isinstance(n.func.value, ast.Name) and n.func.value.id == 'AKTIONEN']
+        schreibaufrufe = [n for n in ast.walk(baum) if isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name)
+            and n.func.value.id == 'rk' and n.func.attr == 'ausfuehren']
+        # Nur Kommentare entfernen, Zeichenketten bleiben erhalten (auch URLs).
+        js = js_ohne_kommentare(js)
+        # Jede Schreibweise des Attributs: Gross/klein, Leerraum, ', " oder ohne.
+        knoepfe = {''.join(w) for w in re.findall(
+            r'''data-act\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>'"`]+))''', js, re.I)}
+        kopf = '<script src="/assets/abo_eingabe.js?v=@@ABO_JS_V@@" data-dienst="http://127.0.0.1:@@ABO_PORT@@" defer></script>'
+        # DIENST endet ohne Schraegstrich: nur feste Pfade, sonst waere ein
+        # fremder Host moeglich („@…“). Neben der Definition keine andere Nutzung.
+        feste_aufrufe = re.findall(r'''(?<!function )\bruf\(\s*(?:'/stand'\s*\)|'/eingabe'\s*,\s*koerper\s*\))''', js)
+        return (len(aktion_mutationen) == 1 and not indizierte_mutationen
+            and len(re.findall(r'\basync function ruf\(pfad, koerper\) \{', js)) == 1
+            and len(re.findall(r'\bruf\b', js)) == len(feste_aufrufe) + 1
+            and not re.search(r'\bpfad\s*(?:[-+*/%&|^?]{1,3})?=(?!=)', js)
+            and not methoden_mutationen and len(schreibaufrufe) == 1
+            and len(re.findall(r'\bfetch\b', js)) == 1
+            and len(re.findall(r'fetch\s*\(', js)) == 1
+            and len(re.findall(r'\bmethod\s*:', js)) == 1
+            and "fetch(DIENST + pfad," in js and "method: 'POST'" in js
+            and "const DIENST = document.currentScript.dataset.dienst;" in js
+            and len(re.findall(r'\bDIENST\s*=(?!=)', js)) == 1
+            and not re.search(r'XMLHttpRequest|sendBeacon|WebSocket|EventSource|<form\b', js, re.I)
+            # Adressen, die der Browser selbst abruft: Bild, Fenster, Attribut, CSS.
+            and not re.search(r'\bImage\b', js)
+            and not re.search(r'\b(?:src|href)\s*\+?=(?!=)|\burl\s*\(', js, re.I)
+            and not re.search(r'\bwindow\s*\.\s*open\b|(?<![\w.$])open\s*\(', js)
+            and not re.search(r'\beval\s*\(|\bFunction\s*\(|\bimport\s*\(', js)
+            and all(re.fullmatch(r'''\s*(['"])(?:p|section|details)\1\s*''', arg)
+                    for arg in re.findall(r'createElement\s*\(([^)]*)\)', js))
+            and all(re.fullmatch(r'''\s*(['"])(?!data-act\1|type\1|src\1|href\1)[a-z-]+\1\s*''', arg)
+                    for arg in re.findall(r'setAttribute\s*\(([^,]*),', js))
+            and not re.search(r'\blocation(?:\s*\.\s*(?:href|host|hostname|protocol))?\s*=|\blocation\s*\.\s*(?:assign|replace)\s*\(', js)
+            and not re.search(r'\.dataset\s*\.\s*act\s*=(?!=)', js)
+            and not re.search(r'''\[\s*['"](?:createElement|setAttribute|fetch|src|href|open)['"]\s*\]''', js)
+            and knoepfe == Z5_ABO_KNOEPFE
+            and namen == Z5_ABO_AKTIONEN
+            and yml.count(kopf) == 1 and yml.count('data-dienst=') == 1)
+    except (OSError, ValueError, SyntaxError, StopIteration, AttributeError):
+        return False
+
+
 def z5_funde(root):
     browser = re.compile(r'fetch\s*\(|XMLHttpRequest|sendBeacon|<form\b|\bmethod\s*:', re.I)
     python = re.compile(
@@ -1328,6 +1441,10 @@ def z5_funde(root):
         r'\bgh[\s\"\x27,]+api[^\n]*(?:-X|--method)[\s\"\x27,]+(?:POST|PUT|PATCH|DELETE)\b|'
         r'(?:urlopen|Request|requests\.(?:post|put|patch|delete))\([^\n]*(?:data\s*=|method\s*=\s*[\x27\"](?:POST|PUT|PATCH|DELETE))', re.I)
     funde = {'browser_konfiguration': [], 'python': [], 'schaltflaechen': [], 'schaltflaechen_mit_wirkung': []}
+    abo_ok = z5_abo_ausnahme(root)
+    abo_pfad = root / 'tools/cockpit/assets/abo_eingabe.js'
+    if abo_pfad.exists() and not abo_ok:
+        funde['browser_konfiguration'].append('E8c: lokales Eingabefeld ausserhalb der eng gebundenen Z5-Ausnahme')
     # Gelesene Handler: nur Darstellung/Navigation und lokaler Browser-Speicher.
     # Unbekannte Treffer bleiben laut ungeprüft und verfehlen (c), nie automatisch grün.
     gelesen = (
@@ -1348,6 +1465,12 @@ def z5_funde(root):
     knopf = re.compile(r'<button\b|element\(\s*[\x27"]button[\x27"]|onclick\b|addEventListener\(\s*[\x27"]click[\x27"]')
     for p in (root / 'tools/cockpit').rglob('*'):
         if p.suffix in ('.js', '.css', '.yml', '.yaml', '.html'):
+            if abo_ok and p == abo_pfad:
+                funde['schaltflaechen'].append({'fundstelle': str(p.relative_to(root)) + ':1',
+                    'zeile': 'E8c-3: strukturell feste data-act-Liste',
+                    'handler': ['abo_eingabe.js::klick/senden -> cockpit_abo_dienst.py::speichern'],
+                    'einordnung': 'Einzige freigegebene lokale Abo-Eingabe (Z5-Ausnahme)'})
+                continue
             for n, z in enumerate(p.read_text(encoding='utf-8').splitlines(), 1):
                 if browser.search(z):
                     funde['browser_konfiguration'].append(f'{p.relative_to(root)}:{n}: {z}')

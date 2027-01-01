@@ -478,6 +478,10 @@
     nachholenTimer = setTimeout(erneuern, Math.max(0, EINGABERUHE_MS - (Date.now() - letzteDetailEingabe)));
   }
   function erneuern() {
+    // E8c: dieser eine Einstieg deckt Takt, Sichtbarwerden und Fenster zu ab.
+    // Auch beim Dienstausfall schuetzen offene Felder ihren ungespeicherten Text.
+    if (location.pathname.replace(/\/$/, '') === '/rk_zahlt-detail' &&
+        d.documentElement.dataset.aboEingabe) return;
     // Verdeckte Detailseiten behalten ihr DOM: requestAnimationFrame kann dort
     // ruhen, sodass weitere Takte sonst die noch ausstehende Leseposition samt
     // Fokus/Cursor überschreiben würden. Die Rückkehr holt einen alten Stand nach.
@@ -926,6 +930,8 @@
             // requestAnimationFrame folgt dem Layout, keine feste Wartezeit/Frist.
             const ansichtZurueck = () => {
               if (!liste.isConnected) return;
+              // E8c: In einem geschlossenen Bereich wird die Liste nie sichtbar.
+              if (liste.closest('details:not([open])')) { wiederherstellungOffen = false; return; }
               if (!liste.getClientRects().length || getComputedStyle(liste).visibility !== 'visible') {
                 requestAnimationFrame(ansichtZurueck); return;
               }

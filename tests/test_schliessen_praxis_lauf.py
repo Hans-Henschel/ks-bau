@@ -2659,7 +2659,11 @@ def test_e1_r2_vorhandene_marke_bleibt(welt, monkeypatch, capsys, status, weg, p
                          ohne_zweig=weg == "ordnerlos", verworfen=weg == "verworfen")
     assert lage.hinweise and ("Marke rot" if status == "ROT" else "nicht pruefbar") in lage.grund
     assert "keine Marke" not in lage.grund
-    if papier_ausfall:
+    if papier_ausfall and weg == "verworfen":
+        # V7 (#6092 Runde 8): ohne Papier-Marke und Papier-Antrag holt das Verwerfen-Tor Papier nicht mehr;
+        # das echte Verwerfen holt jede Seite vor dem ersten Push selbst und bricht dort ab.
+        assert lage.frei and not lage.ausfall, lage.grund
+    elif papier_ausfall:
         assert lage.ausfall and "Tor entfaellt" not in lage.grund
     # Der echte Abschluss muss denselben Hinweis vor seiner ersten Wirkung zeigen.
     gh = w.gh

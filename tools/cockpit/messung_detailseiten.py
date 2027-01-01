@@ -26,6 +26,7 @@ except ImportError:
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
+import cockpit_erzeuger as ce
 import cockpit_quellen as cq
 from start_hilfe import verborgen_kwargs
 import wurzeln
@@ -362,12 +363,12 @@ def main():
                 for lauf in range(1, LAEUFE + 1):
                     # Neue Instanz je Messung: API garantiert kalt, kein Cache-Schlaf.
                     port = frei()
-                    y = (ROOT / 'tools/cockpit/glance.yml').read_text(encoding='utf-8')
-                    for a, b in {'@@PORT@@': str(port), '@@ASSETS@@': assets.as_posix(),
-                                 '@@JS_V@@': '1', '@@CSS_V@@': '1'}.items():
-                        y = y.replace(a, b)
-                    config = ziel / 'glance.yml'
-                    config.write_text(y, encoding='utf-8')
+                    # Platzhalter ersetzt allein der Erzeuger; die Messdaten in
+                    # assets/daten bleiben dabei unberührt.
+                    fehler = ce.vorlagen_kopieren(ziel, ROOT / 'tools/cockpit', port)
+                    if fehler:
+                        raise RuntimeError(f'Seitenvorlage unvollständig: {fehler}')
+                    config = ziel / 'glance/glance.yml'
                     erwartet_n = ist_n
                     erwartet_t = ist_t
                     if E5 and slug == 'ht_tafel-detail':

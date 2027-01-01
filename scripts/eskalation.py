@@ -124,7 +124,8 @@ class Situation(str, Enum):
                            meldung_art leer MIT Commit dieser Runde (#6048)
     BAU_WERKZEUG_AUSFALL — nativer Pi-Sperrbeleg ohne Runden-Commit: genau eine
                            Wiederholung im Lauf, gleiches Modell, Zaehler infra
-    NACHBAU_LEER         — Bauer-Meldung `files: []` im Nachbau nach TEST_ROT oder BAU_FEHLER (Quelle test);
+    NACHBAU_LEER         — Bauer-Meldung `files: []` im Nachbau nach TEST_ROT,
+                           BAU_FEHLER oder PRUEF_NO_GO (Quelle test);
                            entschieden am Ergebnis des Wiederholungs-Tests
     BAU_KONTINGENT       — build_returncode == 7 (build.EX_KONTINGENT): belegtes
                            Kontingent-Ende des Bau-Laufs — Infra-Lage (leeres
@@ -2034,24 +2035,43 @@ def bau_ergebnis_vorhanden(state):
     return bau_ergebnis_ohne_quittung(state) or bau_ergebnis_trotz_stille(state)
 
 
-def nachbau_leer_lage(state):
-    """#4779: leerer Nachbau nach Test-Rot mit aussagekraeftigem Test.
+def nachbau_log(state):
+    """Werkzeug-Ausfall ist keine neue inhaltliche Vorrunde (#6048)."""
+    return [eintrag for eintrag in (state.get("eskalation_log") or [])
+            if eintrag.get("situation") != "BAU_WERKZEUG_AUSFALL"]
 
-    Vorrunde: TEST_ROT oder BAU_FEHLER mit Quelle test. Der Test ist in der
+
+def e2_einwand_aktuell(state, eintrag):
+    """Wortlaut gehoert nachweislich zum Bericht des letzten NO-GO."""
+    return (bool(state.get("e2_maengel"))
+            and bool(state.get("e2_report_fp"))
+            and state["e2_report_fp"] == eintrag.get("e2_report_fp"))
+
+
+def nachbau_leer_lage(state):
+    """Leerer Nachbau nach Test-Rot oder Audit-NO-GO mit aussagekraeftigem Test.
+
+    Vorrunde: TEST_ROT, BAU_FEHLER mit Quelle test oder PRUEF_NO_GO mit
+    Ziel bauen ohne Abbruch, gespeichertem Einwand (e2_maengel) und jetzt
+    gruenem Test. Ohne Wortlaut bleibt BAU_MELDUNG terminal. Der Test ist in der
     Graph-Kette bereits erneut gelaufen. Nur die strukturierte Art entscheidet,
     nie der freie Bericht. Alt-Umschlaege schreibt build_node als Art "".
     Nur handgebaute/alte Zustaende ohne Schluessel gelten laut Korrektur 2
     als leer (unveraenderte Abnahme-Beispiele); build_node setzt ihn immer.
     """
-    log = [eintrag for eintrag in (state.get("eskalation_log") or [])
-           if eintrag.get("situation") != "BAU_WERKZEUG_AUSFALL"]
+    log = nachbau_log(state)
     return (state.get("build_returncode") == BAU_EX_ENVELOPE
             and bool(state.get("bau_meldung"))
             and state.get("bau_meldung_art", "leer") == "leer"
             and int(state.get("versuche_inhalt") or 0) > 0
             and bool(log) and (log[-1].get("situation") == "TEST_ROT"
                                or (log[-1].get("situation") == "BAU_FEHLER"
-                                   and log[-1].get("quelle") == "test"))
+                                   and log[-1].get("quelle") == "test")
+                               or (log[-1].get("situation") == "PRUEF_NO_GO"
+                                   and log[-1].get("ziel") == "bauen"
+                                   and not log[-1].get("abbruch")
+                                   and state.get("test_returncode") == 0
+                                   and e2_einwand_aktuell(state, log[-1])))
             and not bau_ergebnis_vorhanden(state)
             and state.get("test_returncode") is not None
             and not _test_infra(state) and not _test_stale(state))
