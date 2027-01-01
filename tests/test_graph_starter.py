@@ -599,12 +599,19 @@ def test_erststart_ohne_bestaetigung_startet_graphen(tmp_path, monkeypatch):
 
 
 # 10) --build-cli codex (nicht schreibfaehig) -> Abbruch vor dem Graphen.
-def test_build_cli_default_pi_und_opencode_override():
+def test_build_cli_default_pi_und_opencode_override(tmp_path, monkeypatch, capsys):
+    # 4d: kein stilles Programm mehr; ein halber Wunsch nennt den Handgriff.
     parser = gs.build_parser()
-    args = parser.parse_args([])
-    assert args.build_cli == "pi"
+    assert parser.parse_args([]).build_cli is None
     assert parser.parse_args(["--build-cli", "opencode"]).build_cli == "opencode"
-    assert "Default pi" in parser.format_help()
+    import build
+    monkeypatch.setattr(build, "_waehle_bau_modell",
+                        lambda **kw: pytest.fail("Halber Wunsch darf nicht ziehen"))
+    for fehlt in ("--build-cli", "--build-model"):
+        argv = _ohne_schalter(_basis_args(tmp_path), fehlt)
+        rc, rec = _run(monkeypatch, argv)
+        assert rc == 2 and not rec.calls
+        assert "beide angeben oder beide weglassen" in capsys.readouterr().err
 
 
 def test_build_cli_nicht_schreibfaehig_bricht_ab(tmp_path, monkeypatch, capsys):
@@ -1717,6 +1724,7 @@ def test_fortsetz_angaben_decken_parser_ab():
     args.beispiel_model = "test-schreiber-modell"
     args.plan_modell = "keins"
     args.plan_modell_grund = "Autor unbekannt: Test des vollständigen Transports"
+    args.wahl_grund = "Grund der Wahl"
     tokens = gs._fortsetz_angaben(args)
     assert {t[2:].replace("-", "_") for t in tokens if t.startswith("--")} == erwartet
     # Alternative Plan-Quelle separat, ohne die direkte Liste.
@@ -2994,7 +3002,7 @@ def test_lauf_zeile_jede_andere_panne_aendert_den_lauf_nicht(monkeypatch, tmp_pa
 
 def _fk2_argv(*extra):
     return ["--konzept-doc", "keins", "--hauptplan-doc", "h.md",
-            "--plan-doc", "p.md", "--build-model", "m",
+            "--plan-doc", "p.md", "--build-cli", "pi", "--build-model", "m",
             "--build-task-file", "t.md", "--prompt-file", "pr.md",
             "--build-out-dir", "/tmp/o", "--test-path", "/tmp/o/t.py", *extra]
 
@@ -4010,8 +4018,12 @@ def test_3473_wiederholbare_angaben_werden_als_listen_uebernommen(monkeypatch, c
 def test_3473_pflichtpaare_werden_nicht_halb_uebernommen(monkeypatch, argv, fehlend):
     gespeichert = ["--build-cli", "codex", "--build-model", "alt",
                    "--build-out-dir", "alt", "--test-path", "alt/test.py"]
-    args = _3473_angaben(monkeypatch, gespeichert, ["--von", "test"] + argv, argv[::2])
-    assert gs._angaben_aus_quittung(args) == "Paar unvollständig: %s fehlt" % fehlend
+    station = "bau" if "--build-cli" in argv else "test"
+    args = _3473_angaben(monkeypatch, gespeichert, ["--von", station] + argv, argv[::2])
+    fehler = gs._angaben_aus_quittung(args)
+    assert fehler.startswith("Paar unvollständig: %s fehlt" % fehlend)
+    if fehlend == "--build-model":
+        assert "beide angeben oder beide weglassen" in fehler
 
 
 @pytest.mark.parametrize("station,auftrag,modell", [
@@ -4044,11 +4056,12 @@ def test_3473_checkpoint_kommt_vor_dem_fortsetz_teil(monkeypatch):
 def test_3473_direktaufruf_und_vollstart_erfinden_keine_angaben(monkeypatch):
     args = _3473_angaben(monkeypatch, ["--build-cli", "codex", "--build-model", "alt"],
                         ["--von", "test"])
-    # Ohne Marker zaehlen die Parser-Vorgaben als ausdruecklich.
-    assert gs._angaben_aus_quittung(args) == "Paar unvollständig: --build-model fehlt"
-    args.fortsetzen = args.von = args.bis = args.vorfeld_tor = None
+    # 4d: ohne Parser-Vorgabe kann der Direktaufruf das ganze Paar erben.
     assert gs._angaben_aus_quittung(args) is None
-    assert args.build_cli == "pi" and args.build_model is None
+    assert args.build_cli == "codex" and args.build_model == "alt"
+    args = gs.build_parser().parse_args([])
+    assert gs._angaben_aus_quittung(args) is None
+    assert args.build_cli is None and args.build_model is None
 
 
 @pytest.mark.parametrize("schalter", ["--build-cli=opencode", "--build-cl=opencode"])
@@ -4062,9 +4075,12 @@ def test_3473_main_erkennt_ausdrueckliche_vorgabe_und_abkuerzung(monkeypatch, sc
 
 
 def test_3473_konsument_start_fortsetzen_neustart_mit_echten_quittungen(tmp_path, monkeypatch):
+    import build
+    monkeypatch.setattr(build, "_waehle_bau_modell",
+                        lambda **kw: pytest.fail("Gespeichertes Paar darf nicht neu ziehen"))
     monkeypatch.setattr(gs, "_ticket_identitaet", lambda: ("42", "ticket-42"))
     monkeypatch.setattr(gs, "_teil_aus_faden", lambda *a: None)
-    rc, erster = _run(monkeypatch, _basis_args(tmp_path))
+    rc, erster = _run(monkeypatch, _basis_args(tmp_path) + ["--wahl-grund", "Grund der Wahl"])
     assert rc == 0
     rc, zweiter = _run(monkeypatch, ["--fortsetzen", "go"])
     assert rc == 0
@@ -4076,6 +4092,7 @@ def test_3473_konsument_start_fortsetzen_neustart_mit_echten_quittungen(tmp_path
     quittung = gs._lade_quittung("ticket-42", "ticket-42", None)
     assert "--build-task-file" in quittung["start_angaben"]
     assert "--plan-modell" in quittung["start_angaben"]
+    assert _wert(quittung["start_angaben"], "--wahl-grund") == "Grund der Wahl"
     rc, dritter = _run(monkeypatch, ["--von", "bau"])
     assert rc == 0
     cmd = dritter.call_for("graph")
