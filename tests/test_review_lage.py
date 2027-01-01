@@ -1012,6 +1012,8 @@ def test_r2_fremde_kommentare_zaehlen_nicht_als_gemeldet(welt, monkeypatch):
     kennung = "bot-ausfall-20261219-123000"
     welt.gh.antrag(4980, f"## Bot-Ausfall\nWartet auf Hans: [{kennung}] ohne Marke")
     welt.gh.antrag(4980, f"Zitat\n## Bot-Ausfall\n[{kennung}]\n\n<!-- ks-sitzung bot-review-20261219-1230 -->")
+    for c in welt.gh.tickets[4980]["comments"]:
+        c["viewerDidAuthor"] = True  # hier zählen Kopfzeile und Marke
     _drei_fehllaeufe(welt, monkeypatch)
     assert len([m for m in _kommentare(welt, "## Bot-Ausfall") if "ks-sitzung bot-review-" in m]) == 1
 
@@ -1086,7 +1088,9 @@ def test_r2_start_abfrage_nur_wenn_meldung_ansteht(welt, monkeypatch, zaehler, a
 
 @pytest.mark.parametrize("text, geheim", [
     ("Bearer token-AbC123", "AbC123"), ("Bearer token AbC123def", "AbC123def"), ("bearer xyz.987", "xyz.987"),
-    ("Authorization: Bearer token abcdefghijklmnopqrst", "abcdefghijklmnopqrst")])
+    ("Authorization: Bearer token abcdefghijklmnopqrst", "abcdefghijklmnopqrst"),
+    ("Bearer token qzx", "qzx"), ("Bearer: qzx", "qzx"), ("Bearer token: qzx", "qzx"), ('Bearer token "qzx"', "qzx"),
+    ("Bearer token is qzx", "qzx"), ("Bearer=qzx", "qzx"), ("Bearer and Bearer qzx", "qzx")])
 def test_r2_bearer_werte_ersetzt(text, geheim):
     aus = rl._entschaerfen(text)
     assert geheim not in aus and "<geheim>" in aus
@@ -1279,3 +1283,56 @@ def test_r6_schwelle_29_laeuft_31_wird_beendet(welt, monkeypatch, minuten, beend
     assert rl.tor(welt.w, jetzt=JETZT)[0] == 0
     assert prozesse.beendet == beendet
     assert ("Arbeiter hängt" in tor_log(welt.w)) is bool(beendet)
+
+
+@pytest.mark.parametrize("eigen", [False, None], ids=["fremd", "feld-fehlt"])
+def test_r2_nur_eigene_kommentare_zaehlen(welt, monkeypatch, eigen):
+    schalter(welt.w)
+    _karten(welt, "a")
+    welt.gh.antrag(4980, "## Bot-Ausfall\nWartet auf Hans: [bot-ausfall-20261219-123000] nachgemacht"
+                         "\n\n<!-- ks-sitzung bot-review-20261219-1230 -->")
+    if eigen is not None:
+        welt.gh.tickets[4980]["comments"][-1]["viewerDidAuthor"] = eigen
+    _drei_fehllaeufe(welt, monkeypatch)
+    assert len(_kommentare(welt, "## Bot-Ausfall")) == 2
+
+
+def _gespeichertes_ziel(welt_, ticket):
+    (welt_.w / "stempel").mkdir()
+    (welt_.w / "stempel" / "ausfall.json").write_text(
+        json.dumps({**AUSFALL_LEER, "zaehler": 3, "beginn": iso(JETZT), "ticket": ticket}), encoding="utf-8")
+    welt_.gh.tickets[ticket] = {"labels": {ra.LABEL}, "comments": []}
+
+
+def test_r2_ziel_ohne_offenen_antrag_wechselt_und_wird_vorher_gespeichert(welt, monkeypatch):
+    schalter(welt.w)
+    _gespeichertes_ziel(welt, 4000)
+    _karten(welt, "a")
+    gesehen = []
+
+    def gh(args, eingabe=None):
+        if args[:2] == ["issue", "comment"] and eingabe.startswith("## Bot-Ausfall"):
+            gesehen.append((int(args[2]), _ausfall(welt)["ticket"]))
+        return welt.gh(args, eingabe)
+    monkeypatch.setattr(ra, "gh_lauf", gh)
+    _lauf(welt, monkeypatch, AUS)
+    assert gesehen == [(4980, 4980)]
+
+
+def test_r2_ziel_mit_vorhandener_meldung_bleibt(welt, monkeypatch):
+    schalter(welt.w)
+    _gespeichertes_ziel(welt, 4000)
+    welt.gh.antrag(4000, "## Bot-Ausfall\nWartet auf Hans: [bot-ausfall-20261219-123000] x"
+                         "\n\n<!-- ks-sitzung bot-review-20261219-1230 -->")
+    welt.gh.tickets[4000]["comments"][-1]["viewerDidAuthor"] = True
+    _karten(welt, "a")
+    _lauf(welt, monkeypatch, AUS)
+    assert len(_kommentare(welt, "## Bot-Ausfall")) == 1 and _ausfall(welt)["ticket"] == 4000
+    assert _ausfall(welt)["meldung"].startswith("https://github.com/")
+
+
+def test_r2_abschluss_bei_schalter_aus_ohne_gh_aufruf(welt):
+    schalter(welt.w, "aus")
+    stand = {**AUSFALL_LEER, "offen": [["bot-ausfall-20261219-123000", 4980]]}
+    rl._ausfall_erledigen(welt.w, stand, JETZT)
+    assert welt.gh.aufrufe == [] and len(stand["offen"]) == 1

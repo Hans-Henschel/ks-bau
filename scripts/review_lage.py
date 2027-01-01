@@ -35,6 +35,11 @@ AUSFALL_SCHWELLE = 3
 # Wert 300 Zeichen · Quelle: bisherige stderr-Grenze in `claude_lauf` · Folge: längere Fehlertexte enden abgeschnitten.
 FEHLERTEXT_GRENZE = 300
 
+# Satzwörter, die hinter `Bearer` stehen bleiben; alles andere wird geschwärzt. Beobachtet ist „Invalid bearer token“
+# (401, 2026-12-31); die übrigen sind übliche Formen wie „token has expired“, „token is missing or invalid“ (nicht
+# belegt). „bearer“ selbst öffnet die nächste Stelle.
+BEARER_SATZWOERTER = frozenset("token expired invalid missing required is was has not and or bearer".split())
+
 # Konto-Fehler von Claude (nur sie lösen einen Kontowechsel aus): Status, ohne Status die Textmuster in `result`.
 KONTO_STATUS = (401, 403, 429)
 KONTO_MUSTER = ("You've hit your", "/login", "Not logged in")
@@ -315,13 +320,28 @@ def tor(w, *, jetzt=None, schwelle_min=SCHWELLE_MIN):
 _konto_gewaehlt = False
 
 
+def _bearer_schwaerzen(treffer):
+    """Im Zweifel schwärzen: das erste Wort hinter `Bearer [token]`, das kein Satzwort ist."""
+    offen = True  # hinter „Bearer“ steht noch ein mögliches Geheimnis
+
+    def wort(m):
+        nonlocal offen
+        klein = m.group().rstrip(".=").lower()
+        if klein == "bearer":
+            offen = True
+        elif offen and klein not in BEARER_SATZWOERTER:
+            offen = False
+            return "<geheim>"
+        return m.group()
+    return treffer.group(1) + re.sub(r"[A-Za-z0-9._~+/-]+=*", wort, treffer.group(2))
+
+
 def _entschaerfen(text):
     """Fehlertexte von außen: Adressen und Zugangsschlüssel ersetzen, danach kürzen."""
     text = re.sub(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", "<mail>", str(text))
     text = re.sub(r"sk-ant-[A-Za-z0-9_-]+", "<geheim>", text)
-    # „Invalid bearer token“ bleibt lesbar; nach „token “ gilt nur als Wert, was nicht wie ein Wort aussieht.
-    text = re.sub(r"(?i)\bBearer\s+(?:token\s+(?=[\w.~+/=-]*[\d_~+/=-]|[A-Za-z]{16})|(?!token(?![\w~+/=-]|\.\w)))"
-                  r"[A-Za-z0-9._~+/=-]+", "Bearer <geheim>", text)
+    # Zwischen den Wörtern dürfen Leerraum, `:`, `=`, Anführungszeichen und `\` stehen; andere Zeichen beenden die Kette.
+    text = re.sub(r"""(?i)\b(Bearer(?![A-Za-z]))((?:[\s:="'`\\]+[A-Za-z0-9._~+/-]+=*)+)""", _bearer_schwaerzen, text)
     return text.strip()[:FEHLERTEXT_GRENZE]
 
 
@@ -815,7 +835,8 @@ def _ausfall_suchen(ticket, art, kennung):
     try:
         for kommentar in json.loads(roh)["comments"]:
             text, sitzung = abtrennen(kommentar["body"].replace("\r\n", "\n"))
-            if not (sitzung or "").startswith("bot-review-"):
+            # Nur eigene Kommentare: ohne `viewerDidAuthor: true` gilt ein Kommentar als fremd.
+            if kommentar.get("viewerDidAuthor") is not True or not (sitzung or "").startswith("bot-review-"):
                 continue
             kopf = text.split("\n")[0].strip()
             if (kopf == "## Bot-Ausfall" and f"[{kennung}]" in text if art == "Meldung"
@@ -843,15 +864,26 @@ def _ausfall_posten(w, ticket, art, kennung, text, jetzt):
 
 
 def _ausfall_melden(w, stand, ticket, zeile, jetzt):
-    """Eine Meldung je Ausfall; `ticket` gilt nur, solange noch keines gespeichert ist."""
+    """Eine Meldung je Ausfall. Das gespeicherte Ziel gilt, solange dort ein Antrag offen ist oder die Meldung liegt;
+    sonst wechselt es auf `ticket` und wird vor dem Posten gespeichert."""
     if stand["meldung"] or stand["zaehler"] < AUSFALL_SCHWELLE or schalter_lesen(w, jetzt) != "an":
         return
-    if not stand["ticket"]:
-        stand["ticket"] = ticket
-        if not _ausfall_schreiben(w, stand, jetzt):
-            stand["ticket"] = 0
-            return
     kennung = _ausfall_kennung(stand)
+    ziel = stand["ticket"]
+    if ziel and ziel != ticket:
+        try:
+            if (not any(a["ticket"] == ziel for a in ra.offene_antraege())
+                    and not _ausfall_suchen(ziel, "Meldung", kennung)):
+                ziel = ticket
+        except (ra.GhFehler, OSError) as e:
+            tor_log(w, "Ausfall-Kommentar nicht gepostet", e, jetzt)
+            return
+    ziel = ziel or ticket
+    if ziel != stand["ticket"]:
+        alt, stand["ticket"] = stand["ticket"], ziel
+        if not _ausfall_schreiben(w, stand, jetzt):
+            stand["ticket"] = alt
+            return
     text = "\n".join([
         "## Bot-Ausfall",
         f"Seit {stand['beginn']} enden Arbeiter-Läufe mit Fehler.",
@@ -865,6 +897,8 @@ def _ausfall_melden(w, stand, ticket, zeile, jetzt):
 
 def _ausfall_erledigen(w, stand, jetzt):
     """Offene Abschlüsse nachholen; ohne gepostete Meldung gibt es nichts zu erledigen."""
+    if schalter_lesen(w, jetzt) != "an":
+        return
     for eintrag in list(stand["offen"]):
         kennung, ticket = eintrag
         try:

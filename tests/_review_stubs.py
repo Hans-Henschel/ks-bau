@@ -50,6 +50,7 @@ class FakeGh:
         if args[:2] == ["issue", "comment"]:
             ticket = int(args[2])
             self.antrag(ticket, eingabe)
+            self.tickets[ticket]["comments"][-1]["viewerDidAuthor"] = True  # Feld wie `gh issue view`
             return self.tickets[ticket]["comments"][-1]["url"] + "\n"
         if args[:3] == ["api", "-X", "PATCH"]:
             cid = int(args[3].rsplit("/", 1)[1])

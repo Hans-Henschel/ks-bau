@@ -495,7 +495,7 @@ def test_lauf_art_bricht_bei_fremder_aktion_ab(tmp_path, vorher):
 
 @pytest.mark.parametrize('programm', [
     'PowerShell.exe', '%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
-    os.environ['SystemRoot'] + '\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'])
+    os.environ.get('SystemRoot', r'C:\Windows') + '\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'])
 def test_lauf_art_nimmt_powershell_auch_mit_vollem_system_pfad(tmp_path, programm):
     assert stand(tmp_path, vorher='$w.befehl = ' + ps(programm)) == 'zweiter'
 
