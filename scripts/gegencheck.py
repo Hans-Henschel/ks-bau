@@ -5174,7 +5174,7 @@ def _audit_start(args, pruefung_id, pairing):
             plan_wurzel = Path(wurzeln.papier_basis(workspace_root=str(_HERE.parent)))
         except wurzeln.WurzelFehler as exc:
             raise pruef_zeilen.PruefZeilenFehler(f"Audit: {exc}") from exc
-    from pruef_unterlagen import _stderr, bau_bericht_pruefen
+    from pruef_unterlagen import BAU_BERICHT_UEBERSCHRIFT, _stderr, bau_bericht_pruefen
     from utils import atomic_write_text
     import shlex
 
@@ -5196,7 +5196,8 @@ def _audit_start(args, pruefung_id, pairing):
         else:
             suchtext = re.sub(r"^ {0,3}((`|~)\2{2,})[^\n]*\n.*?(?:^ {0,3}\1\2*[ \t]*\r?$|\Z)",
                               "", prueftext, flags=re.MULTILINE | re.DOTALL)
-            if not re.search(r"^#{2,3} Bau-Berichte?(?:[ \t]*:?|[ \t]+\([^\r\n]*\)|[ \t]+Runde [0-9]+[^\r\n]*)\r?$", suchtext, re.MULTILINE):
+            if not (re.search(r"^" + re.escape(BAU_BERICHT_UEBERSCHRIFT) + r"\r?$", prueftext, re.MULTILINE)
+                    or re.search(r"^#{2,3} Bau-Berichte?(?:[ \t]*:?|[ \t]+\([^\r\n]*\)|[ \t]+Runde [0-9]+[^\r\n]*)\r?$", suchtext, re.MULTILINE)):
                 try:
                     bericht, blockade = bau_bericht_pruefen(str(repo), "")
                     import secret_scan

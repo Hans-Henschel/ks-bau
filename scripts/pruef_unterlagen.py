@@ -39,6 +39,7 @@ GIT_DIFF_OPTIONEN = ("--no-ext-diff", "--no-textconv", "--no-color",
 E3_DIFF_GROSS_ZEICHEN = 200_000
 # Ausgabe-Vertrag aus build.py: _zeige_bericht() und _cmd_build_inner().
 # Nur Rahmen am Zeilenanfang zaehlen, nicht eingerueckter Modell-Inhalt.
+BAU_BERICHT_UEBERSCHRIFT = "## Bau-Bericht (build-Anzeige, ggf. Auszug; #3236)"
 ZUSTANDSBERICHT_MARKEN = ("--- Modell-Bericht (", "BAUER-MELDUNG (")
 ZUSTANDSBERICHT_MUSTER = re.compile(
     r"^(?:" + "|".join(re.escape(m) for m in ZUSTANDSBERICHT_MARKEN) + r")",
@@ -500,7 +501,7 @@ def auftrag_text(prompt_file: str, wurzel: str, beispiele_text: str = "",
         auftrag += (f"\nUTF-8-Dekodierung Diff: {diff_ersetzungen[0]} ersetzte Stellen."
                     f"\n  Ansehen: {befehl}\n")
     auftrag += "\n\n## Bau-Diff des Werkstuecks (git diff origin/main...HEAD)\n\n" + diff
-    auftrag += "\n\n## Bau-Bericht (build-Anzeige, ggf. Auszug; #3236)\n\n"
+    auftrag += "\n\n" + BAU_BERICHT_UEBERSCHRIFT + "\n\n"
     auftrag += _bericht_block(wurzel, bau_bericht, inventar)
     for block in (beispiele_text, rueckverfolgung_text):
         if block:

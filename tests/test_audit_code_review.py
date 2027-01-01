@@ -2118,6 +2118,22 @@ def test_5971_vorhandenes_ziel_wird_nie_ersetzt(werk, issue, monkeypatch, capsys
     assert "[AUDIT] Hinweis:" in err
 
 
+@pytest.mark.parametrize("zeilenende", ["\n", "\r\n"])
+def test_5971_offener_zaun_im_diff_verdeckt_bericht_nicht(
+        werk, issue, monkeypatch, capsys, zeilenende):
+    kopf = "## Bau-Bericht (build-Anzeige, ggf. Auszug; #3236)"
+    abschnitt = zeilenende.join(("diff --git a/text.md b/text.md", " ```text", "", kopf))
+    repo, vorher, (prompt, papiere), report, err = _5971_handlauf(
+        werk, issue, monkeypatch, capsys, abschnitt=abschnitt)
+    assert papiere[0] == vorher
+    # Der Modell-Prompt hat eigene Zeilentrenner; Bytegleichheit gilt fuer das Papier.
+    assert b"Vorhandener Bericht" in prompt and kopf.encode() in prompt
+    assert b"BERICHT-5971" not in prompt
+    assert "prompt_file_ergaenzt" not in report
+    assert not list((repo / "_runtime/audit").rglob("auftrag_mit_berichten_*.md"))
+    assert "[AUDIT] Hinweis:" not in err
+
+
 def test_5971_auftrag_mit_abschnitt_bleibt(werk, issue, monkeypatch, capsys):
     repo, vorher, (prompt, papiere), report, err = _5971_handlauf(
         werk, issue, monkeypatch, capsys, abschnitt=True)
