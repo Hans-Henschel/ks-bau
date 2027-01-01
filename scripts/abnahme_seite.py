@@ -18,16 +18,15 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 from datetime import datetime
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import welle_merge
 from start_hilfe import verborgen_kwargs
-from wartet_marke import bilanz_abtrennen, ist_auto_stand
+from wartet_marke import als_zitat, aus_zitat, bilanz_abtrennen, ist_auto_stand
 
 REPO = welle_merge.TICKET_REPO
 ZWEIG = "abnahme"
 UEBERSICHT = "README.md"
-BERLIN = ZoneInfo("Europe/Berlin")
 # 60 s je gh-Aufruf | Quelle: gleicher Wert wie `wartet_marke.GH_ZEITLIMIT` | Folge: laute Meldung, kein Wiederholen.
 GH_SEKUNDEN = 60
 # 3 Schreibversuche | Quelle: Bauplan AB-2 (BAUCH) | Folge: danach Exit 1, nichts ueberschrieben.
@@ -170,15 +169,6 @@ def _tabellen_zeile(z):
         z.zustand, ticket, z.satz, z.ziel, zeit_kurz(z.zeit), z.nr, z.zustand, z.zeit.isoformat())
 
 
-def _zitat(text):
-    # Dieselbe Zitat-Form wie `wartet_marke.bilanz_anhaengen`.
-    return "\n".join("> %s  " % z if z else ">" for z in text.split("\n"))
-
-
-def _zitat_zurueck(zeile):
-    return zeile[2:].removesuffix("  ") if zeile.startswith("> ") else zeile[1:]
-
-
 def ausgeben(seite):
     bloecke = ["# %s ([#%d](%s))" % (seite.name, seite.nr, ticket_url(seite.nr))]
     if seite.kopf:
@@ -201,7 +191,7 @@ def ausgeben(seite):
         bloecke.append("Herkunft: [Abschluss-Stand am Ticket #%d](%s)" % (z.nr, bilanz.url))
         if bilanz.wort:
             bloecke.append(bilanz.wort)
-        bloecke.append(_zitat(bilanz.text))
+        bloecke.append("\n".join(als_zitat(bilanz.text)))
         bloecke.append("[↑ zurück zu %s](#%s)" % (b.name, marken[b.name]))
     return "\n\n".join(bloecke) + "\n"
 
@@ -210,6 +200,13 @@ _KOPF = re.compile(r"^# (.*) \(\[#(\d+)\]\(\S+\)\)$")
 _ZEILE = re.compile(r"^\| (%s) \| \[#(\d+)\]\([^)]*\)(?: · \[Bilanz\]\(#bilanz-\d+\))? \| (.*?) \| (.*?) \| "
                     r"\d\d\.\d\d\. \d\d:\d\d <!-- ks-zeile (\d+) \1 (\S+) --> \|$" % "|".join(ZUSTAENDE))
 _HERKUNFT = re.compile(r"^Herkunft: \[Abschluss-Stand am Ticket #\d+\]\((\S*)\)$")
+
+
+def _treffer(muster, zeile, was):
+    m = muster.match(zeile)
+    if m is None:
+        raise ValueError("%s unlesbar: %s" % (was, zeile[:80] or "(leer)"))
+    return m
 
 
 def einlesen(text):
@@ -229,7 +226,7 @@ def einlesen(text):
 
 def _zerlegen(text):
     zeilen = text.split("\n")
-    kopf = _KOPF.match(zeilen[0])
+    kopf = _treffer(_KOPF, zeilen[0], "Kopfzeile")
     seite = Seite(int(kopf[2]), kopf[1])
     bereich, nr, zitat, in_bilanzen, vor_legende = None, None, [], False, True
 
@@ -240,7 +237,7 @@ def _zerlegen(text):
 
     for z in zeilen[1:]:
         if in_bilanzen and z.startswith(">"):
-            zitat.append(_zitat_zurueck(z))
+            zitat.append(aus_zitat(z))
             continue
         zitat_sichern()
         if not z:
@@ -270,7 +267,7 @@ def _zerlegen(text):
         elif seite.bilanzen[nr].titel is None:
             seite.bilanzen[nr].titel = z[2:-2]
         elif z.startswith("Herkunft: "):
-            seite.bilanzen[nr].url = _HERKUNFT.match(z)[1]
+            seite.bilanzen[nr].url = _treffer(_HERKUNFT, z, "Herkunft-Zeile")[1]
         elif z.startswith("**Abgenommen am "):
             seite.bilanzen[nr].wort = z
     zitat_sichern()
@@ -461,8 +458,17 @@ def fertig_eintrag(nr, *, seiten=None, ticket=None):
 # --------------------------------------------------------------------------- #
 # Befehle
 # --------------------------------------------------------------------------- #
+def berlin():
+    """Die Zone erst bei Bedarf: der Import (AB-3, beim Schliessen) gelingt auch ohne Zeitzonen-Datenbank."""
+    try:
+        return ZoneInfo("Europe/Berlin")
+    except ZoneInfoNotFoundError as exc:
+        raise Fehler("Zeitzonen-Datenbank fehlt, „Europe/Berlin“ ist unbekannt. Nichts geschrieben. Nächster Schritt: "
+                     "`python -m pip install tzdata`, dann denselben Befehl noch einmal.") from exc
+
+
 def jetzt():
-    return datetime.now(BERLIN).replace(microsecond=0)
+    return datetime.now(berlin()).replace(microsecond=0)
 
 
 def _seite_und_uebersicht(nr, aenderung, nachricht):
@@ -471,8 +477,8 @@ def _seite_und_uebersicht(nr, aenderung, nachricht):
         seite = einlesen(alt) if alt is not None else None
         return ausgeben(aenderung(seite))
 
+    zeit = jetzt()   # vor dem ersten Schreiben: fehlt die Zeitzone, bleibt nichts halb geschrieben
     aendern("%d.md" % nr, neuer_text, nachricht)
-    zeit = jetzt()
     try:
         # Die Seite erst NACH der Uebersicht lesen: so ueberschreibt kein Schreiber neuere Zahlen.
         aendern(UEBERSICHT, lambda alt: uebersicht_setzen(alt, seite_lesen(nr), zeit),
@@ -605,11 +611,10 @@ def luecken(nr):
     text, _ = datei_lesen("%d.md" % nr)
     if text is None:
         raise Fehler("Seite %d.md fehlt. Nächster Schritt: `text %d --text \"…\"`." % (nr, nr))
-    seite = einlesen(text)
     baum = unterbaum(nr)
-    gedeckt = {z.nr for b in seite.bereiche for z in b.zeilen}
-    for k in sorted(set(baum) & set(vorhanden)):
-        gedeckt |= {z.nr for b in seite_lesen(k).bereiche for z in b.zeilen}
+    seiten = {nr: einlesen(text)}
+    seiten.update((k, seite_lesen(k)) for k in sorted(set(baum) & set(vorhanden) - {nr}))   # Initiativ-Seiten
+    gedeckt = {z.nr for s in seiten.values() for b in s.bereiche for z in b.zeilen}
 
     funde, tickets = [], {}
 
@@ -621,15 +626,17 @@ def luecken(nr):
     for n, zustand in sorted(baum.items()):
         if zustand == "CLOSED" and n not in gedeckt and ohne_einzelwort(ticket(n)):
             funde.append("Fehlender Eintrag: #%d ist ohne Einzelwort geschlossen und steht auf keiner Seite." % n)
-    for z in sorted((z for b in seite.bereiche for z in b.zeilen), key=lambda z: z.nr):
-        zustand = baum.get(z.nr) or ticket(z.nr)["state"]
-        if (zustand == "OPEN") == (z.zustand in MIT_BILANZ):
-            funde.append("Falscher Zustand: #%d ist auf GitHub %s, auf der Seite „%s“." % (
-                z.nr, "offen" if zustand == "OPEN" else "geschlossen", z.zustand))
-        if z.zustand in MIT_BILANZ:
-            e = fertig_eintrag(z.nr, seiten={nr: seite}, ticket=ticket(z.nr))
-            if not (e["herkunft_aktuell"] and e["bilanz_gleich"]):
-                funde.append("Abweichende Bilanz: #%d entspricht nicht dem jüngsten Abschluss-Stand am Ticket." % z.nr)
+    for k, seite in seiten.items():
+        for z in sorted((z for b in seite.bereiche for z in b.zeilen), key=lambda z: z.nr):
+            zustand = baum.get(z.nr) or ticket(z.nr)["state"]
+            if (zustand == "OPEN") == (z.zustand in MIT_BILANZ):
+                funde.append("Falscher Zustand: #%d (%d.md) ist auf GitHub %s, auf der Seite „%s“." % (
+                    z.nr, k, "offen" if zustand == "OPEN" else "geschlossen", z.zustand))
+            if z.zustand in MIT_BILANZ:
+                e = fertig_eintrag(z.nr, seiten={k: seite}, ticket=ticket(z.nr))
+                if not (e["herkunft_aktuell"] and e["bilanz_gleich"]):
+                    funde.append("Abweichende Bilanz: #%d (%d.md) entspricht nicht dem jüngsten Abschluss-Stand "
+                                 "am Ticket." % (z.nr, k))
     groesse = len(text.encode("utf-8"))
     if groesse >= GROESSE_LUECKE:
         funde.append("Seite zu groß: ab %d KiB droht die Lese-Grenze von 1 MB (Router melden)."

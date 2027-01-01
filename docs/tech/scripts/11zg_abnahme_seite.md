@@ -10,7 +10,7 @@
 | `eintragen <nr> --seite <seite> --bereich "<Name>" --satz "<Satz>" --ziel "ja\|teils · <Grund>\|nicht geprüft"` | Zustand `neu`, Zeit jetzt, Bilanz wörtlich; ohne Bilanz Exit 1, nichts geschrieben |
 | `eintragen <nr> --seite <seite> --zustand offen\|geparkt` | Zeile ohne Bilanz; `--bereich`, `--satz` sind nur für eine neue Zeile Pflicht, `--ziel` ist ohne Angabe `—` |
 | `abnehmen <nr> [<nr> …] --hans-wort "<Zitat>"` | sucht die Nummern auf allen Seiten; nur `neu` wird `abgenommen`; leeres Zitat Exit 2 |
-| `pruefen <seite>` | liest nur: fehlende Einträge, falsche Zustände, abweichende Bilanzen, Größe |
+| `pruefen <seite>` | liest nur: fehlende Einträge, falsche Zustände, abweichende Bilanzen, Größe. Zustände und Bilanzen prüft es auch auf den Initiativ-Seiten darunter; die Meldung nennt die Seite |
 
 **Exit.** `0` ok · `1` Fehler, bei `pruefen` Lücke · `2` falscher Aufruf, bei `pruefen` Lesefehler.
 
@@ -25,7 +25,7 @@
 - Zustände `neu` · `offen` · `abgenommen` · `geparkt`, in dieser Ordnung, darin das Jüngste oben.
 - Am Ende der Datums-Zelle: `<!-- ks-zeile <nr> <zustand> <ISO-Zeit mit Zeitzone> -->`. Zeiten sind `Europe/Berlin`.
 - In Zellen sind `|` als `\|`, `\` als `\\`, `<` als `&lt;` geschrieben; Zeilenumbrüche werden Leerzeichen.
-- Bilanz unter `### Bilanz #<nr>` (Anker `#bilanz-<nr>`): Titel, Herkunft mit Link auf den Kommentar, ggf. Hans' Wort, Bilanz in `> `-Zeilen (dieselbe Form wie `wartet_marke.bilanz_anhaengen`), Rücksprung.
+- Bilanz unter `### Bilanz #<nr>` (Anker `#bilanz-<nr>`): Titel, Herkunft mit Link auf den Kommentar, ggf. Hans' Wort, Bilanz in `> `-Zeilen (gemeinsame Form: `wartet_marke.als_zitat` / `aus_zitat`), Rücksprung.
 - `README.md`: je Seite Link, Zahl `neu`, Zahl `offen`, letzte Änderung; Marke `<!-- ks-uebersicht -->`. Ohne diese Marke (Platzhalter) wird die Datei ersetzt.
 - Lesen: `repos/Hans-Henschel/kalter-stern/contents/<nr>.md?ref=abnahme`.
 
@@ -37,11 +37,12 @@
 
 ## Werte und Grenzen
 
+- Zeitzone: erst beim Schreiben geholt. Fehlt die Zeitzonen-Datenbank, gelingt der Import trotzdem (AB-3); der schreibende Befehl endet vor dem ersten Schreiben mit Exit 1 und der Abhilfe `python -m pip install tzdata`.
 - `GH_SEKUNDEN` 60 je Aufruf (wie `wartet_marke.GH_ZEITLIMIT`): danach laute Meldung.
 - `VERSUCHE` 3 Schreibversuche bei Konflikt (⚠ BAUCH): danach Exit 1.
 - `GROESSE_LUECKE` 900 KiB: `pruefen` meldet eine Lücke. Liefert GitHub zu einer Datei keinen Inhalt (über 1 MB), bricht jeder Befehl ab. Das Schreiben begrenzt die Größe nicht; Auslagerung ist geparkt (AB-P1).
 - `pruefen` erkennt „ohne Einzelwort geschlossen“ am Schließ-Kommentar (letzter Kommentar bis `closedAt`), der mit `Halte-Tafel abschluss=` beginnt.
-- Rechnerlast: je Befehl wenige Aufrufe; `pruefen` liest den Unter-Ticket-Baum (ein Aufruf je Ticket mit Kindern) und je geschlossenem, nicht eingetragenem oder eingetragenem Ticket mit Bilanz ein Ticket.
+- Rechnerlast: je Befehl wenige Aufrufe; `pruefen` liest die Seite, die Initiativ-Seiten darunter, den Unter-Ticket-Baum (ein Aufruf je Ticket mit Kindern) und je geschlossenem, nicht eingetragenem oder eingetragenem Ticket mit Bilanz ein Ticket.
 
 **Rückweg.** Skript zurücknehmen; der Zweig kann stehen bleiben. Ihn zu löschen braucht Hans' Wort.
 

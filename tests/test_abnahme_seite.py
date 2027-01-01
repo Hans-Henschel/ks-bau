@@ -5,9 +5,11 @@ falsche Zeiten, ueberschriebene volle Seite. Faengt nicht: echtes GitHub-Verhalt
 Alle Tickets und Texte sind erfunden.
 """
 import base64
+import importlib.util
 import json
 import re
 import sys
+import zoneinfo
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -88,7 +90,7 @@ class GitHub:
 @pytest.fixture
 def gh(monkeypatch):
     welt = GitHub()
-    welt.uhr = datetime(2027, 1, 1, 14, 0, tzinfo=ab.BERLIN)
+    welt.uhr = datetime(2027, 1, 1, 14, 0, tzinfo=ab.berlin())
 
     def uhr():
         welt.uhr += timedelta(minutes=1)
@@ -197,7 +199,7 @@ def test_ab2_sonderzeichen_und_sprungmarken(gh):
     assert eintragen(6, bereich="Ton Bild neu") == 0
     text = gh.dateien["10.md"]
     zeile = next(z for z in text.split("\n") if z.startswith("| neu | [#5]"))
-    assert len(re.findall(r"(?<!\\)(?:\\\\)*\|", zeile)) >= 6 and zeile.count(" | ") == 4
+    assert len(re.findall(r"(?<!\\)(?:\\\\)*\|", zeile)) == 6 and zeile.count(" | ") == 4
     assert "<!-- x" not in zeile
     ueberschriften = [ab.anker(z.lstrip("#").strip().replace("[", "").replace("]", "").split("(https")[0])
                       for z in text.split("\n") if z.startswith("#")]
@@ -207,8 +209,9 @@ def test_ab2_sonderzeichen_und_sprungmarken(gh):
 
 
 def test_ab2_rundlauf_mit_jahreswechsel_und_sommerzeit(gh):
-    zeiten = [datetime(2026, 12, 31, 23, 59, tzinfo=ab.BERLIN), datetime(2027, 1, 1, 0, 1, tzinfo=ab.BERLIN),
-              datetime(2027, 10, 31, 2, 30, tzinfo=ab.BERLIN), datetime(2027, 10, 31, 2, 10, fold=1, tzinfo=ab.BERLIN)]
+    zone = ab.berlin()
+    zeiten = [datetime(2026, 12, 31, 23, 59, tzinfo=zone), datetime(2027, 1, 1, 0, 1, tzinfo=zone),
+              datetime(2027, 10, 31, 2, 30, tzinfo=zone), datetime(2027, 10, 31, 2, 10, fold=1, tzinfo=zone)]
     seite = ab.Seite(10, "Erfunden")
     seite.bereich("A").zeilen = [ab.Zeile(i, "offen", "s", "—", z) for i, z in enumerate(zeiten, 1)]
     text = ab.ausgeben(seite)
@@ -273,3 +276,53 @@ def test_ab2_pruefen_kennt_initiativ_seiten(gh, capsys):
     gh.ohne_inhalt.add("10.md")
     assert ab.main(["pruefen", "20"]) == 2
     assert gh.schreibaufrufe == []
+
+
+@pytest.mark.parametrize("fall", ["leer", "kopf", "herkunft"])
+@pytest.mark.parametrize("wo", ["eigene", "initiative"])
+def test_ab2_beschaedigte_seite_ist_lesefehler(gh, fall, wo, capsys):
+    gh.ticket(20, "Erfundener Planer")
+    gh.kinder[20] = [10]
+    assert ab.main(["text", "20", "--text", "Kopf"]) == 0
+    assert eintragen(5) == 0
+    text = gh.dateien["10.md"]
+    kaputt = {"leer": "", "kopf": "unlesbar\n", "herkunft": text.replace("Herkunft: [", "Herkunft: kaputt [")}[fall]
+    assert kaputt != text
+    gh.schreiben("10.md", kaputt)
+    gh.schreibaufrufe.clear()
+    with pytest.raises(ab.Fehler):
+        ab.einlesen(kaputt)
+    capsys.readouterr()
+    assert ab.main(["pruefen", "10" if wo == "eigene" else "20"]) == 2
+    assert "LESEFEHLER" in capsys.readouterr().err and gh.schreibaufrufe == []
+
+
+def test_ab2_pruefen_prueft_zeilen_der_initiativ_seiten(gh, capsys):
+    gh.ticket(20, "Erfundener Planer")
+    gh.kinder[20] = [10]
+    assert ab.main(["text", "20", "--text", "Kopf"]) == 0
+    assert eintragen(5) == 0 and eintragen(6) == 0
+    gh.tickets[6].update(state="CLOSED", closedAt="2027-01-02T00:00:00Z")   # passt zu "neu"
+    gh.stand(gh.tickets[6], "FERTIG: neuere Bilanz", kennung=2)
+    gh.schreibaufrufe.clear()
+    capsys.readouterr()
+    # #5 ist offen und steht auf der Initiativ-Seite als "neu"; #6 traegt dort die alte Bilanz.
+    assert ab.main(["pruefen", "20"]) == 1
+    aus = capsys.readouterr().out
+    assert "Falscher Zustand: #5 (10.md)" in aus and "Abweichende Bilanz: #6 (10.md)" in aus
+    assert "Lücken: 2." in aus and gh.schreibaufrufe == []
+
+
+def test_ab2_ohne_zeitzonen_datenbank_import_geht_befehl_meldet(gh, monkeypatch, capsys):
+    def fehlt(name):
+        raise zoneinfo.ZoneInfoNotFoundError(name)
+
+    # Eigene Modul-Kopie statt reload (H4): andere Tests halten die Klassen von `ab`.
+    monkeypatch.setattr(zoneinfo, "ZoneInfo", fehlt)
+    spec = importlib.util.spec_from_file_location("abnahme_seite_ohne_zone", ab.__file__)
+    frisch = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, frisch)
+    spec.loader.exec_module(frisch)
+    monkeypatch.setattr(frisch, "gh_prozess", gh)
+    assert frisch.main(["text", "10", "--text", "neu"]) == 1
+    assert "pip install tzdata" in capsys.readouterr().err and gh.schreibaufrufe == []
