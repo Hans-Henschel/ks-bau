@@ -136,6 +136,50 @@ def test_beispiel_listen_bestehen_die_newsfeed_pruefung():
     assert repos['ideen_sammel_ticket'] == 4711
 
 
+# Naechster: test_beispiel_listen_bestehen_die_newsfeed_pruefung prueft
+# Feed-Listen, nicht Zeitplan/Karte oder versehentlich eingeschaltete Eintraege.
+# Plan U5d, Tests (zwei) | „Beide Beispiele bestehen ihre echten Prüfungen“.
+def test_beispiel_zeitplan_und_liste_bestehen_ihre_pruefung():
+    import worker_tafel as wt
+    from scripts import worker_automationen as wa
+    from scripts import routinen_karte as rk
+
+    ordner = ex.REPO / 'docs/worker'
+    pfad = ordner / 'zeitplan.beispiel.json'
+    plan = wt.zeitplan_lesen(pfad)
+    assert wa.plan_lesen(pfad) == plan
+    assert 'quellen' not in plan
+    assert set(plan['chats']) == {'system', 'newsfeed'}
+    assert all(chat['ticket'] is None for chat in plan['chats'].values())
+    for abschnitt in ('routinen', 'wachen', 'externe'):
+        assert plan[abschnitt], abschnitt
+        assert all(e.get('aktiv') is False for e in plan[abschnitt]), abschnitt
+    assert all('<Hauptordner>' in r['befehl'] for r in plan['routinen'])
+    liste = json.loads((ordner / 'routinen_ausserhalb.beispiel.json').read_bytes())
+    assert rk.karte_pruefen(liste) == liste
+    assert 1 <= len(liste) <= 2
+    assert all(e['ticket'] == 'offen' for e in liste)
+    assert all(e['welt'] == 'windows' and e['lesen'].startswith('KS')
+               and e['angekuendigt'] is True for e in liste)
+
+
+# Naechster: test_ausgelieferte_auftraege_sind_mit_vorgaben_lesbar prueft
+# die Auftragskoepfe, nicht den Gleichstand mit dem Zeitplan-Beispiel.
+# Plan U5d, Wer pflegt | „Wer in `ks-bau` eine Routine dazunimmt, im selben Antrag; Test 2 erzwingt es.“
+def test_beispiel_zeitplan_nennt_jede_routine():
+    import worker_start as ws
+
+    ordner = ex.REPO / 'docs/worker'
+    erwartet = set(ws.GEKAPSELTE_ROUTINEN)
+    for datei in ordner.glob('*.md'):
+        erwartet.update(re.findall(r'^routine:\s*([a-z0-9_-]+)\s*$',
+                                   datei.read_text(encoding='utf-8'), re.MULTILINE))
+    plan = json.loads((ordner / 'zeitplan.beispiel.json').read_bytes())
+    namen = [r['routine'] for r in plan['routinen']]
+    assert len(namen) == len(set(namen)), 'Routine doppelt'
+    assert set(namen) == erwartet
+
+
 # Naechster: test_wert_wird_in_xml_und_json_maskiert prueft Maskierung,
 # nicht unwirksame Sperrpfade. Plan U5a: Formpruefung der Sperr-Pfade.
 @pytest.mark.parametrize('name', ['BOT_ORT_RECHTE', 'WEITERER_RECHTE', 'BOT_ORT_BASH'])

@@ -148,6 +148,25 @@ aus dem Namen entfernen und Feeds sowie Konto/Repo/Ticket anpassen
 Bis U6 lesen Betrieb und Bots weiter die Werkstatt; diese Etappe stellt weder
 Leser noch Rollen oder Rechte um.
 
+## Vier eigene Listen und Zeitplan
+
+Für einen eigenen Betrieb die vier Dateien `zeitplan.beispiel.json`,
+`routinen_ausserhalb.beispiel.json`, `newsfeed.quellen.beispiel.json` und
+`newsfeed.repos.beispiel.json` aus `docs/worker/` in den eigenen Worker-Ordner
+kopieren, jeweils `.beispiel` aus dem Namen entfernen und anpassen:
+Chat-Tickets, `<Hauptordner>`, Termine, Modelle, Feeds, Konten und Repos sowie
+Einträge der Außen-Liste durch eigene Angaben ersetzen. Im Zeitplan sind alle
+Routinen, Wachen und externen Aufgaben ausdrücklich aus; erst nach dem Anpassen
+die gewünschten Routinen einschalten und ihre Wecker nach der jeweiligen Anleitung
+einrichten. Die Kunst-Aufgabe der Außen-Liste ist nur angekündigtes Inventar;
+sie legt keine Windows-Aufgabe an. Die Beispiele werden nicht automatisch gelesen;
+die vier Betriebsdateien bleiben in der Werkstatt unverändert. Wer eine Routine
+hinzufügt oder entfernt, zieht das Zeitplan-Beispiel im selben Antrag nach;
+der Namenstest prüft die Anleitungs-Köpfe und die gekapselten Routinen, nicht
+veraltete Takte, Wachen oder externe Einträge ohne Anleitung.
+Der Block `quellen` ist freiwillig; wer eine Routine nach `11h_worker_start.md`
+pausiert, legt ihn dabei selbst an.
+
 ## Aufgaben-Vorlagen für einen anderen Rechner
 
 Alle `*.task.xml` unter `docs/worker/` (ohne `fixdienst`) werden als Muster
@@ -171,7 +190,8 @@ Für die anderen Aufgaben denselben Befehl mit ihrem Dateinamen aufrufen.
 Dies setzt die eigenen Werte ein, legt aber keine Windows-Aufgabe an.
 `{KS_SYSTEM_ORT}` und `KS_CURRENT_USER_PLACEHOLDER` bleiben absichtlich erhalten.
 Der Orts-Abgleich setzt später den System-Ort ein; er braucht zusätzlich
-`zeitplan.json` aus der Werkstatt, die erst in U5 als Muster mitgeliefert wird.
+`zeitplan.json` aus der Werkstatt; für einen eigenen Betrieb liegt
+`zeitplan.beispiel.json` zum Kopieren und Anpassen bei.
 Bis U6 bleibt der Vorlagen-Ort im Betrieb die Werkstatt.
 
 Die Start-Vorgaben übernehmen die StartBoundary der jeweiligen Werkstatt-Vorlage
