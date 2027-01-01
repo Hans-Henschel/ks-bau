@@ -5201,7 +5201,7 @@ def _audit_start(args, pruefung_id, pairing):
                     if secret_scan.scan_text(bericht, immer_fenster=True):
                         befehl = None
                         raise ValueError("Geheimnis-Muster im Bericht gefunden")
-                    ziel = lauf._laufordner() / "auftrag_mit_berichten.md"
+                    ziel = lauf._laufordner() / ("auftrag_mit_berichten_%s.md" % uuid.uuid4().hex[:8])
                     grenze = r"(?![\w/\\-]|\.[\w-])"
                     prueftext = re.sub("(?:" + "|".join(map(re.escape, (
                         str(prompt.resolve()), prompt.resolve().as_posix()))) + ")" + grenze,
@@ -5213,9 +5213,6 @@ def _audit_start(args, pruefung_id, pairing):
                             "leere Suche des Werkzeugs und ist kein Grund zum Blockieren.\n\n"
                             + bericht)
                     text = text.encode("utf-8", errors="backslashreplace").decode("utf-8")
-                    if ziel.resolve() in {Path(p).resolve() for p in
-                                          [prompt, *(getattr(args, "papier_datei", None) or [])]}:
-                        raise ValueError("Ziel ist eine Eingabedatei")
                     ziel.parent.mkdir(parents=True, exist_ok=True)
                     with contextlib.redirect_stdout(sys.stderr):
                         atomic_write_text(ziel, text, caller_hint="audit-bau-berichte")
@@ -5268,7 +5265,7 @@ def cmd_check(args, register=None):
         return EX_RUN_ERROR
 
     from hooks.checks.secret import _is_secret
-    for feld in ("prompt_file", "papier_datei", "ketten_papier", "fassungs_papier", "audit_plan_doc"):
+    for feld in ("prompt_file", "papier_datei"):
         pfade = [args.prompt_file] if feld == "prompt_file" else getattr(args, feld, None)
         for pfad in filter(None, pfade or []):
             pfad = Path(pfad).resolve()

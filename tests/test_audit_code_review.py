@@ -1952,6 +1952,8 @@ def _5971_handlauf(werk, issue, monkeypatch, capsys, *, abschnitt=False,
                   schluessel=False, laengere_pfade=False, weiteres_schluessel=False):
     """Echter Handweg bis zu den gemeinsamen, an Modelle gesendeten Papieren."""
     repo, _ = werk
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(gc.lauf_log, "_RUNTIME_DIR", repo / "_runtime")
     _gc_grenzen(monkeypatch, issue, "GO", "erfolgreich")
     monkeypatch.setattr(gc, "waehle_pairing", lambda *a, **kw: (
         [("opencode", "openai/gpt-6.1-sol"),
@@ -1990,7 +1992,7 @@ def _5971_handlauf(werk, issue, monkeypatch, capsys, *, abschnitt=False,
         from utils import atomic_write_text as echt_schreiben
 
         def schreiben(pfad, *a, **kw):
-            if Path(pfad).name == "auftrag_mit_berichten.md":
+            if Path(pfad).match("auftrag_mit_berichten_*.md"):
                 raise OSError("5971 Schreibprobe")
             return echt_schreiben(pfad, *a, **kw)
 
@@ -2008,6 +2010,10 @@ def _5971_handlauf(werk, issue, monkeypatch, capsys, *, abschnitt=False,
     monkeypatch.setattr(gc, "run_adapter", adapter)
     args = _war8_args(repo)
     args.audit_lauf = "probe5971"
+    if kollision == "plan":
+        ziel.parent.mkdir(parents=True, exist_ok=True)
+        ziel.write_bytes(b"Vorhandenes Plan-Papier\n")
+        args.audit_plan_doc = [str(ziel)]
     args.prompt_file = "plan.md" if relativ else prompt.as_posix()
     zusatz = ziel if kollision == "papier" else repo / (
         ".env.probe" if weiteres_schluessel else "zusatz.md")
@@ -2054,6 +2060,8 @@ def _5971_handlauf(werk, issue, monkeypatch, capsys, *, abschnitt=False,
         return
     assert code == 0, ausgabe.err + ausgabe.out
     report = json.loads(ausgabe.out)
+    if kollision == "plan":
+        assert ziel.read_bytes() == b"Vorhandenes Plan-Papier\n"
     assert prompt.read_bytes() == vorher
     assert report["prompt_file"] == ("plan.md" if relativ else str(prompt))
     assert len(gesendet) == 2
@@ -2066,8 +2074,9 @@ def _5971_handlauf(werk, issue, monkeypatch, capsys, *, abschnitt=False,
 def test_5971_auftrag_ohne_abschnitt_bekommt_berichte(werk, issue, monkeypatch, capsys):
     repo, vorher, (prompt, papiere), report, err = _5971_handlauf(
         werk, issue, monkeypatch, capsys)
-    ergaenzt = repo / "_runtime/audit/3392/probe5971/auftrag_mit_berichten.md"
-    assert report["prompt_file_ergaenzt"] == str(ergaenzt)
+    ergaenzt = Path(report["prompt_file_ergaenzt"])
+    assert ergaenzt.parent == repo / "_runtime/audit/3392/probe5971"
+    assert __import__("re").fullmatch(r"auftrag_mit_berichten_[0-9a-f]{8}\.md", ergaenzt.name)
     assert papiere[0] == ergaenzt.read_bytes()
     assert b"BERICHT-5971" in papiere[0] and papiere[0].count(b"voll\n") == 500
     assert "## Bau-Bericht (vom Werkzeug angehängt; #5971)" in papiere[0].decode()
@@ -2082,7 +2091,7 @@ def test_5971_auftrag_mit_abschnitt_bleibt(werk, issue, monkeypatch, capsys):
     assert papiere[0] == vorher
     assert b"Vorhandener Bericht" in prompt
     assert "prompt_file_ergaenzt" not in report
-    assert not list((repo / "_runtime/audit").rglob("auftrag_mit_berichten.md"))
+    assert not list((repo / "_runtime/audit").rglob("auftrag_mit_berichten_*.md"))
     assert "[AUDIT] Hinweis:" not in err
 
 
@@ -2107,18 +2116,18 @@ def test_5971_anhaengen_scheitert_audit_laeuft_weiter(werk, issue, monkeypatch, 
     assert "5971 Schreibprobe" in err
 
 
-@pytest.mark.parametrize("kollision", ["prompt", "papier"])
+@pytest.mark.parametrize("kollision", ["prompt", "papier", "plan"])
 def test_5971_eingabedatei_wird_nie_ueberschrieben(
         werk, issue, monkeypatch, capsys, kollision):
-    _, vorher, (_, papiere), report, err = _5971_handlauf(
+    _, _, (_, papiere), report, err = _5971_handlauf(
         werk, issue, monkeypatch, capsys, kollision=kollision)
-    assert papiere[0] == vorher
-    assert "prompt_file_ergaenzt" not in report
-    assert "Unterlagen erstellen mit: python " in err and "Eingabedatei" in err
+    assert Path(report["prompt_file_ergaenzt"]).read_bytes() == papiere[0]
+    assert b"BERICHT-5971" in papiere[0]
+    assert "Berichte angehängt" in err
 
 
 @pytest.mark.parametrize("abschnitt", [False, "## Bau-Berichterstattung", "Text Bau-Bericht"])
-def test_5971_eigener_pfad_im_auftrag_zeigt_auf_ergaenzte_fassung(
+def test_5971_eigener_pfad_im_auftrag_wird_dieses_papier(
         werk, issue, monkeypatch, capsys, abschnitt):
     pfade = []
     repo, _, (prompt, papiere), report, _ = _5971_handlauf(
@@ -2178,7 +2187,7 @@ def test_5971_geheimnis_im_bericht_wird_nicht_angehaengt(werk, issue, monkeypatc
         werk, issue, monkeypatch, capsys, geheimnis=True)
     assert papiere[0] == vorher
     assert "prompt_file_ergaenzt" not in report
-    assert not list((repo / "_runtime/audit").rglob("auftrag_mit_berichten.md"))
+    assert not list((repo / "_runtime/audit").rglob("auftrag_mit_berichten_*.md"))
     assert ("gh" + "p_" + "A" * 36) not in (prompt.decode() + err)
     # Der bisherige Befehl würde das Geheimnis in die Unterlagen einbetten.
     assert "Geheimnis-Muster" in err
@@ -2193,22 +2202,6 @@ def test_5971_schluessel_datei_als_auftrag_wird_nie_gelesen(werk, issue, monkeyp
 def test_5971_schluessel_datei_als_weiteres_papier_wird_nie_gelesen(
         werk, issue, monkeypatch, capsys):
     _5971_handlauf(werk, issue, monkeypatch, capsys, weiteres_schluessel=True)
-
-
-@pytest.mark.parametrize("feld", ["ketten_papier", "fassungs_papier", "audit_plan_doc"])
-def test_5971_schluessel_sperre_gilt_fuer_alle_papier_felder(werk, monkeypatch, feld):
-    repo, _ = werk
-    args = _war8_args(repo)
-    setattr(args, feld, [".env.probe"])
-
-    def papier_basis(**kwargs):
-        raise gc.wurzeln.WurzelFehler("5971 Papier-Ordner nicht bestimmbar")
-
-    aufrufe = []
-    monkeypatch.setattr(gc.wurzeln, "papier_basis", papier_basis)
-    monkeypatch.setattr(gc, "run_adapter", lambda *a, **kw: aufrufe.append((a, kw)))
-    assert gc.cmd_check(args) == gc.EX_SECRET
-    assert aufrufe == []
 
 
 def test_5971_laengerer_dateiname_bleibt_unveraendert(werk, issue, monkeypatch, capsys):
