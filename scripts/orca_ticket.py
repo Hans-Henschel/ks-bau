@@ -4483,6 +4483,8 @@ def _orca_rest_raeumen(naht, nr, eintrag, vorbereitet="Ticket zu, Zweig gesicher
     setzt fort“, Stand origin/main).
     `nach_rm`: optionaler Wirkungs-Merker unmittelbar nach erfolgreichem rm,
     noch vor der fehleranfaelligen Gegenlesung (Mehrseiten-Verwerfen).
+    Meldet rm `selector_not_found`, ist der Ordner weg und der Eintrag von diesem Rechner, ist das
+    keine Verweigerung: erst die Gegenlesung entscheidet, `nach_rm` folgt dann nach ihr.
     `arbeitet`: optional, liefert bei verweigertem `rm` die Kennung einer wieder arbeitenden Sitzung;
     dann `_ErneutWarten` statt Handgriff (nur `ruhen`, #4649 E12 W5)."""
     if eintrag is None:
@@ -4491,24 +4493,28 @@ def _orca_rest_raeumen(naht, nr, eintrag, vorbereitet="Ticket zu, Zweig gesicher
     if getattr(naht, "_ende_ticket", None) == str(nr):
         from absender_vormerkung import SESSION_ENV, ende_kennung
         env = dict(os.environ, **{SESSION_ENV: ende_kennung(nr)})
+    unbekannt = False
     try:
         naht.orca("worktree", "rm", "--worktree", "id:" + eintrag["id"])
     except (Abbruch, OSError) as exc:
         kennung = arbeitet() if arbeitet is not None else None
         if kennung:
             raise _ErneutWarten(kennung) from exc
-        versuch = f"orca worktree rm --worktree id:{eintrag['id']}"
-        handgriff = f"Arbeitsordner-Eintrag id:{eintrag['id']} in der Orca-App entfernen"
-        p = subprocess.run(
-            [sys.executable, str(ROOT / "scripts" / "halte_tafel.py"), "handgriff",
-             "--ticket", nr, "--handgriff", handgriff, "--vorbereitet",
-             vorbereitet, "--warum", "Orca verweigert rm", f"--versuch={versuch}",
-             "--fehler=" + (str(exc).strip() or type(exc).__name__)],
-            env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
-            **verborgen_kwargs())
-        raise Abbruch(f"Handgriff: {handgriff}; Orca verweigert rm: {exc}; "
-                      f"Handgriff-Zeile Exit {p.returncode}: {p.stderr.strip()}") from exc
-    if nach_rm is not None:
+        unbekannt = (orca_fehler_code(str(exc)) == "selector_not_found" and eintrag.get("hostId") == "local"
+                     and bool(eintrag.get("path")) and _pfad_belegt_weg(eintrag["path"]))
+        if not unbekannt:
+            versuch = f"orca worktree rm --worktree id:{eintrag['id']}"
+            handgriff = f"Arbeitsordner-Eintrag id:{eintrag['id']} in der Orca-App entfernen"
+            p = subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / "halte_tafel.py"), "handgriff",
+                 "--ticket", nr, "--handgriff", handgriff, "--vorbereitet",
+                 vorbereitet, "--warum", "Orca verweigert rm", f"--versuch={versuch}",
+                 "--fehler=" + (str(exc).strip() or type(exc).__name__)],
+                env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
+                **verborgen_kwargs())
+            raise Abbruch(f"Handgriff: {handgriff}; Orca verweigert rm: {exc}; "
+                          f"Handgriff-Zeile Exit {p.returncode}: {p.stderr.strip()}") from exc
+    if nach_rm is not None and not unbekannt:
         nach_rm()
     nach = naht.orca("worktree", "list")
     if nach["truncated"] is not False or any(e["id"] == eintrag["id"] for e in nach["worktrees"]):
@@ -4525,6 +4531,8 @@ def _orca_rest_raeumen(naht, nr, eintrag, vorbereitet="Ticket zu, Zweig gesicher
             check=False, **verborgen_kwargs())
         raise Abbruch(f"Handgriff: {handgriff}; Orca-Eintrag nach rm noch da oder Gegenlesung "
                       f"unvollstaendig; Handgriff-Zeile Exit {p.returncode}: {p.stderr.strip()}")
+    if nach_rm is not None and unbekannt:
+        nach_rm()
 
 
 def _herkunft_pruefen(naht, haupt, repo):
