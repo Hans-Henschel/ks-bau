@@ -913,7 +913,12 @@ class _AufEchtGit(FakeB2Auf):
             ordner.parent.mkdir(parents=True, exist_ok=True)
             branch = args[args.index("--branch") + 1]
             basis = args[args.index("--base-branch") + 1]
-            _g(self.klon, "worktree", "add", "-b", branch, str(ordner), basis)
+            # Wie gemessen: ein lokaler Zweig auf dem Basis-Commit wird ausgecheckt, sonst neu angelegt.
+            steht = _g(self.klon, "for-each-ref", "--format=%(objectname)", f"refs/heads/{branch}").strip()
+            if steht == _g(self.klon, "rev-parse", basis).strip():
+                _g(self.klon, "worktree", "add", str(ordner), branch)
+            else:
+                _g(self.klon, "worktree", "add", "-b", branch, str(ordner), basis)
             self.ziele.append((ordner, branch))
             selektor = None if "--no-parent" in args else args[args.index("--parent-worktree") + 1]
             self.kind_eltern = selektor[3:] if selektor is not None and selektor.startswith("id:") else None

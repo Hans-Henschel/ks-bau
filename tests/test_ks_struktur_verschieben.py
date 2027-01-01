@@ -47,6 +47,9 @@ class Rechner:
         self.gits = []
         self.liste_zusatz = {}      # normierter Pfad -> "prunable" | None (None: Block fehlt in der Liste)
         self.unsichtbar = set()     # normierte Pfade, die Orca (noch) nicht fuehrt
+        self.spaeter = {}           # normierter Pfad -> so viele Listen fehlt der Eintrag noch
+        self.ausgelassen = []       # nicht eingesehene andere Rechner (`omittedHostIds`)
+        self.fremde = []            # Eintraege anderer Rechner
         self._naht = sm.ot.Naht()
 
     # --- git ---
@@ -108,7 +111,15 @@ class Rechner:
         if self.orca_aus is True or self.orca_aus == args[:2]:
             raise sm.ot.OrcaAusfall("antwortet nicht")
         if args == ("worktree", "list"):
-            return {"worktrees": self.eintraege(), "truncated": False, "hostScope": {"omittedHostIds": []}}
+            liste = []
+            for e in self.eintraege():
+                pfad = sm.ot.norm(e["path"])
+                if self.spaeter.get(pfad):
+                    self.spaeter[pfad] -= 1
+                else:
+                    liste.append(e)
+            return {"worktrees": liste + self.fremde, "truncated": False,
+                    "hostScope": {"omittedHostIds": list(self.ausgelassen)}}
         if args[:2] == ("agent", "list"):
             agenten = [{"orcaSessionId": "s1", "state": "working", "worktreeId": "x::%s" % p}
                        for p in self.sitzungen if args[-1] == "path:" + str(p) or gleich(args[-1][5:], p)]
@@ -219,7 +230,7 @@ def am_ort(r, nr, welcher):
         assert git(ist, "status", "--porcelain") == ""
 
 
-def test_paar_zieht_um_und_zurueck(r, welt, capsys):
+def test_paar_zieht_um_und_zurueck(r, welt, monkeypatch, capsys):
     paar(r, "7")
     paar(r, "8")
     (welt.dach / "8" / "offen.txt").write_text("ungesichert", encoding="utf-8")
@@ -227,6 +238,23 @@ def test_paar_zieht_um_und_zurueck(r, welt, capsys):
     am_ort(r, "7", 1)
     (welt.dach / "8" / "offen.txt").unlink()              # stand beim Lauf noch da
     am_ort(r, "8", 0)
+    # Nur ein Nachzug am Ziel ist schon Wirkung: scheitert danach das naechste Ticket, nie Exit 2.
+    auftrag = welt.ort / "ks-bau" / "7" / "Auftrag.md"
+    neu_papier = welt.ort / "kalter-stern" / "7"
+    auftrag.write_bytes(auftrag.read_bytes().replace(str(neu_papier).encode("utf-8"),
+                                                     str(welt.ablage / "kalter-stern" / "7").encode("utf-8")))
+    echt = sm.nachziehen
+
+    def dann_schmutz(*args):
+        ergebnis = echt(*args)
+        (welt.dach / "8" / "offen.txt").write_text("ungesichert", encoding="utf-8")
+        return ergebnis
+
+    with monkeypatch.context() as mp:
+        mp.setattr(sm, "nachziehen", dann_schmutz)
+        assert lauf(r, "--ticket", "7", "8", "--ja-echt") == 1
+    assert str(neu_papier) in auftrag.read_text(encoding="utf-8")
+    (welt.dach / "8" / "offen.txt").unlink()
     assert (welt.ort / "ks-bau" / "7" / "_runtime" / "merk.txt").read_text(encoding="utf-8") == "unversioniert"
     assert [gleich(cwd, r.haupt[n]) for (a, cwd), n in
             zip([g for g in r.gits if g[0][:2] == ("worktree", "move")], ("papier", "code"))] == [True, True]
@@ -538,12 +566,43 @@ def test_orca_und_verlauf_werden_nachgezogen(r, welt, monkeypatch, capsys):
     assert pausen == []
 
     # Fehlt der neue Eintrag trotz dreimaligem Lesen: Handgriff, naechstes Ticket, am Ende Exit 1.
-    paar(r, "10")
+    zehn, _ = paar(r, "10")
     paar(r, "11")
+    r.meta[sm.ot.norm(zehn)] = {"displayName": "Name zehn"}
     r.unsichtbar.add(sm.ot.norm(orte(welt, "10")[0][1]))
     capsys.readouterr()
     assert lauf(r, "--ticket", "10", "11", "--ja-echt") == 1
     am_ort(r, "10", 1)
     am_ort(r, "11", 1)
     assert pausen == [2, 2]
-    assert "orca worktree list --json" in text(capsys)
+    ausgabe = text(capsys)
+    assert "orca worktree list --json" in ausgabe
+    assert "orca worktree set --worktree path:%s" % orte(welt, "10")[0][1].as_posix() in ausgabe
+
+    # Gekoppelte andere Rechner, Orca zeigt den neuen Ordner verspaetet, dort derselbe Pfad: kein Abbruch.
+    zwoelf, _ = paar(r, "12")
+    neu_zwoelf = orte(welt, "12")[0][1]
+    r.meta[sm.ot.norm(zwoelf)] = {"displayName": "Name zwoelf"}
+    r.ausgelassen = ["ssh:anderer"]
+    r.spaeter[sm.ot.norm(neu_zwoelf)] = 1
+    r.fremde = [{"id": "fremd::x", "path": str(neu_zwoelf), "hostId": "ssh:anderer"}]
+    del pausen[:]
+    assert lauf(r, "--ticket", "12", "--ja-echt") == 0, text(capsys)
+    assert pausen == [2]
+    r.fremde = []
+    assert r.eintrag(neu_zwoelf)["displayName"] == "Name zwoelf"
+
+    # Scheitert schon das Lesen nach dem Verschieben: fertige Befehle aus den alten Eintraegen.
+    dreizehn, _ = paar(r, "13")
+    r.meta[sm.ot.norm(dreizehn)] = {"displayName": "Name dreizehn"}
+    echt = r.git
+
+    def dann_stumm(*args, **kw):
+        if args[:2] == ("worktree", "move") and gleich(kw["cwd"], r.haupt["code"]):
+            r.orca_aus = ("worktree", "list")
+        return echt(*args, **kw)
+
+    r.git = dann_stumm
+    capsys.readouterr()
+    assert lauf(r, "--ticket", "13", "--ja-echt") == 1
+    assert "orca worktree set --worktree path:%s" % orte(welt, "13")[0][1].as_posix() in text(capsys)

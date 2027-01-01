@@ -768,9 +768,11 @@ def faden_lesen(gs, db, welle):
         return gs._gp().checkpoint_stand(kopie, welle)
 
 
-def lies_orca(naht, seiten=()):
-    pfad = next((s.ist for s in seiten if s.name == "Code" and s.ist), None) or code_klon()
-    return ot.orca_eintraege(naht, "Orca-Liste unvollstaendig", lokaler_pfad=pfad)
+def lies_orca(naht):
+    """Nur die Eintraege dieses Rechners (ein anderer kann denselben Pfad fuehren). Ortsbeleg ist die
+    Code-Grundkopie: einen gerade verschobenen Ordner fuehrt Orca erst mit Verzug."""
+    eintraege = ot.orca_eintraege(naht, "Orca-Liste unvollstaendig", lokaler_pfad=code_klon())
+    return [e for e in eintraege if e.get("hostId") == "local"]
 
 
 @dataclass
@@ -892,7 +894,7 @@ def orca_lesen_bis_da(naht, befund, seiten, lesungen):
     """Liest die Liste, bis jeder verlangte neue Eintrag da ist, hoechstens `lesungen`-mal. Verlangt ist
     er nur, wo es am alten Ort einen gab."""
     for lesung in range(1, lesungen + 1):
-        jetzt = lies_orca(naht, befund.seiten)
+        jetzt = lies_orca(naht)
         if lesung == lesungen or all(ot.eintrag_finden(jetzt, s.ziel) is not None
                                      or ot.eintrag_finden(befund.eintraege, s.quelle) is None for s in seiten):
             return jetzt
@@ -937,6 +939,18 @@ def orca_offen(naht, befund, frisch, seiten=None, jetzt=None, lesungen=1):
     return aufrufe, fehlt
 
 
+def aufrufe_aus_alt(befund, seiten):
+    """`worktree set`-Aufrufe allein aus den vorher gelesenen alten Eintraegen: gilt auch, wenn Orca jetzt
+    nicht antwortet oder den neuen Ordner noch nicht fuehrt."""
+    erg = []
+    for s in seiten:
+        alt = ot.eintrag_finden(befund.eintraege or [], s.quelle)
+        schalter = orca_schalter(befund, s, alt, {}, {}, True) if alt is not None else []
+        if schalter:
+            erg.append(set_aufruf(s.ziel, schalter))
+    return erg
+
+
 def orca_sofort(naht, befund, gezogen):
     """Nach einem Abbruch: Orca-Angaben der schon verschobenen Ordner nachziehen. Zeilen fuer die Ausgabe;
     wirft nie, damit der erste Fehler sichtbar bleibt."""
@@ -945,12 +959,7 @@ def orca_sofort(naht, befund, gezogen):
     try:
         for s in gezogen:
             s.ist = s.ziel
-        # Aus den alten Eintraegen: gilt auch, wenn Orca jetzt gar nicht antwortet.
-        for s in gezogen:
-            alt = ot.eintrag_finden(befund.eintraege, s.quelle)
-            schalter = orca_schalter(befund, s, alt, {}, {}, True) if alt is not None else []
-            if schalter:
-                aufrufe.append(set_aufruf(s.ziel, schalter))
+        aufrufe = aufrufe_aus_alt(befund, gezogen)
         aufrufe, _ = orca_offen(naht, befund, namen, gezogen, lesungen=ORCA_LESUNGEN)
         for aufruf in aufrufe:
             naht.orca(*aufruf)
@@ -1034,7 +1043,7 @@ def nachziehen(naht, befund, frisch):
             zahl += len(aufrufe) - len(rest)
     except MESSFEHLER as exc:
         fehler.append("Orca: %s" % exc)
-        fehler += orca_befehle(aufrufe)
+        fehler += orca_befehle(aufrufe or aufrufe_aus_alt(befund, [s for s in befund.seiten if s.name in frisch]))
     return zahl, fehler, fehlt
 
 
@@ -1059,8 +1068,9 @@ def zeige_befund(naht, befund):
 
 
 def zieh_um(naht, befund, nach):
-    """Ein Ticket: verschieben und nachziehen. "erledigt" | "ohne eintrag" (verschoben, Orca fuehrt den
-    neuen Ordner nicht; der Sammel-Lauf geht weiter) | "fehler"."""
+    """Ein Ticket: verschieben und nachziehen. (Ergebnis, gewirkt); Ergebnis "erledigt" | "ohne eintrag"
+    (verschoben, Orca fuehrt den neuen Ordner nicht; der Sammel-Lauf geht weiter) | "fehler". `gewirkt`: es
+    wurde verschoben oder nachgezogen."""
     nr = befund.nr
     frisch = frozenset(s.name for s in befund.seiten if not s.am_ziel)
     if frisch:
@@ -1079,22 +1089,24 @@ def zieh_um(naht, befund, nach):
                     sys.stderr)
             sag("weiter:  %s" % befehl_verschieben(nr, nach), sys.stderr)
             sag("zurueck: %s" % befehl_verschieben(nr, ANDERS[nach]), sys.stderr)
-            return "fehler"
+            return "fehler", True
         for s in befund.seiten:
             s.ist = s.ziel
     zahl, fehler, fehlt = nachziehen(naht, befund, frisch)
+    gewirkt = bool(frisch or zahl)
     ohne = ["kein Orca-Eintrag fuer %s | Handgriff: orca worktree list --json" % p for p in fehlt]
+    ohne += orca_befehle(aufrufe_aus_alt(befund, [s for s in befund.seiten if s.ziel in fehlt]))
     if fehler or ohne:
         sag("#%s: am Ziel, aber Nachzug unvollstaendig" % nr, sys.stderr)
         for zeile in fehler + ohne:
             sag("#%s: %s" % (nr, zeile), sys.stderr)
         sag("nachholen: %s" % befehl_verschieben(nr, nach), sys.stderr)
-        return "fehler" if fehler else "ohne eintrag"
+        return "fehler" if fehler else "ohne eintrag", gewirkt
     if frisch:
         sag("#%s: verschoben" % nr)
     elif zahl:
         sag("#%s: Nachzug nachgeholt" % nr)
-    return "erledigt"
+    return "erledigt", gewirkt
 
 
 def verschieben(naht, tickets, nach, ja_echt):
@@ -1138,8 +1150,8 @@ def verschieben(naht, tickets, nach, ja_echt):
             if tickets:
                 return 1 if gewirkt else 2
             continue
-        gewirkt = gewirkt or not befund.fertig
-        ergebnis = zieh_um(naht, befund, nach)
+        ergebnis, wirkung = zieh_um(naht, befund, nach)
+        gewirkt = gewirkt or wirkung
         if ergebnis == "fehler":
             return 1
         if ergebnis == "ohne eintrag":
