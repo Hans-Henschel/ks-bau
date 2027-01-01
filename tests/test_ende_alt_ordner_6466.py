@@ -1,0 +1,242 @@
+"""#6466: echte Git-Sperren und Raeumung; kein Netz/Orca/Modell.
+Vor RED: main sieht den alten Ordner nicht und laesst ihn stehen.
+Abhaengigkeiten vor Bau: orca_ticket worktrees/Naht/pruefen/beenden,
+Fern-Einstieg/ende_kommentare; Ende4763/Journal als gh/Tafel-IO-Grenze;
+test_fern_code_klon_6080 als Transport-Vertrag; sonst leer.
+V5: ohne -n laut Auftrag. H6: 30 s Deckel je Git-Kind (Testregel H6),
+Ueberschreitung wird rot, kein Produkt-Timeout.
+"""
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+import absender_vormerkung as av
+from scripts import orca_ticket as ot
+from test_orca_ticket import ARBEITET
+from test_orca_ticket_4763_beispiele import Ende4763
+from utils import atomic_write_text
+
+
+def git(cwd, *args):
+    return subprocess.run(["git", *args], cwd=cwd, stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, encoding="utf-8",
+                          timeout=30, check=True).stdout
+
+
+@pytest.fixture(scope="session")
+def ursprung(tmp_path_factory):
+    p = tmp_path_factory.mktemp("ende6466")
+    git(p, "init", "--bare", "--initial-branch=main", "origin.git")
+    git(p, "init", "--initial-branch=main", "seed")
+    seed = p / "seed"
+    git(seed, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+        "commit", "--allow-empty", "-m", "Test")
+    git(seed, "remote", "add", "origin", str(p / "origin.git"))
+    git(seed, "push", "origin", "main")
+    return p / "origin.git"
+
+
+class Welt(Ende4763):
+    """Git echt; Journal ersetzt GitHub/Tafel-IO, Orca bleibt Prozessgrenze."""
+    def __init__(self, tmp_path, monkeypatch, ursprung):
+        super().__init__(tmp_path, monkeypatch, nr="6466")
+        self.target.rmdir()
+        self.haupt = tmp_path / "kalter-stern" / "_haupt"
+        self.klon = tmp_path / "ks-bau" / "_haupt"
+        for p in (self.haupt, self.klon):
+            p.parent.mkdir()
+            git(tmp_path, "clone", str(ursprung), str(p))
+        self.target = tmp_path / "alt.worktrees" / self.nr
+        self.neu = self.klon.parent / self.nr
+        self.st = "an"
+        self.liste_fehler = self.falsche_herkunft = False
+        self.git_calls, self.orca_ordner = [], []
+        self.commit = git(self.haupt, "rev-parse", "HEAD").strip()
+        monkeypatch.setattr(ot, "_STEUER_WURZEL", self.klon)
+        monkeypatch.setenv("KS_FREMD_ABLAGE", str(tmp_path))
+
+    def grundkopie_pfad(self, projekt):
+        return {"kalter-stern": self.haupt, "ks-bau": self.klon}[projekt]
+
+    def papier_soll(self, nr):
+        return self.haupt.parent / str(nr)
+
+    def anlegen(self, alt=True, papier=False):
+        haupt = self.haupt if alt else self.klon
+        p = self.papier_soll(self.nr) if papier else self.target if alt else self.neu
+        git(haupt, "worktree", "add", "-b", self.zweig, str(p), "main")
+        self.orca_ordner.append(p)
+        return p
+
+    def git(self, *args, cwd=None, erlaubt=(0,), **kw):
+        p = ot.steuer_wurzel() if cwd is None else Path(cwd)
+        self.git_calls.append((args, p))
+        if args == ("remote", "get-url", "origin"):
+            repo = "ks-bau" if p == self.klon else "kalter-stern"
+            if self.falsche_herkunft and p == self.haupt:
+                repo = "falsch"
+            return subprocess.CompletedProcess(args, 0,
+                "https://github.com/Hans-Henschel/" + repo + ".git", "")
+        if self.liste_fehler and p == self.haupt and args[:2] == ("worktree", "list"):
+            raise ot.Abbruch("alte Ordnerliste unlesbar")
+        r = subprocess.run(["git", *args], cwd=p, stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, encoding="utf-8", timeout=30)
+        if r.returncode not in erlaubt:
+            raise ot.Abbruch(r.stderr)
+        return r
+
+    def gh(self, *args, **kw):
+        if args[:2] == ("issue", "view") and "comments" in args:
+            return json.dumps({"comments": [{"body": "PRAXIS-LAUF GRUEN commit=" + self.commit
+                + " datum=2026-12-04 art=code", "createdAt": "2026-12-04T00:00:00Z"}]})
+        return super().gh(*args, **kw)
+
+    def orca(self, *args, **kw):
+        self.calls.append(("orca", *args))
+        if args[:2] == ("repo", "list"):
+            return {"repos": [{"id": str(p), "path": str(p), "kind": "git"}
+                              for p in (self.haupt, self.klon)]}
+        if args[:2] == ("worktree", "list"):
+            return {"truncated": False, "hostScope": {"omittedHostIds": []},
+                    "worktrees": [{"id": "test::" + str(p), "path": str(p),
+                        "repoId": str(self.haupt if p == self.target else self.klon),
+                        "branch": "refs/heads/" + self.zweig, "hostId": "local",
+                        "childWorktreeIds": [], "parentWorktreeId": None}
+                        for p in self.orca_ordner]}
+        if args[:2] == ("agent", "list"):
+            return {"agents": [], "truncated": False, "hostScope": {"omittedHostIds": []}}
+        assert args[:2] == ("worktree", "rm"), args
+        p = next(p for p in self.orca_ordner if "id:test::" + str(p) in args)
+        haupt = self.haupt if p == self.target else self.klon
+        git(haupt, "worktree", "remove", str(p))
+        git(haupt, "branch", "-d", self.zweig)
+        self.orca_ordner.remove(p)
+        self.effects.append(("orca", *args))
+        return {}
+
+
+@pytest.fixture
+def welt(tmp_path, monkeypatch, ursprung):
+    return Welt(tmp_path, monkeypatch, ursprung)
+
+
+def ende(w, *extra):
+    return ot.main(["ende", "--ticket", w.nr, "--hans-wort", "ja", *extra], naht=w)
+
+
+def unveraendert(w):
+    assert w.target.is_dir()
+    assert git(w.haupt, "branch", "--list", w.zweig).strip()
+    assert w.state == "OPEN" and not w.effects
+
+
+def test_alt_ordner_erkannt_und_geraeumt(welt, capsys):
+    w = welt
+    w.anlegen()
+    vorher = git(w.klon, "show-ref")
+    assert ende(w) == 0, capsys.readouterr()
+    assert not w.target.exists()
+    assert not git(w.haupt, "branch", "--list", w.zweig).strip()
+    assert w.state == "CLOSED"
+    assert git(w.klon, "show-ref") == vorher
+    assert git(w.klon, "status", "--porcelain") == ""
+
+
+def test_ungesicherte_arbeit_sperrt(welt, capsys):
+    w = welt
+    w.anlegen()
+    atomic_write_text(w.target / "arbeit.txt", "ungesicherte Arbeit", caller_hint="test6466")
+    assert ende(w) == 1
+    assert "ungesichert" in capsys.readouterr().out
+    unveraendert(w)
+    assert (w.target / "arbeit.txt").read_text() == "ungesicherte Arbeit"
+
+
+def test_arbeitende_sitzung_sperrt(welt, capsys):
+    w = welt
+    w.anlegen()
+    w.sitzungen[ot.norm(w.target)] = [ARBEITET]
+    assert ende(w) == 1
+    assert "Kind arbeitet" in capsys.readouterr().err
+    unveraendert(w)
+
+
+def test_ordner_in_beiden_repos_sperrt(welt, capsys):
+    w = welt
+    w.anlegen()
+    w.anlegen(alt=False)
+    assert ende(w) == 1
+    assert "Ziel nicht eindeutig" in capsys.readouterr().err
+    unveraendert(w)
+    assert w.neu.is_dir() and git(w.klon, "branch", "--list", w.zweig).strip()
+    assert not any(a[0] == "fetch" for a, _ in w.git_calls)
+
+
+@pytest.mark.parametrize("lage", ["ohne-alt", "papier", "kein-git", "altes-skript", "verwaist"])
+def test_ks_bau_ticket_unveraendert(welt, capsys, lage):
+    w = welt
+    w.anlegen(alt=False)
+    if lage == "papier":
+        w.anlegen(papier=True)
+    elif lage == "kein-git":
+        (w.haupt / ".git").rename(w.haupt / "git-weggelegt")  # kein Git-Hauptordner mehr
+    elif lage == "altes-skript":
+        w.klon, w.haupt = w.haupt, w.klon
+    elif lage == "verwaist":
+        w.anlegen()
+        shutil.rmtree(w.target)  # Git-Registrierung bleibt bewusst bestehen
+    assert ot.ende_naht(w, w.nr) is w
+    assert w.neu.is_dir() and w.effects == []
+    assert ("HINWEIS" in capsys.readouterr().err) == (lage == "verwaist")
+
+
+@pytest.mark.parametrize("fehler", ["herkunft", "liste"])
+@pytest.mark.parametrize("lesend", [False, True])
+def test_herkunft_und_liste_sperren(welt, capsys, fehler, lesend):
+    w = welt
+    w.anlegen()
+    w.falsche_herkunft = fehler == "herkunft"
+    w.liste_fehler = fehler == "liste"
+    assert ende(w, *(["--pruefen"] if lesend else [])) == 1
+    assert ("Herkunft nicht" if fehler == "herkunft" else "alte Ordnerliste unlesbar") in capsys.readouterr().err
+    unveraendert(w)
+    assert not any(a[0] == "fetch" for a, _ in w.git_calls)
+
+
+def test_innere_kommentare_tragen_marke(welt):
+    w = welt
+    w.anlegen()
+    w.st = "aus"
+    n = ot._AltEndeNaht(w)
+    b = ot.pruefen(n, next(z for z in ot.worktrees(n) if z.nr == w.nr), "ja", False)
+    ot.beenden(n, b, "ja")
+    kommentare = [e for e in w.effects if e[:2] == ("gh", "issue")
+                  and e[2] in ("comment", "close", "reopen")]
+    assert any("Halt-Protokoll" in str(e) for e in kommentare)
+    for e in kommentare:
+        text = e[e.index("--body" if e[2] == "comment" else "--comment") + 1]
+        assert av.marke_abtrennen(text)[1] == "ende-6466", e
+        assert text.count("<!-- ks-sitzung") == 1
+    assert "gh" not in w.__dict__ and "_ende_ticket" not in w.__dict__
+    with pytest.raises(RuntimeError, match="Testfehler"):
+        with ot.ende_kommentare(n, w.nr):
+            with ot.ende_kommentare(n, w.nr):
+                assert w._ende_ticket == w.nr
+                raise RuntimeError("Testfehler")
+    assert "gh" not in w.__dict__ and "_ende_ticket" not in w.__dict__
+
+
+def test_fern_vor_ort_nimmt_denselben_weg(welt):
+    w = welt
+    w.anlegen()
+    original = w.orca
+    text = ot.fern_beenden_vor_ort(w, w.nr, "ja", True)
+    assert "nur geprueft" in text and str(w.target) in text
+    assert w.orca == original
+    unveraendert(w)
+    ot.fern_beenden_vor_ort(w, w.nr, "ja", False)
+    assert not w.target.exists() and w.state == "CLOSED"
+    assert not git(w.haupt, "branch", "--list", w.zweig).strip()
+    assert w.orca == original
