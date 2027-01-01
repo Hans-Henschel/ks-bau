@@ -302,7 +302,7 @@ def paar_prompt_bauen(auftrag, gruppe):
             % (auftrag.strip(), json_im_zaun(gruppe)))
 
 
-def auftrag_lesen(root, rel):
+def auftrag_text_lesen(root, rel):
     """Auftrag aus dem Aufruf-Ordner, Werte beim Lesen eingesetzt.
 
     Fehlender Wert: lauter Abbruch (Name und Ort zum Eintragen), nie ein Modell-Aufruf
@@ -325,7 +325,7 @@ def auftrag_lesen(root, rel):
 def paar_buendel_bilden(paare, einheiten, grenze, *, auftrag=None):
     """Greedy-Nachbarschaft; Gewicht ist der gesamte, spaeter versandte UTF-8-Prompt."""
     if auftrag is None:
-        auftrag = auftrag_lesen(_REPO, PAAR_AUFTRAG_REL)
+        auftrag = auftrag_text_lesen(_REPO, PAAR_AUFTRAG_REL)
     grenze = BUENDEL_GRENZE_BYTE if grenze is None else grenze
     if grenze <= 0:
         raise ValueError("Paar-Buendel-Grenze muss positiv sein")
@@ -1443,7 +1443,7 @@ def paar_faelle_stand(offene_faelle, paare, einheiten, urteile, melden):
 
 def buendel_abarbeiten(aussen, root, buendel, nur_pruefen, zaehl, warnungen, uebersprungen, beurteilt_kennungen=None,
                        modellwahl=None):
-    auftrag = auftrag_lesen(root, AUFTRAG_REL)
+    auftrag = auftrag_text_lesen(root, AUFTRAG_REL)
     try:
         cli, model = aussen.modell_waehlen()
     except WorkerFehler as exc:
@@ -1548,7 +1548,7 @@ def lauf(aussen, root, heute, ref, nur_pruefen, ohne_modell, grenze):
     buendel = buendel_bilden(pakete, grenze)
     einheiten = einheiten_lesen(root, pfade)
     paare = paare_bilden(einheiten, Bestand(pfade))
-    paar_auftrag = auftrag_lesen(root, PAAR_AUFTRAG_REL)
+    paar_auftrag = auftrag_text_lesen(root, PAAR_AUFTRAG_REL)
     paar_buendel = paar_buendel_bilden(paare, einheiten, grenze, auftrag=paar_auftrag)
     for gruppe in paar_buendel:
         gewicht = _bytes(paar_prompt_bauen(paar_auftrag, gruppe))

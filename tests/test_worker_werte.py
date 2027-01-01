@@ -128,9 +128,13 @@ def test_sperr_pfade_brauchen_die_rechte_form(welt, name, ungueltig):
 # Naechster: test_sperr_pfade_brauchen_die_rechte_form prueft die Grobform,
 # nicht Punkt-Teilstuecke und Rand-Leerzeichen.
 # Plan U5b | „die Formprüfung der Sperr-Pfade für die Rechte-Dateien“.
-@pytest.mark.parametrize('name', ['BOT_ORT_BASH', 'WEITER_RECHTE'])
-@pytest.mark.parametrize('schlecht', ['X:/Probe/../Oben', 'X:/./Probe', 'X:/Probe/./Oben',
-                                      'X:/ Probe', 'X:/Probe '])
+# Werte in der passenden Grobform (U5b-Nachbesserung): die alte Grobform-Pruefung
+# von test_sperr_pfade_brauchen_die_rechte_form darf sie nicht schon abfangen,
+# sonst bleibt die neue Punkt-/Rand-Leerzeichen-/End-Punkt-Pruefung ungetestet.
+_U5B_SCHLECHT = ('Probe/../Oben', './Probe', 'Probe/./Oben', ' Probe', 'Probe ', 'Probe.')
+@pytest.mark.parametrize('name,schlecht',
+                         [('BOT_ORT_BASH', 'X:/' + s) for s in _U5B_SCHLECHT]
+                         + [('WEITER_RECHTE', '//x/' + s) for s in _U5B_SCHLECHT])
 def test_pfad_werte_ohne_punkt_ordner_und_rand_leerzeichen(welt, name, schlecht):
     m = modul(welt, **{name: None, 'TEXT': 'neutral'})
     ex.werte(welt.rechner, **{name: schlecht})

@@ -96,12 +96,16 @@ def _einsetzen(text, herkunft, werte, datei):
                                (n, datei, herkunft))
         if form is not None:
             teile = [t for t in re.split(r'[/\\]', werte[n]) if t]
-            ungueltig = [t for t in teile if t in ('.', '..') or t != t.strip()]
+            # Windows schneidet End-Punkte eines Teilstuecks ab; eine Sperre wie
+            # //x/Probe. wuerde deshalb ins Leere gehen.
+            ungueltig = [t for t in teile if t in ('.', '..') or t != t.strip()
+                         or t.endswith('.')]
             if ungueltig:
                 erwartet = ('X:/Ordner ohne Leerzeichen' if n == 'BOT_ORT_BASH'
                             else '//x/Ordner, Leerzeichen mitten im Teilstueck erlaubt')
-                raise WorkerFehler('Wert %s in %s: kein Teilstueck . oder .. und kein '
-                                   'Rand-Leerzeichen, erwartet %s (Quelle %s)' %
+                raise WorkerFehler('Wert %s in %s: kein Teilstueck . oder .., kein '
+                                   'Rand-Leerzeichen und kein End-Punkt, erwartet %s '
+                                   '(Quelle %s)' %
                                    (n, datei, erwartet, herkunft))
     suffix = Path(herkunft).suffix.lower()
     if suffix == '.xml':

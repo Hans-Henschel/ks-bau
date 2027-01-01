@@ -170,8 +170,9 @@ mitgeliefert; der Review-Bot hat keine solche Rechte-Datei. Zusätzlich ohne Vor
 und ohne Anführungszeichen eintragen; die übrigen Pfadteile stehen im Muster.
 `einsetzen()` prüft jeden benutzten Namen mit Endung `_RECHTE`: genau ein
 kleiner Laufwerksbuchstabe in `//x/Ordner`, nur Schrägstriche, nicht am Ende,
-keine leeren Pfadteile, kein Teilstück `.` oder `..` und kein Leerzeichen am
-Teilstück-Rand; ein Leerzeichen mitten in einem Teilstück bleibt erlaubt.
+keine leeren Pfadteile, kein Teilstück `.` oder `..`, kein Leerzeichen am
+Teilstück-Rand und kein End-Punkt (Windows schneidet End-Punkte ab, die Sperre
+liefe ins Leere); ein Leerzeichen mitten in einem Teilstück bleibt erlaubt.
 `BOT_ORT_BASH` verlangt entsprechend `X:/Ordner` mit großem Laufwerksbuchstaben
 und **ohne jedes Leerzeichen**, weil der Pfad unzitiert in Bash-Regeln steht.
 Falsche Form: lauter `WorkerFehler` mit Name und erwarteter Form, vor Ausgabe.
