@@ -4362,9 +4362,12 @@ def test_node(state: GraphState) -> dict:
         # Der Vertreter wartet ohne Lastplatz, nur der Worker haelt graph_pytest.
         with startkoordination.einlass("graph_pytest", state.get("set_id"),
                                       oertlich=cmd is oertlicher_cmd):
-            ausfuehren = subprocess.run if cmd is oertlicher_cmd else verteiler.lauf_vertreter
-            result = ausfuehren(cmd, capture_output=True, text=True,
-                                encoding="utf-8", errors="replace", **zusatz)
+            if cmd is oertlicher_cmd:
+                result = subprocess.run(cmd, capture_output=True, text=True,
+                                        encoding="utf-8", errors="replace", **zusatz)
+            else:
+                result = verteiler.lauf_vertreter(cmd, capture_output=True, text=True,
+                                                 encoding="utf-8", errors="replace", **zusatz)
         anzahl, uebersprungen = (
             e4_testbericht_zaehlen(bericht) if scharf else (None, None))
     finally:
