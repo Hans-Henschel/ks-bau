@@ -25,16 +25,16 @@ Du bekommst die Ausgabe des festen Skripts `scripts/worker_pr_tag.py` (JSON) und
 - Keine PR-Nummern-Listen ohne Alltagssatz.
 
 ## Harte Grenzen des Workers (Bauplan SYS-WORKER-01, Worker-Muster Punkt 7)
-Der Worker schließt, archiviert und startet nichts; ändert kein Repo-File (kein Commit, kein Push); legt keine Aufgaben an; schreibt nur den Bericht-Kommentar.
+Der Worker schließt, archiviert und startet nichts; ändert kein Repo-File (kein Commit, kein Push); legt keine Aufgaben an; schreibt nur den Bericht in die lokale Ablage und den Chat.
 
 ## Einordnung
 Der Lauf ist für eine von @@{EIGENTUEMER_NAME} eingerichtete Aufgabe der Windows-Aufgabenplanung gedacht. Die Kern-Ausnahme dafür gilt: `regeln/vor-jedem-bau-schritt-ueberhaupt/regel_ticket_start_auftrag_mini_2026-11-15_ticket-1978.md`, Absatz „Geplante Aufgaben der Windows-Aufgabenplanung“. Angelegt wird die Aufgabe nach @@{EIGENTUEMER_NAME}' Ja von einer Ticket-Sitzung (Befehl im Kopf von `pr-tag.task.xml`).
 
 ## Was der Lauf verändert
-Die Wirkung **des Starters** (`worker_start.py`) ist routine-unabhängig und steht in `_archive/worker/aufraeumen.md` (archiviert mit E7.11d, #2678), „Was der Lauf verändert“, Abschnitt A (fetch, Bericht-Kommentar, Marke, Fehlerkommentar, Temp-Datei, Modell-Aufruf); dorthin wird verwiesen. Das feste Skript `scripts/worker_pr_tag.py` ist nur lesend (`gh pr list`, `gh issue view`); W4 fügt keine neue Wirkungsart hinzu.
+Die Wirkung **des Starters** (`worker_start.py`) steht in den Punkten unten. Das feste Skript `scripts/worker_pr_tag.py` ist nur lesend (`gh pr list`, `gh issue view`); W4 fügt keine neue Wirkungsart hinzu.
 
-- Ein Kommentar an #@@{BERICHT_TICKET} je Lauf, auch bei null PRs (sonst sähe die Lücken-Erkennung des Starters eine falsche Lücke).
-- Bei Fehlschlag: Fehlerkommentar `pr-tag · Lauf <Datum> · FEHLER · …` plus Marke `wartet-auf-hans` (setzt der Starter). Sonst keine Marke, weil die Routine nie etwas zu melden hat.
+- Ein Bericht je Lauf in der lokalen Ablage (`worker.sqlite`), auch bei null PRs (sonst sähe die Lücken-Erkennung des Starters eine falsche Lücke), dazu die Chat-Ausgabe mit `ERGEBNIS`-Block. Kein Ticket-Kommentar, keine Marke (der Kopf hat kein `meldeziel`).
+- Bei Fehlschlag: Fehlerzeile `pr-tag · Lauf <Datum> · FEHLER · …` in der Ablage, im Chat `FEHLER · pr-tag · …`, Exit != 0 (scheitert die Ablage selbst, nur im Chat). Bei Erfolg nie Handlungsbedarf, weil die Routine nie etwas zu melden hat.
 - `gh`-Aufrufe des Skripts nur lesend: `gh pr list`, `gh issue view`.
 - Mit `modell: ja`: eine Temp-Datei `worker_prompt_*.txt` im System-Temp (vom Starter angelegt und sofort gelöscht) und ein Modell-Aufruf je Lauf (Kosten, Netz).
 - `git fetch origin` des Starters nur ohne `--trocken`.

@@ -106,7 +106,11 @@ Skripte werden erst ab U6 gelesen; diese Muster schalten den Betrieb nicht um.
 Sieben Bericht-Anleitungen liegen ebenfalls als Muster vor: `deadcode.md`,
 `systemzustand.md`, `pakete.md`, `pr-tag.md`, `regeln.md`, `regeln-paare.md`
 und `vorschlaege.md`. Sie benutzen nur `EIGENTUEMER_NAME` (neutraler Name)
-und `BERICHT_TICKET` (ohne Vorgabe, Ticketnummer der Berichte-Kommentare).
+und `BERICHT_TICKET` (ohne Vorgabe, nur noch in `regeln.md` für den
+lesenden Alt-Eingang der Neuerungen-Berichte). Die sechs Anleitungen mit
+Starter-Kopf beschreiben den heutigen Stand: Bericht in lokaler Ablage und
+Chat, kein Ticket-Kommentar und keine Marke ohne `meldeziel`. Der Alt-Eingang
+in `regeln.md` bleibt bis U6 beschrieben, liefert aber keine neuen Berichte.
 Leser: `auftrag_lesen()` in `scripts/worker_start.py` (deadcode, systemzustand,
 pakete, pr-tag, regeln, vorschlaege), `Aussen.lesen()` in
 `scripts/worker_pakete.py` (nur `pakete.md`, beide Lesewege; Paketlisten werden
@@ -116,6 +120,33 @@ Name und Ort zum Eintragen, bei `worker_regeln` vor dem ersten Modell-Aufruf.
 Herkunfts-Nummern, der Runner-Pfad `C:\ks-runner-py\Scripts\python.exe`
 (ausgelieferte Vorgabe `RUNNER_PYTHON`) und die festen Format-Texte
 `Wartet auf Hans`/`wartet-auf-hans` sowie die zitierten Ticket-Sätze bleiben Text.
+
+## Feed-Aufträge und Bot-Prompts
+
+`newsfeed.md` und `neuerungen.md` liegen als Muster mit Starter-Kopf vor;
+`morgen-briefing.md`, `neuerungen-prompt.md` und `spiele-ernte.md` sind
+Bot-Prompts ohne diesen Kopf. Sie benutzen die vorhandenen Namen für Eigentümer,
+Tickets, Repos und `BOT_ORT_BASH` (jeder frühere feste Bash-Ort). Die feste
+Ortsstruktur darunter (`Bau_System`, `Bau_System.fremd`, `ks-bau-installiert`)
+bleibt wie bei den Bot-Rollen bestehen.
+Zusätzlich ohne Vorgabe: `WERKZEUG_REPO` (Konto/Name des Werkzeug-Repos),
+`SPIEL_TITEL_2` (abweichender Anzeigename), `ERNTE_STAND_SPIEL_1`,
+`ERNTE_STAND_SPIEL_2` und `ERNTE_STAND_PAPIER` (Start-Commits der Erststand-Tabelle)
+sowie `ERNTE_PROJEKTE` (einzeilige Projekt-Liste samt Backticks für den Fall,
+dass der Bot die Projekte nicht auflisten kann). Nur im jeweiligen Muster
+benutzte Namen müssen beim Einsetzen gefüllt sein. Produktnamen, Herkunfts-Nummern
+und feste Ausgabe-Zeilen bleiben Text.
+
+Die eigenen Feed- und Repo-Listen bleiben Werkstatt-Dateien. Dieses Repo liefert
+nur `newsfeed.quellen.beispiel.json` (drei öffentliche Feeds) und
+`newsfeed.repos.beispiel.json` (Kunstkonto, Kunst-Repo und Kunst-Ticket).
+Beide erfüllen `pruefe_konfig()` in `scripts/worker_newsfeed.py` ohne Netz;
+die drei Zahlen `14`, `60`, `40` sind dessen feste Vertragswerte, keine Vorgaben
+für eigene Konten. Zum Einrichten beide Beispiele kopieren, das `.beispiel`
+aus dem Namen entfernen und Feeds sowie Konto/Repo/Ticket anpassen
+(siehe `11n_worker_newsfeed.md`). Die Beispiele werden nicht automatisch geladen.
+Bis U6 lesen Betrieb und Bots weiter die Werkstatt; diese Etappe stellt weder
+Leser noch Rollen oder Rechte um.
 
 ## Aufgaben-Vorlagen für einen anderen Rechner
 

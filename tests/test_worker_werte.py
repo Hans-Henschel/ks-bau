@@ -92,19 +92,48 @@ def test_ausgelieferte_auftraege_sind_mit_vorgaben_lesbar(tmp_path, monkeypatch)
     ex.werte(tmp_path / 'ablage_zustand/worker_werte_rechner.json',
              FIXDIENST_TICKET='4711', MANAGER_TICKET='4712',
              SPIELWISSEN_TICKET='4713', TEMP_RAEUM_ORT=r'Z:\Probe',
-             BERICHT_TICKET='4714', WERKSTATT_NAME='beispiel-werkstatt')
+             BERICHT_TICKET='4714', WERKSTATT_NAME='beispiel-werkstatt',
+             NEWSFEED_TICKET='4715', TICKET_REPO='beispiel-konto/tickets',
+             TICKET_KONTO='beispiel-konto', WERKZEUG_REPO='beispiel-konto/werkzeug',
+             BOT_ORT_BASH='Z:/Kunst_Ort', SPIEL_REPO_1='Spiel-Eins',
+             SPIEL_REPO_2='Spiel-Zwei', SPIEL_TITEL_2='Spiel Zwei',
+             ERNTE_TICKET='4716', ERNTE_STAND_SPIEL_1='a123456',
+             ERNTE_STAND_SPIEL_2='b123456', ERNTE_STAND_PAPIER='c123456',
+             ERNTE_PROJEKTE='`Spiel-Eins`, `Spiel-Zwei`, `beispiel-projekt`')
     for routine in ('wackler', 'runner', 'schlange', 'prueftermin', 'fixdienst',
                     'orte-bericht', 'orte-raeumen', 'spielwissen',
-                    'deadcode', 'systemzustand', 'pakete', 'pr-tag', 'regeln', 'vorschlaege'):
+                    'deadcode', 'systemzustand', 'pakete', 'pr-tag', 'regeln', 'vorschlaege',
+                    'newsfeed', 'neuerungen'):
         text = ww.lesen(routine + '.md', wurzel=ex.REPO)
         assert '@@{' not in text
         kopf = ws.auftrag_parsen(text, routine)
         assert kopf['routine'] == routine and kopf['prosa']
         if 'meldeziel' in kopf:
             assert kopf['meldeziel'] in ('4711', '4713')
-    # Paar-Auftrag ohne Starter-Kopf: nur lesbar, keine Luecke offen.
-    text = ww.lesen('regeln-paare.md', wurzel=ex.REPO)
-    assert '@@{' not in text and 'Paar' in text
+    # Paar-Auftrag und drei Bot-Prompts ohne Starter-Kopf: nur offene Luecken pruefen.
+    for name in ('regeln-paare.md', 'morgen-briefing.md', 'neuerungen-prompt.md',
+                 'spiele-ernte.md'):
+        text = ww.lesen(name, wurzel=ex.REPO)
+        assert text.strip() and '@@{' not in text, name
+
+
+# Naechster: test_ausgelieferte_muster_bestehen_ihre_leser prueft Beobachtung,
+# nicht die zwei ausgelieferten Konfig-Beispiel-Listen.
+# Plan Teil 4, Entscheide zu U5 | „in `ks-bau` liegt ein kurzes neutrales Beispiel unter eigenem Namen“.
+def test_beispiel_listen_bestehen_die_newsfeed_pruefung():
+    from scripts import worker_newsfeed as nf
+
+    ordner = ex.REPO / 'docs/worker'
+    repos = json.loads((ordner / 'newsfeed.repos.beispiel.json').read_bytes())
+    quellen = json.loads((ordner / 'newsfeed.quellen.beispiel.json').read_bytes())
+    # Derselbe lokale Formvertrag wie im Betrieb, ohne Abruf oder Modell.
+    nf.pruefe_konfig(repos, quellen)
+    assert 3 <= len(quellen['quellen']) <= 5
+    assert all(q['art'] == 'feed' for q in quellen['quellen'])
+    assert quellen['hinweis'].strip()
+    assert repos['konten'] == ['beispiel-konto']
+    assert repos['haupt_repo'] == 'beispiel-konto/beispiel-repo'
+    assert repos['ideen_sammel_ticket'] == 4711
 
 
 # Naechster: test_wert_wird_in_xml_und_json_maskiert prueft Maskierung,

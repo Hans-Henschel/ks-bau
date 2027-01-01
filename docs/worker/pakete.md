@@ -26,7 +26,7 @@ Du bekommst die Ausgabe des festen Skripts `scripts/worker_pakete.py` (JSON) und
 6. Erfinde nichts, was nicht in der JSON steht. Sage nichts über den Inhalt von Release-Notes; du hast sie nicht gesehen, nur den Link.
 
 ## Pin-Abweichungen
-`pin_abweichungen` (Ergebnis-Feld, `zaehlung.pin_abweichungen`) zeigt Pakete, die in den Anforderungslisten verschieden gepinnt sind, mit den Versionen je Liste und `hauptsprung` (verschiedene Hauptversion). Das ist ein Hinweis, kein Fehler und kein Fall: `requirements-ci-hosted.txt` ist der Freeze des Runner-venvs, `requirements-stack.lock.txt` die Sperrdatei des Stacks, ein Unterschied kann gewollt sein. Nenne in einem Satz die Zahl und die Pakete mit Hauptsprung; keine Marke, kein Handlungsbedarf.
+`pin_abweichungen` (Ergebnis-Feld, `zaehlung.pin_abweichungen`) zeigt Pakete, die in den Anforderungslisten verschieden gepinnt sind, mit den Versionen je Liste und `hauptsprung` (verschiedene Hauptversion). Das ist ein Hinweis, kein Fehler und kein Fall: `requirements-ci-hosted.txt` ist der Freeze des Runner-venvs, `requirements-stack.lock.txt` die Sperrdatei des Stacks, ein Unterschied kann gewollt sein. Nenne in einem Satz die Zahl und die Pakete mit Hauptsprung; kein Handlungsbedarf.
 
 ## Was du nicht tust
 - Keine Werkzeuge benutzen: keine Shell, keine Befehle, keine Dateien lesen, schreiben oder suchen. Du lieferst nur Text.
@@ -36,14 +36,14 @@ Du bekommst die Ausgabe des festen Skripts `scripts/worker_pakete.py` (JSON) und
 Der Worker ändert keine Paketliste (`requirements*.txt`, `package*.json`), hebt oder installiert kein Paket, schaltet auf GitHub nichts ein (kein Dependabot, keine Alerts), legt kein Ticket an, committet und pusht nichts. Er meldet und schlägt vor; Umsetzen geschieht nur auf @@{EIGENTUEMER_NAME}' Wort in einem normalen Ticket.
 
 ## Einordnung
-Der Lauf ist für eine von @@{EIGENTUEMER_NAME} eingerichtete Aufgabe der Windows-Aufgabenplanung gedacht (Z7), wöchentlich. Die Kern-Ausnahme dafür gilt: `regeln/vor-jedem-bau-schritt-ueberhaupt/regel_ticket_start_auftrag_mini_2026-11-15_ticket-1978.md`, Absatz „Geplante Aufgaben der Windows-Aufgabenplanung“. Angelegt wird die Aufgabe von @@{EIGENTUEMER_NAME} (Befehl im Kopf von `pakete.task.xml`). Die Marke „Wartet auf Hans“ setzt der Starter nur bei einer neu bekannten Sicherheitslücke in `melden` (Stufe 1, 2 oder ungeklärt); Lücken in reinen Mit-Abhängigkeiten (`mit_abhaengigkeit`) und reine Updates lösen nie eine Marke aus.
+Der Lauf ist für eine von @@{EIGENTUEMER_NAME} eingerichtete Aufgabe der Windows-Aufgabenplanung gedacht (Z7), wöchentlich. Die Kern-Ausnahme dafür gilt: `regeln/vor-jedem-bau-schritt-ueberhaupt/regel_ticket_start_auftrag_mini_2026-11-15_ticket-1978.md`, Absatz „Geplante Aufgaben der Windows-Aufgabenplanung“. Angelegt wird die Aufgabe von @@{EIGENTUEMER_NAME} (Befehl im Kopf von `pakete.task.xml`). Handlungsbedarf meldet der Starter nur bei einer neu bekannten Sicherheitslücke in `melden` (Stufe 1, 2 oder ungeklärt); Lücken in reinen Mit-Abhängigkeiten (`mit_abhaengigkeit`) und reine Updates lösen ihn nie aus.
 
 ## Was der Lauf verändert
 Grundlage: Plan `_archive/vorhaben/BAUPLAN_SYS-WORKER-01-W5.md` (Ebene B) und der Code von `scripts/worker_pakete.py`; der Starter ist unverändert (`worker_start.py`). Immer gilt: kein Commit, kein Push, kein Löschen im Repo, keine Änderung an einer Paketliste.
 
-**A. Starter** (`worker_start.py`, wie bei `aufraeumen`, siehe dort)
+**A. Starter** (`worker_start.py`)
 - `git fetch origin`, ohne `--prune`, nur ohne `--trocken`.
-- Ein öffentlicher Bericht-Kommentar je Lauf an #@@{BERICHT_TICKET}; die Marke `wartet-auf-hans` an #@@{BERICHT_TICKET} nur bei einer neuen Sicherheitslücke; bei einem Fehlschlag ein Fehlerkommentar und die Marke.
+- Der Starter schreibt nur in die lokale Ablage (`worker.sqlite`) und in den Chat (Bericht und `ERGEBNIS`-Block); er schreibt keinen Ticket-Kommentar und setzt keine Marke (der Kopf hat kein `meldeziel`). Handlungsbedarf meldet er nur bei einer neuen Sicherheitslücke; bei Fehlschlag stehen eine Fehlerzeile in Ablage und Chat und Exit != 0 (scheitert die Ablage selbst, nur im Chat).
 - Mit `modell: ja` (auch trocken): eine Temp-Datei `worker_prompt_*.txt` im System-Temp, angelegt und sofort gelöscht; ein Modell-Aufruf über `cli_adapter` (Kosten, Netz).
 
 **B. Festes Skript** (`worker_pakete.py`, nur lesend)

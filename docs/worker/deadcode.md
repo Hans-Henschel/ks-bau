@@ -34,14 +34,14 @@ Du bekommst die Ausgabe des festen Skripts `scripts/worker_deadcode.py` (JSON) u
 Der Worker löscht nichts, ändert keinen Code, räumt nicht auf, legt keine Whitelist und kein Ticket an, schließt und archiviert nichts, ändert kein Repo-File (kein Commit, kein Push). Er meldet nur.
 
 ## Einordnung
-Der Lauf ist für eine von @@{EIGENTUEMER_NAME} eingerichtete Aufgabe der Windows-Aufgabenplanung gedacht (Z7, monatlich). Die Kern-Ausnahme dafür gilt: `regeln/vor-jedem-bau-schritt-ueberhaupt/regel_ticket_start_auftrag_mini_2026-11-15_ticket-1978.md`, Absatz „Geplante Aufgaben der Windows-Aufgabenplanung“. Angelegt wird die Aufgabe nach @@{EIGENTUEMER_NAME}' Ja von einer Ticket-Sitzung (Befehl im Kopf von `deadcode.task.xml`). Voraussetzung: `python -m pip install -r requirements-worker.txt`; ohne die drei Pakete (`vulture`, `dead`, `radon`) endet der Lauf laut mit Fehlerkommentar und Marke.
+Der Lauf ist für eine von @@{EIGENTUEMER_NAME} eingerichtete Aufgabe der Windows-Aufgabenplanung gedacht (Z7, monatlich). Die Kern-Ausnahme dafür gilt: `regeln/vor-jedem-bau-schritt-ueberhaupt/regel_ticket_start_auftrag_mini_2026-11-15_ticket-1978.md`, Absatz „Geplante Aufgaben der Windows-Aufgabenplanung“. Angelegt wird die Aufgabe nach @@{EIGENTUEMER_NAME}' Ja von einer Ticket-Sitzung (Befehl im Kopf von `deadcode.task.xml`). Voraussetzung: `python -m pip install -r requirements-worker.txt`; ohne die drei Pakete (`vulture`, `dead`, `radon`) endet der Lauf laut mit einer Fehlerzeile in Ablage und Chat.
 
 ## Was der Lauf verändert
 Grundlage: Bauplan SYS-WORKER-01-W9 (Ebene B), `scripts/worker_deadcode.py` und `scripts/worker_start.py`. Immer gilt: kein Push, kein Remote-Löschen, kein Commit, kein `--force`; versionierte Dateien werden nicht editiert.
 
 **A. Starter** (`worker_start.py`)
 - `git fetch origin`, ohne `--prune`, nur ohne `--trocken`.
-- Ein öffentlicher Bericht-Kommentar je Lauf an #@@{BERICHT_TICKET}; die Marke `wartet-auf-hans` an #@@{BERICHT_TICKET} nur bei neuen Fällen; bei Fehlschlag Fehlerkommentar und Marke.
+- Der Starter schreibt nur in die lokale Ablage (`worker.sqlite`) und in den Chat (Bericht und `ERGEBNIS`-Block); er schreibt keinen Ticket-Kommentar und setzt keine Marke (der Kopf hat kein `meldeziel`). Handlungsbedarf meldet er nur bei neuen Fällen; bei Fehlschlag stehen eine Fehlerzeile in Ablage und Chat und Exit != 0 (scheitert die Ablage selbst, nur im Chat).
 - Mit `modell: ja` (auch trocken): Temp-Datei `worker_prompt_*.txt` im System-Temp, angelegt und sofort gelöscht; Modell-Aufruf über `cli_adapter` (Kosten, Netz).
 
 **B. Festes Skript** (`worker_deadcode.py`) ist nur lesend: `python -m vulture` (zweimal), `python -m dead`, `python -m radon cc` und `git rev-parse`/`git grep`. Es schreibt keine Datei und ändert keinen Zweig; ein einzelner Lauf dauert gemessen unter einer Minute. Einzige bekannte Nebenwirkung: `git` kann den Index auffrischen.
