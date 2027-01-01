@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -229,3 +230,49 @@ def test_w16_fehler_der_aufgabenplanung_ist_kein_erfolg(lauf, schalter, fehler, 
     assert satz in p.stdout
     assert "entfernt;" not in p.stdout
     assert "Dienst antwortet:" not in p.stdout
+
+
+def test_w16_alte_aufgabe_mit_rechtefehler_bricht_ab(lauf):
+    # Nachbar: test_w16_fehler_der_aufgabenplanung_ist_kein_erfolg; dort wird beim
+    # Einrichten nie das Nachsehen nach der alten Aufgabe verweigert.
+    p, calls = lauf(vorher=PLANER.replace("FEHLER", "Get-ScheduledTask:verweigert"))
+    namen = [c["name"] for c in calls]
+    assert p.returncode == 1, p.stdout + p.stderr
+    assert "fehlgeschlagen" in p.stdout
+    assert namen == ["Get-ScheduledTask"]
+    assert "Dienst antwortet:" not in p.stdout
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Gemessener Fehler in Windows PowerShell 5.1")
+def test_w16_zwei_python_im_suchpfad(tmp_path):
+    # Echter Get-DienstKontext, also ohne die Fixture lauf, die ihn ersetzt.
+    echt = Path(sys.executable).parent
+    ohne_python = tmp_path / "nur_pythonw"
+    zweiter = tmp_path / "WindowsApps"
+    for ordner, namen in ((ohne_python, ["pythonw.exe"]),
+                          (zweiter, ["pythonw.exe", "python.exe"])):
+        ordner.mkdir()
+        for name in namen:
+            (ordner / name).touch()  # Nur Treffer der Suche, wird nie gestartet.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("LANGFUSE_")}
+    env.update(KS_ABLAGE_ORDNER=str(tmp_path / "ablage"),
+               KS_COCKPIT_ORDNER=str(tmp_path / "cockpit"),
+               KS_ABO_PORT="12345", KS_COCKPIT_PORT="12346", KS_TEST_SKRIPT=str(SKRIPT),
+               KS_TEST_PFAD=os.pathsep.join(map(str, (ohne_python, echt, zweiter))))
+    code = r"""
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()
+. $env:KS_TEST_SKRIPT
+$env:PATH = $env:KS_TEST_PFAD
+Get-DienstKontext | ConvertTo-Json -Compress
+"""
+    # H6: 30 s nur Haengerschutz fuer den kurzen PS-Testprozess, keine Produktfrist.
+    p = subprocess.run([shutil.which("powershell"), "-NoProfile", "-NonInteractive",
+                        "-Command", code], env=env, stdin=subprocess.DEVNULL,
+                       capture_output=True, text=True, encoding="utf-8",
+                       errors="replace", timeout=30)
+    assert p.returncode == 0, p.stdout + p.stderr
+    kontext = json.loads(p.stdout)
+    assert os.path.samefile(kontext["pythonw"], echt / "pythonw.exe")
+    assert (kontext["port"], kontext["cockpit_port"]) == (12345, 12346)
+    assert Path(kontext["ziel"]) == tmp_path / "cockpit"
