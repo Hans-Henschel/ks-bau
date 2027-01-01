@@ -4048,17 +4048,11 @@ def _test_node_projekt(state, arbeitsbaum, commit_sha) -> dict:
             # Kein zweiter Parser und kein Zugriff auf einen oertlichen Report.
             code = (
                 'import sys,json,subprocess\nfrom pathlib import Path\n'
-                'sys.path.insert(0,sys.argv[1])\nimport ticket_sitzung as ts\n'
+                'sys.path.insert(0,sys.argv[1])\nimport verteiler_worker as vw\n'
                 'test=json.loads(sys.argv[2]); zaehlen=json.loads(sys.argv[3])\n'
                 'if test[0]=="@python": test[0]=sys.executable\n'
                 'if zaehlen[0]=="@python": zaehlen[0]=sys.executable\n'
-                'p=subprocess.run(test,stdin=subprocess.DEVNULL,capture_output=True)\n'
-                'sys.stdout.buffer.write(p.stdout); sys.stdout.buffer.flush()\n'
-                'sys.stderr.buffer.write(p.stderr); sys.stderr.buffer.flush()\n'
-                'roh=p.stdout.decode("utf-8","replace")+"\\n"+p.stderr.decode("utf-8","replace")\n'
-                'anzahl,mangel=ts._fremd_pruefe_testlauf(p.returncode,roh,zaehlen,Path.cwd())\n'
-                'Path(sys.argv[4]).write_text(json.dumps([anzahl,mangel]),encoding="utf-8")\n'
-                'sys.exit(p.returncode)\n')
+                'vw.prozess_ende(vw.projekt_testlauf(test,zaehlen,Path(sys.argv[4])))\n')
             befehl = verteiler.lauf_befehl(
                 [sys.executable, '-c', code, str(Path(REPO_ROOT) / 'scripts'),
                  json.dumps(['@python' if oertlicher_befehl[0] == sys.executable else oertlicher_befehl[0],

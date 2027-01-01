@@ -60,6 +60,7 @@ def welt(tmp_path, monkeypatch):
     git(ticket, 'config', 'user.email', 'test@localhost')
     git(ticket, 'config', 'core.autocrlf', 'false')
     schreiben(ticket / '.gitignore', b'_runtime/\n')
+    schreiben(ticket / 'config/verteiler.json', b'{"an":false}')
     schreiben(ticket / '.gitattributes', b'*.ps1 text eol=crlf\n')
     schreiben(ticket / 'offen.txt', b'vorher\n')
     schreiben(ticket / 'weg.txt', b'weg\n')
@@ -131,11 +132,11 @@ def welt(tmp_path, monkeypatch):
     return {'ticket': ticket, 'server': server, 'klon': klon, 'tmp': tmp_path, 'config': config}
 
 
-def auftrag(welt, dateien=None, stderr='', name='prompt.json'):
+def auftrag(welt, dateien=None, stderr='', name='prompt.json', *, extra=()):
     p = welt['ticket'] / '_runtime' / name
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps({'dateien': {} if dateien is None else dateien, 'stderr': stderr}), encoding='utf-8')
-    argv = [sys.executable, 'adapter.py', '--prompt-file', str(p)]
+    argv = [sys.executable, 'adapter.py', '--prompt-file', str(p), *extra]
     return argv, v.packen(argv, ticket_ordner=welt['ticket'])
 
 
@@ -870,8 +871,8 @@ def test_aenderung_in_derselben_sekunde_reist_mit(welt, monkeypatch, stelle):
             stempeln(p)
         return out
 
-    def baum_naht(wo, env, ausgelassen=()):
-        baum = echt_baum(wo, env, ausgelassen)
+    def baum_naht(wo, env, ausgelassen=(), *, pflicht=()):
+        baum = echt_baum(wo, env, ausgelassen, pflicht=pflicht)
         gesehen.append(w.lesen(wo, baum, 'offen.txt'))
         if len(gesehen) == 1:
             assert gesehen[-1] == hin, 'Worker-Basis verliert die offene Eingabe'
@@ -1149,19 +1150,25 @@ def test_uebernehmen_nach_abbruch_wiederholbar(welt, monkeypatch):
 
 
 def test_gleichnamige_runtime_datei_zweier_auftraege(welt, monkeypatch):
-    # V7: Der Prompt nennt absichtlich KEIN Runtime-Ziel. Sonst verlangt der
-    # neue Vertrag dessen direkte Rueckgabe statt der hier geprueften Trennung.
-    fake = welt['ticket'] / 'fake.py'
+    # V7 / Audit-Regel b,c: ignorierte Ergebnisse brauchen ein genanntes Ziel.
+    # Ein vorhandenes, nicht mitgereistes Produkt bleibt lokal; beide Ergebnisse
+    # bleiben weiterhin unabhaengig unter ihrem eigenen Akten-Ordner erhalten.
+    t = welt['ticket']
+    schreiben(t/'.gitignore', b'_runtime/\nberichte/\n')
+    schreiben(t/'berichte/bericht.txt', b'oertlich')
+    fake = t / 'fake.py'
     schreiben(fake, fake.read_bytes().replace(b'q=pathlib.Path(p);',
-        b'q=pathlib.Path("_runtime") / p;'))
-    _, a = auftrag(welt, {'bericht.txt': 'eins'})
+        b'q=pathlib.Path("berichte") / p;'))
+    extra = ('--out-dir', str(t/'berichte'))
+    _, a = auftrag(welt, {'bericht.txt': 'eins'}, extra=extra)
     ergebnis(welt, a, monkeypatch)
     v.uebernehmen(a)
-    _, b = auftrag(welt, {'bericht.txt': 'zwei'})
+    _, b = auftrag(welt, {'bericht.txt': 'zwei'}, extra=extra)
     ergebnis(welt, b, monkeypatch)
     v.uebernehmen(b)
     for fall, text in ((a, b'eins'), (b, b'zwei')):
-        assert (welt['ticket'] / '_runtime/verteiler' / fall['auftrag'] / 'bericht.txt').read_bytes() == text
+        assert (t / '_runtime/verteiler' / fall['auftrag'] / 'berichte/bericht.txt').read_bytes() == text
+    assert (t/'berichte/bericht.txt').read_bytes() == b'oertlich'
 
 
 def test_geheimnis_in_eingabe_und_beigabe_wird_nicht_geschoben(welt):
@@ -2126,9 +2133,11 @@ def test_ignorierte_ergebnisse_gehen_nicht_verloren(welt, monkeypatch, fall):
     produkt = t / 'produkte/neu.bin'
     if fall != 'neu':
         schreiben(produkt, b'Alter Inhalt')
+    # V7 / Audit-Regel b: neues ignoriertes Produkt ist ausdrueckliches Ausgabeziel.
+    extra = ('--out-dir', str(t/'produkte')) if fall == 'neu' else ()
     argv, a = auftrag(welt, {'produkte/neu.bin': None if fall == 'geloescht' else 'Ergebnis',
                              '__pycache__/x.pyc': 'Nebenprodukt',
-                             '.pytest_cache/v/cache/nodeids': 'Nebenprodukt'})
+                             '.pytest_cache/v/cache/nodeids': 'Nebenprodukt'}, extra=extra)
     if fall != 'neu':
         argv += ['--stand-ordner', str(produkt)]
         a = v.packen(argv, ticket_ordner=t)
@@ -2260,12 +2269,13 @@ def test_git_ordner_in_den_ergebnissen(welt, monkeypatch, mit_commit, ordner):
                      '"-c", "user.email=t@local", "-c", "core.hooksPath=NUL", '
                      '"commit", "-qm", "Test"], check=True, **schutz)\n')
     schreiben(t / 'modell.py', programm.encode())
-    argv = [sys.executable, 'modell.py']
+    # V7 / Audit-Regel b: auch der neue ignorierte Repo-Ordner braucht ein Ausgabeziel.
+    argv = [sys.executable, 'modell.py', '--out-dir', str(t/ordner)]
     a = v.packen(argv, ticket_ordner=t)
     ergebnis(welt, a, monkeypatch)
     code, _, stderr = v.uebernehmen(a)
     assert code == 0, stderr
-    ziel = t / ordner if not ordner.startswith('_runtime/') else t / '_runtime/verteiler' / a['auftrag'] / 'fremd'
+    ziel = t / ordner
     assert (ziel / 'nutz.txt').read_text() == 'gerettet'
     assert (t / 'weiter.txt').read_text() == 'fertig'
     assert not (ziel / '.git').exists()
@@ -2287,7 +2297,9 @@ def test_vorhandene_ignorierte_datei_ist_kein_konflikt(welt, monkeypatch, capsys
     t = welt['ticket']
     schreiben(t / '.gitignore', b'_runtime/\n*.privat\n')
     schreiben(t / 'bericht.privat', b'oertlich')
-    _, a = auftrag(welt, {'bericht.privat': 'Worker', 'zusatz.txt': 'fertig'})
+    # V7 / Audit-Regel b: genanntes Ausgabeziel, aber keine mitgereiste Eingabe.
+    _, a = auftrag(welt, {'bericht.privat': 'Worker', 'zusatz.txt': 'fertig'},
+                   extra=('--out-dir', str(t/'bericht.privat')))
     ergebnis(welt, a, monkeypatch)
     code, _, stderr = v.uebernehmen(a)
     ziel = t / '_runtime/verteiler' / a['auftrag'] / 'bericht.privat'
@@ -2651,13 +2663,18 @@ def test_ungeeignetes_nebenprodukt_kostet_nicht_das_ergebnis(welt, monkeypatch, 
     code, _, stderr = v.uebernehmen(a)
     assert Path(s['kopie']).exists()
     assert (Path(s['kopie']) / neben).exists()
-    if fall in ('genannt', 'versioniert', 'geheimnis'):
+    # V7 / Audit-Regel b: genanntes IGNORIERTES Nebenprodukt bleibt allein
+    # zurueck; versionierte Dateien bleiben dagegen Pflicht und scheitern laut.
+    if fall in ('versioniert', 'geheimnis'):
         assert code == (3 if fall == 'geheimnis' else 1), stderr
         assert not (t / 'fertig.txt').exists()
     else:
         assert code == 0, stderr
         assert (t / 'fertig.txt').read_text() == 'Bau-Ergebnis'
-        assert not (t / neben).exists()
+        if fall == 'genannt':
+            assert (t / neben).read_bytes() == b'vorher'
+        else:
+            assert not (t / neben).exists()
         assert all(wort in stderr for wort in (neben, s['rechner'], s['kopie']))
 
 
@@ -3239,6 +3256,7 @@ def test_unbestaetigter_abbruch_wird_ohne_beleg_nicht_bestaetigt(tmp_path, monke
 @pytest.mark.parametrize('zweig', ['main', 'ticket/4711-fremd', None])
 def test_abbrechen_aus_fremdem_ordner_meldet_die_grenze(tmp_path, monkeypatch, capsys, zweig):
     from types import SimpleNamespace
+    monkeypatch.setattr(v, 'ROOT', tmp_path)  # Kein echter Steuerbaum im Abbruch-Test.
     if zweig is not None:
         git(tmp_path, 'init', '-q')
         git(tmp_path, 'symbolic-ref', 'HEAD', 'refs/heads/' + zweig)

@@ -45,6 +45,332 @@ def projekt(welt, request):
     return dict(welt, projekt=p, projekt_origin=origin)
 
 
+@pytest.mark.parametrize('stand', ['steuer', 'projekt'])
+def test_genannte_wurzel_nimmt_keine_ignorierten_eingaben(projekt, monkeypatch, stand):
+    # Regel a / Fund 3: '.' ist keine Aufforderung, den ganzen Ignore-Baum zu lesen.
+    root = projekt['ticket'] if stand == 'steuer' else projekt['projekt']
+    schreiben(root/'.gitignore', (root/'.gitignore').read_bytes() + b'privat/\n')
+    schreiben(root/'privat/notiz.txt', b'Bleibt hier\n')
+    monkeypatch.chdir(root)
+    a = v.packen(v.LaufBefehl([sys.executable, '-c', 'pass', '.'], [], projekt['ticket']),
+                  ticket_ordner=projekt['ticket'])
+    summen = a['summen'] if stand == 'steuer' else a['projekt']['summen']
+    assert 'privat/notiz.txt' not in summen
+    assert '.' not in (a['runtime_ziele'] if stand == 'steuer' else a['projekt']['genannte_ziele'])
+
+
+@pytest.mark.parametrize('stand', ['steuer', 'projekt'])
+@pytest.mark.parametrize('ausgabe', ['.', 'dist'])
+def test_nebenprodukte_nur_aus_genanntem_unterordner(projekt, monkeypatch, stand, ausgabe):
+    # Regel b / Funde 2,4: Wurzel ist keine Erlaubnis fuer ignorierte Bauprodukte.
+    root, t = (projekt['ticket'] if stand == 'steuer' else projekt['projekt']), projekt['ticket']
+    schreiben(root/'.gitignore', (root/'.gitignore').read_bytes() + b'dist/\n')
+    schreiben(t/'produkt.py', b'from pathlib import Path\nimport sys\np=Path(sys.argv[2]); (p/"dist").mkdir(); (p/"dist/neu.txt").write_bytes(b"Neu\\n"); (p/"quelle.txt").write_bytes(b"Quelle\\n")\n')
+    a = v.packen([sys.executable, str(t/'produkt.py'), '--workspace-root', str(root),
+                  '--out-dir', str(root/ausgabe)], ticket_ordner=t)
+    vt.ergebnis(projekt, a, monkeypatch)
+    code, _, stderr = v.uebernehmen(a)
+    assert code == 0, stderr
+    assert (root/'quelle.txt').read_bytes() == b'Quelle\n'
+    assert (root/'dist/neu.txt').exists() == (ausgabe != '.')
+    if ausgabe == '.' and stand == 'projekt':
+        assert 'dist' in stderr
+
+
+@pytest.mark.parametrize('stand', ['steuer', 'projekt'])
+@pytest.mark.parametrize('art', ['gross', 'symlink', 'geheimnis'])
+def test_grosse_genannte_nebenprodukte_bleiben_auf_worker(projekt, monkeypatch, stand, art):
+    # Regel b / Fund 4: auch ausdruecklich benanntes ignoriertes Produkt darf nicht den Bau verlieren.
+    root, t = (projekt['ticket'] if stand == 'steuer' else projekt['projekt']), projekt['ticket']
+    schreiben(root/'.gitignore', (root/'.gitignore').read_bytes() + b'dist/\n')
+    zusatz = b' + b"\\nghp_" + b"A"*36' if art == 'geheimnis' else b''
+    schreiben(t/'gross.py', b'from pathlib import Path\nimport sys\np=Path(sys.argv[2]); (p/"dist").mkdir(); (p/"dist/gross.bin").write_bytes(b"x"*4097'+zusatz+b'); (p/"quelle.txt").write_bytes(b"Quelle\\n")\n')
+    a = v.packen([sys.executable, str(t/'gross.py'), '--workspace-root', str(root),
+                  '--out-dir', str(root/'dist')], ticket_ordner=t)
+    monkeypatch.setattr(v.w, 'DATEI_GRENZE', 4096)  # vorhandene GitHub-Grenze, kleine OS-Naht.
+    if art == 'symlink':
+        # OS-Naht wie der vorhandene Nebenprodukt-Test, kein Windows-Symlinkprivileg noetig.
+        original_link, original_readlink = Path.is_symlink, v.w.os.readlink
+        monkeypatch.setattr(Path, 'is_symlink', lambda p: (
+            p.name == 'gross.bin' and p.is_relative_to(projekt['tmp']/'arbeit')) or original_link(p))
+        monkeypatch.setattr(v.w.os, 'readlink', lambda p: 'nicht-mitnehmen' if Path(p).name == 'gross.bin'
+                            else original_readlink(p))
+    s = vt.ergebnis(projekt, a, monkeypatch)
+    assert v.uebernehmen(a)[0] == (3 if art == 'geheimnis' else 0)
+    if art == 'geheimnis':
+        assert not (root/'quelle.txt').exists()
+    else:
+        assert (root/'quelle.txt').read_bytes() == b'Quelle\n'
+    assert not (root/'dist/gross.bin').exists()
+    kopie = Path(s['kopie'])
+    if stand == 'projekt':
+        ergebnis = json.loads(v.w.lesen(t, v.w.holen(t, a['server'], a['ergebnis_ref']), v.w.META+'/ergebnis.json'))
+        kopie = Path(ergebnis['projekt']['kopie'])
+    assert (kopie/'dist/gross.bin').stat().st_size == 4097 + (41 if art == 'geheimnis' else 0)
+
+
+@pytest.mark.parametrize('stand', ['steuer', 'projekt'])
+@pytest.mark.parametrize('ausgabe', ['ordner', 'datei'])
+def test_ignorierte_vorhandene_datei_bleibt_ergebnis_im_steuerbaum(projekt, monkeypatch, stand, ausgabe):
+    # Regel c / Fund 2: lokales dist niemals ueberschreiben, kein Gesamt-Konflikt.
+    root, t = (projekt['ticket'] if stand == 'steuer' else projekt['projekt']), projekt['ticket']
+    schreiben(root/'.gitignore', (root/'.gitignore').read_bytes() + b'dist/\n')
+    schreiben(root/'dist/alt.txt', b'Oertlich\n')
+    schreiben(t/'dist.py', b'from pathlib import Path\nimport sys\np=Path(sys.argv[2]); p=p.parent if p.suffix else p; p.mkdir(exist_ok=True); (p/"alt.txt").write_bytes(b"Fern\\n")\n')
+    ziel = root/'dist' if ausgabe == 'ordner' else root/'dist/alt.txt'
+    a = v.packen([sys.executable, str(t/'dist.py'), '--out-dir', str(ziel)], ticket_ordner=t)
+    vt.ergebnis(projekt, a, monkeypatch)
+    assert v.uebernehmen(a)[0] == 0
+    assert (root/'dist/alt.txt').read_bytes() == b'Oertlich\n'
+    ablage = t/'_runtime/verteiler'/a['auftrag']
+    if stand == 'projekt':
+        ablage /= 'projekt'
+    assert (ablage/'dist/alt.txt').read_bytes() == b'Fern\n'
+    assert v.uebernehmen(dict(a, zustand='übernimmt'))[0] == 0
+
+
+@pytest.mark.parametrize('stand', ['steuer', 'projekt'])
+def test_genanntes_textziel_kommt_mit_oertlichen_pfaden_zurueck(projekt, monkeypatch, stand):
+    # Regeln a,c / Funde 5,6: Textziel aus dem Auftrag und geaenderte Texte rueckuebersetzen.
+    root, t = (projekt['ticket'] if stand == 'steuer' else projekt['projekt']), projekt['ticket']
+    prompt = root/'_runtime/auftrag.txt'
+    ziel = root/'_runtime/bericht.md'
+    schreiben(prompt, (ziel.as_posix()+'\n'+root.as_posix()).encode())
+    schreiben(t/'textziel.py', b'from pathlib import Path\nimport sys\np=Path(sys.argv[2]); text=p.read_text(); ziel=Path(text.splitlines()[0]); ziel.parent.mkdir(parents=True,exist_ok=True); ziel.write_text("Bericht"); p.write_text(text+"\\nerledigt")\n')
+    a = v.packen([sys.executable, str(t/'textziel.py'), '--prompt-file', str(prompt),
+                  '--workspace-root', str(root)], ticket_ordner=t)
+    vt.ergebnis(projekt, a, monkeypatch)
+    assert v.uebernehmen(a)[0] == 0
+    assert ziel.read_text() == 'Bericht'
+    assert prompt.read_text() == ziel.as_posix()+'\n'+root.as_posix()+'\nerledigt'
+
+
+@pytest.mark.parametrize('stand', ['steuer', 'projekt'])
+def test_absender_holt_fehlende_veroeffentlichte_spitze(projekt, monkeypatch, stand):
+    # Regel d / Fund 1: ohne HEAD-Zeile und mit fehlender main-Spitze kein Vollhistorien-Scan.
+    root, t = (projekt['ticket'] if stand == 'steuer' else projekt['projekt']), projekt['ticket']
+    schreiben(root/'historisch.txt', b'ghp_'+b'A'*36)
+    git(root, 'add', '.')
+    git(root, '-c', 'core.hooksPath=NUL', 'commit', '-qm', 'Schon veroeffentlicht')
+    git(root, 'push', '-q', 'origin', 'HEAD:main')
+    anderer = projekt['tmp']/('anderer-'+stand)
+    git(projekt['tmp'], 'clone', '-q', '-b', 'main', git(root, 'remote', 'get-url', 'origin'), str(anderer))
+    git(anderer, 'config', 'user.name', 'Test')
+    git(anderer, 'config', 'user.email', 'test@localhost')
+    schreiben(anderer/'neu.txt', b'Neue Spitze\n')
+    git(anderer, 'add', '.')
+    git(anderer, '-c', 'core.hooksPath=NUL', 'commit', '-qm', 'Neue Spitze')
+    spitze = git(anderer, 'rev-parse', 'HEAD')
+    git(anderer, 'push', '-q', 'origin', 'HEAD:main')
+    schreiben(root/'nur-lokal.txt', b'Nicht veroeffentlicht\n')
+    git(root, 'add', '.')
+    git(root, '-c', 'core.hooksPath=NUL', 'commit', '-qm', 'Nur lokal')
+    a = v.packen([sys.executable, '-c', 'pass', '--workspace-root', str(root)], ticket_ordner=t)
+    stand_akte = a if stand == 'steuer' else a['projekt']
+    bekannt = v._oertliche_commits_pruefen(dict(stand_akte, server=a['server']), nur_klon_refs=True)
+    assert spitze in bekannt
+    assert git(root, 'cat-file', '-t', spitze) == 'commit'
+    vt.ergebnis(projekt, a, monkeypatch)
+    assert v.uebernehmen(a)[0] == 0
+
+
+def test_fortsetzung_ohne_origin_netz_und_mit_neuem_tracking_ref(projekt, monkeypatch):
+    # Regel d / Funde 9,10: Wiederfinden passiert vor jeder Projekt-Netzpruefung.
+    vorbereiten(projekt)
+    p, t = projekt['projekt'], projekt['ticket']
+    a = v.packen(befehl(projekt), ticket_ordner=t)
+    vt.ergebnis(projekt, a, monkeypatch)
+    echt_atomar = v.w.atomar
+    def unterbrechen(pfad, daten):
+        if Path(pfad) == t/'offen.txt':
+            raise OSError('Halbe Uebernahme')
+        return echt_atomar(pfad, daten)
+    monkeypatch.setattr(v.w, 'atomar', unterbrechen)
+    with pytest.raises(OSError):
+        v.uebernehmen(a)
+    # Ein anderer Arbeitsbaum darf den Tracking-Ref fortschreiben.
+    git(p, 'update-ref', 'refs/remotes/origin/main', a['projekt']['eingabe'])
+    echt_git = v.w.git
+    def offline(root, *args, **kw):
+        if Path(root) == p and args[0] in ('ls-remote', 'fetch'):
+            pytest.fail('Fortsetzung braucht kein Projekt-origin')
+        return echt_git(root, *args, **kw)
+    monkeypatch.setattr(v.w, 'git', offline)
+    wieder = v.packen(befehl(projekt), ticket_ordner=t, nur_fortsetzen=True)
+    assert wieder is not None and wieder['auftrag'] == a['auftrag']
+    monkeypatch.setattr(v.w, 'atomar', echt_atomar)
+    assert v.uebernehmen(wieder)[0] == 0
+
+
+def test_buendel_hat_die_bestehende_dateigrenze(projekt, monkeypatch):
+    # Regel d: dieselbe Grenze gilt vor dem Transport auch fuer das Buendel.
+    import hashlib
+    # Einzeldateien bleiben unter der Grenze, nur ihr komprimiertes Buendel nicht.
+    for i in range(6):
+        daten = ''.join(hashlib.sha256(str((i, j)).encode()).hexdigest() for j in range(32))
+        schreiben(projekt['projekt']/('daten-'+str(i)+'.txt'), daten.encode())
+    monkeypatch.setattr(v.w, 'DATEI_GRENZE', 4096)
+    with pytest.raises(v.VerteilerFehler, match='Buendel ueber'):
+        v.packen(befehl(projekt), ticket_ordner=projekt['ticket'])
+    assert not list((projekt['ticket']/'_runtime/verteiler').glob('*.json'))
+    assert git(projekt['projekt'], 'for-each-ref', 'refs/ks-bundle') == ''
+
+
+def test_ticket_abbruch_markiert_projekt_und_steuerordner(projekt, monkeypatch):
+    # Regel e / Fund 13: unterschiedliche Ticketzweige, noch keine Akte.
+    p, t = projekt['projekt'], projekt['ticket']
+    git(t, 'checkout', '-qb', 'ticket/111-steuer')
+    git(p, 'checkout', '-qb', 'ticket/222-projekt')
+    monkeypatch.chdir(p)
+    monkeypatch.setattr(v, 'ROOT', t)
+    monkeypatch.setattr(v, 'auftraege', lambda nr: [])
+    assert v.main(['abbrechen', '--ticket', '222']) == 0
+    assert '222' in v._marken_lesen(t)
+    assert '222' in v._marken_lesen(p)
+
+
+@pytest.mark.parametrize('zaehlen', [False, True])
+def test_nicht_startbarer_projekt_test_bleibt_korrigierbares_rot(projekt, monkeypatch, zaehlen):
+    # Regel f / Fund 12: fehlendes Programm ist test_returncode=2, kein rot_tor_exit=3.
+    g = importlib.import_module('graph_prototype_w_graph2')
+    p, t = projekt['projekt'], projekt['ticket']
+    config = {'test': ['ks-test-programm-gibt-es-nicht-5548']}
+    if zaehlen:
+        config['test_zaehlen'] = ['python', '-c', 'print(1)']
+        schreiben(t/'scripts/verteiler_worker.py', Path(v.w.__file__).read_bytes())
+        schreiben(t/'scripts/ticket_sitzung.py', (
+            'import sys,runpy\nsys.path.insert(0,'+repr(str(v.ROOT/'scripts'))+')\n'
+            'globals().update(runpy.run_path('+repr(str(v.ROOT/'scripts/ticket_sitzung.py'))+'))\n').encode())
+    schreiben(p/'ks-projekt.json', json.dumps(config).encode())
+    monkeypatch.setattr(g, 'REPO_ROOT', t)
+    result = g._test_node_projekt({'set_id': 'fehlender-test'}, p, git(p, 'rev-parse', 'HEAD'))
+    assert result['test_returncode'] == 2, result
+    assert result.get('rot_tor_exit') != 3
+    assert 'nicht startbar' in '\n'.join(result['test_output_tail'])
+
+
+def test_windows_dword_ausgang_bleibt_erhalten(tmp_path):
+    # Regel f / Fund 11: echter Prozess ist fuer DWORD-Konvertierung noetig (V1).
+    import os
+    import subprocess
+    code = 4294963248
+    prozess = subprocess.run([sys.executable, '-c',
+        'import sys; sys.path.insert(0,'+repr(str(v.ROOT))+'); '
+        'from scripts.verteiler_worker import prozess_ende; prozess_ende('+str(code)+')'],
+        stdin=subprocess.DEVNULL, capture_output=True, timeout=vt.SCHUTZ_S)
+    assert prozess.returncode == (code if os.name == 'nt' else code & 255)
+
+
+@pytest.mark.parametrize('art', ['ohne_origin', 'untermodul'])
+def test_eingebettetes_nicht_packbares_projekt_bleibt_oertlich(projekt, monkeypatch, art):
+    # Regel g / Fund 7: die echte innere Git-Wurzel zaehlt, nicht die Pfad-Elternschaft.
+    p, t = projekt['projekt'], projekt['ticket']
+    ziel = t/'innen'
+    p.rename(ziel)
+    schreiben(t/'.gitignore', b'_runtime/\ninnen/\n')
+    if art == 'ohne_origin':
+        git(ziel, 'remote', 'remove', 'origin')
+    else:
+        git(ziel, 'update-index', '--add', '--cacheinfo', '160000,'+git(ziel, 'rev-parse', 'HEAD')+',sub')
+    cmd = [sys.executable, '-c', 'pass']
+    assert v.lauf_befehl(cmd, ziel, steuer_ordner=t) is cmd
+
+
+def test_direkter_projekt_lauf_verlangt_steuer_root(projekt, monkeypatch, capsys):
+    # Regel g: kein Packen/Akte im Projekt, laute 78 statt missdeutetem Steuerbaum.
+    monkeypatch.chdir(projekt['projekt'])
+    assert v.main(['lauf', '--', sys.executable, '-c', 'pass']) == 78
+    assert '--steuer-root' in capsys.readouterr().err
+    assert not (projekt['projekt']/'_runtime/verteiler').exists()
+
+
+@pytest.mark.parametrize('aufrufer', ['gegencheck', 'register', 'praxis', 'gegenprobe'])
+def test_abbruch_aufrufer_sucht_akten_im_befehls_steuerbaum(projekt, monkeypatch, aufrufer):
+    # Regel e / Fund 8: keine Kopie der Steuerwahl in den Abbruch-Aufrufern.
+    import subprocess
+    kanon = importlib.import_module('verteiler')
+    p, t = projekt['projekt'], projekt['ticket']
+    monkeypatch.chdir(p)
+    gesehen, kinder = [], []
+    argv = [sys.executable, '-c', 'pass', '--control-root', str(t)]
+    def strg_c(proc):
+        kinder.append(proc)
+        raise KeyboardInterrupt
+    def ende(oertlich, kennungen, ordner=None):
+        oertlich()
+        gesehen.extend(ordner())
+    monkeypatch.setattr(kanon, 'kennung_falls_aktiv', strg_c)
+    monkeypatch.setattr(kanon, 'oertlich_dann_fern', ende)
+    echt = subprocess.Popen
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            if aufrufer in ('gegencheck', 'register'):
+                gc = importlib.import_module('gegencheck')
+                if aufrufer == 'register':
+                    gc._ProzessRegister().popen_fn_fuer('test')(argv, cwd=p)
+                else:
+                    monkeypatch.setattr(gc, '_HERE', t/'scripts')
+                    prompt = t/'_runtime/prompt.md'
+                    schreiben(prompt, b'Pruefung')
+                    gc.run_adapter('claude', 'testmodell', prompt, None,
+                        werkstueck_ordner=p, popen_fn=lambda _argv, **kw: echt(argv, **kw))
+            elif aufrufer == 'praxis':
+                from scripts import praxis_lauf as pl
+                pl.fuehre_schritt(pl.Schritt('test', argv, cwd=str(p)))
+            else:
+                from scripts import gegenprobe_test as gp
+                gp._lauf_sichtbar(argv, str(p))
+        assert gesehen == [t]
+    finally:
+        for kind in kinder:
+            if kind.poll() is None:
+                kind.kill()
+            kind.communicate(timeout=vt.SCHUTZ_S)
+
+
+def test_register_abbruch_behaelt_die_steuerordner(projekt, monkeypatch):
+    # Fund 8: auch der Hauptthread-Abbruch nutzt den argv jedes registrierten Aufrufs.
+    from types import SimpleNamespace
+    gc = importlib.import_module('gegencheck')
+    kanon = importlib.import_module('verteiler')
+    p, t = projekt['projekt'], projekt['ticket']
+    monkeypatch.chdir(p)
+    gesehen = []
+    monkeypatch.setattr(kanon, 'kennung_falls_aktiv', lambda proc: [123, 1.0])
+    def ende(oertlich, kennungen, ordner=None):
+        oertlich()
+        gesehen.extend(ordner())
+    monkeypatch.setattr(kanon, 'oertlich_dann_fern', ende)
+    register = gc._ProzessRegister(popen=lambda *a, **k: SimpleNamespace(pid=123),
+        kill=lambda *a, **k: gc.adapter_puls.KillErgebnis(True, True, 'test', 'beendet'))
+    register.popen_fn_fuer('x')([sys.executable, 'cli_adapter.py', 'run', '--control-root', str(t)], cwd=p)
+    assert register.kille_alle()[2] == []
+    assert gesehen == [t]
+
+
+def test_gleichnamige_ignorierte_ergebnisse_haben_getrennte_ablagen(projekt, monkeypatch):
+    # Regel c: der gemeinsame Aktenbaum darf zwei gleichnamige Ergebnisse nicht zusammenwerfen.
+    p, t = projekt['projekt'], projekt['ticket']
+    for root in (p, t):
+        schreiben(root/'.gitignore', (root/'.gitignore').read_bytes()+b'dist/\n')
+        schreiben(root/'dist/alt.txt', b'Oertlich\n')
+    prompt = t/'_runtime/ziele.txt'
+    schreiben(prompt, ((t/'dist').as_posix()+' '+(p/'dist').as_posix()).encode())
+    schreiben(t/'beide.py', (
+        'from pathlib import Path\nimport sys\na=sys.argv\n'
+        'for flag,inhalt in (("--workspace-root",b"Projekt"),("--control-root",b"Steuer")):\n'
+        ' p=Path(a[a.index(flag)+1]); (p/"dist").mkdir(parents=True,exist_ok=True); (p/"dist/alt.txt").write_bytes(inhalt)\n').encode())
+    a = v.packen([sys.executable, str(t/'beide.py'), '--workspace-root', str(p),
+                  '--control-root', str(t), '--prompt-file', str(prompt)], ticket_ordner=t)
+    vt.ergebnis(projekt, a, monkeypatch)
+    assert v.uebernehmen(a)[0] == 0
+    for root in (p, t):
+        assert (root/'dist/alt.txt').read_bytes() == b'Oertlich\n'
+    ablage = t/'_runtime/verteiler'/a['auftrag']
+    assert (ablage/'steuer/dist/alt.txt').read_bytes() == b'Steuer'
+    assert (ablage/'projekt/dist/alt.txt').read_bytes() == b'Projekt'
+
+
 def befehl(welt):
     t, p = welt['ticket'], welt['projekt']
     return [sys.executable, str(t / 'zwei.py'), '--workspace-root', str(p),
@@ -219,6 +545,8 @@ def test_veralteter_projekt_klon_holt_origin_main(projekt, monkeypatch):
     p, t = projekt['projekt'], projekt['ticket']
     a = v.packen([sys.executable, '-c', 'pass', '--workspace-root', str(p)], ticket_ordner=t)
     vt.ergebnis(projekt, a, monkeypatch)
+    # Der erste Auftrag muss abgeschlossen sein: origin_main ist keine Identitaet.
+    assert v.uebernehmen(a)[0] == 0
     alt = git(p, 'rev-parse', 'HEAD')
     schreiben(p/'neu.txt', b'Veroeffentlicht\n')
     git(p, 'add', '.')
@@ -500,6 +828,7 @@ def test_projekt_zaehlt_im_selben_auftrag(projekt, monkeypatch, zahl):
               'test_zaehlen': ['python', 'zaehlen.py']}).encode())
     # Fremde Programm-Grenze: Test-Steuerbaum nutzt die echte Auswertung des
     # installierten Bau-Systems, statt deren umfangreiche Abhaengigkeiten zu kopieren.
+    schreiben(t/'scripts/verteiler_worker.py', Path(v.w.__file__).read_bytes())
     schreiben(t/'scripts/ticket_sitzung.py', (
         'import sys,runpy\nsys.path.insert(0,'+repr(str(v.ROOT/'scripts'))+')\n'
         'globals().update(runpy.run_path('+repr(str(v.ROOT/'scripts/ticket_sitzung.py'))+'))\n').encode())
@@ -667,6 +996,7 @@ def test_rot_vergleich_stoerung_und_vertreter_lifecycle(tmp_path, monkeypatch, t
     import subprocess
     kanon = importlib.import_module('verteiler')
     monkeypatch.setattr(kanon, 'verteiler_ticket', lambda *a: tmp_path)
+    monkeypatch.setattr(kanon, 'ticket_ordner_hier', lambda *a: tmp_path)
     echt_run = tor._run
 
     def run(cmd, repo):
