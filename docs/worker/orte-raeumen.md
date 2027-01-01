@@ -26,6 +26,12 @@ den Sammel-Kommentar am Ticket #4125 schreibt `wegwerf` nur mit `--ausfuehren`.
 Exit 0: Lauf durchgelaufen, auch mit Vorschlägen. Exit 1: Liste ungültig, Kindfehler oder
 unlesbares Kind-JSON (laut). Jeder Fehler-Exit bleibt in der Starter-Ablage `art=fehler` und macht die Tafel rot. Der Fehlertext enthält den vollständigen JSON-Bericht (auch mit leeren `eintraege`) samt stderr; ohne JSON enthält er Parse-Ursache, stdout und stderr. Warnungen und Ergebnisse der anderen Orte bleiben so sichtbar, ohne den Fehler als normalen Bericht abzulegen.
 
+Am Ende ruft das Skript mit `--ausfuehren` zusätzlich `scripts/kommentar_sperre.py` auf (#5842, FS-6),
+auch wenn ein Räum-Ort vorher scheiterte. Es verlängert die Sperre gegen fremde Kommentare in `ks-bau`
+um sechs Monate, sobald sie weniger als 150 Tage gilt, also etwa einmal im Monat. Fehlt sie, ist sie
+abgelaufen oder hat sie eine andere Art, setzt es sie nicht selbst: Exit 1, die Tafel wird rot, zuerst
+@@{EIGENTUEMER_NAME} fragen. Das Ergebnis steht im JSON unter `eintraege["kommentar-sperre"]`.
+
 Die optionale Mechanik `messdaten` startet `scripts/messdaten_raeumen.py --json`,
 mit `--ausfuehren` nur bei Stellung `raeumen`. M1-Freigabe und Kern-Einbau bleiben
 Pflicht. M1 ist in `ks-bau` eingeschaltet; der Wecker aus `@@{WERKSTATT_NAME}` räumt Messdaten
