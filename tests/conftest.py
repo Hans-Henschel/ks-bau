@@ -80,7 +80,8 @@ os.environ["KS_RECHNER_NAME"] = "test-neutral"
 # und graph_starter._STEUER_ENV. Folge: der neu durchgereichte Sitzungs-Papier-Ort
 # lenkt die Test-Welten nicht um. Tests mit eigenem Papier-Ort setzen ihn selbst.
 # Alle weiteren Orts-Variablen bleiben unveraendert.
-os.environ.pop("KS_PAPIER_ROOT", None)
+# Der Wert wird nur fuer die Erzeugnisse in `pytest_sessionstart` gemerkt (M3).
+_PAPIER_ORT_AUFRUFER = os.environ.pop("KS_PAPIER_ROOT", None)
 # Wie oben: Worker-Module binden die Werkstatt schon beim Import, eine gesetzte Variable schluege REPO_ROOT.
 os.environ.pop("KS_AUFTRAG_ORT", None)
 
@@ -1121,6 +1122,9 @@ def pytest_sessionstart(session):
     idempotent (Stempel). Unter xdist nur im Steuerprozess (Arbeiter tragen `workerinput`); die Arbeiter
     starten erst danach. Nur das echte Repo, Wegwerf-Welten der Tests bekommen ihre Erzeugnisse selbst.
     Ein Fehler wird laut als Warnung gemeldet, nie still.
+
+    Papier-Ort nur fuer diesen Aufruf: der gemerkte `KS_PAPIER_ROOT` des Aufrufers, sonst abgeleitet aus
+    diesem Repo, nie aus dem Arbeitsordner (sonst landet die Regelkarte im Hauptordner des Systems).
     """
     for zeile in _VORLADE_AUSFAELLE:
         warnings.warn(zeile, UserWarning)
@@ -1130,7 +1134,12 @@ def pytest_sessionstart(session):
         if str(_SCRIPTS) not in sys.path:
             sys.path.insert(0, str(_SCRIPTS))
         import regeln_index
-        regeln_index.stelle_erzeugnisse_bereit()
+        os.environ["KS_PAPIER_ROOT"] = ((_PAPIER_ORT_AUFRUFER or "").strip()
+                                        or regeln_index.wurzeln.papier_basis(workspace_root=str(_REPO_ROOT)))
+        try:
+            regeln_index.stelle_erzeugnisse_bereit()
+        finally:
+            os.environ.pop("KS_PAPIER_ROOT", None)  # #5810: fuer alle Tests bleibt sie entfernt
     except Exception as exc:  # noqa: BLE001 - jede Ursache laut melden, die Sitzung nicht abbrechen
         warnings.warn("Erzeugnisse (W2-E2) nicht bereitgestellt: %s: %s - Tests, die Regelkarte/Lagen/"
                       "MEMORY.md lesen, koennen scheitern." % (type(exc).__name__, exc), UserWarning)
