@@ -25,14 +25,29 @@ function Invoke-AufgabenBefehl {
     & $Name @Argumente
 }
 
+function Test-PythonStartet {
+    param([string]$Python)
+    # '""' kommt als leeres Programm an; ein nacktes "" verschluckt PowerShell 5.1.
+    try {
+        & $Python -c '""' | Out-Null
+        return $LASTEXITCODE -eq 0
+    } catch {
+        return $false  # Laesst sich nicht starten: der naechste Treffer ist dran.
+    }
+}
+
 function Get-DienstKontext {
-    # Der Suchpfad kann mehrere Treffer liefern: der erste mit python.exe daneben gilt.
+    # Der Suchpfad kann mehrere Treffer liefern: der erste, dessen python.exe
+    # daneben auch startet, gilt.
     $pythonw = Get-Command pythonw.exe -CommandType Application -All -ErrorAction Stop |
         ForEach-Object { $_.Source } |
-        Where-Object { Test-Path -LiteralPath (Join-Path (Split-Path -Parent $_) 'python.exe') -PathType Leaf } |
+        Where-Object {
+            $daneben = Join-Path (Split-Path -Parent $_) 'python.exe'
+            (Test-Path -LiteralPath $daneben -PathType Leaf) -and (Test-PythonStartet $daneben)
+        } |
         Select-Object -First 1
     if (-not $pythonw) {
-        throw 'python.exe neben pythonw.exe fehlt. Nichts wurde eingerichtet.'
+        throw 'Kein startendes python.exe neben pythonw.exe. Nichts wurde eingerichtet.'
     }
     $python = Join-Path (Split-Path -Parent $pythonw) 'python.exe'
     # Bestehender Ausgabeort-/Port-Vertrag, keine zweite Pfad- oder Port-Vorgabe.

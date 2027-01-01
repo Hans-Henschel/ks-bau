@@ -261,8 +261,10 @@ def test_w16_zwei_python_im_suchpfad(tmp_path):
         echt = tmp_path / "interpreter" / "Scripts"
         (echt / "pythonw.exe").touch()  # Nur Treffer der Suche, wird nie gestartet.
     ohne_python = tmp_path / "nur_pythonw"
+    kaputt = tmp_path / "kaputtes_paar"  # python.exe liegt da, startet aber nicht.
     zweiter = tmp_path / "WindowsApps"
     for ordner, namen in ((ohne_python, ["pythonw.exe"]),
+                          (kaputt, ["pythonw.exe", "python.exe"]),
                           (zweiter, ["pythonw.exe", "python.exe"])):
         ordner.mkdir()
         for name in namen:
@@ -272,7 +274,7 @@ def test_w16_zwei_python_im_suchpfad(tmp_path):
     env.update(KS_ABLAGE_ORDNER=str(tmp_path / "ablage"),
                KS_COCKPIT_ORDNER=str(tmp_path / "cockpit"),
                KS_ABO_PORT="12345", KS_COCKPIT_PORT="12346", KS_TEST_SKRIPT=str(SKRIPT),
-               KS_TEST_PFAD=os.pathsep.join(map(str, (ohne_python, echt, zweiter))))
+               KS_TEST_PFAD=os.pathsep.join(map(str, (ohne_python, kaputt, echt, zweiter))))
     code = r"""
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()

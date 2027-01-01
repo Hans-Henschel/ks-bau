@@ -1324,10 +1324,10 @@ def unabhaengige_werte(daten):
 
 
 # E8c-3: strukturell begrenzter lokaler Eingabeweg, keine Artefakt-Hashes.
-Z5_ABO_AKTIONEN = frozenset(('preis', 'erstpreis', 'ende', 'weiter', 'neu',
+Z5_ABO_AKTIONEN = frozenset(('preis', 'erstpreis', 'ende', 'absagen', 'weiter', 'neu',
                             'aufladung', 'keine', 'zuruecknehmen'))
 Z5_ABO_KNOEPFE = frozenset(('sichern', 'zu', 'auf', 'doppelja', 'weiter',
-                           'keine', 'neu', 'undo', 'verlauf'))
+                           'keine', 'neu', 'absagen', 'undo', 'verlauf'))
 
 
 # Code-Stueck bzw. Stueck im Vorlagen-Text (Rueckstriche). Ein „//“ oder ein
