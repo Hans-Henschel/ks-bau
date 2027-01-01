@@ -1336,11 +1336,11 @@ def freigeben(ticket: Ticket, ordner_pfad=None) -> None:
 
 
 @contextlib.contextmanager
-def einlass(stelle: str, set_id: str, **kwargs):
+def einlass(stelle: str, set_id: str, *, oertlich=False, **kwargs):
     """``with einlass("cli_adapter", set_id): <schwerer Start>`` -- Platz bis zum Ende gehalten."""
-    # E1: nur der Vertreter von Bau/Pruefung braucht hier keinen Platz.
-    # Worker sowie oertliche Adapter, Tests und andere Stellen bleiben in der Reihe.
-    if stelle in ("build", "gegencheck"):
+    # Vertreter warten ohne Lastplatz; oertliche Projekt-Tests und Worker
+    # halten ihren eigenen Platz weiterhin bis zum Ende.
+    if not oertlich and stelle in ("build", "gegencheck", "graph_pytest"):
         import verteiler
         if verteiler.aktiv():
             yield None

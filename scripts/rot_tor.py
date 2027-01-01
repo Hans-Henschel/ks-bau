@@ -25,7 +25,7 @@ def _run(argv, repo):
         return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
 
 
-def rot_tor_pruefen(repo, base, head):
+def rot_tor_pruefen(repo, base, head, *, verteilt=False):
     """Return (0/2/3, message); malformed or unavailable tools are exit 3."""
     try:
         basis = _run(["git", "merge-base", str(base), str(head)], repo)
@@ -41,13 +41,26 @@ def rot_tor_pruefen(repo, base, head):
                              and Path(path).suffix != ".md"))
                    for path in diff.stdout.split("\0")):
             return 0, "Rot-Tor: nur Papier (.md) geändert, nicht anwendbar"
-        result = _run([
-            sys.executable, str(Path(__file__).with_name("rot_vor_gruen.py")),
-            "--repo", str(Path(repo).resolve()), "--base", basis.stdout.strip(),
-            "--head", str(head), "--json",
-        ], repo)
+        cmd = [sys.executable, str(Path(__file__).with_name("rot_vor_gruen.py")),
+               "--repo", str(Path(repo).resolve()), "--base", basis.stdout.strip(),
+               "--head", str(head), "--json"]
+        if verteilt:
+            import verteiler
+            # HEAD benennt auf dem Worker nicht den Schnappschuss. Der genaue
+            # Ticket-Commit wird noch vor dem Transport oertlich aufgeloest.
+            kennung = _run(['git', 'rev-parse', str(head)], repo)
+            if kennung.returncode != 0 or not kennung.stdout.strip():
+                return 3, 'Infrastruktur: nicht pruefbar: Ticket-HEAD unlesbar'
+            cmd[cmd.index('--head') + 1] = kennung.stdout.strip()
+            cmd[1] = str(Path(repo).resolve() / 'scripts/rot_vor_gruen.py')
+            cmd = verteiler.lauf_befehl(cmd, repo)
+        result = _run(cmd, repo)
     except (OSError, subprocess.SubprocessError) as exc:
         return 3, f"Infrastruktur: nicht pruefbar: {exc}"
+    if verteilt:
+        grund = verteiler.lauf_stoerung(result.returncode, result.stderr)
+        if grund is not None:
+            return 3, 'Infrastruktur: Verteiler-Stoerung: ' + grund
     if result.returncode not in (0, 2, 3):
         return 3, (f"Infrastruktur: nicht pruefbar: unbekannter Ausgang {result.returncode}; "
                    f"stdout={result.stdout}; stderr={result.stderr}")
@@ -76,7 +89,11 @@ def rot_tor_graph(repo, head, ergebnis):
     """Keep test failures distinct from unavailable red-proof infrastructure."""
     if ergebnis["test_returncode"] != 0:
         return {**ergebnis, "rot_tor_exit": None}
-    code, message = rot_tor_pruefen(repo, "origin/main", head)
+    import verteiler
+    if verteiler.verteiler_ticket(repo) is not None:
+        code, message = rot_tor_pruefen(repo, "origin/main", head, verteilt=True)
+    else:
+        code, message = rot_tor_pruefen(repo, "origin/main", head)
     sys.stderr.write("[ROT-TOR] " + message + "\n")
     if code == 0:
         return {**ergebnis, "rot_tor_exit": 0}

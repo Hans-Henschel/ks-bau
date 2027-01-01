@@ -35,7 +35,9 @@ ERWARTET = {
     ("ticket_sitzung.py", "_nach_landen", "landen"),
     ("cli_adapter.py", "cmd_run", "cli_adapter"),
     ("cli_adapter.py", "cmd_run", "helfer"),  # E7.12e a: --helfer-lauf, Rang 2, quelle=cli_adapter
-    # Ein Aufruf im Worker, beide literalen Zweige der Stellenwahl.
+    # Worker: freier Test-Befehl sowie beide literalen Adapter-Zweige.
+    ("verteiler_worker.py", "ausfuehren", "graph_pytest"),
+    ("graph_prototype_w_graph2.py", "beispiel_node", "graph_pytest"),
     ("verteiler_worker.py", "ausfuehren", "helfer"),
     ("verteiler_worker.py", "ausfuehren", "cli_adapter"),
     ("build.py", "cmd_build", "build"),
