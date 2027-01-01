@@ -64,7 +64,7 @@ def rot_tor_pruefen(repo, base, head, *, verteilt=False):
             cmd[1] = str(Path(steuer) / 'scripts/rot_vor_gruen.py')
             cmd = verteiler.lauf_befehl(cmd, repo, steuer_ordner=steuer)
         result = _run(cmd, repo)
-    except (OSError, subprocess.SubprocessError) as exc:
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
         return 3, f"Infrastruktur: nicht pruefbar: {exc}"
     if verteilt:
         grund = verteiler.lauf_stoerung(result.returncode, result.stderr)
@@ -99,10 +99,13 @@ def rot_tor_graph(repo, head, ergebnis):
     if ergebnis["test_returncode"] != 0:
         return {**ergebnis, "rot_tor_exit": None}
     import verteiler
-    if verteiler.lauf_befehl([], repo) != []:
-        code, message = rot_tor_pruefen(repo, "origin/main", head, verteilt=True)
-    else:
-        code, message = rot_tor_pruefen(repo, "origin/main", head)
+    try:
+        if verteiler.lauf_befehl([], repo) != []:
+            code, message = rot_tor_pruefen(repo, "origin/main", head, verteilt=True)
+        else:
+            code, message = rot_tor_pruefen(repo, "origin/main", head)
+    except (OSError, ValueError) as exc:
+        code, message = 3, 'Infrastruktur: nicht pruefbar: ' + str(exc)
     sys.stderr.write("[ROT-TOR] " + message + "\n")
     if code == 0:
         return {**ergebnis, "rot_tor_exit": 0}

@@ -209,14 +209,15 @@ def beiwerk(pfad):
     return any(t in ('__pycache__', '.pytest_cache', 'node_modules') for t in p.parts) or p.suffix == '.pyc'
 
 
-def nutzdateien(ordner):
+def nutzdateien(ordner, *, beiwerk_auslassen=True):
     """Dateinamen rekursiv, ohne Git-Verwaltung (auch .git-Dateien)."""
     for basis, dirs, namen in os.walk(ordner):
         if any(n.lower() == '.git' for n in dirs + namen):
             print('[verteiler] Git-Verwaltung ausgelassen: ' + str(basis), file=sys.stderr, flush=True)
-        dirs[:] = [d for d in dirs if d.lower() != '.git' and not beiwerk(d)]
+        dirs[:] = [d for d in dirs if d.lower() != '.git' and
+                   (not beiwerk_auslassen or not beiwerk(d))]
         for name in namen:
-            if name.lower() != '.git' and not beiwerk(name):
+            if name.lower() != '.git' and (not beiwerk_auslassen or not beiwerk(name)):
                 yield Path(basis) / name
 
 
@@ -256,7 +257,7 @@ def git_ordner(wo, *, ignorierte=True):
     return sorted(repos)
 
 
-def index_baum(wo, env, ausgelassen=(), *, pflicht=()):
+def index_baum(wo, env, ausgelassen=(), *, pflicht=None):
     """Roh-Baum im privaten Index; eingebettete Repos sind normale Nutzdateien."""
     repos = git_ordner(wo)
     ignoriert = [p.decode('utf-8').rstrip('/') for p in git(
@@ -266,9 +267,10 @@ def index_baum(wo, env, ausgelassen=(), *, pflicht=()):
     git(wo, '--attr-source=' + leer, '-c', 'core.autocrlf=false',
         'add', '-A', '--', '.', *(':(exclude)' + p for p in ausschluss), env=env)
     pfade = sorted({p.relative_to(wo).as_posix() for repo in repos
-                    for p in nutzdateien(Path(wo) / repo)
+                    for p in nutzdateien(Path(wo) / repo, beiwerk_auslassen=pflicht is not None)
                     if p.relative_to(wo).as_posix() not in ausgelassen and
-                    (not any(repo == i or repo.startswith(i + '/') for i in ignoriert)
+                    (pflicht is None or
+                     not any(repo == i or repo.startswith(i + '/') for i in ignoriert)
                      or genannt(p.relative_to(wo).as_posix(), pflicht))})
     if pfade:
         blobs = textgit(wo, 'hash-object', '-w', '--no-filters', '--stdin-paths',
@@ -502,12 +504,12 @@ def genannt(name, ziele):
 
 
 def _ignorierte_aufnehmen(kopie, env, *, geschuetzt=(), ziele=(), scan=None, geheim=None,
-                          ausgelassen=None):
-    """Ignorierte Nutzdateien: ungeeignete Nebenprodukte behalten, nicht verlieren.
+                          ausgelassen=None, nur_genannte=False):
+    """Steuer-Nutzdateien erhalten; nur im Projekt auf genannte Ziele begrenzen.
 
-    Versionierte Dateien bleiben Pflicht. Ignorierte Dateien brauchen eine
-    ausdrueckliche Erlaubnis; grosse/verknuepfte Exemplare bleiben vor Ort.
-    Die Groessenentscheidung faellt vor dem Lesen und vor Git add.
+    Mitgereiste und genannte Dateien sind Pflicht: ungeeignet scheitert laut.
+    Unbenannte grosse/verknuepfte Nebenprodukte bleiben auf dem Worker.
+    Die Groessenentscheidung faellt auch ohne Scanner vor Lesen und Git add.
     """
     namen, funde = [], []
     if ausgelassen is None:
@@ -518,20 +520,27 @@ def _ignorierte_aufnehmen(kopie, env, *, geschuetzt=(), ziele=(), scan=None, geh
         if roh:
             p = roh.decode('utf-8').rstrip('/')
             if p in repos:
-                kandidaten.update(f.relative_to(kopie).as_posix() for f in nutzdateien(kopie / p))
+                kandidaten.update(f.relative_to(kopie).as_posix() for f in nutzdateien(
+                    kopie / p, beiwerk_auslassen=nur_genannte))
             else:
                 kandidaten.add(p)
     for name in sorted(kandidaten):
         p = Path(name)
-        if p.parts[0] == META or beiwerk(p):
+        if (p.parts[0] == META or p.suffix == '.pyc' or
+                any(teil in ('__pycache__', '.pytest_cache') for teil in p.parts) or
+                (nur_genannte and 'node_modules' in p.parts)):
             continue
         voll = kopie / p
         pflicht = name in geschuetzt or genannt(name, ziele)
         grund = ('Symlink' if voll.is_symlink() else
                  'Datei ueber 100 MiB (GitHub-Grenze; E7)' if voll.is_file() and
                  voll.stat().st_size > DATEI_GRENZE else '')
-        if grund and scan is not None:
+        if grund:
+            if pflicht:
+                raise TransportFehler(grund + ': ' + name)
             ausgelassen[name] = grund
+            if scan is None:
+                continue
             # Auch zurueckbleibende Dateien haben keinen Geheimnis-Freibrief.
             # Zeilenweise mit Vorgaenger: unveraenderter Scanner inkl. Split-Pass,
             # keine gekappte Stichprobe und kein erneutes Lesen des Bestands.
@@ -549,7 +558,7 @@ def _ignorierte_aufnehmen(kopie, env, *, geschuetzt=(), ziele=(), scan=None, geh
                             break
                         vorher = zeile
             continue
-        if not pflicht:
+        if nur_genannte and not pflicht:
             continue
         if p.parts[0] == '_runtime' or any(name.startswith(r + '/') for r in repos):
             continue
@@ -676,7 +685,8 @@ def _projekt_baum(kopie, env, *, pflicht=(), scan=None, geheim=None, ausgelassen
                   funde=None):
     """Beide Staende benutzen dieselbe Nebenprodukt- und Baum-Regel."""
     weg, gefunden = _ignorierte_aufnehmen(kopie, env, geschuetzt=pflicht, ziele=pflicht,
-                                         scan=scan, geheim=geheim, ausgelassen=ausgelassen)
+                                         scan=scan, geheim=geheim, ausgelassen=ausgelassen,
+                                         nur_genannte=True)
     if funde is not None:
         funde.extend(gefunden)
     # Ignorierte Runtime-Dateien sind im Steuerbaum separat erfasst. Im Projekt
@@ -827,7 +837,7 @@ def ausfuehren(angaben, *, pause=time.sleep):
         mitgereist = {p.decode('utf-8') for p in git(
             kopie, 'ls-tree', '-r', '--name-only', '-z', eingabe).split(b'\0') if p}
         _ignorierte_aufnehmen(kopie, index_env, geschuetzt=mitgereist)
-        vorher = index_baum(kopie, index_env, pflicht=mitgereist)
+        vorher = index_baum(kopie, index_env)
         if projekt_kopie is not None:
             projekt_env = {'GIT_INDEX_FILE': str(projekt_kopie / '.git/ks-verteiler-index')}
             shutil.copy2(projekt_kopie / '.git/index', projekt_env['GIT_INDEX_FILE'])
@@ -839,7 +849,8 @@ def ausfuehren(angaben, *, pause=time.sleep):
         # Nur mitgereiste Runtime-Eingaben nach der Umschreibung erfassen.
         # Kein Lesen des unveraenderten Repo-Bestands.
         runtime_vorher = {p.relative_to(kopie).as_posix(): summe(p.read_bytes())
-                          for p in nutzdateien(runtime) if p.is_file()} if runtime.exists() else {}
+                          for p in nutzdateien(runtime, beiwerk_auslassen=False)
+                          if p.is_file()} if runtime.exists() else {}
         befehl = [ersetzen(arg, karte) for arg in paket['argv']]
         if befehl[0] == '@python':
             befehl[0] = sys.executable
@@ -889,16 +900,10 @@ def ausfuehren(angaben, *, pause=time.sleep):
             scan=scan, geheim=geheim)
         # Fundorte stehen strukturiert im Ergebnis. Die Uebernahme meldet sie
         # NACH der Pfaduebersetzung, auch bei binaerer lauf-Ausgabe.
-        nachher_baum = index_baum(kopie, index_env, ausgelassen,
-                                   pflicht=mitgereist | set(paket['genannte_ziele']))
+        nachher_baum = index_baum(kopie, index_env, ausgelassen)
         aktuell = unterschied(kopie, vorher, nachher_baum)
-        runtime_pflicht = mitgereist | set(paket['genannte_ziele'])
-        runtime_namen = {p.relative_to(kopie).as_posix() for p in nutzdateien(runtime)
-                         if genannt(p.relative_to(kopie).as_posix(), runtime_pflicht)} if runtime.exists() else set()
-        steuer_ignoriert = _ignorierte_meldung(kopie, runtime_pflicht)
-        if steuer_ignoriert:
-            stderr += ('\n[verteiler] Ignorierte Steuer-Ordner kommen nicht zurueck: ' +
-                       ', '.join(steuer_ignoriert)).encode()
+        runtime_namen = {p.relative_to(kopie).as_posix() for p in nutzdateien(runtime, beiwerk_auslassen=False)
+                         if p.relative_to(kopie).as_posix() not in ausgelassen} if runtime.exists() else set()
         aktuell.update(runtime_namen)
         aktuell.update(runtime_vorher)
         aktuell.difference_update(ausgelassen)
