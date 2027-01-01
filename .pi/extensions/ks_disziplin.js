@@ -12,7 +12,7 @@ const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const WIEDER_TIMEOUT_MS = 15000;
 // Node-Standard 1 MiB: bei Überschreitung sichtbarer Aufruf-Ausfall.
 const MAX_BUFFER = 1024 * 1024;
-const KOPF = "KS-DISZIPLIN-REMINDER v1\nDISZIPLIN-KERN (Reaktivierung — verbindliche Formulierung kanonisch: AGENTS.md):";
+const KOPF = "DISZIPLIN-KERN (Reaktivierung; verbindlich: AGENTS.md):";
 
 function hinweis(ctx, text) {
   if (ctx?.ui?.notify) ctx.ui.notify(text, "warning");
@@ -27,8 +27,9 @@ export default function ksDisziplin(pi) {
     try {
       const titel = readFileSync(path.join(ROOT, "regeln/disziplin_kern_titel.txt"), "utf8")
         .split(/\r?\n/).filter((zeile) => zeile.trim() && !zeile.trimStart().startsWith("#"));
-      // Dateivertrag: 12 Titel (SYS-06); fehlerhafte Quelle sichtbar überspringen.
-      if (titel.length !== 12) throw new Error(`Erwartet: 12 Titel, erhalten: ${titel.length}`);
+      // Dateivertrag: 6 Titel (SYS-06); fehlerhafte Quelle sichtbar überspringen. Dieselbe Zahl:
+      // TITEL_ZAHL (agy_lifecycle_adapter.py), DISZIPLIN_TITEL_ERWARTET (papier_check.py).
+      if (titel.length !== 6) throw new Error(`Erwartet: 6 Titel, erhalten: ${titel.length}`);
       teile.push(KOPF + "\n" + titel.join("\n"));
     } catch (e) {
       hinweis(ctx, `KS: Disziplin-Erinnerung übersprungen: ${e.message}`);

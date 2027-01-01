@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 TITEL_DATEI = Path(__file__).resolve().parents[2] / "regeln" / "disziplin_kern_titel.txt"
-TITEL_KOPF = "KS-Disziplin-Kern (Quelle regeln/disziplin_kern_titel.txt):"
+TITEL_KOPF = "DISZIPLIN-KERN (Reaktivierung; verbindlich: AGENTS.md):"
 EREIGNIS_ANFAENGE = ("<task-notification", "<agent-message")
 STILL_ENV = "KS_SELBSTLAUF_STILL"
 _NUMMER = re.compile(r"^\d+\.\s+")

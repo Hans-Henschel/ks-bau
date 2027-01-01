@@ -326,7 +326,7 @@ def test_session_start_injiziert_wieder_und_zwoelf_titel(tmp_path, monkeypatch, 
     text = _nachricht(_ereignis(monkeypatch, capsys, "session-start",
                                 {"cwd": str(tmp_path), "conversationId": "k1"}))
     assert text.startswith("Wieder: ticket-9 \u00b7 \u00c4nderung")
-    assert len(_titel()) == 12 and all(t in text for t in _titel())
+    assert len(_titel()) == 6 and all(t in text for t in _titel())
     assert wieder_rufe() == [{"argv": ["--werkzeug", "antigravity"], "daten": {"cwd": str(tmp_path)}}]
     assert nachzug_rufe() == [{"argv": ["--start"], "daten": {
         "cwd": str(tmp_path), "source": "startup", "session_id": "k1"}}]

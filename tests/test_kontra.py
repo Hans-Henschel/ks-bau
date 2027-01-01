@@ -831,9 +831,9 @@ def _papier_motor_naht(monkeypatch, tmp_path, version="1.19.0"):
         allowed = {p.relative_to(ws).as_posix() for p in ws.glob("*.md")}
         assert len(allowed) == 2 and set(rights["read"]) == {"*"} | allowed
         assert all(rights["read"][p] == "allow" for p in allowed)
-        assert overlay["plugins"] == [str((_REPO / '.opencode/plugins' / name).resolve()) for name in (
-            'ks_gate_hook', 'ks_disziplin_reminder', 'ks_kontext_melder',
-            'ks_wieder', 'ks_session_title', 'ks_bericht')]
+        assert overlay["plugins"] == [*(str((_REPO / '.opencode/plugins' / name).resolve()) for name in (
+            'ks_gate_hook', 'ks_kontext_melder',
+            'ks_wieder', 'ks_session_title', 'ks_bericht')), "-ks-disziplin-reminder"]
         assert "plugin" not in overlay
         assert not any(p.read_text(encoding="utf-8") in prompt_text for p in ws.glob("*.md"))
         spawned.append((list(argv), str(ws)))

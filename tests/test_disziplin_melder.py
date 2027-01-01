@@ -37,7 +37,9 @@ def test_melder_gibt_titeldatei_wortgleich_aus(melder, monkeypatch, capsys):
     soll = [z for z in QUELLE.read_text(encoding="utf-8").splitlines()
             if z.strip() and not z.startswith("#")]
     assert melder.TITEL_DATEI == QUELLE
-    assert _block(_lauf(melder, monkeypatch, capsys)).splitlines()[1:] == soll
+    zeilen = _block(_lauf(melder, monkeypatch, capsys)).splitlines()
+    assert zeilen[0] == "DISZIPLIN-KERN (Reaktivierung; verbindlich: AGENTS.md):"
+    assert zeilen[1:] == soll
 
 
 def test_melder_ohne_feste_zahl(melder, monkeypatch, capsys, tmp_path):

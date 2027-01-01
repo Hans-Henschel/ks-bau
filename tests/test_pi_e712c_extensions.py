@@ -284,9 +284,9 @@ def test_kein_aktueller_text_keine_kerne(run, actions):
 def test_disziplin_wieder_einmal_und_systemprompt_bleibt(run, extensions):
     out = run([event("session_start"), event("before_agent_start"), event("before_agent_start")],
               extensions=extensions)
-    assert len(TITEL.splitlines()) == 12
+    assert len(TITEL.splitlines()) == 6
     for result in out["results"][1:]:
-        assert result["messages"][0]["content"].split("kanonisch: AGENTS.md):\n", 1)[1].split("\n\n")[0] == TITEL
+        assert result["messages"][0]["content"].split("verbindlich: AGENTS.md):\n", 1)[1].split("\n\n")[0] == TITEL
         assert result["systemPrompt"].startswith("BASIS")
         assert "KS-Set: ticket-2983" in result["systemPrompt"]
     assert "Wieder: ticket-2983" in out["results"][1]["messages"][0]["content"]

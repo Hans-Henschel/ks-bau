@@ -4,7 +4,7 @@
 Duenne Uebersetzung auf bestehende Kerne (kein eigener Pruef- oder Nachzug-Code):
   --event session-start   wieder_melder.py --werkzeug antigravity (Wieder-Zeile),
                           nachzug.py --start (Chef/Mini; Ticket stumm),
-                          die 12 Titel aus regeln/disziplin_kern_titel.txt (Disziplin-Kern).
+                          die 6 Titel aus regeln/disziplin_kern_titel.txt (Disziplin-Kern).
   --event pre-invocation  nachzug.py (Weg UserPromptSubmit), nur bei invocationNum == 1
                           (erster Modellaufruf einer Nutzer-Eingabe, nicht je Werkzeug-Schleife).
 
@@ -54,9 +54,10 @@ START_SEKUNDEN = 5
 # 20 s. Konsequenz: der Kern darf seinen Abruf voll auslaufen lassen; haengt er laenger als 16 s,
 # wird er abgebrochen und das Modell laeuft ohne Nachzug-Hinweis weiter (stderr nennt es).
 NACHZUG_SEKUNDEN = 16
-# Dateivertrag SYS-06 (wie .pi/extensions/ks_disziplin.js): genau 12 nummerierte Titel.
-TITEL_ZAHL = 12
-TITEL_KOPF = "KS-Disziplin-Kern (12 Titel, Quelle regeln/disziplin_kern_titel.txt):"
+# Dateivertrag SYS-06: genau 6 nummerierte Titel. Dieselbe Zahl: ksDisziplin()
+# (.pi/extensions/ks_disziplin.js), DISZIPLIN_TITEL_ERWARTET (scripts/papier_check.py).
+TITEL_ZAHL = 6
+TITEL_KOPF = "DISZIPLIN-KERN (Reaktivierung; verbindlich: AGENTS.md):"
 _NUMMER = re.compile(r"^\d+\.\s+")
 
 
