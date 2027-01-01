@@ -1486,7 +1486,16 @@ def test_nachpruefung_nennt_kontingent_als_grund(monkeypatch, welt, aufrufer):
             call()
         assert "Kontingent" in str(exc.value)
         assert ks.bis_kurz(zeile["reset"]) in str(exc.value)
+        assert "bei einem neuen Aufruf frueher gehen" not in str(exc.value)
     assert len(aufrufe) == 2
+
+    # Meldet die Wahl "frueher moeglich", reicht jeder Weg das in seinen Text.
+    wahl = es.Wahl(None, None, None, None, None, "Test-Wahl", (),
+                   ks._zeit(zeile["reset"]), True)
+    monkeypatch.setattr(es, "waehle", lambda *a, **kw: wahl)
+    with pytest.raises((ValueError, RuntimeError, ws.WorkerFehler)) as exc:
+        call()
+    assert "bei einem neuen Aufruf frueher gehen" in str(exc.value)
 
 
 @pytest.mark.parametrize("spaeter", ["merker", "stand"])
