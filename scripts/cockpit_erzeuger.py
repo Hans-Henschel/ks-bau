@@ -15,7 +15,7 @@ import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from copy import deepcopy
 from datetime import date, datetime
 from pathlib import Path
@@ -805,14 +805,36 @@ def _quell_dateisperre(quelle, ziel):
     return lauf_sperre(ziel, 'realkosten.lock') if quelle == 'realkosten' else nullcontext()
 
 
+# Quellen-Grenze von realkosten: Import, beide Preisschritte und Sperre laufen im
+# Sammler selbst; ihr Fehler faellt wie im Kindprozess nur diese Quelle aus.
+PREIS_FEHLER = (ImportError, SyntaxError, ValueError, TypeError, KeyError, OSError, OverflowError)
+
+
+def _sperre_ausfall(quelle, versuch, start, exc):
+    """Ohne Sperre wird nichts geschrieben; Rueckgabe und Index tragen den Ausfall."""
+    text = " ".join(f"Sperre: {exc}".splitlines())
+    print(f"{quelle}: {text}", file=sys.stderr, flush=True)
+    return {"schema": 1, "quelle": quelle, "erzeugt_um": None, "versuch_um": versuch,
+            "zustand": "ausgefallen", "fehler": {"art": "exit", "text": text, "seit": versuch},
+            "dauer_s": time.monotonic() - start, "daten": None, "schreibfehler": True}
+
+
 def _sammeln_quelle(quelle, befehl, ziel, *, zeitgrenze=ZEITGRENZE_S, uhr=jetzt_iso):
     pfad = Path(ziel) / 'assets/daten' / (quelle + '.json')
     pfad.parent.mkdir(parents=True, exist_ok=True)
-    with _quell_dateisperre(quelle, ziel):
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(_quell_dateisperre(quelle, ziel))
+        except OSError as exc:
+            return _sperre_ausfall(quelle, uhr(), time.monotonic(), exc)
         alt, alt_fehler = _alte_huelle(pfad, quelle)
+    preis_fehler = None
     if quelle == 'realkosten':
-        from cockpit_realkosten_quelle import preisteil, preisstand, preisteil_einsetzen, PREIS_WARNUNG
-        preis_beginn = preisstand(preisteil())
+        try:
+            from cockpit_realkosten_quelle import preisteil, preisstand, preisteil_einsetzen, PREIS_WARNUNG
+            preis_beginn = preisstand(preisteil())
+        except PREIS_FEHLER as exc:
+            preis_fehler = exc
     versuch, start = uhr(), time.monotonic()
     if quelle in ("system", "leistung"):
         # E6/V13: Prometheus exakt zur späteren erzeugt_um-Zeit abfragen,
@@ -892,7 +914,11 @@ def _sammeln_quelle(quelle, befehl, ziel, *, zeitgrenze=ZEITGRENZE_S, uhr=jetzt_
             modus = {"reissleine": True, "vollprobe_um": time.time()}
             json_schreiben(messpfad, modus)
             fehler = ("ungueltig", f"Ticket-Merkzettel: {exc}; Merkzettel neu angelegt (Reißleine aktiv)")
-    with _quell_dateisperre(quelle, ziel):
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(_quell_dateisperre(quelle, ziel))
+        except OSError as exc:
+            return _sperre_ausfall(quelle, versuch, start, exc)
         ueberholt = False
         if quelle == 'realkosten':
             # Ein Dienst kann waehrend der Quelle bereits neu geschrieben haben.
@@ -917,26 +943,29 @@ def _sammeln_quelle(quelle, befehl, ziel, *, zeitgrenze=ZEITGRENZE_S, uhr=jetzt_
                       "versuch_um": versuch, "zustand": "ausgefallen",
                       "fehler": {"art": fehler[0], "text": " ".join(fehler[1].splitlines()), "seit": seit},
                       "dauer_s": time.monotonic() - start, "daten": None if alt is None else alt["daten"]}
-        if quelle == 'realkosten' and huelle['daten'] is not None:
+        if quelle == 'realkosten':
             # Die letzte gute Huelle bleibt bei einem Fehler im Preisschritt intakt.
-            d = deepcopy(huelle['daten'])
             try:
-                p = preisteil(konten=d.get('konten_orca'))
-                if fehler is not None or ueberholt:
-                    # Die Daten stammen nicht aus diesem Lauf: ihr Stand entscheidet.
-                    nachrechnen = (preisstand(p) != preisstand(d['preisliste']) or
-                        PREIS_WARNUNG in d['kacheln']['rk_bringt']['pillen'])
-                else:
-                    nachrechnen = preisstand(p) != preis_beginn
-                preisteil_einsetzen(d, p, nachrechnen=nachrechnen)
-                schema_pruefen(quelle, d)
-                huelle['daten'] = d
-            except (ValueError, TypeError, KeyError, OSError, OverflowError) as exc:
+                if preis_fehler is not None:
+                    raise preis_fehler
+                if huelle['daten'] is not None:
+                    d = deepcopy(huelle['daten'])
+                    p = preisteil(konten=d.get('konten_orca'))
+                    if fehler is not None or ueberholt:
+                        # Die Daten stammen nicht aus diesem Lauf: ihr Stand entscheidet.
+                        nachrechnen = (preisstand(p) != preisstand(d['preisliste']) or
+                            PREIS_WARNUNG in d['kacheln']['rk_bringt']['pillen'])
+                    else:
+                        nachrechnen = preisstand(p) != preis_beginn
+                    preisteil_einsetzen(d, p, nachrechnen=nachrechnen)
+                    schema_pruefen(quelle, d)
+                    huelle['daten'] = d
+            except PREIS_FEHLER as exc:
                 # Quellen-Grenze: nur realkosten faellt aus, Gesamtindex laeuft weiter.
                 huelle.update(zustand='ausgefallen',
                     erzeugt_um=None if alt is None else alt['erzeugt_um'],
                     daten=None if alt is None else alt['daten'],
-                    fehler={'art': 'ungueltig', 'text': 'Preisteil: ' + str(exc),
+                    fehler={'art': 'ungueltig', 'text': ' '.join(('Preisteil: ' + str(exc)).splitlines()),
                             'seit': alt['fehler']['seit'] if alt is not None and alt['zustand'] == 'ausgefallen' else huelle['versuch_um']})
         if quarantaene_diagnose is not None:
             # Additive Diagnose der aktuellen Lesung, auch bei letzter guter Zahl.

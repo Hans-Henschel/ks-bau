@@ -73,6 +73,22 @@
     return `<div><div class="ae-zeile${kopf ? '' : ' ae-unter'}">${kopf ? `<h3>${esc(p.name)}</h3>${balken}` : `<span class="ae-name">${esc(a.name)}</span><span class="ae-notiz">${esc(notiz)}</span>`}<span class="ae-aktion">${akt}</span>${geldfeld(k, x, a.titel + ', Preis im Monat', x?.betrag ?? (n ?? ''), n === null ? 'offen' : '')}</div>${kopf && notiz ? `<p class="ae-notiz" style="padding-bottom:8px">${esc(notiz)}</p>` : ''}${x ? panel(k, (n === null ? '' : auswahl(k, x, 'Ab wann gilt der neue Preis?', wahlAb(a))) + tun(k) + fehlertext(k, x)) : ''}${e.has(ke) ? panel(ke, auswahl(ke, e.get(ke), `${esc(a.titel)}: Hast Du ${esc(st.monat)} noch bezahlt?`, wahlEnde()) + tun(ke, 'Abo beenden') + fehlertext(ke, e.get(ke))) : ''}</div>`;
   }
   const lageText = () => st.uebersicht.meldung;
+  // Hat der aktuelle Stand noch eine Stelle, an der dieses Formular erscheint?
+  function hatOrt(k) {
+    const [art, p, n] = JSON.parse(k);
+    if (art === 'neu') return true;
+    if (art !== 'laden') return !!abschnitt(p, n);
+    const anb = st.anbieter.find(a => a.name === p);
+    return !!anb?.aufladbar && (n === 'oben' || anb.abos.length > 0 || anb.aufladungen.zahl > 0);
+  }
+  // Getipptes ohne Stelle bleibt lesbar; speichern laesst es sich nicht mehr.
+  function waise(k) {
+    const x = e.get(k), [art, p, n] = JSON.parse(k);
+    const titel = art === 'laden' ? p + ' Aufladung' : n === 'Abo' ? p : n.startsWith(p) ? n : p + ' ' + n;
+    const betrag = x.betrag === undefined ? '' : `<label class="ae-f">Betrag${geldfeld(k, x, titel + ', getippter Betrag', x.betrag).replace('<input ', '<input readonly ')}</label>`;
+    const tag = x.tag ? `<label class="ae-f">Tag<input class="ae-text" type="date" readonly ${f(k, 'tag')} value="${esc(x.tag)}"></label>` : '';
+    return panel(k, `<span class="ae-name">${esc(titel)}</span>${betrag}${tag}<p class="ae-fehler" role="alert">Dieses Abo gibt es nicht mehr</p><span class="ae-tun"><button type="button" class="ae-knopf" ${aid('zu', k)} data-act="zu" data-k="${esc(k)}">Verwerfen</button></span>`);
+  }
   function zeichnen() {
     // Entwurf A: die bekannten Anbieter haben einen festen Platz; neue stehen
     // danach in Dienstreihenfolge. Keine Umordnung nach veraenderten Preisen.
@@ -82,7 +98,9 @@
     const aufgaben = [...st.aufgaben];
     // Eine Antwort kann die Aufgabe erledigt haben, waehrend ihr Formular noch
     // offen ist (unklarer Ausgang / inzwischen geaenderter Text). Nicht verstecken.
+    const waisen = [...e.keys()].filter(k => !hatOrt(k)).map(waise).join('');
     for (const [k] of e) {
+      if (!hatOrt(k)) continue;
       const [art, p, n, ab] = JSON.parse(k);
       if (art === 'erstpreis' && !aufgaben.some(a => a.art === 'erstpreis' && erstKey(a) === k))
         aufgaben.push({art: 'erstpreis', anbieter: p, name: n, ab, text: 'Deine noch offene Eingabe für ' + p + ' ' + n});
@@ -108,14 +126,19 @@
       return `<section class="ae-anb"><div class="ae-zeile"><h3>${esc(p.name)}</h3>${balken}<span class="ae-aktion"></span><span class="ae-gesamt">${esc(p.summe)}</span></div>${p.aufladbar ? `<div class="ae-zeile ae-unter"><span class="ae-name">Aufladungen</span><span class="ae-notiz${off ? ' ae-offen' : ''}">${l.zahl ? (l.zahl > 1 ? `${l.zahl} im ${esc(st.monat)}, zuletzt ` : '') + (['heute', 'gestern'].includes(l.zuletzt) ? '' : 'am ') + esc(l.zuletzt) : off ? 'noch offen' : 'keine im ' + esc(st.monat)}</span><span class="ae-aktion">${auf(k, 'Aufgeladen', 'ae-knopf', p.name + ' aufgeladen')}</span><span class="ae-gesamt">${off ? '' : esc(l.summe)}</span></div>${e.has(k) ? ladenPanel(k, p.name) : ''}` : ''}${p.abos.map(a => aboZeile(p, a, false)).join('')}</section>`;
     }).join('');
     const kn = K('neu'), xn = e.get(kn), bp = xn && bekannt(xn.name), off = aufg.length;
-    const ausblick = st.abos_jetzt !== st.abos_naechst ? ` Abos ab ${esc(st.naechster)}:${geld(st.abos_naechst)} statt ${geld(st.abos_jetzt)}.` : '';
+    const ausblick = st.abos_jetzt !== st.abos_naechst ? ` Abos ab ${esc(st.naechster)}: ${geld(st.abos_naechst)} statt ${geld(st.abos_jetzt)}.` : '';
     return `<div class="ae-a-oben${off ? '' : ' ae-voll'}"><div><h2 tabindex="-1" data-titel>Du zahlst im ${esc(st.monat)}</h2><div class="ae-summe"><b data-summe>${geld(st.summe)}</b><span data-delta></span></div><p class="ae-stand">${off ? 'Mindestens, bis alles eingetragen ist.' : 'Alles eingetragen.'}${ausblick}</p></div>${off ? `<section class="ae-tafel ae-fehlt" aria-label="Das fehlt noch"><ul>${aufg.join('')}</ul></section>` : ''}</div>
       <div class="ae-a-listenkopf"><h2>Anbieter und Abos</h2>${auf(kn, 'Neues Abo', 'ae-knopf')}</div>
       ${xn ? panel(kn, `<label class="ae-f">Anbieter<input class="ae-text${fehl(xn, 'name') ? ' ae-falsch' : ''}" ${f(kn, 'name')} ${fehl(xn, 'name') ? `aria-invalid="true" aria-describedby="${fid(kn)}"` : ''} maxlength="80" autocomplete="off" value="${esc(xn.name)}"></label>${bp ? `<label class="ae-f">Name des Kontos<input class="ae-text${fehl(xn, 'konto') ? ' ae-falsch' : ''}" ${f(kn, 'konto')} ${fehl(xn, 'konto') ? `aria-invalid="true" aria-describedby="${fid(kn)}"` : ''} maxlength="80" autocomplete="off" value="${esc(xn.konto ?? kontoname(bp))}"></label>` : ''}<label class="ae-f">Preis im Monat${geldfeld(kn, xn, 'Preis im Monat', xn.betrag)}</label>${auswahl(kn, xn, 'Seit wann?', wahlAb())}<label class="ae-haken"><input type="checkbox" ${f(kn, 'auflad')} ${xn.auflad ? 'checked' : ''}>Dort lade ich auch Guthaben auf</label>${tun(kn)}${fehlertext(kn, xn)}`) : ''}
-      <div class="ae-tafel">${liste}</div><div class="ae-a-fuss"><p class="ae-stand" data-uebersicht>${esc(lageText())}</p><details class="ae-verlauf" ${verlaufAuf ? 'open' : ''}><summary ${aid('verlauf')} data-act="verlauf">Letzte Eingaben</summary><p class="ae-stand">Die letzten acht Eingaben.</p>${st.verlauf.length ? `<ol>${st.verlauf.map(v => { return `<li><time>${esc(verlaufZeit(v))}</time><span>${esc(v.text)}</span>${v.ruecknehmbar ? `<button type="button" class="ae-leise" ${aid('undo', '', v.zeit)} data-act="undo" data-zeit="${esc(v.zeit)}">Rückgängig</button>` : v.zurueckgenommen ? '<span>zurückgenommen</span>' : ''}</li>`; }).join('')}</ol>` : '<p class="ae-stand">Noch nichts eingetragen.</p>'}</details></div>`;
+      ${waisen ? `<div class="ae-tafel ae-anb">${waisen}</div>` : ''}<div class="ae-tafel">${liste}</div><div class="ae-a-fuss"><p class="ae-stand" data-uebersicht>${esc(lageText())}</p><details class="ae-verlauf" ${verlaufAuf ? 'open' : ''}><summary ${aid('verlauf')} data-act="verlauf">Letzte Eingaben</summary><p class="ae-stand">Die letzten acht Eingaben.</p>${st.verlauf.length ? `<ol>${st.verlauf.map(v => { return `<li><time>${esc(verlaufZeit(v))}</time><span>${esc(v.text)}</span>${v.ruecknehmbar ? `<button type="button" class="ae-leise" ${aid('undo', '', v.zeit)} data-act="undo" data-zeit="${esc(v.zeit)}">Rückgängig</button>` : v.zurueckgenommen ? '<span>zurückgenommen</span>' : ''}</li>`; }).join('')}</ol>` : '<p class="ae-stand">Noch nichts eingetragen.</p>'}</details></div>`;
   }
   function kennung(n) { return n?.dataset ? K(n.dataset.k || '', n.dataset.f || n.dataset.act || '', n.type === 'radio' ? n.value : '', n.dataset.zeit || '') : ''; }
   function male(ziel) {
+    // Kein unsichtbares Formular: ohne Stelle bleibt nur Getipptes (siehe waise).
+    for (const [k, x] of e) {
+      if (hatOrt(k)) continue;
+      if (x.geaendert) { x.err = null; delete x.hoch; delete x.doppel; } else e.delete(k);
+    }
     const war = kennung(d.activeElement), pos = d.activeElement?.type === 'text' ? [d.activeElement.selectionStart, d.activeElement.selectionEnd] : null;
     // Wer seit dem Absenden in ein anderes Feld gewechselt ist, behaelt es.
     if (ziel?.von !== undefined && ziel.von !== war && d.activeElement?.matches('input')) ziel = undefined;
@@ -223,6 +246,7 @@
     if (ev.key === 'Escape' && k && e.has(k)) { ev.preventDefault(); schliesse(k); }
   }
   function sichern(k, ja) {
+    if (!hatOrt(k)) return;
     if (!e.has(k)) {
       // Nur die offene Erstpreis-Aufgabe speichert ohne Formular. Enter in einem
       // unveraenderten Preisfeld darf nichts mit Vorgabewerten buchen.

@@ -70,6 +70,36 @@ def test_w16_fehler_im_preisteil_nur_diese_quelle(w16_welt, monkeypatch):
 QUELLE = Path(__file__).resolve().parents[1] / "scripts" / "cockpit_quellen.py"
 
 
+@pytest.mark.parametrize('stoerung', ['import', 'erster_preisteil', 'sperre'])
+def test_w16_preisschritt_kippt_nur_realkosten(w16_welt, monkeypatch, stoerung):
+    # Nachbar: test_w16_fehler_im_preisteil_nur_diese_quelle trifft nur den zweiten Preisteil.
+    import cockpit_realkosten_quelle as rq
+    vorher = json.loads(w16_welt.pfad.read_text(encoding='utf-8'))
+    def prozess(b, **kw):
+        d = vorher['daten'] if b == ['Preisteil'] else {'anzahl': 0, 'aelteste_tage': None, 'eintraege': []}
+        kw['stdout'].write(json.dumps(d).encode())
+        return subprocess.CompletedProcess(b, 0)
+    monkeypatch.setattr(ce, 'quellprozess', prozess)
+    if stoerung == 'import':
+        monkeypatch.setitem(sys.modules, 'cockpit_realkosten_quelle', None)
+    elif stoerung == 'erster_preisteil':
+        def kaputt(**kw):
+            raise OSError('erfunden: Liste gesperrt')
+        monkeypatch.setattr(rq, 'preisteil', kaputt)
+    else:
+        (w16_welt.ziel / 'realkosten.lock').mkdir()  # Sperrdatei laesst sich nicht oeffnen.
+    index = ce.sammeln(w16_welt.ziel, {'realkosten': ['Preisteil'], 'wartende': ['Test-Quelle']})
+    assert (w16_welt.ziel / 'assets/daten/index.json').is_file()
+    h = json.loads(w16_welt.pfad.read_text(encoding='utf-8'))
+    andere = json.loads((w16_welt.ziel / 'assets/daten/wartende.json').read_text(encoding='utf-8'))
+    assert andere['zustand'] == 'ok'
+    if stoerung == 'sperre':
+        assert h == vorher, 'ohne Sperre wird nichts geschrieben'
+        assert list(index['schreibfehler']) == ['realkosten']
+    else:
+        assert h['zustand'] == 'ausgefallen' and h['daten'] == vorher['daten']
+
+
 @pytest.mark.parametrize('wert', ['', 'falsch', '0', '65536'])
 def test_w16_abo_port_ungueltig_legt_sammler_nicht_lahm(tmp_path, monkeypatch, wert):
     # Nachbar: test_w16_platzhalter_fuer_eingabe; neu: Fehler bleibt seitenlokal.

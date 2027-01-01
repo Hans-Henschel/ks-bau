@@ -38,8 +38,6 @@ html[data-abo-eingabe] .teil.panel{background:none;border:0;box-shadow:none}
 .ae .ae-chip input:focus-visible+span{outline:2px solid var(--info);outline-offset:2px}
 .ae .ae-haken{display:flex;align-items:center;gap:8px;min-height:36px;cursor:pointer}
 .ae .ae-haken input{width:18px;height:18px;margin:0;accent-color:var(--info)}
-.ae .neu{animation:ae-auf .18s ease-out}
-@keyframes ae-auf{from{opacity:0;transform:translateY(-4px)}}
 .ae #ae-meldung{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:9;display:flex;align-items:center;gap:16px;padding:10px 12px 10px 18px;border-radius:12px;background:#22303f;border:1px solid #3d5167;box-shadow:0 12px 32px #000a;color:#eef3f8;max-width:calc(100vw - 24px);width:max-content}
 .ae #ae-meldung button{color:#8cc4ff;font-weight:600;min-height:32px;padding:0 8px;border-radius:6px}
 .ae #ae-meldung button:hover{background:#ffffff14}

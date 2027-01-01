@@ -171,13 +171,19 @@ def satz(argv, heute, journal=()):
     return 'Eingabe im Cockpit'
 
 
-def letzter_kontenstand(ziel):
+def realkosten_huelle(ziel):
+    """None heisst: noch kein Sammlerlauf (Datei fehlt oder Quelle ohne letzten Stand)."""
     pfad = Path(ziel) / 'assets/daten/realkosten.json'
     if not pfad.exists():
-        return None  # Noch kein Sammlerlauf: ausdruecklich unbekannt.
+        return None
     h = json.loads(pfad.read_text(encoding='utf-8'))
-    if h['daten'] is None:
-        return None  # Ausgefallene Quelle ohne letzten Stand.
+    return None if h['daten'] is None else h
+
+
+def letzter_kontenstand(ziel):
+    h = realkosten_huelle(ziel)
+    if h is None:
+        return None  # Ausdruecklich unbekannt.
     ce.schema_pruefen('realkosten', h['daten'])
     return h['daten'].get('konten_orca')  # Vertrag: additive, optionale Zahl.
 
@@ -327,8 +333,10 @@ def stand(ziel, nachzug, *, jetzt=None):
 def uebersicht_sofort(ziel, *, jetzt=None, warten=False):
     """Nur Datei lesen, aktuellen Preis einsetzen und schreiben unter Sperre.
 
-    False meldet den Stoerfall einer belegten Dateisperre. Der vorgemerkte
-    Arbeiter uebernimmt dann ausserhalb der HTTP-Antwort, auch ohne Langfuse.
+    False meldet den Stoerfall einer belegten Dateisperre; Lese- und
+    Schreibfehler werfen. Beides merkt der Aufrufer vor, der Arbeiter holt es
+    ausserhalb der HTTP-Antwort nach, auch ohne Langfuse. Ohne Sammlerlauf gibt
+    es nichts einzusetzen: kein Fehler, der erste Lauf liest die Liste selbst.
     Jeder Quellenlauf setzt vor seinem Schreiben selbst den neuesten Preis ein.
     """
     with ExitStack() as stack:
@@ -336,8 +344,9 @@ def uebersicht_sofort(ziel, *, jetzt=None, warten=False):
             stack.enter_context(ce.lauf_sperre(ziel, 'realkosten.lock', warte_s=None if warten else SOFORT_SPERR_WARTEN_S))
         except BlockingIOError:
             return False
-        pfad = Path(ziel) / 'assets/daten/realkosten.json'
-        h = json.loads(pfad.read_text(encoding='utf-8'))
+        h = realkosten_huelle(ziel)
+        if h is None:
+            return True
         daten = h['daten']
         ce.schema_pruefen('realkosten', daten)
         konten = daten.get('konten_orca')
@@ -345,7 +354,7 @@ def uebersicht_sofort(ziel, *, jetzt=None, warten=False):
         if not p['lesbar']:
             raise rk.QuelleNichtLesbar(p['hinweis'])
         rq.preisteil_einsetzen(daten, p, nachrechnen=True)
-        ce.json_schreiben(pfad, h)
+        ce.json_schreiben(Path(ziel) / 'assets/daten/realkosten.json', h)
         return True
 
 
@@ -355,7 +364,7 @@ class Nachzug:
         self.ziel, self.protokoll = ziel, protokoll
         self.cv = threading.Condition()
         self.folge = self.aktiv = self.ende = self.preis_folge = False
-        self.fehler = None
+        self.fehler = self.fehler_um = None
         self.thread = None
         self.angeschlossen = all(os.environ.get(n, '').strip() for n in lm.UMGEBUNG)
 
@@ -368,7 +377,21 @@ class Nachzug:
             return False  # Unbelegt: die Seite verspricht dann keine Zeit.
         return timedelta(0) <= alter <= timedelta(seconds=TAKT_S)
 
+    def geglueckt_nach(self, zeitpunkt):
+        """Wahr, wenn realkosten.json danach ein geglueckter Lauf geschrieben hat."""
+        try:
+            huelle = json.loads((Path(self.ziel) / 'assets/daten/realkosten.json').read_text(encoding='utf-8'))
+            return huelle['zustand'] == 'ok' and datetime.fromisoformat(huelle['erzeugt_um']) > zeitpunkt
+        except (OSError, ValueError, KeyError, TypeError):
+            return False  # Unbelegt: die Stoerung bleibt gemeldet.
+
     def lage(self, jetzt=None):
+        with self.cv:
+            seit = self.fehler_um
+        if seit is not None and self.geglueckt_nach(seit):
+            with self.cv:
+                if self.fehler_um == seit:  # Kein inzwischen neuer Fehler.
+                    self.fehler = self.fehler_um = None
         jetzt = datetime.now(rk.ANZEIGE_ZONE) if jetzt is None else jetzt
         wann = f'in spätestens {TAKT_S // 60} Minuten' if self.takt_belegt(jetzt) else 'später'
         with self.cv:
@@ -399,7 +422,7 @@ class Nachzug:
                 if not self.folge:
                     return
                 self.folge, self.aktiv, self.preis_folge = False, True, False
-                self.fehler = None
+                self.fehler = self.fehler_um = None
             try:
                 fehler = None
                 if self.angeschlossen:
@@ -413,6 +436,7 @@ class Nachzug:
                 fehler = 'Nachrechnen fehlgeschlagen'
             with self.cv:
                 self.fehler, self.aktiv = fehler, False
+                self.fehler_um = datetime.now(rk.ANZEIGE_ZONE) if fehler else None
                 self.cv.notify_all()
             self.protokoll('nachzug_fehler' if fehler else 'nachzug_ok')
 
@@ -728,10 +752,14 @@ class Anfrage(BaseHTTPRequestHandler):
                     abo_name(a['anbieter'], a['bezeichnung']) + ' ' +
                     ('Preis offen' if a['betrag'] is None else rk._geld(a['betrag']) + ' €') +
                     (' ab ' + tag(a['ab'], heute) if a['ab'] else '') for a in verworfen)
-            if not uebersicht_sofort(self.server.ziel, jetzt=jetzt):
-                self.server.nachzug.vormerken()
         except Exception:  # Bestaetigt gespeichert, unabhaengige Schritte weiter versuchen.
             anzeigefehler = True
+        try:
+            if not uebersicht_sofort(self.server.ziel, jetzt=jetzt):
+                self.server.nachzug.vormerken()
+        except Exception:  # Echter Lese-/Schreibfehler: der Arbeiter holt nach.
+            anzeigefehler = True
+            self.server.nachzug.vormerken()
         try:
             self.server.nachzug.anstossen()
         except Exception:

@@ -1273,3 +1273,41 @@ def test_w16_auswahl_in_gespeichertem_formular(welt, monkeypatch):
     summe(p, 760)  # Rundreise zur Seite: change waere jetzt gelaufen.
     assert [(a['betrag'], a['datum']) for a in welt.preise()['aufladungen']] == [(50, '2026-12-20')]
     # pageerror prueft die Fixture beim Abbau.
+
+
+def test_w16_formular_ohne_zeile_bleibt_nicht_unsichtbar(welt):
+    # Nachbar: test_w16_angefangenes_neues_abo_bleibt; hier verschwindet die Zeile.
+    assert rk.ausfuehren(['abo', 'Testdienst', 'Abo', '22', 'neu', 'ab', '2027-01-01'])[0] == 0
+    p = oeffne(welt)
+    assert rk.ausfuehren(['abo', 'Probedienst', 'Abo', '22', 'neu', 'ab', '2026-12-01'])[0] == 0
+    p.clock.run_for(61000)
+    summe(p, 732)
+    # Nur geoeffnet, nichts getippt: das Formular faellt mit der Zeile weg.
+    p.get_by_role('button', name='Probedienst beenden', exact=True).click()
+    p.locator('.ae-verlauf summary').click()
+    p.locator('.ae-verlauf li', has_text='Probedienst').get_by_role('button', name='Rückgängig').click()
+    expect(p.get_by_label('Probedienst, Preis im Monat', exact=True)).to_have_count(0)
+    expect(p.locator('.ae[aria-busy]')).to_have_count(0)
+    expect(p.locator('.ae-form')).to_have_count(0)
+    # Getippt: bleibt sichtbar und sagt, warum.
+    p.get_by_label('Testdienst, Preis im Monat', exact=True).fill('33')
+    p.get_by_role('button', name='Testdienst doch nicht', exact=True).click()
+    rest = p.locator('.ae-form', has_text='Dieses Abo gibt es nicht mehr')
+    expect(rest).to_be_visible()
+    feld = rest.get_by_label('Testdienst, getippter Betrag', exact=True)
+    expect(feld).to_have_value('33')
+    vor = welt.preise()
+    feld.press('Enter')
+    rest.get_by_role('button', name='Verwerfen', exact=True).click()
+    expect(p.locator('.ae-form')).to_have_count(0)
+    assert welt.preise() == vor
+    # Ohne Formular und ohne Dienst ist die Seite wieder frei zum Neuladen.
+    welt.stopp()
+    p.clock.run_for(61000)
+    expect(p.locator('html[data-abo-eingabe]')).to_have_count(0)
+
+
+def test_w16_ausblick_mit_leerzeichen(welt):
+    p = oeffne(welt)
+    preis(p, 'Claude A', '200', 'Ab Januar')
+    expect(p.locator('.ae-a-oben .ae-stand')).to_contain_text('Abos ab Januar: 730\u00a0€ statt 710\u00a0€')

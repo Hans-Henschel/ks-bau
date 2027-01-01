@@ -10,7 +10,7 @@ Test bindet den echten Dienst oder faehrt dessen Nachzug/Start-Einstieg.
 """
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from datetime import timedelta
+from datetime import datetime, timedelta
 import json
 from pathlib import Path
 import socket
@@ -948,3 +948,59 @@ def test_w16_alte_blockierende_eingabe_bekommt_antwort(welt, monkeypatch):
         raise TypeError('beim Formulieren')
     monkeypatch.setattr(ad, 'alltag', kaputt)
     pruefen()
+
+
+@pytest.mark.parametrize('lage', ['datei_fehlt', 'daten_null'])
+def test_w16_uebersicht_fehlt_noch_ist_kein_fehler(welt, lage):
+    # Nachbar: test_w16_uebersicht_kaputt_sperrt_eingabe_nicht; hier ist nichts kaputt.
+    if lage == 'datei_fehlt':
+        welt.pfad.unlink()
+    else:
+        h = json.loads(welt.pfad.read_text(encoding='utf-8'))
+        ce.json_schreiben(welt.pfad, {**h, 'zustand': 'ausgefallen', 'erzeugt_um': None, 'daten': None,
+            'fehler': {'art': 'exit', 'text': 'erfunden', 'seit': JETZT.isoformat()}})
+    vor = welt.pfad.read_bytes() if welt.pfad.exists() else None
+    status, _, aus = anfrage(welt, 'POST', '/eingabe', daten=zahlung())
+    assert status == 200 and aus['art'] == 'gespeichert', aus
+    assert aus['stand']['summe'] == 45
+    assert (welt.pfad.read_bytes() if welt.pfad.exists() else None) == vor
+
+
+def test_w16_nachrechnen_fehler_verschwindet_nach_gutem_lauf(welt, monkeypatch):
+    # Nachbar: test_w16_ohne_langfuse_bleibt_ertrag_stehen prueft nur gute Laeufe.
+    for name in lm.UMGEBUNG:
+        monkeypatch.setenv(name, 'erfundener-testzugang')
+    monkeypatch.setattr(ce, 'sammeln_quelle', lambda *a, **k: dict(zustand='ausgefallen'))
+    h = json.loads(welt.pfad.read_text(encoding='utf-8'))
+    ce.json_schreiben(welt.pfad, {**h, 'erzeugt_um': ce.jetzt_iso()})  # Gut, aber VOR dem Fehler.
+    n = ad.Nachzug(welt.ziel, lambda e: None)
+    try:
+        n.anstossen()
+        with n.cv:
+            assert n.cv.wait_for(lambda: not n.aktiv and not n.folge, TEST_DECKEL_S)
+        assert n.lage()['meldung'] == 'Die Übersicht konnte nicht nachrechnen.'
+        spaeter = (datetime.now(rk.ANZEIGE_ZONE) + timedelta(seconds=1)).isoformat()
+        ce.json_schreiben(welt.pfad, {**h, 'erzeugt_um': spaeter})
+        lage = n.lage()
+        assert lage['fehler'] is None and 'konnte nicht' not in lage['meldung']
+    finally:
+        n.schliessen()
+
+
+def test_w16_schreibfehler_der_uebersicht_wird_nachgeholt(welt, monkeypatch):
+    # Nachbar: test_w16_fehler_vor_und_nach_dem_schreiben prueft nur die Antwort.
+    echt, ausfaelle = ce.json_schreiben, []
+    def schreiben(pfad, daten):
+        if Path(pfad) == welt.pfad and not ausfaelle:
+            ausfaelle.append(1)
+            raise PermissionError('erfunden: Datei gehalten')
+        echt(pfad, daten)
+    monkeypatch.setattr(ce, 'json_schreiben', schreiben)
+    status, _, aus = anfrage(welt, 'POST', '/eingabe', daten=zahlung())
+    assert status == 200 and aus['art'] == 'anzeige' and ausfaelle == [1]
+    n = welt.dienst.nachzug
+    assert n.thread is not None, 'niemand holt nach'
+    with n.cv:
+        assert n.cv.wait_for(lambda: not n.aktiv and not n.folge, TEST_DECKEL_S)
+    d = json.loads(welt.pfad.read_text(encoding='utf-8'))['daten']
+    assert d['kacheln']['rk_zahlt']['text'] == '45 €'
