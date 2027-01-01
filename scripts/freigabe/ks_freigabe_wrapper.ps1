@@ -418,12 +418,41 @@ function Get-PunktPlatz {
 function New-SystemPunkt([string]$id) {
     Checkpoint-Computer -Description ('KS-Freigabe ' + $id) -RestorePointType MODIFY_SETTINGS -ErrorAction Stop
 }
-function Save-Vorher([string]$klasse, [string]$ziel) {
+# SYSTEM has no winget alias. Only the exact Microsoft package folder name counts;
+# the highest version is the only candidate, no fallback to an older one.
+function Select-WingetOrdner([string[]]$Namen) {
+    $beste = $null; $version = $null
+    foreach ($name in $Namen) {
+        if ($name -cmatch '^Microsoft\.DesktopAppInstaller_([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)_x64__8wekyb3d8bbwe$') {
+            $kandidat = [version]$matches[1]
+            if ($null -eq $version -or $kandidat -gt $version) { $beste = $name; $version = $kandidat }
+        }
+    }
+    return $beste
+}
+# Parameters are the test seam only; the queue calls this without arguments.
+function Get-WingetOrdner([string]$Basis = 'C:\Program Files\WindowsApps', [string]$Besitzer = 'S-1-5-18') {
+    try {
+        $name = Select-WingetOrdner @(Get-ChildItem -LiteralPath $Basis -Directory -ErrorAction Stop | ForEach-Object { $_.Name })
+        if (-not $name) { throw 'kein passender Ordner' }
+        $ordner = Join-Path $Basis $name
+        # No link, link count one, expected owner. Handles are closed at once.
+        ([KsNative]::Open($ordner, $Besitzer, $true, $false)).Dispose()
+        ([KsNative]::Open((Join-Path $ordner 'winget.exe'), $Besitzer, $false, $false)).Dispose()
+    } catch { throw 'SICHERUNG: winget nicht belegt' }
+    return $ordner
+}
+function Save-Vorher([string]$klasse, [string]$ziel, [string]$winget) {
     $null = [IO.Directory]::CreateDirectory($ziel)
     switch ($klasse) {
         'paket' {
-            $lines = & winget list --disable-interactivity 2>&1
-            if ($LASTEXITCODE -ne 0) { throw 'SICHERUNG: Paketliste fehlgeschlagen' }
+            # PowerShell 5.1 turns native stderr into a terminating error under Stop.
+            $ErrorActionPreference = 'Continue' # function-local; the exit code decides
+            try {
+                $lines = & (Join-Path $winget 'winget.exe') list --accept-source-agreements --disable-interactivity 2>&1
+                $code = $LASTEXITCODE
+            } catch { throw 'SICHERUNG: Paketliste nicht startbar' }
+            if ($code -ne 0) { throw 'SICHERUNG: Paketliste fehlgeschlagen' }
             [IO.File]::WriteAllLines((Join-Path $ziel 'paketliste.txt'), [string[]]$lines, $utf8)
         }
         'firewall' {
@@ -494,6 +523,7 @@ try {
         function Get-PunktPlatz { throw 'Test-Wurzel: SystemElement fehlt' }
         function New-SystemPunkt { throw 'Test-Wurzel: SystemElement fehlt' }
         function Save-Vorher { throw 'SICHERUNG: SystemElement fehlt' }
+        function Get-WingetOrdner { throw 'SICHERUNG: SystemElement fehlt' }
         if ($SystemElement) { . $SystemElement }
     }
     foreach ($dir in @('freigaben','verbraucht','arbeit','ausgang','protokoll')) {
@@ -516,7 +546,7 @@ try {
         $result = [ordered]@{exit=$null; hash=''; zeit=[DateTime]::UtcNow.ToString('o');
                             ausgabe_ende=@(); urteil='abgelehnt'; regel=''; punkt=''}
         $f = $null; $approval = $null; $directory = $null
-        $temporary = $false; $consumed = $false; $output = @(); $reason = ''
+        $temporary = $false; $consumed = $false; $output = @(); $reason = ''; $winget = ''
         $destination = Join-Path $Wurzel ('verbraucht\' + $id + '.json')
         try {
             # Keep the approval handle until atomic handle-based consumption.
@@ -567,7 +597,9 @@ try {
                     $vorher = ''
                     if ($f.klasse -in @('paket','firewall','aufgabe')) {
                         $temporary = $true
-                        $vorher = Save-Vorher $f.klasse (Join-Path $work 'vorher')
+                        # Resolved once, before consumption; backup and PATH share it.
+                        if ($f.klasse -eq 'paket') { $winget = Get-WingetOrdner }
+                        $vorher = Save-Vorher $f.klasse (Join-Path $work 'vorher') $winget
                         $temporary = $false
                     }
                     Log-Entry @{antrag_id=$id; punkt=$result.punkt; rueckgaengig=$f.rueckgaengig; vorher=$vorher}
@@ -589,6 +621,8 @@ try {
                 $start.RedirectStandardInput = $true
                 $start.RedirectStandardOutput = $true
                 $start.RedirectStandardError = $true
+                # Child only: the checked folder wins over any same-named program.
+                if ($winget) { $start.EnvironmentVariables['PATH'] = $winget + ';' + $start.EnvironmentVariables['PATH'] }
                 $process = New-Object Diagnostics.Process
                 $process.StartInfo = $start
                 try {

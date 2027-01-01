@@ -261,6 +261,25 @@ das Kennwort ab. Das Kontokennwort geht nur per `Read-Host -AsSecureString`
 an `New-LocalUser`. Hans tippt zweimal bei Einrichtung, ein drittes Mal bei
 Probe (e); das Skript erhält nie den Kennwortwert von schtasks oder runas.
 Anmeldetokens richtet ausschließlich Hans selbst ein; sie werden nicht gelesen.
+Anmeldung im Konto `ks-review`: `cswap login` je Konto und `GH_TOKEN`.
+`CLAUDE_CODE_OAUTH_TOKEN` entfällt, weil die Variable den Kontowechsel übergeht.
+
+### Zweiter Lauf: nur die Programm-Dateien erneuern (#4984 R7)
+
+Derselbe Befehl, kein eigener Schalter. „Zweiter Lauf“ heißt: `KS-Freigabe-Lauf`
+und `KS-Review-Bot` sind vorhanden. Übersprungen wird nur, wenn Konto (SYSTEM
+bzw. `ks-review`, auch als `NT AUTHORITY\SYSTEM`, `<Rechner>\ks-review`, SID) und
+Argumente zum Plan passen; ist nur eine Aufgabe da oder passt sie nicht, bricht
+das Skript vor jeder Änderung ab. Das Programm der Bot-Aufgabe wird nur angezeigt.
+
+Vor der ersten Kopie werden geprüft: alle Quellen, Schalter `aus`, alle Ordner
+(vorhanden, Besitzer, Rechte, Vererbung aus) und alle neun Zieldateien. Geprüft
+wird nur, nichts wird gesetzt oder repariert. Danach werden die neun Dateien
+überschrieben. Konto, Kennwort, Aufgaben, `vertretung.json`, Freigaben, Abnahmen
+und Rechte fasst der Lauf nicht an. Bricht das Kopieren ab (Datei gerade gelesen),
+heilt ein erneuter Start den Teil-Stand. `-Trockenlauf` zeigt weiter den Plan des
+ersten Laufs und fragt keine Aufgaben ab. Rückweg: Revert der Programm-Dateien
+und derselbe Befehl erneut; die Wiederholbarkeit selbst bleibt dabei stehen.
 
 `schalter_schreiben.ps1 -Stand an|aus [-Wurzel <Pfad>]` hängt einen UTC-Eintrag
 an `verlauf` in `vertretung.json` Version 1 an. Alte Einträge bleiben erhalten;
@@ -290,6 +309,20 @@ Ohne belegte Deckung keine Ausführung, Freigabe bleibt liegen.
 Für `paket`, `firewall`, `aufgabe`, `sonst` steht `keiner (Klasse <k>)` und der
 Rückgängig-Weg im Protokoll; für die ersten drei sichert `Save-Vorher()` den
 Zustand nach `arbeit/<id>/vorher/` (Paketliste, Firewall-Export, Aufgaben-XML).
+
+**`winget` unter SYSTEM (#4984 R3):** SYSTEM kennt den Namen `winget` nicht.
+`Get-WingetOrdner()` nimmt unter `C:\Program Files\WindowsApps` nur die höchste
+Version von `Microsoft.DesktopAppInstaller_<Version>_x64__8wekyb3d8bbwe` (kein
+Rückfall auf ältere) und verlangt für Ordner und `winget.exe`: keine Verknüpfung,
+Link-Zahl 1, Besitzer SYSTEM. Die Paketliste läuft über den vollen Pfad mit
+`list --accept-source-agreements --disable-interactivity`; maßgeblich ist der
+Exit-Code. Nur bei Klasse `paket` steht dieser Ordner vorn im `PATH` des
+gestarteten Skripts. **Im Antrags-Skript `winget` schreiben** (ohne `.exe` und
+ohne Pfad); `winget.exe` wird unter SYSTEM als `QUELLE` abgelehnt. Fehlt `winget`
+oder scheitert die Liste: Grund `SICHERUNG`, die Freigabe bleibt liegen.
+Nicht belegt: `winget list` und `install` unter SYSTEM (Praxis-Nachtest).
+Die Zustimmung gilt für das System-Konto; zurück mit `winget source reset --force`
+in diesem Konto.
 `-SystemElement <ps1>` ersetzt nur diese OS-Funktionen an einer Test-Wurzel;
 an der echten Wurzel wird der Testparameter verweigert.
 Der Regeltext dazu bleibt ENTWURF; Halt 4 entscheidet der Router.

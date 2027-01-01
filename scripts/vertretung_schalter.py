@@ -82,12 +82,17 @@ def karte_sha12(block: str) -> str:
 
     Nach dem Block-Schnitt CRLF/CR zu LF normalisieren, nur an LF trennen
     (Unicode-Zeilentrenner bleiben Inhalt) und Abnahme-Zeilen entfernen.
-    Sonst alle Bytes (auch Rand-/End-Leerraum und Go-Zeilen) erhalten;
-    mit LF verbinden, SHA-256 auf UTF-8, erste 12 Hex-Zeichen.
+    Am Blockende entfallen Leerzeilen, Trennlinien (`---`) und Leerzeichen/
+    Tabulatoren; sonst alle Bytes (auch Rand-Leerraum am Anfang und Go-Zeilen)
+    erhalten; mit LF verbinden, SHA-256 auf UTF-8, erste 12 Hex-Zeichen.
+    Dieselbe Rechnung wie `review_lage.karte_sha12`.
     """
     normal = block.replace("\r\n", "\n").replace("\r", "\n")
-    inhalt = "\n".join(z for z in normal.split("\n")
-                       if not z.lstrip().startswith(("**Von Hans abgenommen am", "**Vom Review-Bot abgenommen am")))
+    zeilen = [z for z in normal.split("\n")
+              if not z.lstrip().startswith(("**Von Hans abgenommen am", "**Vom Review-Bot abgenommen am"))]
+    while zeilen and zeilen[-1].strip(" \t") in ("", "---"):
+        zeilen.pop()
+    inhalt = "\n".join(zeilen).rstrip(" \t")
     return hashlib.sha256(inhalt.encode("utf-8")).hexdigest()[:12]
 
 def oeffne_standard(pfad) -> OffeneDatei:
@@ -227,6 +232,24 @@ def _uac(stand, skript):
         kernel.CloseHandle(start.hProcess)
 
 
+def _gleicher_ort(a, b) -> bool:
+    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+
+
+def _papier_ort() -> Path:
+    """Papier-Wurzel aus der Wurzel-Kette; die installierte Kopie traegt keine Belege, dort gilt der Hauptordner.
+
+    Ein gesetztes KS_PAPIER_ROOT und Ticket-Ordner behalten ihren Weg.
+    """
+    import wurzeln
+    code = str(Path(__file__).resolve().parents[1])
+    basis = wurzeln.papier_basis(workspace_root=code)
+    if (not any(os.environ.get(n) for n in wurzeln.ENV_PAPIER_ROOT) and _gleicher_ort(basis, code)
+            and _gleicher_ort(code, wurzeln.systemorte().installierte_kopie)):
+        basis = wurzeln.hauptordner_ort()
+    return Path(basis)
+
+
 def main(argv=None, *, uac=None, belege_ordner=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stand",choices=("an","aus","zeigen"))
@@ -238,7 +261,7 @@ def main(argv=None, *, uac=None, belege_ordner=None) -> int:
     if args.stand == "an" and belege_ordner is None:     # der Ort wird nur fuer `an` gebraucht und nur dort aufgeloest
         import wurzeln
         try:
-            belege_ordner = Path(wurzeln.papier_basis(workspace_root=str(Path(__file__).resolve().parents[1]))) / BELEGE_REL    # Vorgabewert; Ort aus der Wurzel-Kette
+            belege_ordner = _papier_ort() / BELEGE_REL
         except wurzeln.WurzelFehler as exc:
             print("Betriebssperre: Papier-Ort nicht bestimmbar (nicht prüfbar): " + str(exc),file=sys.stderr)
             return 2

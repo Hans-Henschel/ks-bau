@@ -21,14 +21,26 @@ from pathlib import Path
 
 import review_antrag as ra
 
-# Wert 30 Minuten · Quelle: zwei Takte zu je 15 Minuten (Bauplan E3), keine Messung der Arbeiter-Dauer, ⚠ BAUCH
-# · Folge: ein Arbeiter ohne Lebenszeichen länger als 30 Minuten wird beendet und sein Antrag im nächsten
-# Takt neu gelesen; zu knapp bräche einen langen, lebendigen Lauf ab. Einstellwert (`--schwelle-min`);
-# wird nach Probe (e) in B5 E3 aus der gemessenen Dauer gesetzt.
+# Wert 30 Minuten · Quelle: Messung 2027-01-01 (stempel\tor.log, 1622 Abstände zwischen zwei Protokoll-Zeilen bei
+# Fehlläufen: Median 6 s, 99 % unter 64 s, längster 274 s; der Wert ist das 6,5-fache des längsten; Probe (e) 4,5 s,
+# echter Lauf je Antrag 9 bis 18 s) · Folge: ein Arbeiter ohne Lebenszeichen länger als 30 Minuten wird beendet und
+# sein Antrag im nächsten Takt neu gelesen (Ende nach 30 bis 45 Minuten). Einstellwert (`--schwelle-min`).
 SCHWELLE_MIN = 30
 # Wert 300 s · Quelle: ⚠ BAUCH · Folge: eine PID, deren Prozess-Startzeit weiter als 5 Minuten von der
 # Sperr-Startzeit abweicht, gilt als wiederverwendet (Sperre verwaist), nie als lebender Arbeiter.
 PID_TOLERANZ_S = 300
+# Wert 3 Läufe in Folge · Quelle: Takt 15 Minuten; gemessen sind ein Dauer-Ausfall und kurze GitHub-Störungen von
+# höchstens drei Takten, ⚠ BAUCH · Folge: Meldung rund 30 Minuten nach dem ersten Fehllauf, bei Hängern später.
+AUSFALL_SCHWELLE = 3
+# Wert 300 Zeichen · Quelle: bisherige stderr-Grenze in `claude_lauf` · Folge: längere Fehlertexte enden abgeschnitten.
+FEHLERTEXT_GRENZE = 300
+
+# Konto-Fehler von Claude (nur sie lösen einen Kontowechsel aus): Status, ohne Status die Textmuster in `result`.
+KONTO_STATUS = (401, 403, 429)
+KONTO_MUSTER = ("You've hit your", "/login", "Not logged in")
+# Quelle: AUTH_OVERRIDE_ENV_VARS in session.py von claude-swap 1.4.0: diese Variablen übergehen jede Konto-Anmeldung.
+ANMELDE_VARIABLEN = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
+                     "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR", "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR")
 
 SOUL_NAME = "ks-review.SOUL.md"
 NICHTS = "entfällt (nichts ausgeführt)"
@@ -49,6 +61,10 @@ KOMMENTAR_URL_RE = re.compile(rf"https://github\.com/{re.escape(ra.REPO)}/issues
 
 class ModellFehler(RuntimeError):
     pass
+
+
+class KontoFehler(ModellFehler):
+    """Claude lehnt wegen Limit oder Anmeldung ab; ein anderes Konto kann helfen."""
 
 
 class BelegFehler(RuntimeError):
@@ -293,7 +309,102 @@ def tor(w, *, jetzt=None, schwelle_min=SCHWELLE_MIN):
     return _arbeiter_wecken(w, jetzt)
 
 
+# ---------------------------------------------------------------- Kontowechsel (claude-swap)
+
+# Je Arbeiter-Lauf zurückgesetzt: vor dem ersten Modell-Aufruf wird einmal das Konto mit der meisten Luft gewählt.
+_konto_gewaehlt = False
+
+
+def _entschaerfen(text):
+    """Fehlertexte von außen: Adressen und Zugangsschlüssel ersetzen, danach kürzen."""
+    text = re.sub(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", "<mail>", str(text))
+    text = re.sub(r"sk-ant-[A-Za-z0-9_-]+", "<geheim>", text)
+    text = re.sub(r"(?i)\bBearer\s+(?!token\b)[A-Za-z0-9._~+/=-]+", "Bearer <geheim>", text)
+    return text.strip()[:FEHLERTEXT_GRENZE]
+
+
+def _cswap_pfad():
+    """`cswap` aus dem Suchpfad, sonst aus der Nutzer-Installation des Bot-Kontos (höchste Python-Version)."""
+    pfad = shutil.which("cswap")
+    if pfad:
+        return pfad
+    appdata = os.environ.get("APPDATA")
+    if not appdata:
+        return None
+    funde = []
+    for exe in Path(appdata).glob("Python/Python*/Scripts/cswap.exe"):
+        m = re.match(r"Python(\d)(\d*)", exe.parents[1].name)
+        if m:
+            funde.append(((int(m.group(1)), int(m.group(2) or 0)), str(exe)))
+    return max(funde)[1] if funde else None
+
+
+def cswap_lauf(strategie):
+    """`cswap switch --strategy <…> --json`: (Exit, Ausgabe). Tests ersetzen diese Naht."""
+    exe = _cswap_pfad()
+    if exe is None:
+        raise FileNotFoundError("cswap nicht gefunden")
+    # Kein Timeout: claude-swap begrenzt jede Netz-Abfrage selbst; hängt es doch, beendet das Tor den Lauf.
+    kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+    p = subprocess.run([exe, "switch", "--strategy", strategie, "--json"], check=False, stdin=subprocess.DEVNULL,
+                       capture_output=True, **kw)
+    return p.returncode, p.stdout.decode("utf-8", "replace")
+
+
+def konto_wechseln(w, strategie, jetzt=None):
+    """True nur bei `switched: true`. Ins Protokoll gehen nur `number`, `reason` und `error.type`: die übrigen
+    Felder der Antwort enthalten Adressen."""
+    gesetzt = [n for n in ANMELDE_VARIABLEN if os.environ.get(n)]
+    if gesetzt:
+        tor_log(w, "Kontowechsel wirkungslos", f"gesetzte Anmelde-Variable: {', '.join(gesetzt)}", jetzt)
+    try:
+        code, ausgabe = cswap_lauf(strategie)
+    except OSError as e:
+        grund = "cswap nicht gefunden" if isinstance(e, FileNotFoundError) else f"Start scheitert ({type(e).__name__})"
+        tor_log(w, "Kontowechsel nicht möglich", grund, jetzt)
+        return False
+    try:
+        d = json.loads(ausgabe)
+    except ValueError:
+        d = None
+    if not isinstance(d, dict):
+        tor_log(w, "Kontowechsel nicht möglich", f"Antwort kein JSON (Exit {code})", jetzt)
+        return False
+    if d.get("error"):
+        art = d["error"].get("type") if isinstance(d["error"], dict) else None
+        tor_log(w, "Kontowechsel nicht möglich", _entschaerfen(art or f"Fehler ohne Typ (Exit {code})"), jetzt)
+        return False
+    if d.get("switched") is not True:
+        tor_log(w, "Konto bleibt", _entschaerfen(d.get("reason")), jetzt)
+        return False
+    von, nach = (d[k].get("number") if isinstance(d.get(k), dict) else None for k in ("from", "to"))
+    tor_log(w, "Konto gewechselt", _entschaerfen(f"{von} -> {nach}"), jetzt)
+    return True
+
+
 # ---------------------------------------------------------------- Modell
+
+def _fehler_klasse(antwort):
+    status = antwort.get("api_error_status")
+    text = str(antwort.get("result") or "")
+    konto = status in KONTO_STATUS if status is not None else any(m in text for m in KONTO_MUSTER)
+    return KontoFehler if konto else ModellFehler
+
+
+def _exit_fehler(code, stdout, stderr):
+    """Der Grund steht bei `claude -p --output-format json` meist nur auf stdout."""
+    try:
+        antwort = json.loads(stdout.decode("utf-8", "replace"))
+    except ValueError:
+        antwort = None
+    if isinstance(antwort, dict):
+        klasse = _fehler_klasse(antwort)
+        grund = f"Status {antwort.get('api_error_status')} · {_entschaerfen(antwort.get('result'))}"
+    else:
+        klasse, grund = ModellFehler, f"stdout kein JSON, {len(stdout)} Bytes"
+    rest = _entschaerfen(stderr.decode("utf-8", "replace"))
+    return klasse(f"claude Exit {code}: {grund}" + (f" · stderr: {rest}" if rest else ""))
+
 
 def claude_lauf(prompt, soul, schema):
     """Ein `claude -p`-Aufruf ohne Werkzeuge; gibt die rohe Ausgabe zurück. Tests ersetzen diese Naht."""
@@ -311,7 +422,7 @@ def claude_lauf(prompt, soul, schema):
                         "--json-schema", schema, "--no-session-persistence"],
                        check=False, input=prompt.encode("utf-8"), capture_output=True, cwd=str(soul.parent), **kw)
     if p.returncode != 0:
-        raise ModellFehler(f"claude Exit {p.returncode}: {p.stderr.decode('utf-8', 'replace').strip()[:300]}")
+        raise _exit_fehler(p.returncode, p.stdout, p.stderr)
     return p.stdout.decode("utf-8")
 
 
@@ -323,7 +434,8 @@ def modell_antwort_parsen(roh):
     if not isinstance(aussen, dict):
         raise ModellFehler("Modell-Antwort kein JSON-Objekt")
     if aussen.get("is_error"):
-        raise ModellFehler(f"Modell meldet Fehler: {str(aussen.get('result'))[:200]}")
+        raise _fehler_klasse(aussen)(f"Modell meldet Fehler: Status {aussen.get('api_error_status')} · "
+                                     f"{_entschaerfen(aussen.get('result'))}")
     if isinstance(aussen.get("structured_output"), dict):
         return aussen["structured_output"]
     if isinstance(aussen.get("result"), str):
@@ -373,7 +485,20 @@ def urteil_final(felder, u):
 
 
 def modell_urteil(w, prompt):
-    return urteil_pruefen(modell_antwort_parsen(claude_lauf(prompt, w / "bot" / SOUL_NAME, MODELL_SCHEMA)))
+    """Höchstens zwei Aufrufe: der zweite nur nach einem Konto-Fehler und einem echten Kontowechsel."""
+    global _konto_gewaehlt
+    if not _konto_gewaehlt:
+        _konto_gewaehlt = True
+        konto_wechseln(w, "best")
+
+    def fragen():
+        return urteil_pruefen(modell_antwort_parsen(claude_lauf(prompt, w / "bot" / SOUL_NAME, MODELL_SCHEMA)))
+    try:
+        return fragen()
+    except KontoFehler:
+        if not konto_wechseln(w, "next-available"):
+            raise
+    return fragen()
 
 
 def _text(daten):
@@ -410,10 +535,14 @@ def karte_sha12(text):
     Nach dem Block-Schnitt entfällt jede Zeile, die (nach führendem Leerraum) mit `**Von Hans abgenommen am` oder
     `**Vom Review-Bot abgenommen am` beginnt; danach Zeilenenden auf `\\n` normalisiert. Grund: die Sitzung setzt die
     Bot-Zeile nach dem Entscheid in den Block, der Hash muss davor und danach gleich sein.
+    Am Blockende entfallen Leerzeilen, Trennlinien (`---`) und Leerzeichen/Tabulatoren; Anfang und Mitte bleiben.
+    Dieselbe Rechnung wie `vertretung_schalter.karte_sha12`.
     """
     zeilen = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    rein = "\n".join(z for z in zeilen if not _ABNAHME_ZEILE_RE.match(z))
-    return hashlib.sha256(rein.encode("utf-8")).hexdigest()[:12]
+    zeilen = [z for z in zeilen if not _ABNAHME_ZEILE_RE.match(z)]
+    while zeilen and zeilen[-1].strip(" \t") in ("", "---"):
+        zeilen.pop()
+    return hashlib.sha256("\n".join(zeilen).rstrip(" \t").encode("utf-8")).hexdigest()[:12]
 
 
 _CODE_ZAUN_RE = re.compile(r"```.*?```", re.DOTALL)
@@ -633,6 +762,90 @@ def _bearbeiten(w, a, jetzt):
     _entscheiden(w, a, u, dateien, karte_text, jetzt)
 
 
+# ---------------------------------------------------------------- Ausfall-Meldung
+# stempel\ausfall.json schreibt nur der Halter der Arbeiter-Sperre. Entscheidungen über Anträge hängen nie daran.
+
+def _ausfall_leer():
+    return {"zaehler": 0, "beginn": "", "meldung": ""}
+
+
+def _ausfall_lesen(w, jetzt):
+    try:
+        d = json.loads((w / "stempel" / "ausfall.json").read_text(encoding="utf-8"))
+        zaehler, beginn, meldung = int(d["zaehler"]), str(d["beginn"]), str(d["meldung"])
+        if beginn or zaehler or meldung:
+            _parse_iso(beginn)
+        if meldung and not KOMMENTAR_URL_RE.fullmatch(meldung):
+            raise ValueError("meldung ist kein Kommentar-Link")
+    except FileNotFoundError:
+        return _ausfall_leer()
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        tor_log(w, "Ausfall-Stand unlesbar", f"Zählung beginnt neu: {e}", jetzt)
+        return _ausfall_leer()
+    return {"zaehler": zaehler, "beginn": beginn, "meldung": meldung}
+
+
+def _ausfall_schreiben(w, stand, jetzt):
+    try:
+        _atomar(w / "stempel" / "ausfall.json", json.dumps(stand))
+    except OSError as e:
+        tor_log(w, "Ausfall-Stand nicht geschrieben", e, jetzt)
+
+
+def _ausfall_kennung(stand):
+    # Immer aus dem gespeicherten Beginn, damit Meldung und „Erledigt“ zusammenpassen.
+    return f"bot-ausfall-{_parse_iso(stand['beginn']).astimezone(UTC):%Y%m%d-%H%M}"
+
+
+def _ausfall_posten(w, ticket, text, jetzt):
+    """Kommentar-Link oder leer; ein Fehlschlag bleibt stehen und wird im nächsten Lauf wiederholt."""
+    try:
+        marke = importlib.import_module("absender_vormerkung").sitzungsmarke(
+            f"bot-review-{(jetzt or _jetzt()).astimezone(UTC).strftime('%Y%m%d-%H%M')}")
+        return _kommentar_posten(ticket, text + marke)
+    except ra.GhFehler as e:
+        tor_log(w, "Ausfall-Kommentar nicht gepostet", e, jetzt)
+        return ""
+
+
+def _ausfall_melden(w, stand, antraege, jetzt):
+    """Eine Meldung je Ausfall am Ticket des ersten Antrags; `antraege` = [(ticket, antrag_id), …]."""
+    if stand["meldung"] or stand["zaehler"] < AUSFALL_SCHWELLE or not antraege or schalter_lesen(w, jetzt) != "an":
+        return
+    text = "\n".join([
+        "## Bot-Ausfall",
+        f"Seit {stand['beginn']} ist kein Arbeiter-Lauf mehr fehlerfrei zu Ende gegangen.",
+        f"Gescheiterte Anträge: {', '.join(aid for _, aid in antraege)}",
+        (f"Wartet auf Hans: [{_ausfall_kennung(stand)}] Der Review-Bot arbeitet nicht; "
+         "der Grund steht in stempel\\tor.log im Freigabe-Ordner.")])
+    stand["meldung"] = _ausfall_posten(w, antraege[0][0], text, jetzt)
+    if stand["meldung"]:
+        _ausfall_schreiben(w, stand, jetzt)
+
+
+def _letzter_antrag(w):
+    """Antrags-Id aus dem Lebenszeichen des vorigen Laufs (bei einem Hänger der hängende Antrag), sonst None."""
+    try:
+        aid = json.loads((w / "stempel" / "lebenszeichen.json").read_text(encoding="utf-8"))["antrag_id"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return aid if isinstance(aid, str) else None
+
+
+def _ausfall_abschliessen(w, stand, vorher, gescheitert, fehler, aus, jetzt):
+    if fehler:
+        _ausfall_melden(w, stand, gescheitert, jetzt)
+        return
+    if aus:  # vom Schalter beendet, ohne Fehler: zählt nicht; nichts mehr posten
+        _ausfall_schreiben(w, {**vorher, "meldung": stand["meldung"]}, jetzt)
+        return
+    if stand["meldung"]:
+        ticket = int(KOMMENTAR_URL_RE.fullmatch(stand["meldung"]).group(1))
+        if not _ausfall_posten(w, ticket, f"Erledigt: {_ausfall_kennung(stand)}", jetzt):
+            return
+    _ausfall_schreiben(w, _ausfall_leer(), jetzt)
+
+
 def arbeiter(w, *, jetzt=None):
     """Offene Anträge der Reihe nach entscheiden; Exit 1, wenn ein Antrag nicht entschieden werden konnte.
 
@@ -642,29 +855,47 @@ def arbeiter(w, *, jetzt=None):
     if sperre is None:
         tor_log(w, "Arbeiter endet sofort", "Sperre wird von einem anderen Arbeiter gehalten", jetzt)
         return 0
+    global _konto_gewaehlt
+    _konto_gewaehlt = False
     versucht, fehler = set(), 0
+    gescheitert, aus = [], False
     try:
-        _lebenszeichen(w, "Arbeiter gestartet", None, jetzt)
-        while True:
-            if schalter_lesen(w, jetzt) != "an":
-                tor_log(w, "Arbeiter beendet", "Schalter nicht an", jetzt)
-                break
-            alle = ra.offene_antraege()
-            offen = [a for a in alle if (a["ticket"], a["antrag_id"]) not in versucht]
-            if not offen:
-                break
-            a = offen[0]
-            versucht.add((a["ticket"], a["antrag_id"]))
-            try:
-                _bearbeiten(w, a, jetzt)
-            except SchalterAus:
-                break  # Zeile steht schon im tor.log; kein Fehler, der Antrag bleibt offen
-            except FEHLER as e:
-                tor_log(w, "Arbeiter-Fehler", f"{a['antrag_id']}: {e}", jetzt)
-                fehler += 1
-    except ra.GhFehler as e:
-        tor_log(w, "Arbeiter-Fehler", f"gh: {e}", jetzt)
-        fehler += 1
+        letzter = _letzter_antrag(w)  # vor dem eigenen Lebenszeichen lesen
+        # Die Id bleibt im Lebenszeichen stehen, damit auch ein Hänger vor dem ersten Antrag sie nicht verliert.
+        _lebenszeichen(w, "Arbeiter gestartet", letzter, jetzt)
+        vorher = _ausfall_lesen(w, jetzt)
+        # Der Zähler steigt schon beim Start: abgebrochene und beendete Hänger-Läufe zählen so von selbst.
+        stand = {**vorher, "zaehler": vorher["zaehler"] + 1,
+                 "beginn": vorher["beginn"] or _iso(jetzt or _jetzt())}
+        _ausfall_schreiben(w, stand, jetzt)
+        m = ra.ID_RE.fullmatch(letzter or "")
+        if vorher["zaehler"] >= AUSFALL_SCHWELLE and m:
+            _ausfall_melden(w, stand, [(int(m.group(1)), letzter)], jetzt)
+        try:
+            while True:
+                if schalter_lesen(w, jetzt) != "an":
+                    tor_log(w, "Arbeiter beendet", "Schalter nicht an", jetzt)
+                    aus = True
+                    break
+                alle = ra.offene_antraege()
+                offen = [a for a in alle if (a["ticket"], a["antrag_id"]) not in versucht]
+                if not offen:
+                    break
+                a = offen[0]
+                versucht.add((a["ticket"], a["antrag_id"]))
+                try:
+                    _bearbeiten(w, a, jetzt)
+                except SchalterAus:
+                    aus = True
+                    break  # Zeile steht schon im tor.log; kein Fehler, der Antrag bleibt offen
+                except FEHLER as e:
+                    tor_log(w, "Arbeiter-Fehler", f"{a['antrag_id']}: {e}", jetzt)
+                    fehler += 1
+                    gescheitert.append((a["ticket"], a["antrag_id"]))
+        except ra.GhFehler as e:
+            tor_log(w, "Arbeiter-Fehler", f"gh: {e}", jetzt)
+            fehler += 1
+        _ausfall_abschliessen(w, stand, vorher, gescheitert, fehler, aus, jetzt)
     finally:
         sperre_loesen(sperre)
     return 1 if fehler else 0
@@ -741,7 +972,8 @@ def main(argv=None):
     parser.add_argument("--probe", action="store_true",
                         help="Erstprobe: bot\\probe_antrag.json, ohne Tor und gh, auch bei Schalter aus")
     parser.add_argument("--schwelle-min", type=int, default=SCHWELLE_MIN,
-                        help=f"Lebenszeichen-Schwelle in Minuten (Vorgabe {SCHWELLE_MIN}, ⚠ BAUCH)")
+                        help=f"Lebenszeichen-Schwelle in Minuten (Vorgabe {SCHWELLE_MIN}; längster gemessener "
+                             "Abstand zweier Protokoll-Zeilen 274 s, 2027-01-01)")
     args = parser.parse_args(argv)
     w = ra.wurzel()
     if args.probe:
