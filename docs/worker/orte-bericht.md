@@ -70,9 +70,11 @@ fuer Kopf und Zahlen (⚠ BAUCH, Runde-5-Auftrag). Mindestens ein Fall geht
 durch, der Rest steht als Zahl da. Die Ablage erhaelt die vollstaendigen Daten.
 Gelistete Namen aus dem bestaetigten Bestand bleiben bei neuer Anlagezeit still.
 
-Takt `20 6 * * *`, Europe/Berlin, nach dem geplanten Ende von Orte-Räumen (05:30 plus 45 min = 06:15).
-Eingeschaltet seit 2026-12-27 auf @@{EIGENTUEMER_NAME}' Wort (#5429); `seit: 2026-12-28`
-(erster erwarteter Termin), Orca-Wecker `KS-Worker-orte-bericht`, keine
+Takt `50 6 * * *`, Europe/Berlin, nach dem geplanten Ende von Orte-Räumen:
+05:30 plus 62 min (Lauf ohne fällige Messdaten) plus rund 16 min Löschen (am 2026-12-29 gemessen: scharfer Lauf 2.271 s gegen Zählung 1.305 s) = 06:48.
+Dauert das Räumen doch länger, kommt Neues spätestens im nächsten Tageslauf.
+Eingeschaltet seit 2026-12-27 auf @@{EIGENTUEMER_NAME}' Wort (#5429); `seit: 2027-01-02`
+(erster erwarteter Termin zur neuen Uhrzeit), Orca-Wecker `KS-Worker-orte-bericht`, keine
 Windows-Aufgabe. Rueckweg: `aktiv: false` und Wecker aus. Start mit
 `--abgekoppelt`, weil der direkte Start bei orte-raeumen in allen
 Wecker-Läufen vom 2026-12-16 bis 2026-12-26 gescheitert ist (meist „kind tot“
