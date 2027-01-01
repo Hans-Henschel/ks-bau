@@ -1405,3 +1405,33 @@ def test_realkosten_quelle_angeschlossen(daten):
     aus['claude'] = {'lesbar': False, 'hinweis': '', 'heute_usd': 10}
     with pytest.raises(ValueError):
         ce.schema_pruefen('realkosten', aus)
+
+
+def test_w16_kurzer_lesefehler_loescht_ertrag_nicht(daten, tmp_path, monkeypatch):
+    # Nachbar: test_w16_preisteil_gleich_vollem_lauf; dort ist die Liste lesbar.
+    import subprocess
+    import cockpit_erzeuger as ce
+    import cockpit_realkosten_quelle as q
+    ziel = tmp_path / 'cockpit'
+    pfad = ziel / 'assets/daten/realkosten.json'
+    ce.json_schreiben(pfad, dict(schema=1, quelle='realkosten', erzeugt_um=JETZT.isoformat(),
+        versuch_um=JETZT.isoformat(), zustand='ok', dauer_s=0.1, fehler=None, daten=daten[0]()))
+    vorher = json.loads(pfad.read_text(encoding='utf-8'))['daten']
+    assert vorher['verhaeltnisse']
+    echt = q.preisteil
+    aufrufe = []
+
+    def kurz(**kw):
+        # Erstes Lesen gelingt, das vor dem Schreiben scheitert kurz.
+        aufrufe.append(1)
+        return echt(jetzt=JETZT, **kw) if len(aufrufe) == 1 else q._preise_unlesbar()
+
+    monkeypatch.setattr(q, 'preisteil', kurz)
+    monkeypatch.setattr(ce, 'quellprozess', lambda b, **kw: subprocess.CompletedProcess(b, 1))
+    h = ce.sammeln_quelle('realkosten', ['Test-Quelle'], ziel)
+    assert len(aufrufe) == 2
+    neu = h['daten']
+    for name in ('verhaeltnisse', 'annahme', 'preisliste'):
+        assert neu[name] == vorher[name], name
+    assert neu['kacheln']['rk_bringt'] == vorher['kacheln']['rk_bringt']
+    assert neu['kacheln']['rk_zahlt']['grund'] == 'Quelle nicht lesbar: Preisliste'

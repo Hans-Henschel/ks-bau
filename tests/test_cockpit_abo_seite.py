@@ -1330,3 +1330,115 @@ def test_w16_ausblick_mit_leerzeichen(welt):
     p = oeffne(welt)
     preis(p, 'Claude A', '200', 'Ab Januar')
     expect(p.locator('.ae-a-oben .ae-stand')).to_contain_text('Abos ab Januar: 730\u00a0€ statt 710\u00a0€')
+
+
+def test_w16_gespeichert_auch_wenn_nachlesen_scheitert(welt, monkeypatch):
+    # Nachbar: test_w16_gespeichert_ohne_stand_liest_nach; dort gelingt das Nachlesen.
+    p = oeffne(welt)
+    echt = ad.stand
+    def stand(ziel, nachzug, **kw):
+        if 'jetzt' in kw:  # Nur die Antwort auf das Speichern, nicht das Lesen.
+            raise OSError('erfunden: Stand nicht lesbar')
+        return echt(ziel, nachzug)
+    monkeypatch.setattr(ad, 'stand', stand)
+    posts = []
+    p.on('request', lambda r: posts.append(r.url) if r.method == 'POST' else None)
+    def nur_vorher(route):
+        # Das Lesen vor dem Senden gelingt, jedes Lesen danach scheitert.
+        route.abort() if posts else route.continue_()
+    p.route('**/stand', nur_vorher)
+    f = p.get_by_label('Claude A, Preis im Monat', exact=True)
+    f.fill('200')
+    f.press('Enter')
+    expect(p.locator('#ae-meldung')).to_contain_text('Gespeichert, aber die Anzeige')
+    expect(p.locator('.ae[aria-busy]')).to_have_count(0)
+    oben = p.locator('.ae-a-oben .ae-stand')
+    expect(oben).to_contain_text('letzte Stand')
+    expect(f).to_have_value('200')
+    summe(p, 710)
+    f.press('Enter')
+    expect(p.locator('#ae-meldung')).to_contain_text('Speichern ist gesperrt')
+    assert len(posts) == 1
+    p.unroute('**/stand')
+    p.clock.run_for(60000)  # der Takt liest wieder einen Stand
+    summe(p, 730)
+    expect(f).to_have_value('200')
+    expect(oben).not_to_contain_text('letzte Stand')
+    # Ohne Preisfeld (Aufladung): der bestaetigte Betrag steht beim letzten Stand.
+    posts.clear()
+    p.route('**/stand', nur_vorher)
+    aufladen(p, '50')
+    expect(oben).to_contain_text('letzte Stand')
+    expect(oben).to_contain_text('50\u00a0€')
+
+
+def test_w16_hoher_betrag_nein_behaelt_formular(welt):
+    # Nachbar: test_w16_nachfrage_nein_bucht_nicht; dort die Doppelzahlung.
+    p = oeffne(welt)
+    p.get_by_role('button', name='Neues Abo', exact=True).click()
+    p.get_by_label('Anbieter', exact=True).fill('Probedienst')
+    betrag = p.get_by_label('Preis im Monat', exact=True)
+    betrag.fill('2500')
+    betrag.press('Enter')
+    expect(p.get_by_role('alert')).to_contain_text('Stimmt der Betrag?')
+    vor = welt.preise()
+    p.get_by_role('button', name='Nein', exact=True).click()
+    expect(p.get_by_label('Anbieter', exact=True)).to_have_value('Probedienst')
+    expect(betrag).to_have_value('2500')
+    expect(betrag).to_be_focused()
+    expect(p.get_by_role('button', name='Nein', exact=True)).to_have_count(0)
+    assert welt.preise() == vor
+
+
+def test_w16_zweiter_klick_verwirft_getipptes_nicht(welt):
+    # Nachbar: test_w16_angefangenes_neues_abo_bleibt; dort der Weg ueber die Aufgabe.
+    p = oeffne(welt)
+    hinweis = p.locator('#ae-meldung')
+    neu = p.get_by_role('button', name='Neues Abo', exact=True)
+    neu.click()
+    p.get_by_label('Anbieter', exact=True).fill('Angefangen')
+    neu.click()
+    expect(hinweis).to_contain_text('bleibt stehen')
+    expect(p.get_by_label('Anbieter', exact=True)).to_have_value('Angefangen')
+    auf = p.get_by_role('button', name='Command Code aufgeladen', exact=True)
+    auf.click()
+    f = p.get_by_label('Command Code aufgeladen mit', exact=True)
+    f.fill('55')
+    auf.click()
+    expect(f).to_have_value('55')
+    ende = p.get_by_role('button', name='Claude A beenden', exact=True)
+    ende.click()
+    form = p.locator('.ae-form', has_text='noch bezahlt')
+    form.get_by_label('Anderer Tag', exact=True).check()
+    form.get_by_label('Tag', exact=True).fill('2026-12-10')
+    ende.click()
+    expect(form.get_by_label('Tag', exact=True)).to_have_value('2026-12-10')
+
+
+def test_w16_ansicht_zurueck_endet_bei_geschlossener_liste(welt):
+    # Nachbar: test_w16_lange_offen_mit_angefangener_eingabe; dort kein Neuladen.
+    p = welt.page
+    # Gemerkte Ansicht wie nach einem Neuladen; die Wiederherstellung wird
+    # angehalten, bis die Eingabe die Liste eingeklappt hat (sichere Reihenfolge).
+    p.add_init_script("""
+      sessionStorage.setItem('ks-detail:/rk_zahlt-detail', JSON.stringify({scroll: [0, 300]}));
+      const echt = window.requestAnimationFrame.bind(window);
+      window.ansicht = {aufrufe: 0, gehalten: [], frei: false};
+      window.requestAnimationFrame = f => {
+        if (f.name !== 'ansichtZurueck') return echt(f);
+        if (!ansicht.frei) { ansicht.gehalten.push(f); return 0; }
+        ansicht.aufrufe++;
+        return echt(f);
+      };
+    """)
+    oeffne(welt)
+    warte_bis(lambda: p.evaluate('ansicht.gehalten.length') > 0, DECKEL, 'Keine Wiederherstellung angestossen')
+    assert p.evaluate("!!document.querySelector('.ae-alt:not([open]) .detail-liste')")
+    p.evaluate('ansicht.frei = true; requestAnimationFrame(ansicht.gehalten[0])')
+    p.clock.run_for(1000)
+    aufrufe = p.evaluate('ansicht.aufrufe')
+    p.clock.run_for(1000)
+    assert p.evaluate('ansicht.aufrufe') == aufrufe
+    p.evaluate("document.querySelector('.ae-alt').open = true")
+    p.clock.run_for(1000)
+    assert p.evaluate('scrollY') == 0

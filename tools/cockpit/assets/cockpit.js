@@ -930,6 +930,8 @@
             // requestAnimationFrame folgt dem Layout, keine feste Wartezeit/Frist.
             const ansichtZurueck = () => {
               if (!liste.isConnected) return;
+              // E8c: In einem geschlossenen Bereich wird die Liste nie sichtbar.
+              if (liste.closest('details:not([open])')) { wiederherstellungOffen = false; return; }
               if (!liste.getClientRects().length || getComputedStyle(liste).visibility !== 'visible') {
                 requestAnimationFrame(ansichtZurueck); return;
               }

@@ -295,8 +295,15 @@ def verlauf_lesen(journal, heute):
     return verlauf
 
 
+def summe_oder_null(kosten):
+    """0 statt unbekannt, wenn nichts laeuft und bei keinem Anbieter ein Preis fehlt."""
+    if kosten['bekannt_eur'] is None and all(w['abo_eur'] is not None for w in kosten['anbieter'].values()):
+        return 0
+    return kosten['bekannt_eur']
+
+
 def stand(ziel, nachzug, *, jetzt=None):
-    liste = rk.lade_preisliste()
+    liste = rk.lade_preisliste_gesperrt()
     jetzt = datetime.now(rk.ANZEIGE_ZONE) if jetzt is None else jetzt.astimezone(rk.ANZEIGE_ZONE)
     h = jetzt.date()
     anfang, ende = date(h.year, h.month, 1), date(h.year, h.month, monthrange(h.year, h.month)[1])
@@ -304,8 +311,8 @@ def stand(ziel, nachzug, *, jetzt=None):
     kosten = rk.monatskosten(liste, h.year, h.month)
     # Auch die Abo-Zwischensummen entstehen nur im Rechenkern, nicht hier.
     nur_abos = {**liste, 'aufladungen': []}
-    abos_jetzt = rk.monatskosten(nur_abos, h.year, h.month)['bekannt_eur']
-    abos_naechst = rk.monatskosten(nur_abos, folge.year, folge.month)['bekannt_eur']
+    abos_jetzt = summe_oder_null(rk.monatskosten(nur_abos, h.year, h.month))
+    abos_naechst = summe_oder_null(rk.monatskosten(nur_abos, folge.year, folge.month))
     uebersicht = nachzug.lage(jetzt)
     try:
         konten = letzter_kontenstand(ziel)
@@ -347,7 +354,7 @@ def stand(ziel, nachzug, *, jetzt=None):
         aufgaben.append(dict(art='neu', anbieter='Claude', name='', text=rk.konten_preise_text(konten, preise) + '. Was kostet das fehlende?'))
     verlauf = verlauf_lesen(liste['journal'], h)
     return dict(heute=h.isoformat(), monat=MONATE[h.month - 1], naechster=MONATE[folge.month - 1],
-        summe=kosten['bekannt_eur'], abos_jetzt=abos_jetzt, abos_naechst=abos_naechst,
+        summe=summe_oder_null(kosten), abos_jetzt=abos_jetzt, abos_naechst=abos_naechst,
         anbieter=anbieter, aufgaben=aufgaben, verlauf=verlauf, kosten=kosten, konten_orca=konten,
         liste_stand=liste['journal'][-1]['zeit'] if liste['journal'] else None, uebersicht=uebersicht)
 
@@ -372,7 +379,7 @@ def uebersicht_sofort(ziel, *, jetzt=None, warten=False):
         daten = h['daten']
         ce.schema_pruefen('realkosten', daten)
         konten = daten.get('konten_orca')
-        p = rq.preisteil(jetzt=jetzt, konten=konten)
+        p = rq.preisteil(jetzt=jetzt, konten=konten, laden=rk.lade_preisliste_gesperrt)
         if not p['lesbar']:
             raise rk.QuelleNichtLesbar(p['hinweis'])
         rq.preisteil_einsetzen(daten, p, nachrechnen=True)
@@ -457,7 +464,8 @@ class Nachzug:
             try:
                 fehler = None
                 if self.angeschlossen:
-                    h = ce.sammeln_quelle('realkosten', [sys.executable, str(ce.ROOT / 'scripts/cockpit_quellen.py'), 'realkosten'], self.ziel)
+                    h = ce.sammeln_quelle('realkosten', [sys.executable, str(ce.ROOT / 'scripts/cockpit_quellen.py'), 'realkosten'], self.ziel,
+                                          preis_laden=rk.lade_preisliste_gesperrt)
                     fehler = None if h['zustand'] == 'ok' else 'Nachrechnen fehlgeschlagen'
                 else:
                     # Nur der Stoerfall-Nachzug ohne Langfuse braucht Schritt 1.

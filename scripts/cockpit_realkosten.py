@@ -200,7 +200,11 @@ def _pruefen(roh):
         if not isinstance(daten, dict):
             raise EingabeAbgewiesen("fremde Datenform")
         _felder(daten, _datenfelder(daten) | {"journal"})
-        _daten_pruefen(_stand(daten))
+        stand = _stand(daten)
+        _daten_pruefen(stand)
+        # Die Pruefung vereinheitlicht Betraege: die geprueften Werte gelten,
+        # sonst steht 180 neben 180.0 aus den Journal-Staenden.
+        daten.update(stand)
         if not isinstance(daten["journal"], list):
             raise EingabeAbgewiesen("Journal muss Liste sein")
         for zeile in daten["journal"]:
@@ -229,6 +233,24 @@ def lade_preisliste() -> dict:
     meldungen = []
     roh = ablage_zustand.lies(ABLAGE_NAME, meldungen.append)
     return _aus_ablage(roh, meldungen)
+
+
+def lade_preisliste_gesperrt() -> dict:
+    """Wie lade_preisliste, aber unter dem Ablage-Schloss, unter dem geschrieben wird.
+
+    Fuer den Dauerprozess des Dienstes: Ein offener Leser laesst unter Windows
+    `os.replace` des Schreibers scheitern. Es wird nichts geschrieben, weil die
+    Funktion `aendere` keinen neuen Inhalt liefert.
+    """
+    meldungen, gelesen = [], []
+
+    def lesen(roh):
+        gelesen.append(_aus_ablage(roh, meldungen))
+
+    ablage_zustand.aendere(ABLAGE_NAME, lesen, meldungen.append)
+    if not gelesen:
+        raise QuelleNichtLesbar("Quelle nicht lesbar")
+    return gelesen[0]
 
 
 def fenster(heute):
@@ -826,8 +848,10 @@ def _zuruecknehmen(daten, zeit):
     stellen_je_zeit = {z['zeit']: i for i, z in enumerate(journal)}
     while True:
         # Eine Ruecknahme ab hier mit frueherem Ziel braucht den Stand vor dem Ziel.
-        ziele = [stellen_je_zeit[z['eingabe'][1]] for z in neu_journal[start:]
-                 if z['eingabe'][0] == 'zuruecknehmen']
+        # Es zaehlen nur wirksame Ruecknahmen: eine schon zurueckgenommene hat
+        # keine Wirkung und darf auch kein ungueltiges Ziel haben.
+        ziele = [stellen_je_zeit[z['eingabe'][1]] for i, z in enumerate(neu_journal[start:], start)
+                 if i in alt | neu and z['eingabe'][0] == 'zuruecknehmen']
         if min(ziele, default=start) >= start:
             break
         start = min(ziele)

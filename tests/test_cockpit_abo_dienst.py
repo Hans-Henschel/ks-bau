@@ -1040,3 +1040,62 @@ def test_w16_stoerung_endet_ohne_langfuse(welt, monkeypatch):
     assert status == 200 and aus['art'] == 'gespeichert', aus
     assert aus['stand']['uebersicht']['fehler'] is None
     assert 'konnte nicht' not in aus['stand']['uebersicht']['meldung']
+
+
+def test_w16_lesen_stoert_speichern_nicht(welt, monkeypatch):
+    # Nachbar: test_w16_antwort_waehrend_nachrechnen; dort liest niemand waehrend
+    # des Austauschs. Rot ohne Schloss nur unter Windows (os.replace).
+    offen, weiter = threading.Event(), threading.Event()
+
+    def laden(fh):
+        daten = json.load(fh)
+        if not offen.is_set():  # Nur der erste Leser haelt die Datei offen.
+            offen.set()
+            assert weiter.wait(TEST_DECKEL_S)
+        return daten
+
+    monkeypatch.setattr(az, 'json', SimpleNamespace(load=laden, dump=json.dump, dumps=json.dumps))
+    rot = az._rotation()
+    betreten = rot._Schloss.__enter__
+
+    def enter(self):
+        # Wartet der Schreiber am Schloss, darf der Leser fertig werden.
+        if offen.is_set() and self.timeout > 0:
+            probe = rot._Schloss(self.path.removesuffix('.lock'), 0)
+            betreten(probe)
+            belegt = not probe.hat
+            probe.__exit__(None, None, None)
+            if belegt:
+                weiter.set()
+        return betreten(self)
+
+    monkeypatch.setattr(rot._Schloss, '__enter__', enter)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        lesen = pool.submit(anfrage, welt)
+        try:
+            assert offen.wait(TEST_DECKEL_S)
+            schreiben = pool.submit(anfrage, welt, 'POST', '/eingabe', daten=zahlung())
+            schreiben.add_done_callback(lambda _: weiter.set())
+            status, _, aus = schreiben.result(TEST_DECKEL_S)
+        finally:
+            weiter.set()
+        assert lesen.result(TEST_DECKEL_S)[0] == 200
+    assert (status, aus['art']) == (200, 'gespeichert'), aus['meldung']
+
+
+def test_w16_ohne_laufendes_abo_null_euro(welt):
+    # Nachbar: test_w16_stand_je_abo_zeile prueft nur die Zeile, keine Summe.
+    def setzen(bis, betrag=20):
+        d = rk._leer()
+        d['abos'] = [dict(anbieter=a, bezeichnung='Abo', betrag=betrag, ab=None, bis='2026-11-30')
+                     for a in rk.BEKANNTE_ANBIETER]
+        d['abos'][0]['bis'] = bis
+        assert az.aendere(rk.ABLAGE_NAME, lambda alt: d, lambda t: pytest.fail(t))
+        return ad.stand(welt.ziel, welt.dienst.nachzug, jetzt=JETZT)
+
+    st = setzen('2026-11-30')
+    assert (st['summe'], st['abos_jetzt'], st['abos_naechst']) == (0, 0, 0)
+    st = setzen('2026-12-31')  # Das letzte laufende Abo endet zum Monatsende.
+    assert (st['summe'], st['abos_jetzt'], st['abos_naechst']) == (20, 20, 0)
+    st = setzen(None, None)  # Laeuft ohne Preis: wirklich noch offen.
+    assert st['abos_naechst'] is None

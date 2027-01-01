@@ -1920,3 +1920,33 @@ def test_fund_91af_7_konto_unbekannt_im_text():
     reihen["D"] = []
     assert rk.ausgeschoepft(reihen, jetzt)["text"] == "Letzte volle Woche: 2 von 4 Claude-Konten ausgeschöpft (ab 95 %), 2 unbekannt"
     assert basis["text"] == "Letzte volle Woche: 2 von 2 Claude-Konten ausgeschöpft (ab 95 %)"
+
+
+def test_w16_ruecknahme_mit_ganzzahl_von_hand(ablage):
+    # Nachbar: test_w16_ruecknahme_nach_handkorrektur; dort kein gleicher Betrag
+    # in zwei Schreibweisen (180 von Hand, 180.0 aus der Eingabe).
+    liste = rk._leer()
+    liste['abos'] = [dict(anbieter='Claude', bezeichnung=n, betrag=b, ab=None, bis=None)
+                     for n, b in (('A', None), ('B', 180))]
+    assert az.aendere(rk.ABLAGE_NAME, lambda _: liste, lambda t: pytest.fail(t))
+    d, _ = _w16_tu('preis', 'Claude', 'A', '180', 'ab', '0001-01-01')
+    d, _ = _w16_tu('zuruecknehmen', d['journal'][-1]['zeit'])
+    assert [(a['bezeichnung'], a['betrag']) for a in d['abos']] == [('A', None), ('B', 180)]
+
+
+def test_w16_ruecknahme_mit_ungueltiger_gesperrter_ruecknahme(ablage):
+    # Nachbar: test_w16_ruecknahme_der_ruecknahme; dort sind alle Ziele gueltig.
+    _w16_tu('abo', 'Claude', 'A', '10')
+    d, _ = _w16_tu('abo', 'Claude', 'B', '15')
+    zeit = d['journal'][-1]['zeit']
+
+    def defekt(liste):
+        vorher = rk._stand(liste)
+        for kennung, eingabe in (('x1', ['zuruecknehmen']), ('x2', ['zuruecknehmen', 'x1']),
+                                 ('x3', ['zuruecknehmen', 'gibt-es-nicht']), ('x4', ['zuruecknehmen', 'x3'])):
+            liste['journal'].append(dict(zeit=kennung, eingabe=eingabe, vorher=vorher))
+        return liste
+
+    assert az.aendere(rk.ABLAGE_NAME, defekt, lambda t: pytest.fail(t))
+    d, _ = _w16_tu('zuruecknehmen', zeit)
+    assert [a['bezeichnung'] for a in d['abos']] == ['A']

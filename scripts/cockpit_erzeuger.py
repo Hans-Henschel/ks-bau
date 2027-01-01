@@ -771,9 +771,12 @@ def quellprozess(befehl, *, stdout, stderr, timeout):
         return subprocess.CompletedProcess(befehl, p.returncode)
 
 
-def sammeln_quelle(quelle, befehl, ziel, *, zeitgrenze=ZEITGRENZE_S, uhr=jetzt_iso):
-    """E8c: Quelle ohne Dateisperre; kurzer gesperrter Lese-/Schreibschritt."""
-    return _sammeln_quelle(quelle, befehl, ziel, zeitgrenze=zeitgrenze, uhr=uhr)
+def sammeln_quelle(quelle, befehl, ziel, *, zeitgrenze=ZEITGRENZE_S, uhr=jetzt_iso, preis_laden=None):
+    """E8c: Quelle ohne Dateisperre; kurzer gesperrter Lese-/Schreibschritt.
+
+    preis_laden liest die Preisliste im eigenen Prozess (Dienst: unter Schloss).
+    """
+    return _sammeln_quelle(quelle, befehl, ziel, zeitgrenze=zeitgrenze, uhr=uhr, preis_laden=preis_laden)
 
 
 def _alte_huelle(pfad, quelle):
@@ -819,7 +822,7 @@ def _sperre_ausfall(quelle, versuch, start, exc):
             "dauer_s": time.monotonic() - start, "daten": None, "schreibfehler": True}
 
 
-def _sammeln_quelle(quelle, befehl, ziel, *, zeitgrenze=ZEITGRENZE_S, uhr=jetzt_iso):
+def _sammeln_quelle(quelle, befehl, ziel, *, zeitgrenze=ZEITGRENZE_S, uhr=jetzt_iso, preis_laden=None):
     pfad = Path(ziel) / 'assets/daten' / (quelle + '.json')
     pfad.parent.mkdir(parents=True, exist_ok=True)
     with ExitStack() as stack:
@@ -832,7 +835,7 @@ def _sammeln_quelle(quelle, befehl, ziel, *, zeitgrenze=ZEITGRENZE_S, uhr=jetzt_
     if quelle == 'realkosten':
         try:
             from cockpit_realkosten_quelle import preisteil, preisstand, preisteil_einsetzen, PREIS_WARNUNG
-            preis_beginn = preisstand(preisteil())
+            preis_beginn = preisstand(preisteil(laden=preis_laden))
         except PREIS_FEHLER as exc:
             preis_fehler = exc
     versuch, start = uhr(), time.monotonic()
@@ -955,14 +958,15 @@ def _sammeln_quelle(quelle, befehl, ziel, *, zeitgrenze=ZEITGRENZE_S, uhr=jetzt_
                     raise preis_fehler
                 if huelle['daten'] is not None:
                     d = deepcopy(huelle['daten'])
-                    p = preisteil(konten=d.get('konten_orca'))
-                    if fehler is not None or ueberholt:
+                    p = preisteil(konten=d.get('konten_orca'), laden=preis_laden)
+                    letzte_gute = fehler is not None or ueberholt
+                    if letzte_gute:
                         # Die Daten stammen nicht aus diesem Lauf: ihr Stand entscheidet.
                         nachrechnen = (preisstand(p) != preisstand(d['preisliste']) or
                             PREIS_WARNUNG in d['kacheln']['rk_bringt']['pillen'])
                     else:
                         nachrechnen = preisstand(p) != preis_beginn
-                    preisteil_einsetzen(d, p, nachrechnen=nachrechnen)
+                    preisteil_einsetzen(d, p, nachrechnen=nachrechnen, letzte_gute=letzte_gute)
                     schema_pruefen(quelle, d)
                     huelle['daten'] = d
             except PREIS_FEHLER as exc:

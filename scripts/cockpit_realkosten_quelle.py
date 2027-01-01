@@ -701,8 +701,16 @@ def preisstand(p):
     return {k: p[k] for k in ('lesbar', 'stand', 'posten', 'kurs', 'kursdatum')}
 
 
-def preisteil_einsetzen(daten, p, *, nachrechnen):
-    """Gemeinsamer Dateischritt fuer Dienst und Sammler, ohne Quellenaufruf."""
+def preisteil_einsetzen(daten, p, *, nachrechnen, letzte_gute=False):
+    """Gemeinsamer Dateischritt fuer Dienst und Sammler, ohne Quellenaufruf.
+
+    letzte_gute: `daten` stammen nicht aus diesem Lauf. Ist dann nur die Liste
+    gerade nicht lesbar, sagt das allein die Preiskachel; `preisliste`,
+    Verhaeltnisse, Annahme und `rk_bringt` behalten den letzten guten Stand.
+    """
+    if letzte_gute and not p['lesbar']:
+        daten['kacheln']['rk_zahlt'] = preiskachel(p, daten.get('konten_orca'))
+        return
     daten['preisliste'] = p
     daten['kacheln']['rk_zahlt'] = preiskachel(p, daten.get('konten_orca'))
     if not p['lesbar']:
@@ -724,16 +732,17 @@ def _preise_unlesbar():
             'kosten': None, 'kurs': None, 'kursdatum': None, 'stand': None, 'posten': []}
 
 
-def preisteil(*, jetzt=None, liste=None, konten=None):
+def preisteil(*, jetzt=None, liste=None, konten=None, laden=None):
     """E8c Wirkung sofort: nur Liste/Monatskosten, nie Orca oder Langfuse.
 
     konten ist der letzte bekannte Sammler-Wert, None bedeutet unbekannt.
     Eine uebergebene Liste vermeidet ein zweites Lesen im vollen Lauf.
+    laden ersetzt das Lesen; der Dienst liest damit unter dem Schreib-Schloss.
     """
     jetzt = datetime.now(rk.ANZEIGE_ZONE) if jetzt is None else jetzt.astimezone(rk.ANZEIGE_ZONE)
     heute = jetzt.date()
     try:
-        liste = rk.lade_preisliste() if liste is None else liste
+        liste = (laden or rk.lade_preisliste)() if liste is None else liste
         journal, kurs = liste['journal'], liste['kurs']
         kosten = rk.monatskosten(liste, heute.year, heute.month)
         if konten is not None:
