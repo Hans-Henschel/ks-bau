@@ -97,6 +97,7 @@ def lauf(monkeypatch, tmp_path):
 
     class FalschesAudit:
         geheimnis, stoerung = False, ""  # wie AuditLauf: Durchsicht fand statt.
+        ergaenzter_auftrag = None  # wie AuditLauf: nichts angehängt.
 
         def __init__(self, repo, ticket, *a, **k):
             self.daten = {"ticket": ticket}

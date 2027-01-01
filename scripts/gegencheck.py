@@ -5183,25 +5183,32 @@ def _audit_start(args, pruefung_id, pairing):
     prompt_file = getattr(args, "prompt_file", None)
     if prompt_file is not None:
         prompt = Path(prompt_file)
+        befehl = "python %s --prompt-file %s --wurzel %s --out %s" % (
+            shlex.quote(str(_HERE / "pruef_unterlagen.py")),
+            shlex.quote(str(prompt)), shlex.quote(str(repo)),
+            shlex.quote(str(prompt.with_name(prompt.stem + "_mit_unterlagen.md"))))
         try:
             prueftext = prompt.read_text(encoding="utf-8")
         except (OSError, UnicodeError) as exc:
             # Der Unterlagen-Hinweis ist kein neues Tor; bestehender Laufweg bleibt.
-            _stderr("[AUDIT] Hinweis: Bau-Bericht-Abschnitt nicht lesbar: %s\n" % exc)
+            _stderr("[AUDIT] Hinweis: Bau-Bericht-Abschnitt nicht lesbar: %s; "
+                    "Unterlagen erstellen mit: %s\n" % (exc, befehl))
         else:
-            if not re.search(r"^## Bau-Bericht(?:[ \t(]|$)", prueftext, re.MULTILINE):
-                befehl = "python %s --prompt-file %s --wurzel %s --out %s" % (
-                    shlex.quote(str(_HERE / "pruef_unterlagen.py")),
-                    shlex.quote(str(prompt)), shlex.quote(str(repo)),
-                    shlex.quote(str(prompt.with_name(prompt.stem + "_mit_unterlagen.md"))))
+            if not re.search(r"^#{2,3} Bau-Berichte?(?:[ \t(:]|$)", prueftext, re.MULTILINE):
                 try:
                     bericht, blockade = bau_bericht_pruefen(str(repo), "")
+                    import secret_scan
+                    if secret_scan.scan_text(bericht, immer_fenster=True):
+                        raise ValueError("Geheimnis-Muster im Bericht gefunden")
                     text = (prueftext + "\n\n## Bau-Bericht (vom Werkzeug angehängt; #5971)\n\n"
                             "Der Auftrag trug keinen Abschnitt „Bau-Bericht“. Nennt er oben "
                             "selbst Berichte mit Fundort, gelten sie ebenso als Prüfmaterial.\n\n"
                             + bericht)
                     text = text.encode("utf-8", errors="backslashreplace").decode("utf-8")
                     ziel = lauf._laufordner() / "auftrag_mit_berichten.md"
+                    if ziel.resolve() in {Path(p).resolve() for p in
+                                          [prompt, *(getattr(args, "papier_datei", None) or [])]}:
+                        raise ValueError("Ziel ist eine Eingabedatei")
                     ziel.parent.mkdir(parents=True, exist_ok=True)
                     with contextlib.redirect_stdout(sys.stderr):
                         atomic_write_text(ziel, text, caller_hint="audit-bau-berichte")
@@ -5657,6 +5664,11 @@ def cmd_check(args, register=None):
             roh = prompt_daten.decode("utf-8")
             if getattr(args, "papier_datei", None):
                 for fassung in papier_fassungen:
+                    if (audit_lauf is not None and audit_lauf.ergaenzter_auftrag is not None
+                            and Path(fassung["original_pfad"]).resolve() == prompt_path.resolve()):
+                        roh = roh.replace(str(Path(args.prompt_file)), fassung["lauf_pfad"])
+                        roh = roh.replace(Path(args.prompt_file).as_posix(),
+                                          Path(fassung["lauf_pfad"]).as_posix())
                     roh = roh.replace(fassung["original_pfad"], fassung["lauf_pfad"])
                     roh = roh.replace(Path(fassung["original_pfad"]).as_posix(),
                                       Path(fassung["lauf_pfad"]).as_posix())

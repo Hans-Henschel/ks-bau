@@ -1947,16 +1947,21 @@ def _war8_lauf(repo, lauf_id, roh, *, monkeypatch, antwort, stufe="leicht",
 
 
 def _5971_handlauf(werk, issue, monkeypatch, capsys, *, abschnitt=False,
-                  fehlt=False, schreibfehler=False):
+                  fehlt=False, schreibfehler=False, kollision=None, selbstpfad=False,
+                  geheimnis=False, lesefehler=False, pfade=None):
     """Echter Handweg bis zu den gemeinsamen, an Modelle gesendeten Papieren."""
     repo, _ = werk
     _gc_grenzen(monkeypatch, issue, "GO", "erfolgreich")
     monkeypatch.setattr(gc, "waehle_pairing", lambda *a, **kw: (
         [("opencode", "openai/gpt-6.1-sol"),
          ("opencode", "opencode-go/deepseek-v4.1-flash")], "probe", []))
-    prompt = repo / "plan.md"
+    ziel = repo / "_runtime/audit/3392/probe5971/auftrag_mit_berichten.md"
+    prompt = ziel if kollision == "prompt" else repo / "plan.md"
+    prompt.parent.mkdir(parents=True, exist_ok=True)
+    kopf = "## Bau-Bericht" if abschnitt is True else abschnitt
     prompt.write_bytes(b"# Handauftrag\r\n" + (
-        b"\r\n## Bau-Bericht\r\nVorhandener Bericht\r\n" if abschnitt else b""))
+        ("\r\n" + kopf + "\r\nVorhandener Bericht\r\n").encode() if kopf else b"")
+        + ((str(prompt) + "\n" + prompt.as_posix() + "\n").encode() if selbstpfad else b""))
     vorher = prompt.read_bytes()
     (repo / ".git/info/exclude").write_text("_runtime/\n", encoding="utf-8")
     runtime = repo / "_runtime"
@@ -1969,7 +1974,8 @@ def _5971_handlauf(werk, issue, monkeypatch, capsys, *, abschnitt=False,
         _git(repo, "commit", "-m", "neuer Test ohne Bericht")
     else:
         (runtime / "build_probe_out.txt").write_text(
-            "# Grund: Bericht-Volltext (fixture)\nBERICHT-5971\n" + "voll\n" * 500,
+            "# Grund: Bericht-Volltext (fixture)\nBERICHT-5971\n" + "voll\n" * 500
+            + (("gh" + "p_" + "A" * 36) if geheimnis else ""),
             encoding="utf-8")
     if schreibfehler:
         from utils import atomic_write_text as echt_schreiben
@@ -1983,6 +1989,8 @@ def _5971_handlauf(werk, issue, monkeypatch, capsys, *, abschnitt=False,
     gesendet = []
 
     def adapter(cli, model, prompt_file, *a, **kw):
+        if pfade is not None:
+            pfade.append(kw["papier_datei"])
         gesendet.append((Path(prompt_file).read_bytes(),
                          [Path(p).read_bytes() for p in kw["papier_datei"]]))
         return dict(cli=cli, model=model, adapter_exit=0, returncode=0,
@@ -1992,9 +2000,22 @@ def _5971_handlauf(werk, issue, monkeypatch, capsys, *, abschnitt=False,
     args = _war8_args(repo)
     args.audit_lauf = "probe5971"
     args.prompt_file = prompt.as_posix()
-    zusatz = repo / "zusatz.md"
+    zusatz = ziel if kollision == "papier" else repo / "zusatz.md"
+    zusatz.parent.mkdir(parents=True, exist_ok=True)
     zusatz.write_bytes(b"Weiteres Papier\n")
+    if lesefehler:
+        echt_lesen = Path.read_text
+
+        def lesen(pfad, *a, **kw):
+            if pfad == prompt and any(
+                    frame.function == "_audit_start" for frame in __import__("inspect").stack()):
+                raise OSError("5971 Leseprobe")
+            return echt_lesen(pfad, *a, **kw)
+
+        monkeypatch.setattr(Path, "read_text", lesen)
     args.papier_datei = [str(prompt), str(zusatz)]
+    if kollision == "papier":
+        args.papier_datei[1] = str(zusatz.parent / ".." / zusatz.parent.name / zusatz.name)
     code = gc.cmd_check(args)
     ausgabe = capsys.readouterr()
     assert code == 0, ausgabe.err + ausgabe.out
@@ -2004,6 +2025,7 @@ def _5971_handlauf(werk, issue, monkeypatch, capsys, *, abschnitt=False,
     assert len(gesendet) == 2
     assert gesendet[0] == gesendet[1]
     assert all(papiere[1] == zusatz.read_bytes() for _, papiere in gesendet)
+    assert zusatz.read_bytes() == b"Weiteres Papier\n"
     return repo, vorher, gesendet[0], report, ausgabe.err
 
 
@@ -2049,6 +2071,58 @@ def test_5971_anhaengen_scheitert_audit_laeuft_weiter(werk, issue, monkeypatch, 
     assert "prompt_file_ergaenzt" not in report
     assert "Unterlagen erstellen mit: python " in err
     assert "5971 Schreibprobe" in err
+
+
+@pytest.mark.parametrize("kollision", ["prompt", "papier"])
+def test_5971_eingabedatei_wird_nie_ueberschrieben(
+        werk, issue, monkeypatch, capsys, kollision):
+    _, vorher, (_, papiere), report, err = _5971_handlauf(
+        werk, issue, monkeypatch, capsys, kollision=kollision)
+    assert papiere[0] == vorher
+    assert "prompt_file_ergaenzt" not in report
+    assert "Unterlagen erstellen mit: python " in err and "Eingabedatei" in err
+
+
+@pytest.mark.parametrize("abschnitt", [False, "## Bau-Berichterstattung", "Text Bau-Bericht"])
+def test_5971_eigener_pfad_im_auftrag_zeigt_auf_ergaenzte_fassung(
+        werk, issue, monkeypatch, capsys, abschnitt):
+    pfade = []
+    repo, _, (prompt, papiere), report, _ = _5971_handlauf(
+        werk, issue, monkeypatch, capsys, selbstpfad=True, pfade=pfade, abschnitt=abschnitt)
+    assert "prompt_file_ergaenzt" in report
+    assert str(repo / "plan.md").encode() not in prompt
+    assert (repo / "plan.md").as_posix().encode() not in prompt
+    assert str(pfade[0][0]).encode() in prompt
+    assert b"BERICHT-5971" in papiere[0]
+
+
+@pytest.mark.parametrize("abschnitt", ["### Bau-Bericht", "## Bau-Bericht:", "## Bau-Berichte"])
+def test_5971_andere_schreibweise_gilt_als_abschnitt(
+        werk, issue, monkeypatch, capsys, abschnitt):
+    _, vorher, (_, papiere), report, err = _5971_handlauf(
+        werk, issue, monkeypatch, capsys, abschnitt=abschnitt)
+    assert papiere[0] == vorher
+    assert "prompt_file_ergaenzt" not in report
+    assert "[AUDIT] Hinweis:" not in err
+
+
+def test_5971_geheimnis_im_bericht_wird_nicht_angehaengt(werk, issue, monkeypatch, capsys):
+    repo, vorher, (prompt, papiere), report, err = _5971_handlauf(
+        werk, issue, monkeypatch, capsys, geheimnis=True)
+    assert papiere[0] == vorher
+    assert "prompt_file_ergaenzt" not in report
+    assert not list((repo / "_runtime/audit").rglob("auftrag_mit_berichten.md"))
+    assert ("gh" + "p_" + "A" * 36) not in (prompt.decode() + err)
+    assert "Geheimnis-Muster" in err and "Unterlagen erstellen mit: python " in err
+
+
+def test_5971_unlesbarer_auftrag_nennt_befehl(werk, issue, monkeypatch, capsys):
+    _, vorher, (_, papiere), report, err = _5971_handlauf(
+        werk, issue, monkeypatch, capsys, lesefehler=True)
+    assert papiere[0] == vorher
+    assert "prompt_file_ergaenzt" not in report
+    assert "5971 Leseprobe" in err
+    assert "Unterlagen erstellen mit: python " in err
 
 
 def _war8_args(repo):
