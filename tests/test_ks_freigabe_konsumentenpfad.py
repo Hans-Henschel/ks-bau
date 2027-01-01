@@ -201,3 +201,45 @@ def test_kette_ordner_oder_verknuepfung_statt_datei_ist_endgueltig(tmp_path, art
         junction(stelle, ziel)
     w.abgelehnt(regel)
     assert (w.wurzel / 'verbraucht' / (ID + '.json')).is_file() and not w.datei.exists()
+
+
+# Beispiel 9: „das Skript findet `winget`.“ Der Ordner liegt nicht im PATH des Wrappers.
+def test_kette_paket_skript_findet_winget_im_geprueften_ordner(tmp_path):
+    w = kette(tmp_path, 'paket', 'winget install --id Test.Harmlos --exact')
+    _, log = winget_doppel(tmp_path)  # legt bin\winget.cmd an, die Umgebung bleibt ungenutzt
+    env = umgebung()  # nur Windows im PATH: nie das echte winget, auch nicht auf altem Stand
+    env['PATH'] = os.path.join(env['SYSTEMROOT'], 'System32')
+    r = w.lauf(system_element=system_doppel(tmp_path), env=env)
+    assert r['urteil'] == 'ausgefuehrt' and r['exit'] == 0, r
+    assert 'install --id Test.Harmlos --exact' in log.read_text()
+    assert (w.wurzel / 'arbeit' / ID / 'vorher/winget.txt').read_text() == str(tmp_path / 'bin')
+    assert (tmp_path / 'winget-suchen.txt').read_text().split() == ['gesucht']
+
+
+# R3, Plan „Test:“: „PATH nur bei paket veraendert“.
+@pytest.mark.parametrize('klasse', ['paket', 'sonst'])
+def test_kette_path_bekommt_den_winget_ordner_nur_bei_paket(tmp_path, klasse):
+    marker = tmp_path / 'pfad.txt'
+    w = kette(tmp_path, klasse, "Set-Content -LiteralPath " + ps(marker) + " -Value $env:PATH.Split(';')[0]")
+    r = w.lauf(system_element=system_doppel(tmp_path))
+    assert r['urteil'] == 'ausgefuehrt' and r['exit'] == 0, r
+    erster = marker.read_text(encoding='utf-8-sig').strip()
+    assert (erster == str(tmp_path / 'bin')) is (klasse == 'paket'), erster
+
+
+# Beispiel 11: „dann läuft nichts, das Protokoll nennt den Grund „SICHERUNG“, und der Antrag bleibt
+# für später liegen.“
+@pytest.mark.parametrize('lage', ['ohne-doppel', 'falscher-besitzer'])
+def test_kette_paket_ohne_winget_bleibt_liegen(tmp_path, lage):
+    w = kette(tmp_path, 'paket')
+    element = None
+    if lage == 'falscher-besitzer':
+        element = system_doppel(tmp_path)
+        with element.open('a', encoding='ascii') as f:
+            f.write("function Get-WingetOrdner { throw 'SICHERUNG: winget nicht belegt' }\n")
+    else:
+        element = tmp_path / 'leer.ps1'
+        element.write_text('function Save-Vorher($klasse, $ziel) { return $ziel }', encoding='ascii')
+    w.abgelehnt('SICHERUNG', system_element=element)
+    assert w.datei.exists() and not (w.wurzel / 'verbraucht' / (ID + '.json')).exists()
+    assert 'SICHERUNG' in w.log()

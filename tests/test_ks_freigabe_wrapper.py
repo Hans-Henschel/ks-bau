@@ -1,10 +1,14 @@
 """S5/F2/F4/F17: echte Prozess- und Dateiergebnisse statt Ausdruckstests."""
+import hashlib
 import json
+import os
 from pathlib import Path
+import re
 
 import pytest
 
-from _ks_freigabe_hilfe import ID, WRAPPER, Welt, hash_von, powershell, ps, schreibe_json
+from _ks_freigabe_hilfe import (ID, WRAPPER, Welt, besitzer_sid, hash_von, junction, powershell, ps,
+                               schreibe_json, skript_funktionen)
 
 pytestmark = pytest.mark.schwer(
     warum_nicht_leichter='S5 prueft echten PowerShell-Prozess, Kopie, Ergebnis und Schalter am Testordner.',
@@ -140,3 +144,97 @@ def test_nicht_aufloesbarer_erwarteter_besitzer_wird_mit_eigener_regel_abgelehnt
     # Rueckverfolgung: CI-Lauf 50485658836 PRUEFFEHLER (Runner-Konto: USERDOMAIN\USERNAME nicht aufloesbar).
     # Gefangener Fehler: Namens-Aufloesung warf eine Fremd-Ausnahme und wurde als PRUEFFEHLER verbucht.
     Welt(tmp_path).freigabe().abgelehnt('BESITZER', besitzer='KS-GIBT-ES-NICHT\niemand')
+
+
+# R3, Plan „Test:“: reine Auswahl-Funktion mit Ordnernamen als Eingabe.
+def test_winget_auswahl_nimmt_nur_die_hoechste_version_des_echten_herausgebers(tmp_path):
+    echt = 'Microsoft.DesktopAppInstaller_%s_x64__8wekyb3d8bbwe'
+    namen = [echt % '1.9.0.0', echt % '1.30.0.0',
+             'Microsoft.DesktopAppInstaller_9.0.0.0_x64__abcdefghjkmnp',
+             'Microsoft.DesktopAppInstaller_9.0.0.0_arm64__8wekyb3d8bbwe',
+             (echt % '9.0.0.0') + '.alt', 'X' + (echt % '9.0.0.0'),
+             'Microsoft.DesktopAppInstallerPreview_9.0.0.0_x64__8wekyb3d8bbwe']
+    code = ('Select-WingetOrdner @(' + ','.join(map(ps, namen)) + ')\n'
+            "if ($null -eq (Select-WingetOrdner @())) { 'leer' }")
+    r = skript_funktionen(tmp_path, 'ks_freigabe_wrapper.ps1', code)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.decode().split() == [echt % '1.30.0.0', 'leer']
+
+
+WINGET = 'Microsoft.DesktopAppInstaller_1.2.3.4_x64__8wekyb3d8bbwe'
+
+
+# R3, Plan „Test:“: „falscher Besitzer und Verknuepfung abgelehnt“.
+@pytest.mark.parametrize('lage', ['gut', 'besitzer', 'ordner-verknuepfung', 'hardlink', 'fehlt', 'kein-ordner'])
+def test_winget_ordner_wird_nur_mit_belegter_herkunft_genommen(tmp_path, lage):
+    basis = tmp_path / 'apps'
+    ordner = basis / WINGET
+    if lage == 'kein-ordner':
+        basis.mkdir()
+    elif lage == 'ordner-verknuepfung':
+        basis.mkdir()
+        (tmp_path / 'ziel').mkdir()
+        (tmp_path / 'ziel/winget.exe').write_bytes(b'kein Programm')
+        junction(ordner, tmp_path / 'ziel')
+    else:
+        ordner.mkdir(parents=True)
+        if lage != 'fehlt':
+            (ordner / 'winget.exe').write_bytes(b'kein Programm')
+        if lage == 'hardlink':
+            os.link(ordner / 'winget.exe', tmp_path / 'zweiter.exe')
+    owner = 'S-1-5-19' if lage == 'besitzer' else besitzer_sid(basis)
+    code = ('try { Get-WingetOrdner -Basis ' + ps(basis) + ' -Besitzer ' + ps(owner) +
+            ' } catch { $_.Exception.Message }')
+    r = skript_funktionen(tmp_path, 'ks_freigabe_wrapper.ps1', code)
+    assert r.returncode == 0, r.stderr
+    text = r.stdout.decode(errors='replace').strip()
+    if lage == 'gut':
+        assert text == str(ordner)
+    else:
+        assert text.startswith('SICHERUNG:'), text
+
+
+# R3: ohne Test-Naht gilt der echte Ort und der Besitzer SYSTEM.
+def test_winget_vorgaben_sind_windowsapps_und_system():
+    text = WRAPPER.read_text(encoding='ascii')
+    assert re.search(r"function Get-WingetOrdner\(\[string\]\$Basis = 'C:\\Program Files\\WindowsApps', "
+                     r"\[string\]\$Besitzer = 'S-1-5-18'\)", text)
+
+
+# Beispiel 9: „dann liegt vorher eine Paketliste in der Sicherung“. Beispiel 11: „die Paketliste scheitert“.
+@pytest.mark.parametrize('lage', ['gut', 'exit', 'fehlt', 'leer', 'nur-stderr'])
+def test_paketliste_kommt_vom_vollen_pfad_mit_zustimmung_trotz_stderr(tmp_path, lage):
+    ordner = tmp_path / 'winget ordner'
+    ordner.mkdir()
+    if lage != 'fehlt':
+        # 'leer'/'nur-stderr': Exit 0, aber keine Liste auf stdout.
+        aus = '' if lage in ('leer', 'nur-stderr') else 'System.Console.WriteLine(string.Join(" ", a)); '
+        fehler = '' if lage == 'leer' else 'System.Console.Error.WriteLine("hinweis"); '
+        quelle = ('class P { static int Main(string[] a) { ' + aus + fehler +
+                  'return ' + ('7' if lage == 'exit' else '0') + '; } }')
+        bau = powershell(['-Command', 'Add-Type -TypeDefinition ' + ps(quelle) + ' -OutputAssembly ' +
+                          ps(ordner / 'winget.exe') + ' -OutputType ConsoleApplication'])
+        assert bau.returncode == 0, bau.stderr
+    ziel = tmp_path / 'vorher'
+    # Kein echtes winget, auch nicht auf altem Stand: nur Windows im PATH.
+    code = ("$env:PATH = $env:SystemRoot + '\\System32'\n"
+            "try { $null = Save-Vorher 'paket' " + ps(ziel) + ' ' + ps(ordner) +
+            "; 'ok' } catch { $_.Exception.Message }")
+    r = skript_funktionen(tmp_path, 'ks_freigabe_wrapper.ps1', code)
+    assert r.returncode == 0, r.stderr
+    text = r.stdout.decode(errors='replace').strip()
+    liste_datei = ziel / 'paketliste.txt'
+    if lage == 'gut':
+        assert text == 'ok', text
+        inhalt = liste_datei.read_text(encoding='utf-8-sig')
+        assert 'list --accept-source-agreements --disable-interactivity' in inhalt and 'hinweis' in inhalt
+    else:
+        assert text.startswith('SICHERUNG:'), text
+        assert not liste_datei.exists()
+
+
+# R3, Plan „Test:“: „Textvergleich von Check-Source vorher/nachher“ (Stand 9c7861e5be).
+def test_check_source_ist_zeichen_fuer_zeichen_unveraendert():
+    text = WRAPPER.read_text(encoding='ascii').replace('\r\n', '\n')
+    block = text[text.index('function Check-Source('):text.index('function Source-Value(')]
+    assert hashlib.sha256(block.encode()).hexdigest() == '2fd8b96b1b5d062f103e0ad3bdba1051025d133bdbb72fa1915fd65a7c9faaf9'

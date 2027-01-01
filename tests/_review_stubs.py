@@ -50,6 +50,7 @@ class FakeGh:
         if args[:2] == ["issue", "comment"]:
             ticket = int(args[2])
             self.antrag(ticket, eingabe)
+            self.tickets[ticket]["comments"][-1]["viewerDidAuthor"] = True  # Feld wie `gh issue view`
             return self.tickets[ticket]["comments"][-1]["url"] + "\n"
         if args[:3] == ["api", "-X", "PATCH"]:
             cid = int(args[3].rsplit("/", 1)[1])
@@ -85,6 +86,29 @@ def modell_stub(monkeypatch, welt_, antwort):
             return antwort
         return json.dumps({"type": "result", "is_error": False, "structured_output": antwort})
     monkeypatch.setattr(rl, "claude_lauf", stub)
+
+
+def cswap_antwort(switched=False, reason="already-best", von=2, nach=2):
+    """JSON-Form von `cswap switch --json` (claude-swap 1.4.0); die Adressen dürfen nie im Protokoll landen."""
+    return {"schemaVersion": 1, "switched": switched, "reason": reason,
+            "from": {"number": von, "email": "eins@example.invalid"},
+            "to": {"number": nach, "email": "zwei@example.invalid"},
+            "message": "Account eins@example.invalid", "warnings": ["zwei@example.invalid"]}
+
+
+def cswap_stub(monkeypatch, welt_, **antworten):
+    """Doppel der Naht `cswap_lauf`, damit kein Test das echte `cswap` startet. Je Strategie (`best`,
+    `next_available`): dict (JSON, Exit 0), (Exit, Text) oder Exception; ohne Angabe „already-best“."""
+    welt_.cswap = []
+
+    def stub(strategie):
+        welt_.cswap.append(strategie)
+        a = antworten.get(strategie.replace("-", "_"), cswap_antwort())
+        if isinstance(a, Exception):
+            raise a
+        return a if isinstance(a, tuple) else (0, json.dumps(a))
+    # raising=False: auf einem Stand ohne die Naht laufen die übrigen Tests trotzdem.
+    monkeypatch.setattr(rl, "cswap_lauf", stub, raising=False)
 
 
 def frei(begruendung="Alles in Ordnung", rueckgaengig="Rückgängig per Ticket"):

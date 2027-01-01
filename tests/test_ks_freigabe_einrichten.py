@@ -3,6 +3,7 @@ No account/task/ACL writes, even on an elevated runner. Does not prove B5 effect
 Nearest part-1 tests only cover wrapper input provenance, not installer contracts.
 """
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -10,7 +11,7 @@ import sys
 from pathlib import Path
 import pytest
 from scripts.start_hilfe import verborgen_kwargs
-from _ks_freigabe_hilfe import (REPO, ps, quell_doppel, skript_funktionen,
+from _ks_freigabe_hilfe import (REPO, besitzer_sid, ps, quell_doppel, skript_funktionen,
                                skript_lauf, hash_von)
 
 pytestmark = pytest.mark.schwer(
@@ -400,7 +401,7 @@ def test_alle_ordner_angelegt_bevor_eine_acl_gesetzt_wird():
     wurzel_acl, unter_acl = acls
     assert wurzel_acl < anlagen[0], 'Wurzel-ACL vor dem Anlegen der Unterordner'
     assert anlagen[0] < unter_acl, 'alle Unterordner angelegt, bevor die erste Unterordner-ACL gesetzt wird'
-    liste = re.search(r'\$(\w+)\s*=\s*@\(([^)]*)\)', block)
+    liste = re.search(r"\$(\w+)\s*=\s*@\(('eingang'[^)]*)\)", text)
     assert liste and r'stempel\entscheide' in liste.group(2)
     rueckwaerts = r'\$' + liste.group(1) + r'\[\(\$' + liste.group(1) + r'\.Count - 1\)\.\.0\]'
     assert re.search(rueckwaerts, block[anlagen[0]:unter_acl]), 'Unterordner-ACLs umgekehrt (Kinder vor Eltern)'
@@ -448,3 +449,309 @@ $sd = [Security.AccessControl.RawSecurityDescriptor]::new($global:sddl)
 $sd.DiscretionaryAcl | Where-Object { $_.SecurityIdentifier -eq $sid } | ForEach-Object { '{0:X8}' -f $_.AccessMask }'''
     r = skript_funktionen(tmp_path, 'einrichten_freigabe.ps1', code)
     assert r.returncode == 0 and r.stdout.strip() == b'A0000000', (r.stdout, r.stderr)
+
+
+def stand(tmp_path, wrapper='$w', bot='$b', vorher=''):
+    code = ("$plan = Get-AufgabenPlan 'C:\\W' SYSTEM 'C:\\P\\python.exe'\n"
+            "$w = @{konto='SYSTEM'; argumente=$plan.wrapper.argumente; befehl='powershell.exe'; aktionen=1}\n"
+            "$b = @{konto='ks-review'; argumente=$plan.bot.argumente; befehl='C:\\P\\python.exe'; aktionen=1}\n" + vorher +
+            "\ntry { Get-LaufArt $plan " + wrapper + ' ' + bot + " 'S-1-5-21-7' 'RECHNER' }"
+            ' catch { $_.Exception.Message }')
+    r = skript_funktionen(tmp_path, 'einrichten_freigabe.ps1', code)
+    assert r.returncode == 0, r.stderr
+    return r.stdout.decode(errors='replace').strip()
+
+
+# R7, Plan „Test:“: „Entscheidungs-Funktion mit Aufgaben-Doppeln: keine, beide passend, eine,
+# falsches Konto, falsche Argumente“.
+def test_lauf_art_keine_oder_beide_passende_aufgaben(tmp_path):
+    assert stand(tmp_path, '$null', '$null') == 'erster'
+    assert stand(tmp_path) == 'zweiter'
+
+
+@pytest.mark.parametrize('wer, konto', [('w', 'NT AUTHORITY\\SYSTEM'), ('w', 'S-1-5-18'),
+                                        ('b', 'RECHNER\\ks-review'), ('b', 'S-1-5-21-7')])
+def test_lauf_art_kennt_die_schreibweisen_der_konten(tmp_path, wer, konto):
+    assert stand(tmp_path, vorher=f'${wer}.konto = ' + ps(konto)) == 'zweiter'
+
+
+@pytest.mark.parametrize('wrapper, bot, vorher', [
+    ('$null', '$b', ''), ('$w', '$null', ''),
+    ('$w', '$b', "$w.konto = 'hans'"), ('$w', '$b', "$b.konto = 'hans'"),
+    ('$w', '$b', "$b.konto = 'SYSTEM'"), ('$w', '$b', "$w.konto = 'ks-review'"),
+    ('$w', '$b', "$w.argumente += ' -Wurzel x'"), ('$w', '$b', "$b.argumente = 'boese.py'")])
+def test_lauf_art_bricht_bei_halber_oder_fremder_aufgabe_ab(tmp_path, wrapper, bot, vorher):
+    assert stand(tmp_path, wrapper, bot, vorher).startswith('Aufgabe')
+
+
+# R7, Plan: „Uebersprungen wird nur, wenn Konto (SYSTEM oder `ks-review`) und Argumente zum Plan passen,
+# sonst Abbruch.“ Genau eine Aktion je Aufgabe; beim Wrapper auch das Programm.
+@pytest.mark.parametrize('vorher', [
+    '$w.aktionen = 2', '$b.aktionen = 2', '$w.aktionen = 0', "$w.befehl = 'cmd.exe'",
+    "$w.befehl = 'C:\\Temp\\powershell.exe'", "$w.befehl = '.\\powershell.exe'"])
+def test_lauf_art_bricht_bei_fremder_aktion_ab(tmp_path, vorher):
+    assert stand(tmp_path, vorher=vorher).startswith('Aufgabe')
+
+
+@pytest.mark.parametrize('programm', [
+    'PowerShell.exe', '%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+    os.environ.get('SystemRoot', r'C:\Windows') + '\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'])
+def test_lauf_art_nimmt_powershell_auch_mit_vollem_system_pfad(tmp_path, programm):
+    assert stand(tmp_path, vorher='$w.befehl = ' + ps(programm)) == 'zweiter'
+
+
+# Zwei Aktionen, deren Argumente zusammengesetzt passen: die echte Abfrage zaehlt sie.
+def test_zusammengesetzte_argumente_aus_zwei_aktionen_brechen_ab(tmp_path):
+    vorher = r"""$teile = $plan.wrapper.argumente -split ' ', 2
+function Get-ScheduledTask { [CmdletBinding()] param()
+  [pscustomobject]@{TaskName='KS-Freigabe-Lauf'; TaskPath='\'; Principal=@{UserId='SYSTEM'}
+    Actions=@([pscustomobject]@{Execute='powershell.exe'; Arguments=$teile[0]},
+              [pscustomobject]@{Execute=''; Arguments=$teile[1]})} }
+$w = Get-VorhandeneAufgabe 'KS-Freigabe-Lauf'
+$w.befehl = 'powershell.exe'"""
+    assert stand(tmp_path, vorher=vorher).startswith('Aufgabe')
+
+
+# R7: die echte Abfrage, nur das Windows-Cmdlet ersetzt.
+def test_aufgaben_abfrage_liefert_konto_argumente_und_programm(tmp_path):
+    code = r"""function Get-ScheduledTask { [CmdletBinding()] param()
+  [pscustomobject]@{TaskName='KS-Review-Bot'; TaskPath='\fremd\'; Principal=@{UserId='x'}; Actions=@()}
+  [pscustomobject]@{TaskName='KS-Review-Bot'; TaskPath='\'; Principal=@{UserId='ks-review'}
+    Actions=@([pscustomobject]@{Execute='py.exe'; Arguments='"a.py"'})} }
+Get-VorhandeneAufgabe 'KS-Review-Bot' | ConvertTo-Json
+if ($null -eq (Get-VorhandeneAufgabe 'KS-Freigabe-Lauf')) { 'fehlt' }"""
+    r = skript_funktionen(tmp_path, 'einrichten_freigabe.ps1', code)
+    assert r.returncode == 0, r.stderr
+    objekt, rest = r.stdout.decode().rsplit('}', 1)
+    assert json.loads(objekt + '}') == {'konto': 'ks-review', 'argumente': '"a.py"', 'befehl': 'py.exe',
+                                          'aktionen': 1}
+    assert rest.strip() == 'fehlt'
+
+
+def zweites_element(tmp_path, zusatz=''):
+    """Beide Aufgaben vorhanden; jede aendernde Funktion schreibt nur eine Spur."""
+    p = element(tmp_path)
+    spur = tmp_path / 'verboten.txt'
+    text = p.read_text(encoding='ascii') + r"""
+function Get-VorhandeneAufgabe($Name) {
+    $plan = Get-AufgabenPlan $Wurzel $Konto $Python
+    if ($Name -eq 'KS-Freigabe-Lauf') { return @{konto='SYSTEM'; argumente=$plan.wrapper.argumente; befehl='powershell.exe'; aktionen=1} }
+    return @{konto='ks-review'; argumente=$plan.bot.argumente; befehl='C:\Bot\python.exe'; aktionen=1}
+}
+"""
+    for name in ('Set-BereichAcl', 'Set-AufgabeExecute', 'Register-ScheduledTask', 'Register-BotAufgabe',
+                 'Invoke-Schtasks', 'Read-Host', 'New-LocalUser', 'Add-LocalGroupMember', 'Set-Acl'):
+        text += 'function ' + name + ' { Add-Content -LiteralPath ' + ps(spur) + ' -Value ' + name + ' }\n'
+    p.write_text(text + zusatz, encoding='ascii')
+    return p
+
+
+def bestand(wurzel):
+    return {str(p.relative_to(wurzel)): p.read_bytes() for p in sorted(wurzel.rglob('*')) if p.is_file()}
+
+
+NEUN = {'ks_freigabe_wrapper.ps1': 'scripts/freigabe/ks_freigabe_wrapper.ps1',
+        'sperrliste.json': 'scripts/freigabe/sperrliste.json',
+        'schalter_schreiben.ps1': 'scripts/freigabe/schalter_schreiben.ps1',
+        'probe_skript.ps1': 'scripts/freigabe/probe_skript.ps1',
+        'bot/probe_antrag.json': 'scripts/freigabe/probe_antrag.json',
+        'bot/review_lage.py': 'scripts/review_lage.py',
+        'bot/review_antrag.py': 'scripts/review_antrag.py',
+        'bot/absender_vormerkung.py': 'scripts/absender_vormerkung.py',
+        'bot/ks-review.SOUL.md': 'docs/worker/bots/ks-review.SOUL.md'}
+
+
+def eingerichtet(tmp_path, quelle):
+    r = installieren(tmp_path, quelle)
+    assert r.returncode == 0, r.stderr
+    ziel = tmp_path / 'ziel'
+    for rel in ('freigaben/a.json', 'abnahmen/b.json', 'verbraucht/c.json', 'stempel/d.json'):
+        (ziel / rel).write_bytes(b'{"bleibt": true}')
+    for rel in NEUN.values():
+        (quelle / rel).write_bytes((quelle / rel).read_bytes() + b'\r\n# neu\r\n')
+    return ziel
+
+
+def zweiter_lauf(tmp_path, quelle, zusatz=''):
+    return skript_lauf('einrichten_freigabe.ps1', '-Wurzel', tmp_path / 'ziel', '-Quelle', quelle,
+                       '-Python', sys.executable, '-PruefElement', zweites_element(tmp_path, zusatz))
+
+
+# Beispiel 20: „dann sind die neun Dateien neu, und Konto, Kennwort, Aufgaben, Schalter, Freigaben und
+# Abnahmen sind unverändert.“
+def test_zweiter_lauf_erneuert_nur_die_neun_dateien(tmp_path, quelle):
+    ziel = eingerichtet(tmp_path, quelle)
+    vorher = bestand(ziel)
+    r = zweiter_lauf(tmp_path, quelle)
+    assert r.returncode == 0, (r.stdout + r.stderr).decode(errors='replace')
+    nachher = bestand(ziel)
+    assert set(nachher) == set(vorher)
+    assert {k.replace('\\', '/') for k in vorher if vorher[k] != nachher[k]} == set(NEUN)
+    for name, rel in NEUN.items():
+        assert (ziel / name).read_bytes() == (quelle / rel).read_bytes()
+    assert not (tmp_path / 'verboten.txt').exists()
+    text = r.stdout.decode(errors='replace')
+    assert text.count('vorhanden, nicht neu angelegt') == 2 and 'C:\\Bot\\python.exe' in text
+    assert 'cswap login' in text and 'CLAUDE_CODE_OAUTH_TOKEN' not in text and 'probe_konto' not in text
+
+
+# Beispiel 21: „Gegeben der Schalter ist an, eine Quelle fehlt oder ein Ordner hat andere Rechte als
+# vorgesehen [...] dann ändert es nichts und sagt warum.“
+@pytest.mark.parametrize('lage, wort', [
+    ('schalter-an', b'Schalter'), ('schalter-fehlt', b'Schalter'), ('quelle', b'review_antrag.py'),
+    ('ordner-rechte', b'ACL'), ('datei-rechte', b'ACL'), ('datei-fehlt', b'Datei fehlt'),
+    ('ordner-fehlt', b'Ordner fehlt'), ('eine-aufgabe', b'Aufgabe'), ('hardlink', b'HARDLINK')])
+def test_zweiter_lauf_bricht_vor_der_ersten_kopie_ab(tmp_path, quelle, lage, wort):
+    ziel = eingerichtet(tmp_path, quelle)
+    zusatz = ''
+    if lage == 'schalter-an':
+        r = skript_lauf('schalter_schreiben.ps1', '-Wurzel', ziel, '-Stand', 'an')
+        assert r.returncode == 0, r.stderr
+    elif lage == 'schalter-fehlt':
+        (ziel / 'vertretung.json').rename(tmp_path / 'weg.json')
+    elif lage == 'quelle':
+        (quelle / 'scripts/review_antrag.py').rename(tmp_path / 'weg.py')
+    elif lage in ('ordner-rechte', 'datei-rechte'):
+        # Die spaeteste Pruefstelle: alle Pruefungen muessen vor der ersten Kopie liegen.
+        muster = '*\\abnahmen' if lage == 'ordner-rechte' else '*\\ks-review.SOUL.md'
+        zusatz = ("function Assert-BereichAcl($Pfad, $Schreiber) { if ($Pfad -like '" + muster +
+                  "') { throw ('ACL: fremdes Schreibrecht ' + $Pfad) } }\n")
+    elif lage == 'datei-fehlt':
+        (ziel / 'bot/ks-review.SOUL.md').rename(tmp_path / 'weg.md')
+    elif lage == 'ordner-fehlt':
+        (ziel / 'eingang').rmdir()
+    elif lage == 'eine-aufgabe':
+        zusatz = ("function Get-VorhandeneAufgabe($Name) { if ($Name -eq 'KS-Review-Bot') "
+                  "{ return @{konto='ks-review'; argumente='x'; befehl='y'} }; return $null }\n")
+    elif lage == 'hardlink':
+        import os
+        os.link(ziel / 'bot/ks-review.SOUL.md', tmp_path / 'zweiter.md')
+    vorher = bestand(ziel)
+    r = zweiter_lauf(tmp_path, quelle, zusatz)
+    assert r.returncode != 0, r.stdout
+    assert wort in b''.join(r.stderr.split(b'\r\n')), r.stderr
+    assert bestand(ziel) == vorher
+    assert not (tmp_path / 'verboten.txt').exists()
+    assert (ziel / 'eingang').is_dir() is (lage != 'ordner-fehlt')
+
+
+# R7: „der vorhandene Pruefteil (Test-FreigabeAcl(), Vererbung aus) als eigene Funktion“.
+@pytest.mark.parametrize('geschuetzt', [True, False])
+def test_acl_bestand_wird_nur_gelesen_und_verlangt_vererbung_aus(tmp_path, geschuetzt):
+    code = r"""function Set-Acl { throw 'DARF-NICHT-SCHREIBEN' }
+function Get-Acl { param($LiteralPath)
+  $a = [pscustomobject]@{AreAccessRulesProtected=$""" + str(geschuetzt).lower() + r"""}
+  $a | Add-Member ScriptMethod GetAccessRules { [pscustomobject]@{IdentityReference=@{Value='S-1-5-18'}; FileSystemRights='FullControl'; AccessControlType='Allow'} }
+  $a | Add-Member ScriptMethod GetOwner { @{Value='S-1-5-18'} }
+  return $a }
+try { Assert-BereichAcl 'C:\x' @('S-1-5-18'); 'ok' } catch { $_.Exception.Message }"""
+    r = skript_funktionen(tmp_path, 'einrichten_freigabe.ps1', code)
+    assert r.returncode == 0, r.stderr
+    text = r.stdout.decode().strip()
+    assert text == 'ok' if geschuetzt else text.startswith('ACL: Vererbung offen'), text
+
+
+# R7: der zweite Lauf prueft dieselben Ordner, die der erste anlegt.
+def test_zweiter_lauf_prueft_dieselben_ordner_wie_der_erste_anlegt():
+    text = (REPO / 'scripts/freigabe/einrichten_freigabe.ps1').read_text(encoding='utf-8-sig')
+    assert len(re.findall(r"@\('eingang'[^)]*\)", text)) == 1, 'eine gemeinsame Quelle'
+    assert 'foreach ($bereich in @(\'\') + $FreigabeOrdner)' in text
+    assert 'foreach ($bereich in $FreigabeOrdner) { $null = [IO.Directory]::CreateDirectory' in text
+
+
+def halter(args):
+    """Echter zweiter Prozess: meldet 'da', haelt die Sperre bis stdin schliesst."""
+    p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, **verborgen_kwargs())
+    assert p.stdout.readline().strip() == b'da'
+    return p
+
+
+def lauf_sperren(ziel):
+    sperren = [ziel / 'arbeit/wrapper.lock', ziel / 'stempel/arbeiter.lock']
+    for p in sperren:
+        p.write_bytes(b'')
+    return sperren
+
+
+# Beispiel 21: „dann ändert es nichts und sagt warum.“ Hier: ein schon gestarteter Lauf arbeitet noch.
+@pytest.mark.parametrize('lauf', ['bot', 'administrator'])
+def test_zweiter_lauf_bricht_ab_solange_ein_lauf_arbeitet(tmp_path, quelle, lauf):
+    ziel = eingerichtet(tmp_path, quelle)
+    wrapper, arbeiter = lauf_sperren(ziel)
+    if lauf == 'bot':
+        # Die echte Arbeiter-Sperre (msvcrt, Byte 0).
+        code = ('import sys; sys.path.insert(0, sys.argv[1]); from pathlib import Path; import review_lage as r; '
+                'h = r.sperre_nehmen(Path(sys.argv[2])); assert h; print("da", flush=True); sys.stdin.read()')
+        p = halter([sys.executable, '-c', code, str(REPO / 'scripts'), str(ziel)])
+        wort = b'Bot-Lauf'
+    else:
+        exe = Path(os.environ['SYSTEMROOT']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+        p = halter([str(exe), '-NoProfile', '-NonInteractive', '-Command',
+                    '$h = [IO.File]::Open(' + ps(wrapper) + ", 'Open', 'ReadWrite', 'None'); "
+                    "[Console]::Out.WriteLine('da'); $null = [Console]::In.ReadToEnd()"])
+        wort = b'Administrator-Lauf'
+    try:
+        gesperrt = arbeiter if lauf == 'bot' else wrapper
+        vorher = {k: v for k, v in bestand_ohne(ziel, gesperrt).items()}
+        r = zweiter_lauf(tmp_path, quelle)
+        assert r.returncode != 0, r.stdout
+        fehler = b''.join(r.stderr.split(b'\r\n'))
+        assert wort in fehler and b'wiederholen' in fehler, r.stderr
+        assert bestand_ohne(ziel, gesperrt) == vorher
+    finally:
+        p.communicate()
+    assert zweiter_lauf(tmp_path, quelle).returncode == 0
+
+
+def bestand_ohne(ziel, gesperrt):
+    """Die gehaltene Sperr-Datei ist nicht lesbar."""
+    return {str(p.relative_to(ziel)): p.read_bytes() for p in sorted(ziel.rglob('*'))
+            if p.is_file() and p != gesperrt}
+
+
+# Waehrend des Kopierens: der echte Arbeiter endet sofort, der Wrapper kaeme nicht an seine Sperre.
+def test_zweiter_lauf_haelt_beide_sperren_bis_nach_der_letzten_kopie(tmp_path, quelle):
+    ziel = eingerichtet(tmp_path, quelle)
+    wrapper, arbeiter = lauf_sperren(ziel)
+    rechte = [(besitzer_sid(p), p.stat().st_mtime_ns) for p in (wrapper, arbeiter)]
+    probe = tmp_path / 'probe.py'
+    # arbeiter() laeuft nur, wenn die Sperre wirklich belegt ist: nie ein echter Lauf.
+    probe.write_text(
+        'import sys\nsys.path.insert(0, ' + repr(str(REPO / 'scripts')) + ')\n'
+        'from pathlib import Path\nimport review_lage as r\nw = Path(' + repr(str(ziel)) + ')\n'
+        'h = r.sperre_nehmen(w)\nassert h is None, "Arbeiter-Sperre frei"\n'
+        'code = r.arbeiter(w)\n'
+        'try:\n    open(w / "arbeit/wrapper.lock", "r+b")\n    frei = "frei"\n'
+        'except OSError:\n    frei = "belegt"\n'
+        'Path(' + repr(str(tmp_path / 'probe.txt')) + ').write_text(f"{code} {frei}")\n', encoding='utf-8')
+    zusatz = ('function Assert-BereichAcl($Pfad, $Schreiber) { if ($Pfad -like "*SOUL.md" -and '
+              '[IO.File]::ReadAllText($Pfad).Contains("# neu")) { & ' + ps(sys.executable) + ' ' + ps(probe) +
+              ' | Out-Null } }\n')
+    r = zweiter_lauf(tmp_path, quelle, zusatz)
+    assert r.returncode == 0, (r.stdout + r.stderr).decode(errors='replace')
+    assert (tmp_path / 'probe.txt').read_text() == '0 belegt'
+    assert 'Arbeiter endet sofort' in (ziel / 'stempel/tor.log').read_text(encoding='utf-8')
+    assert [(besitzer_sid(p), p.stat().st_mtime_ns) for p in (wrapper, arbeiter)] == rechte
+    assert wrapper.read_bytes() == b'' and arbeiter.read_bytes() == b''
+
+
+# Die Schalter-Pruefung laeuft nach dem Nehmen der Sperren noch einmal.
+def test_zweiter_lauf_prueft_den_schalter_nach_den_sperren_erneut(tmp_path, quelle):
+    ziel = eingerichtet(tmp_path, quelle)
+    zusatz = ('function Assert-BereichAcl($Pfad, $Schreiber) { if ($Pfad -like "*SOUL.md") { & ' +
+              ps(REPO / 'scripts/freigabe/schalter_schreiben.ps1') + ' -Wurzel ' + ps(ziel) + ' -Stand an } }\n')
+    vorher = bestand(ziel)
+    r = zweiter_lauf(tmp_path, quelle, zusatz)
+    assert r.returncode != 0 and b'Schalter' in r.stderr, (r.stdout, r.stderr)
+    nachher = bestand(ziel)
+    assert {k for k in vorher if vorher[k] != nachher[k]} == {'vertretung.json'}
+
+
+# R7, Plan „Test:“: „beide Texte ohne CLAUDE_CODE_OAUTH_TOKEN“.
+def test_anmelde_text_nennt_cswap_statt_der_token_variable(tmp_path, quelle):
+    for trocken in (True, False):
+        r = installieren(tmp_path, quelle, trocken)
+        assert r.returncode == 0, r.stderr
+        assert b'cswap login' in r.stdout and b'GH_TOKEN' in r.stdout
+        assert b'CLAUDE_CODE_OAUTH_TOKEN' not in r.stdout
+        assert (b'probe_konto' in r.stdout) is not trocken

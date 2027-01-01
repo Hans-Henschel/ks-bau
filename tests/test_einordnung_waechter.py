@@ -912,9 +912,9 @@ def test_go_bot_gemeinsamer_schnitt_mit_html_und_abnahme(waechter, monkeypatch, 
     sha = waechter.ziel_karte_abdruck(papier)
     go = _go_zeile(waechter, sha=sha)
     papier = papier.replace("## Andere", go + "\n## Andere")
-    # Abnahme und HTML-Kommentar fallen weg; Go-Zeile/Leerraum bleiben in S4.
+    # Abnahme und HTML-Kommentar fallen weg; Go-Zeile/Leerraum bleiben in S4; das Blockende zählt nicht (R4).
     kanonisch = "\n- **Z1** Ziel  \n\n" + go + "\n"
-    beleg_sha = hashlib.sha256(kanonisch.encode("utf-8")).hexdigest()[:12]
+    beleg_sha = hashlib.sha256(kanonisch.rstrip("\n").encode("utf-8")).hexdigest()[:12]
     (tmp_path / "abnahmen").mkdir()
     (tmp_path / "abnahmen/915-schnitt.json").write_text(json.dumps({"version": 1,
         "antrag_id": "915-schnitt", "ticket": 915, "zeit": "2026-12-20T10:00:00Z",
