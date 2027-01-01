@@ -63,5 +63,8 @@ def seiten_gh(alt, *, kommentar_api=False):
             daten = json.loads(roh)
         except ValueError:
             return roh, grund
-        return json.dumps(rest_antwort(args, daten, kommentar_api=kommentar_api)), grund
+        antwort = rest_antwort(args, daten, kommentar_api=kommentar_api)
+        if "/comments?" not in args[1] and isinstance(antwort, dict):
+            antwort.setdefault("parent_issue_url", None)  # #6418: GitHub liefert das Feld immer
+        return json.dumps(antwort), grund
     return gh
