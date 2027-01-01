@@ -571,6 +571,95 @@ def test_landen_exit2_nur_genau_erwarteter_mangel(tmp_path, anzahl, uebergabe, e
         assert " ".join(text.splitlines()) in e.grund
 
 
+def _landen_probe_mit_maengeln(tmp_path, maengel, hinweise=""):
+    # V1: Die echte Prozess-Ausgabe/Exit-Grenze ist hier das Gepruefte.
+    text = hinweise + "\n".join(z for z in maengel if not z.startswith("ABBRUCH"))
+    stderr = "HINWEIS: Prüf-Kommentare gelesen\n" + "\n".join(
+        z for z in maengel if z.startswith("ABBRUCH"))
+    code = ("import sys; sys.stdout.reconfigure(encoding='utf-8'); "
+            "sys.stderr.reconfigure(encoding='utf-8'); "
+            f"print({text!r}); print({stderr!r}, file=sys.stderr); "
+            f"print('Mangel gefunden: {len(maengel)} - nichts geaendert, keine Landung.', "
+            "file=sys.stderr); raise SystemExit(2)")
+    schritt = pl.schritte_fuer("papier", 3393, tmp_path, tmp_path)[2]
+    schritt.argv = kind(code).argv
+    kommentare, akten = [], []
+    ergebnis = pl.praxis_lauf(3393, [schritt], commit="a" * 40, art="papier",
+        kommentar_fn=lambda nr, text: kommentare.append(text),
+        befund_fn=lambda nr, text: akten.append(text))
+    assert kommentare == [ergebnis.protokoll]
+    assert akten == ([] if ergebnis.gruen else [ergebnis.protokoll])
+    return ergebnis
+
+
+def _landen_erwartete_maengel(tmp_path, anzahl=1):
+    from scripts import ticket_sitzung as ts
+
+    kommentar = ts.pruef_zeilen.baue_kommentar(
+        station="audit", pruef_kennung="probe", fingerabdruck="d" * 64,
+        plan_paare=[("plan.md", "e" * 64)], urteile=[("fremd/modell", "GO")],
+        fundstelle="bericht.md", einwaende=["keine"])
+    urls = [f"https://example.invalid/issuecomment-{i + 1}" for i in range(anzahl)]
+    maengel = ts._pruefkommentar_maengel(
+        [{"body": kommentar, "url": url} for url in urls], 3393)
+    assert len(maengel) == anzahl
+    return ([f"Uebergabe fehlt: {tmp_path / 'Uebergabe.md'}"
+             " - `landen <nr>` legt sie an", *maengel], urls)
+
+
+@pytest.mark.parametrize("anzahl", [1, 2])
+def test_landen_nur_fuellstand_offen_ist_gruen_mit_hinweis(tmp_path, anzahl):
+    """Faengt: offene Fuellstaende in einem/mehreren echten Pruef-Kommentaren werden rot."""
+    maengel, _ = _landen_erwartete_maengel(tmp_path, anzahl)
+    e = _landen_probe_mit_maengeln(tmp_path, maengel,
+                                   hinweise="Hinweis: kein Beispiel-Vergleich\nVortest läuft am PR\n")
+    assert e.gruen and e.schritte[0].exit_code == 2
+    assert e.schritte[0].grund == ("gruen · Hinweis: Füllstand offen im Prüf-Kommentar "
+                                  + ", ".join(str(i + 1) for i in range(anzahl)))
+
+
+def test_landen_fuellstand_und_weiterer_mangel_ist_rot(tmp_path):
+    """Faengt: echter Mangel wird durch Fuellstand freigegeben oder hinter Hinweisen abgeschnitten."""
+    maengel, _ = _landen_erwartete_maengel(tmp_path)
+    mangel = "Audit fehlt: Bericht nicht vorhanden"
+    e = _landen_probe_mit_maengeln(tmp_path, [*maengel, mangel],
+                                   hinweise=("Hinweis: " + "x" * 600 + "\n") * 2)
+    assert not e.gruen
+    assert e.schritte[0].grund.startswith("landen exit 2, unerwartete Maengel: " + mangel)
+    assert mangel in e.schritte[0].grund and mangel in e.protokoll
+
+
+@pytest.mark.parametrize("marke", [
+    "Router-Urteil: offen",
+    "Füllstand: offen (Router misst am Stopp)",
+])
+def test_landen_offenes_router_urteil_ist_rot(tmp_path, marke):
+    """Faengt: offene Marken in Uebergabe werden wie Fuellstand im Pruef-Kommentar erwartet."""
+    uebergabe = (f"Uebergabe fehlt: {tmp_path / 'Uebergabe.md'}"
+                 " - `landen <nr>` legt sie an")
+    from scripts import ticket_sitzung as ts
+
+    (tmp_path / "Uebergabe.md").write_text(marke + "\n", encoding="utf-8")
+    maengel = ts._offene_marken_maengel(tmp_path, tmp_path, [], [], 3393)
+    assert len(maengel) == 1
+    e = _landen_probe_mit_maengeln(tmp_path, [uebergabe, *maengel])
+    assert not e.gruen
+    assert e.schritte[0].grund.startswith(
+        "landen exit 2, unerwartete Maengel: " + maengel[0][:pl.FEHLZEILE_MAX - 1])
+
+
+@pytest.mark.parametrize("anzahl", [1, 2])
+def test_landen_hinweis_zeile_sperrt_schliessen_nicht(tmp_path, anzahl):
+    """Faengt: der Spiegel-Leser verwirft den echten gruenen Hinweis oder erlaubt freien Text."""
+    from scripts import schliessen_gegenprobe as sg
+
+    maengel, _ = _landen_erwartete_maengel(tmp_path, anzahl)
+    e = _landen_probe_mit_maengeln(tmp_path, maengel)
+    assert sg._praxis_gruen(e.protokoll)
+    assert not sg._praxis_gruen(e.protokoll.replace(
+        "Prüf-Kommentar 1", "Prüf-Kommentar 1 freier Text"))
+
+
 def test_adapter_abwahl_ist_im_protokoll(tmp_path):
     """Naechster: test_code_waehlt; nur hier Abwahl mit sichtbarem Grund."""
     schritte = pl.schritte_fuer("code", 3393, tmp_path, tmp_path, mit_adapter_smoke=False)
