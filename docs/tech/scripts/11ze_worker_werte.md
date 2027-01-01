@@ -5,23 +5,61 @@
 Vorlagen können Lücken wie `@@{EIGENTUEMER_NAME}` tragen. Beim Lesen werden die
 eigenen Werte eingesetzt; fehlt etwas, bricht der Aufruf mit allen fehlenden Namen,
 der betroffenen Vorlage und dem Ort zum Eintragen ab, statt halbfertigen Text zu liefern.
-Ohne Lücken bleibt der Text unverändert, auch ohne Werte-Dateien.
+Ohne Lücken bleibt der Text unverändert; die Orts-Wahl prüft trotzdem den Rechner-Schalter.
 
-Unter `docs/worker/` dieses Repos liegen ausgelieferte Muster. Bis zum Umschalten
-liest der Betrieb weiterhin die Werkstatt; der neue Ordner allein ändert den
-von `werkstatt_wurzel()` gewählten Ort nicht.
+Unter `docs/worker/` dieses Repos liegen ausgelieferte Muster. Ohne Schalter
+liest der Betrieb weiterhin die Werkstatt. Die bloße Installation schaltet nichts um.
+
+## Text-Ort je Rechner: vorbereiten, prüfen, zurückschalten
+
+`text_ort` steht **neben** `werte` in `worker_werte_rechner.json`, nicht darin.
+Die Datei gilt je Windows-Konto, nicht fuer alle Konten desselben Rechners.
+Ablage: `%LOCALAPPDATA%\ks-bau`, bei gesetztem `KS_ABLAGE_ORDNER` dort
+(`ablage_zustand.pfad('worker_werte_rechner.json')`). Fehlende Datei, fehlendes
+Feld oder `"text_ort": "werkstatt"` bedeuten wie bisher. `"werkzeug"` wählt das
+Repo des laufenden Skripts mit `docs/worker`; jeder andere Wert oder eine kaputte
+Datei bricht laut ab. Bei falschem Wert nennt der Fehler Datei, Feld und beide erlaubten Werte.
+
+1. Vor dem Anlegen prüfen, ob die Rechner-Datei schon existiert. Eine vorhandene
+   Datei zuerst sichern, nie blind überschreiben. Keine Zugangsdaten eintragen.
+2. Die eigenen Werte **einmalig** aus `config/worker_werte_werkstatt.json` der
+   eigenen Werkstatt kopieren (Objekt mit `version: 1` und `werte`). Für einen
+   fremden Betrieb sind das dessen eigene Angaben; keine fremden Werte übernehmen.
+   Zuerst ohne Schalter ablegen. Es gibt keinen automatischen Werte-Abgleich:
+   spätere Änderungen selbst nachtragen; fehlende Namen treffen nur die benutzende Routine.
+3. Mit `gleichlauf --werkstatt <Werkstatt-Repo>` prüfen (Muster vorher im Git-Index),
+   zusätzlich die `werte`-Objekte der beiden Dateien direkt vergleichen: gleiche
+   Namen und Inhalte. Einseitige Muster-Dateien gesondert lesen, nicht übergehen.
+4. Erst danach `"text_ort": "werkzeug"` neben `werte` eintragen. Im neuen Prozess
+   `python -c "import sys; sys.path.insert(0, 'scripts'); from worker_werte import text_wurzel, werkstatt_wurzel; print(text_wurzel(werkstatt_wurzel()))"`
+   aus dem Werkzeug-Repo ausführen: erwartet dessen Wurzel. Mit `ausgeben <Anleitung.md>`
+   den fertigen Text prüfen. Das startet keine Routine und legt keinen Wecker an.
+5. Rückweg: `"text_ort": "werkstatt"` eintragen und die Orts-Ausgabe wiederholen:
+   erwartet Werkstatt. Wirkt beim nächsten Aufruf, ohne Neustart. Alte Texte bis
+   zur Betriebsabnahme behalten. Der Bau selbst legt keine Rechner-Datei an und schaltet keinen Rechner um.
+
+Zeitplan und die drei eigenen Listen (`routinen_ausserhalb.json`, `newsfeed.repos.json`,
+`newsfeed.quellen.json`) bleiben immer in der Werkstatt; Arbeitsordner und Protokolle ebenso.
+Anleitungen, Beobachtungsliste, Newsfeed-Prosa, Rollen-Quellen, Aufgaben-Vorlagen und
+`programm_quellen.json` folgen dem Text-Ort. Installierte Bot-Rollen und Rechte
+ändern sich dadurch nicht von selbst. Bot-Prompts im Wecker-Text bleiben unverändert.
+Liegt der Text-Ort bei `werkzeug` in einem Ticket-Ordner, verweigern
+`soul-angleichen --schreiben` und `einrichten_freigabe.ps1` das Einspielen vor dem
+Schreiben; nur Anzeigen (`soul-angleichen` ohne `--schreiben`, Einrichtung mit
+`-Trockenlauf`) bleibt erlaubt. Die Einrichtung gibt den benutzten Text-Ort aus.
 
 ## Zweck und Schnittstellen
 
 `lesen(rel, wurzel=None)` liest UTF-8 als Bytes und erhält die Zeilenenden;
 `rel` zählt ab `docs/worker/`, nicht ab der Repo-Wurzel. Absolute Pfade und `..`
-sind verboten. Nur `werkstatt_wurzel()` und `werkstatt_pruefen()` aus
-`scripts/worker_tafel.py` bestimmen und prüfen den Ort. Eine ausdrückliche Wurzel
-wird ebenfalls geprüft. `einsetzen(text, herkunft)` ersetzt in schon gelesenem Text;
+sind verboten. Ohne ausdrückliche Wurzel wählt `text_wurzel(werkstatt_wurzel())`
+den Text-Ort; `werkstatt_pruefen()` aus `scripts/worker_tafel.py` prüft `docs/worker`.
+`text_wurzel(bisher)` gibt bei `werkstatt` unverändert `bisher` zurück, bei `werkzeug`
+die geprüfte Code-Wurzel. Eine ausdrückliche Wurzel überstimmt den Schalter und wird ebenfalls geprüft. `einsetzen(text, herkunft)` ersetzt in schon gelesenem Text;
 die Herkunft bestimmt außerdem die Maskierung für XML oder JSON.
 
 ```text
-python scripts/worker_werte.py ausgeben zeitplan.json
+python scripts/worker_werte.py ausgeben zeitplan.json --wurzel <Werkstatt>
 python scripts/worker_werte.py ausgeben bots/ks-review.SOUL.md --wurzel <Werkstatt> --ziel <fertige-Datei>
 python scripts/worker_werte.py gleichlauf --werkstatt <Werkstatt-Repo> --muster <Muster-Repo> --werte <Werte-Datei> --stand origin/main
 ```
@@ -99,7 +137,7 @@ und `TEMP_RAEUM_ORT` (fester Temp-Ordner der zweiten Räum-Mechanik, Windows-Pfa
 Die Aufträge benutzen außerdem `FIXDIENST_TICKET`, `MANAGER_TICKET`,
 `WERKSTATT_NAME` (alle ohne Vorgabe) und `EIGENTUEMER_NAME` (neutraler Name).
 Herkunfts-Nummern und Produktnamen bleiben Text. Feste Ticket-/Repo-Werte der
-Skripte werden erst ab U6 gelesen; diese Muster schalten den Betrieb nicht um.
+Skripte werden hier nicht umgestellt; erst der Rechner-Schalter wählt die neuen Texte.
 
 ## Aufträge der Berichte
 
@@ -110,7 +148,7 @@ und `BERICHT_TICKET` (ohne Vorgabe, nur noch in `regeln.md` für den
 lesenden Alt-Eingang der Neuerungen-Berichte). Die sechs Anleitungen mit
 Starter-Kopf beschreiben den heutigen Stand: Bericht in lokaler Ablage und
 Chat, kein Ticket-Kommentar und keine Marke ohne `meldeziel`. Der Alt-Eingang
-in `regeln.md` bleibt bis U6 beschrieben, liefert aber keine neuen Berichte.
+in `regeln.md` ist weiterhin beschrieben, liefert aber keine neuen Berichte.
 Leser: `auftrag_lesen()` in `scripts/worker_start.py` (deadcode, systemzustand,
 pakete, pr-tag, regeln, vorschlaege), `Aussen.lesen()` in
 `scripts/worker_pakete.py` (nur `pakete.md`, beide Lesewege; Paketlisten werden
@@ -145,8 +183,8 @@ die drei Zahlen `14`, `60`, `40` sind dessen feste Vertragswerte, keine Vorgaben
 für eigene Konten. Zum Einrichten beide Beispiele kopieren, das `.beispiel`
 aus dem Namen entfernen und Feeds sowie Konto/Repo/Ticket anpassen
 (siehe `11n_worker_newsfeed.md`). Die Beispiele werden nicht automatisch geladen.
-Bis U6 lesen Betrieb und Bots weiter die Werkstatt; diese Etappe stellt weder
-Leser noch Rollen oder Rechte um.
+Ohne Rechner-Schalter liest der Betrieb weiter die Werkstatt. Der Schalter ändert
+weder installierte Rollen und Rechte noch die im Wecker gespeicherten Bot-Prompts.
 
 ## Vier eigene Listen und Zeitplan
 
@@ -198,7 +236,8 @@ Dies setzt die eigenen Werte ein, legt aber keine Windows-Aufgabe an.
 Der Orts-Abgleich setzt später den System-Ort ein; er braucht zusätzlich
 `zeitplan.json` aus der Werkstatt; für einen eigenen Betrieb liegt
 `zeitplan.beispiel.json` zum Kopieren und Anpassen bei.
-Bis U6 bleibt der Vorlagen-Ort im Betrieb die Werkstatt.
+Ohne Rechner-Schalter bleibt der Vorlagen-Ort die Werkstatt; bei `werkzeug`
+kommen nur die XML-Vorlagen aus dem Skript-Repo, der Zeitplan bleibt Werkstatt-Datei.
 
 Die Start-Vorgaben übernehmen die StartBoundary der jeweiligen Werkstatt-Vorlage
 als frei änderbare Vorschlagszeiten (JJJJ-MM-TTThh:mm:ss, Ortszeit), nicht die
@@ -254,15 +293,15 @@ jeweiligen Bot-Ordner einspielen; für Chef und Wächter entsprechend.
 Nie das Muster mit offenen Lücken kopieren. Der Einspielweg ändert keine
 Rechte automatisch. Die sechs Muster für Chef, Späher und Wächter folgen dem
 aktuellen Werkstatt-Stand (Starter auch aus der Werkzeug-Kopie erlaubt);
-bis U6 liest der Betrieb weiter lückenfreie Werkstatt-Texte.
+ohne Rechner-Schalter liest der Betrieb weiter die Werkstatt-Texte.
 
 ## Risiko, Rückweg und Grenzen
 
 Lesen und Gleichlauf verändern keine Quellen. `ausgeben --ziel` schreibt nur das
 benannte Ziel; ein bestehendes Ziel wird bei Erfolg ersetzt. Rückweg: eigene
 Codeänderung zurücknehmen; erzeugte Texte bei Bedarf aus gesicherter Fassung ersetzen.
-Die übrigen Worker-Leser werden erst mit ihren jeweiligen Texten umgestellt;
-dieses Werkzeug allein verändert noch keinen Platzhalter-freien Auftrag.
+Die Worker-Leser folgen dem Rechner-Schalter; ohne ihn bleibt ihr bisheriger Ort
+unverändert. `einsetzen()` allein öffnet bei Text ohne Lücken keine Werte-Datei.
 
 Tests: `python -m pytest tests/test_worker_werte.py` und separat
 `python -m pytest tests/test_worker_werte_beispiele.py`; Kunstwerte und temporäre Repos,

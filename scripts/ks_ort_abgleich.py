@@ -95,7 +95,7 @@ def _text(pfad: str) -> str:
 
 # --- Soll berechnen (nichts schreiben) ---------------------------------------------
 
-def aufgaben_dateien(repo: str, ort: str) -> dict:
+def aufgaben_dateien(repo: str, ort: str, zeitplan_repo=None) -> dict:
     """{relpfad: text}: Vorlagen mit eingesetztem Ort. `KS_CURRENT_USER_PLACEHOLDER` und die
     Programm-Platzhalter bleiben (Konto und Interpreter setzt Hans beim Anlegen, Anleitung
     docs/tech/scripts/16_herzschlag.md)."""
@@ -113,7 +113,7 @@ def aufgaben_dateien(repo: str, ort: str) -> dict:
             raise AbgleichFehler("Vorlage ohne Platzhalter %s: %s" % (PLATZHALTER_ORT, p))
         # XML-Ziel: der Ort wird als XML-Text maskiert (`&`, `<`, `>`), sonst ist die Datei nicht registrierbar
         erg["aufgaben/" + os.path.basename(p)] = t.replace(PLATZHALTER_ORT, xml_escape(ort_win(ort)))
-    zp = os.path.join(repo, *VORLAGEN_REL, "zeitplan.json")
+    zp = os.path.join(repo if zeitplan_repo is None else zeitplan_repo, *VORLAGEN_REL, "zeitplan.json")
     if not os.path.isfile(zp):
         raise AbgleichFehler('Vorlage fehlt: %s' % zp)
     t = _vorlage(zp)
@@ -675,7 +675,7 @@ class Plan:
 
 
 def plane(ort: str, repo: str, *, alt: list, haupt: str | None = None, codex_datei=None,
-          registriert: dict | None = None, install_url: str | None = None, vorlagen_repo=None) -> Plan:
+          registriert: dict | None = None, install_url: str | None = None, vorlagen_repo=None, zeitplan_repo=None) -> Plan:
     """Rechnet alles aus dem EINEN Ort aus; schreibt nichts."""
     so = wurzeln.systemorte(system_ort=ort, env={})
     haupt = haupt or so.hauptordner
@@ -685,7 +685,8 @@ def plane(ort: str, repo: str, *, alt: list, haupt: str | None = None, codex_dat
                    "fremd_ordner": so.fremd_ordner, "installierte_kopie": so.installierte_kopie,
                    # Quelle: `laufwerke.laufwerke_fuer` (C: + Laufwerk des Orts + Zusatz, #4205)
                    "laufwerke": list(laufwerke.laufwerke_fuer(so.system_ort))}
-    p.dateien.update(aufgaben_dateien(repo if vorlagen_repo is None else vorlagen_repo, ort))
+    p.dateien.update(aufgaben_dateien(repo if vorlagen_repo is None else vorlagen_repo, ort,
+                                     zeitplan_repo=zeitplan_repo))
     p.dateien.update(ueberwachung_dateien(ort, repo, p.ableitung["laufwerke"]))
     p.dateien["benutzer/benutzer_hooks.ps1"] = benutzer_hooks_text(ort, haupt)
     p.dateien["benutzer/benutzer_path.ps1"] = benutzer_path_text(ort, haupt)
@@ -934,7 +935,7 @@ def main(argv=None) -> int:
     ap.add_argument("--ort", default=None, help="Soll-Ort; Vorgabe: KS_SYSTEM_ORT (wurzeln), sonst Lage des Hauptordners")
     ap.add_argument("--alt-ort", action="append", default=None, help="alter Ort fuer die Pruefung von ks-projekt.json (mehrfach)")
     ap.add_argument("--ziel", default=None, help="Ordner fuer erzeugte Dateien; Vorgabe: <Ort>/_sicherung/ks_ort_abgleich laut Orts-Liste (Zweck erzeugt)")
-    ap.add_argument("--repo", default=None, help="Repo mit Code UND Vorlagen; ohne --repo: Code vom Skript-Repo, Vorlagen vom --ort-Hauptordner mit docs/worker, sonst Werkstatt")
+    ap.add_argument("--repo", default=None, help="Repo mit Code, Vorlagen UND Zeitplan; ohne --repo: Code vom Skript-Repo, Vorlagen vom Text-Ort, Zeitplan vom --ort-Hauptordner mit docs/worker, sonst Werkstatt")
     ap.add_argument("--hauptordner", default=None, help="nur Pruef-Gegenstand: muss dem aus --ort abgeleiteten Hauptordner entsprechen, sonst Abbruch")
     ap.add_argument("--codex-datei", default=None, help="Datei fuer den Codex-Trockenlauf (Vorgabe: System-Datei des Einrichters, nur gelesen)")
     quelle = ap.add_mutually_exclusive_group()
@@ -954,12 +955,13 @@ def main(argv=None) -> int:
         abgeleitet = wurzeln.systemorte(system_ort=ort, env={}).hauptordner
         try:
             if a.repo is not None:
-                vorlagen_repo = a.repo
+                zeitplan_repo = a.repo
             elif a.ort is not None and os.path.isdir(os.path.join(abgeleitet, 'docs', 'worker')):
                 # Beim Umzug koennen die geerbten Einstellungen noch zum alten Ort zeigen.
-                vorlagen_repo = worker_werte.werkstatt_wurzel(env={'KS_AUFTRAG_ORT': abgeleitet})
+                zeitplan_repo = worker_werte.werkstatt_wurzel(env={'KS_AUFTRAG_ORT': abgeleitet})
             else:
-                vorlagen_repo = worker_werte.werkstatt_wurzel()
+                zeitplan_repo = worker_werte.werkstatt_wurzel()
+            vorlagen_repo = a.repo if a.repo is not None else worker_werte.text_wurzel(zeitplan_repo)
         except worker_werte.WorkerFehler as exc:
             raise AbgleichFehler(str(exc)) from exc
         alt = a.alt_ort or ab._alt_vorgabe()
@@ -970,7 +972,7 @@ def main(argv=None) -> int:
         registriert = (registrierte_abfragen() if a.aufgaben_abfragen
                        else registrierte_aus_ordner(a.aufgaben_xml_ordner) if a.aufgaben_xml_ordner else None)
         p = plane(ort, repo, alt=alt, codex_datei=a.codex_datei, registriert=registriert,
-                  install_url=a.ks_bau_url, vorlagen_repo=vorlagen_repo)
+                  install_url=a.ks_bau_url, vorlagen_repo=vorlagen_repo, zeitplan_repo=zeitplan_repo)
         ergebnis = {"modus": a.modus, "ort": ort, "ziel": ziel, "vorlagen_repo": str(vorlagen_repo),
                     "ableitung": p.ableitung, "hinweise": p.hinweise,
                     "handgriffe": handgriffe(ort, ziel, vorlagen_namen(p), p.ableitung["hauptordner"],

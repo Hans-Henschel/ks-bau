@@ -57,6 +57,36 @@ def _konto_unter_tmp(tmp_path, monkeypatch):
 # Naechster: test_ohne_vorlagen_bricht_laut_ab setzt bereits importierte Module voraus.
 # Nur dieser Test faengt die neue transitive Fremdpaket-Pflicht beim Programmstart.
 # V1: Kindprozess noetig, damit bereits geladene Module packaging nicht verdecken.
+# Naechster: test_ohne_repo_kommen_vorlagen_vom_auftragsort kennt keinen Text-Schalter.
+# Plan U6, Testliste | „je übriger Leser ein Fall in seiner vorhandenen Testdatei“.
+def test_text_ort_vorlagen_werkzeug_zeitplan_werkstatt(tmp_path, vorlagen_repo, codex_datei, monkeypatch):
+    from test_worker_werte import text_orte
+    w = text_orte(tmp_path, monkeypatch)
+    shutil.copytree(vorlagen_repo / 'docs', w.werkstatt / 'docs', dirs_exist_ok=True)
+    for p in (w.werkstatt / 'docs/worker').glob('*.task.xml'):
+        text = p.read_text(encoding='utf-8')
+        p.write_text(text + '<!-- ALT -->', encoding='utf-8')
+        (w.werkzeug / 'docs/worker' / p.name).write_text(text + '<!-- NEU -->', encoding='utf-8')
+    monkeypatch.setattr(oa, '_repo_vorgabe', lambda: str(vorlagen_repo))
+    (tmp_path / 'ort/Bau_System').mkdir(parents=True)
+    for rel in (oa.PROM_REGELN_REL, 'scripts/codex_haken_einrichten.py', 'utils.py'):
+        p = w.werkstatt / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(vorlagen_repo / rel, p)
+    ziel = tmp_path / 'erzeugt'
+    args = ['erzeugen', '--ort', str(tmp_path / 'ort'), '--ziel', str(ziel),
+            '--codex-datei', codex_datei, '--alt-ort', str(tmp_path / 'alt'), '--json']
+    assert oa.main(args) == 0
+    xml = list((ziel / 'aufgaben').glob('*.task.xml'))
+    # Ganze Herkunfts-Kommentare pruefen: ALT allein trifft auch PLATZHALTER im Bestand.
+    assert xml and all('<!-- NEU -->' in p.read_text(encoding='utf-8') and '<!-- ALT -->' not in p.read_text(encoding='utf-8') for p in xml)
+    assert (ziel / 'aufgaben/zeitplan.json').is_file()
+    assert not (w.werkzeug / 'docs/worker/zeitplan.json').exists()
+    # --repo bleibt fuer beide Quellen ausdruecklich; der Schalter ueberstimmt es nicht.
+    assert oa.main(args + ['--repo', str(w.werkstatt)]) == 0
+    assert all('<!-- ALT -->' in p.read_text(encoding='utf-8') for p in xml)
+
+
 def test_import_ohne_fremdpakete():
     code = '''
 import importlib.abc

@@ -7,7 +7,7 @@ Textmuster und ausdrücklich ungebundene ausführbare Quellen laufen nicht.
 Testordner gebaut; Einrichtung, Probe und Systemwiederherstellung sind als
 Skripte mit Testdoppeln vorhanden, die echte Inbetriebnahme folgt erst in B5.
 
-Die Einrichtung liest nur die Rolle über [worker_werte.py ausgeben](11ze_worker_werte.md) aus der Werkstatt (mit `-Quelle` aus dieser Quelle), prüft den fertigen Text auch im Trockenlauf vor jeder Zieländerung und nennt dann den Rollen-Ort; eine temporäre Datei transportiert die Bytes ohne PowerShell-Textumwandlung, die Skripte bleiben bei `-Quelle`. Relative Angaben für `-Quelle` und `-Python` gelten ab dem Startordner, nicht ab dem Ordner des Einrichtungsskripts.
+Die Einrichtung liest nur die Rolle über [worker_werte.py ausgeben](11ze_worker_werte.md) aus dem Text-Ort (ohne Schalter: Werkstatt; mit `-Quelle` aus dieser Quelle), prüft den fertigen Text auch im Trockenlauf vor jeder Zieländerung und nennt dann den Rollen-Ort; bei `werkzeug` bricht das Einrichten aus einem Ticket-Ordner ab, der Trockenlauf bleibt erlaubt; eine temporäre Datei transportiert die Bytes ohne PowerShell-Textumwandlung, die Skripte bleiben bei `-Quelle`. Relative Angaben für `-Quelle` und `-Python` gelten ab dem Startordner, nicht ab dem Ordner des Einrichtungsskripts.
 
 ## Aufruf und Verbraucher
 

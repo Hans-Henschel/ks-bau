@@ -865,14 +865,16 @@ def sammeln(root, befehle=None, register=None, werkstatt=None):
     root = Path(root).resolve()
     befehle = befehle if befehle is not None else Befehle(root)
     register = register if register is not None else Register()
-    # Werkzeug-Ort (`root`) und Auftrags-Ort; Quellen-Zuordnung aus Werkstatt bzw. Auftrags-Ort.
+    # Werkzeug-Ort (`root`) und Auftrags-Ort; Quellen-Zuordnung vom Text-Ort.
     import worker_tafel
     auftrag = Path(worker_tafel.auftrag_ort_statt(root)).resolve()
     weitere = [o for o in _orte(root, [auftrag]) if o != root]
     inv = inventar(root, befehle, weitere)
-    quellenort = Path(werkstatt).resolve() if werkstatt is not None else auftrag
+    # Explizite Test-/Aufrufer-Orte bleiben verbindlich; nur die Vorgabe schaltet um.
+    from worker_werte import text_ort, text_wurzel
+    quellenort = Path(werkstatt).resolve() if werkstatt is not None else Path(text_wurzel(auftrag)).resolve()
     p = quellenort / "docs/worker/programm_quellen.json"
-    if quellenort != root and not p.is_file():
+    if (quellenort != root or text_ort() == 'werkzeug') and not p.is_file():
         raise FileNotFoundError("Quellen-Zuordnung fehlt in Werkstatt bzw. Auftrags-Ort: %s" % p)
     raw = repo_text(quellenort, p, inv["warnungen"])
     zuordnung = json.loads(raw) if raw else {}
@@ -889,7 +891,8 @@ def main(argv=None):
     args = ap.parse_args(argv)
     import worker_tafel     # wie in `sammeln`; traegt dessen WorkerFehler
     try:
-        inv = sammeln(Path(__file__).resolve().parents[1], werkstatt=worker_tafel.werkstatt_wurzel())
+        from worker_werte import text_wurzel
+        inv = sammeln(Path(__file__).resolve().parents[1], werkstatt=text_wurzel(worker_tafel.werkstatt_wurzel()))
     except (worker_tafel.WorkerFehler, FileNotFoundError) as exc:
         print("[programm_liste] Fehler: %s" % exc, file=sys.stderr)
         return 1

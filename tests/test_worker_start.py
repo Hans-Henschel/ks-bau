@@ -16,6 +16,38 @@ import worker_start as ws  # noqa: E402
 from _worker_ablage import AblageAussen, texte, handlungen
 import modellkarte  # noqa: E402
 
+# Naechster: test_e1_themen_prompt_traegt_beobachtung_namen prueft nur einen Ort.
+# Plan U6, Testliste | „je übriger Leser ein Fall in seiner vorhandenen Testdatei“.
+def test_text_ort_uebrige_texte_aus_werkzeug(tmp_path, monkeypatch):
+    from test_worker_werte import text_orte
+    from test_worker_newsfeed_stufen import Attrappe
+    w = text_orte(tmp_path, monkeypatch)
+    for root, marke in ((w.werkstatt, 'ALT'), (w.werkzeug, 'NEU')):
+        for name in ('newsfeed.beobachtung.json', 'newsfeed.themen.md', 'newsfeed.suche.md'):
+            text = (_REPO / 'tests/fixtures/worker' / name).read_text(encoding='utf-8')
+            if name.endswith('.md'):
+                text = marke + '\n' + text
+            else:
+                daten = json.loads(text)
+                daten['namen'][0]['name'] = marke
+                text = json.dumps(daten)
+            (root / 'docs/worker' / name).write_text(text, encoding='utf-8')
+    aussen = Attrappe(w.werkstatt)
+    daten = aussen.festes_skript(None, True, berichte=[])
+    ws.newsfeed_stufen(aussen, daten, True)
+    assert daten['beobachtung'][0]['name'] == 'NEU'
+    assert any(label == 'themen' and prompt.startswith('NEU\n') for label, prompt in aussen.data_calls)
+    assert any(label == ws.ADAPTER_PROFIL_NUR_WEB and prompt.startswith('NEU\n') for label, prompt in aussen.data_calls)
+    (w.werkzeug / 'docs/worker/probe.md').write_text('bekannt', encoding='utf-8')
+    monkeypatch.setattr(ws, '_REPO', w.werkstatt)
+    logs = tmp_path / 'logs'
+    logs.mkdir()
+    monkeypatch.setattr(ws, '_log_ordner', lambda: logs)
+    aus = []
+    assert ws.warten('probe', ausgabe=lambda t, **kw: aus.append(t)) == ws.EXIT_FEHLSCHLAG
+    assert any('kein abgekoppelter Lauf' in t for t in aus)
+
+
 HEUTE = datetime.date(2026, 11, 13)
 AUFTRAG = """---
 routine: aufraeumen
@@ -115,6 +147,35 @@ def lauf(ort, fake, trocken=False, heute=HEUTE, root=None):
     rc = ws.starten("aufraeumen", trocken, root=root or ort, main_root=ort, aussen=fake,
                     heute=heute, ausgabe=ausgabe.append)
     return rc, "\n".join(ausgabe)
+
+
+# Nachbesserung 2: Beispiel 1 nutzt einen ks-bau-Klon; hier faellt _werkzeug auf die Werkstatt zurueck.
+def test_text_ort_holt_genau_die_gelesene_wurzel(ort, tmp_path, monkeypatch):
+    from test_worker_werte import text_orte
+    import worker_werte
+    text_orte(tmp_path, monkeypatch)
+    monkeypatch.delenv('KS_AUFTRAG_ORT')
+    monkeypatch.setenv('REPO_ROOT', str(ort))
+    code = tmp_path / 'eigenes-programm'
+    (code / 'docs/worker').mkdir(parents=True)
+    monkeypatch.setattr(worker_werte, '__file__', str(code / 'scripts/worker_werte.py'))
+    monkeypatch.setattr(ws, '_HERE', code / 'scripts')
+    assert ws._werkzeug(ort) == ort  # kein erkannter Werkzeug-Klon
+    ereignisse = []
+
+    class OrtFake(Fake):
+        def git(self, *args):
+            ereignisse.append((self.root, args))
+            return super().git(*args)
+
+    monkeypatch.setattr(ws, 'Aussen', OrtFake)
+    rc, aus = lauf(ort, OrtFake(ort, modell='nein'))
+    assert rc == 0, aus
+    fetch = (code, ('fetch', 'origin'))
+    show = (code, ('show', 'origin/main:docs/worker/aufraeumen.md'))
+    assert ereignisse.count(fetch) == 1, ereignisse
+    assert ereignisse.count((ort, ('fetch', 'origin'))) == 1
+    assert ereignisse.index(fetch) < ereignisse.index(show)
 
 
 def bericht_kommentar(datum, faelle):
