@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SYS-NEUTRAL-01 W-NEU-2 - Isolierter Hauptordner-Erkennungskern (kontext-explizit).
+"""SYS-NEUTRAL-01 W-NEU-2 - Hauptordner- und Papier-Schreibschutz (kontext-explizit).
 
 Herausgelöst aus mainfolder_protect_block.py. KERN-REGEL 1:1: ein Schreib-Ziel ist "Hauptordner",
 wenn der aufgelöste Pfad ein Verzeichnis-Segment EXAKT '01_Agent' ODER 'Bau_System' (Bau-System-`main`;
@@ -20,7 +20,7 @@ Die base-Präzedenz `tool_input.cwd -> CLAUDE_PROJECT_DIR -> getcwd` ist Sache d
 EIN PRUEF-KERN, ZWEI EINSTIEGE (SYS-SPERRABRISS-01 E4, 2026-10-23): `pruefe_edit(pfad, base)` und
 `pruefe_shell(befehl, base)` sind seit dieser Welle die EINZIGEN Pruef-Einstiege des Hauptordners;
 alle Kanaele rufen sie (Claude Edit|Write|MultiEdit + Bash|PowerShell, OpenCode-, Codex- und
-pi-Adapter). Die Pruefung ist der Hauptordner-Riegel; die frueheren Set-Teile (zweite Stufe, Tabelle,
+pi-Adapter). Danach folgt KS_NUR_LESEN_ORDNER. Die alten Set-Teile (zweite Stufe, Tabelle,
 Freigabe-Datei) sind mit W-ABBAU-11 entfallen. Die Kanäle liefern nur noch ihre Nutzlast und ihre
 Fehler-Politik (`pruefe_edit`/`pruefe_shell` werfen bei einem echten Eigenfehler NICHT still:
 sie geben ein Urteil zurueck; ein Aufrufer, der einen Ausfall anders behandeln will, faengt die
@@ -35,6 +35,7 @@ realpath (das würde intern doch getcwd ziehen) und normpatht roh - Adapter MÜS
 """
 import importlib
 import os
+import re
 import posixpath
 import sys
 from typing import NamedTuple
@@ -126,7 +127,7 @@ SHELL_GRUND = (
 class PruefUrteil(NamedTuple):
     blockiert: bool
     grund: str = None
-    art: str = None           # "hauptordner" | None
+    art: str = None           # "hauptordner" | "nur_lesen" | None
 
 
 def _hooks_modul(name):
@@ -140,8 +141,27 @@ def _hooks_modul(name):
     return importlib.import_module(name)
 
 
+NUR_LESEN_GRUND = "Ziel liegt im Papier-Ordner dieses Helfer-Laufs -> nur Lesen erlaubt."
+
+
+def _nur_lesen_ziel(pfad, base):
+    """Scanner gegen Versehen, keine Sandbox; Papier-Pfade wie Datei-Ziele aufloesen."""
+    ordner = os.environ.get("KS_NUR_LESEN_ORDNER")
+    if not ordner:
+        return False
+    formen = []
+    for wert in (pfad, ordner):
+        wert = str(wert).replace("\\", "/")
+        if len(wert) >= 3 and wert[0] == "/" and wert[1].isalpha() and wert[2] == "/":
+            wert = wert[1] + ":" + wert[2:]
+        if os.name != "nt" and len(wert) > 1 and wert[1] == ":":
+            wert = "/" + wert[0] + wert[2:]
+        formen.append(_resolve(wert, base).replace("\\", "/").casefold().rstrip("/") + "/")
+    return formen[0].startswith(formen[1])
+
+
 def pruefe_edit(file_path, base=None):
-    """Das Datei-Edit-Urteil: der Hauptordner-Riegel (P0).
+    """Das Datei-Edit-Urteil: Hauptordner-Riegel (P0), dann Papier-Schreibschutz.
 
     `base` loest relative Ziele auf (Adapter-Aufgabe, Kern raet nicht ueber getcwd/environ).
     """
@@ -158,6 +178,8 @@ def pruefe_edit(file_path, base=None):
             "hauptordner")
     if haupt:
         return PruefUrteil(True, HAUPTORDNER_GRUND, "hauptordner")
+    if _nur_lesen_ziel(file_path, base):
+        return PruefUrteil(True, NUR_LESEN_GRUND, "nur_lesen")
     return PruefUrteil(False)
 
 
@@ -176,11 +198,17 @@ def _shell_scanner():
 
 
 def pruefe_shell(befehl, base=None):
-    """Das Shell-Urteil fuer den Hauptordner: schreibt/loescht/verschiebt/anlegt der Befehl
-    etwas im Hauptordner? `base` wird nicht ausgewertet - is_main_path ist segment-basiert und
-    loest nichts gegen ein Arbeitsverzeichnis auf (Signatur bleibt symmetrisch zu pruefe_edit)."""
+    """Scanner gegen Versehen, keine Sandbox: Papier-Schutz nur fuer absolute Ziele.
+    Erkennt weder relative Ziele nach cd noch das Loeschen eines Elternordners."""
     if not isinstance(befehl, str) or not befehl.strip():
         return PruefUrteil(False)
     if _shell_scanner().writes(befehl):
         return PruefUrteil(True, SHELL_GRUND, "hauptordner")
+    if os.environ.get("KS_NUR_LESEN_ORDNER"):
+        def ziel(pfad):
+            return bool(re.match(r"^(?:[A-Za-z]:[\\/]|/)", str(pfad))) and _nur_lesen_ziel(pfad, base)
+        scanner = _hooks_modul("_shell_write_scan").ShellWriteScan(
+            is_file_target=ziel, is_path_target=ziel)
+        if scanner.writes(befehl):
+            return PruefUrteil(True, NUR_LESEN_GRUND, "nur_lesen")
     return PruefUrteil(False)

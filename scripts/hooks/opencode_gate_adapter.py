@@ -23,15 +23,8 @@ read/edit/write benutzen input.path, shell benutzt input.command und input.workd
 execute (Code Mode) wird bis zum Beleg innerer Schreib-/Shell-Hooks verweigert.
 Der JS-Transport reicht event.input unveraendert als args durch.
 
-FIX 2026-07-20 (Codex-Gegencheck-Fund #1, Hans-verifiziert): "patch" war NIE ein echter OpenCode-
-Tool-Name. Re-verifiziert gegen den echten OpenCode-Quellcode (github.com/anomalyco/opencode,
-packages/opencode/src/tool/apply_patch.ts) UND opencode.ai/docs/tools/: das dritte Datei-Edit-Tool
-heisst "apply_patch" und liefert seinen GESAMTEN Patch-Text (moeglicherweise mehrere Dateien) im
-Feld `args.patchText` (Zod/Effect-Schema `{ patchText: string }`) - KEIN `filePath`-Feld wie bei
-edit/write. Das Patch-Format ist identisch zu Codex' apply_patch-V4A-Format (verifiziert gegen
-packages/core/src/patch.ts: "*** Begin Patch"/"*** Update File:"/"*** Add File:"/
-"*** Delete File:"/"*** End Patch") - die Struktur-Uebersetzung laeuft deshalb ueber denselben
-geteilten Parser wie am Codex-Kanal (_v4a_patch.py), keine zweite Kopie.
+Abnahme 2027-01-01, OpenCode 2.6.7/OpenAI: patch und apply_patch liefern args.patchText;
+beide nutzen denselben V4A-Parser wie Codex (_v4a_patch.py), kein filePath-Feld.
 
 ECHTE OPENCODE-TOOL-NAMEN (verifiziert 2026-07-19 gegen `opencode.ai/docs/plugins/` Beispiele +
 `node_modules/opencode-ai@1.18.3`-Paket-Strings auf dieser Maschine - `read`/`bash` sind in der
@@ -83,13 +76,14 @@ except Exception:
 # denselben V4A-Text wie Codex' apply_patch (WebFetch-verifiziert gegen packages/core/src/patch.ts
 # im echten OpenCode-Quellcode). EIN Parser statt zweier fast identischer Kopien.
 try:
-    from _v4a_patch import split_patch_sections as _split_patch_sections
+    from _v4a_patch import split_patch_sections as _split_patch_sections, split_move_targets as _split_move_targets
 except Exception:
     _split_patch_sections = None
+    _split_move_targets = None
 
 _EDIT_TOOLS = {"edit"}     # opencode 'edit' = In-Place-Aenderung (old/newString), Vertrag wie "Edit"
 _WRITE_TOOLS = {"write"}   # opencode 'write' = Voll-Inhalt-Schreiben, Vertrag wie "Write"
-_PATCH_TOOLS = {"apply_patch"}  # opencode 'apply_patch' = V4A-Multi-Datei-Patch (args.patchText)
+_PATCH_TOOLS = {"apply_patch", "patch"}  # V4A-Multi-Datei-Patch (args.patchText)
 _BASH_TOOLS = {"bash", "shell"}  # V2: shell (live gemessen, E2 #575)
 
 
@@ -142,7 +136,7 @@ def _patch_sections(args):
     """Datei-Sektionen eines opencode apply_patch-Aufrufs (args.patchText) ueber denselben
     V4A-Parser wie Codex (scripts/hooks/_v4a_patch.py). Returns (sections, reason) - reason
     (str) = fail-closed-Block, dann sections None."""
-    if _split_patch_sections is None:
+    if _split_patch_sections is None or _split_move_targets is None:
         return None, ("V4A-Patch-Parser (_v4a_patch) nicht ladbar -> apply_patch im Zweifel "
                       "blockiert (fail-closed).")
     patch_text = args.get("patchText") if isinstance(args, dict) else None
@@ -154,7 +148,7 @@ def _patch_sections(args):
         # apply_patch-Aufruf auf eine Hauptordner-Datei lautlos durchlassen -> fail-closed.
         return None, ("apply_patch: Patch-Inhalt nicht extrahierbar, Ziel koennte Hauptordner-"
                       "Datei sein -> fail-closed.")
-    return _split_patch_sections(patch_text), None
+    return _split_patch_sections(patch_text) + [("move", t, "") for _, t in _split_move_targets(patch_text)], None
 
 
 def _check_apply_patch_mainfolder(sections, cwd):

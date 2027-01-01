@@ -73,7 +73,7 @@ def _build_laufen(tmp_path, roh):
 
     Rueckgabe: (Exit-Code, stdout, stderr).
     """
-    def fake_run_adapter(cli_, model_, prompt_file, timeout, effort=None):
+    def fake_run_adapter(cli_, model_, prompt_file, timeout, effort=None, **kw):
         return {"adapter_exit": 0, "raw_output": roh, "returncode": 0,
                 "error": "", "cli": cli_, "model": model_}
 

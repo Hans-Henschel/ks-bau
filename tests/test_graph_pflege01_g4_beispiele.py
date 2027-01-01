@@ -98,7 +98,7 @@ def _build_laufen(tmp_path, res):
 
     Rueckgabe: (Exit-Code, stdout, stderr).
     """
-    def fake_run_adapter(cli_, model_, prompt_file, timeout, effort=None):
+    def fake_run_adapter(cli_, model_, prompt_file, timeout, effort=None, **kw):
         return dict(res, cli=cli_, model=model_)
 
     aufgabe = tmp_path / "task.txt"
