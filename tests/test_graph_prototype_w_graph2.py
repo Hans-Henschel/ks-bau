@@ -995,6 +995,8 @@ def test_test_node_writes_returncode_and_commit_sha(monkeypatch):
         "rot_tor_exit": 0,  # #3236: zentrale Attrappe, echter Graph-Wrapper
         "test_commit_sha": "abc123",
         "test_output_tail": [],
+        # V7: E2 verlangt das additive Feld; der exakte Gesamtvergleich bleibt.
+        "test_fremd_rot": [],
         # #4779: additiver Zustandsvertrag, gruener Lauf leert alte Namen.
         "test_rot_namen": [],
         # #5343: Fehlerblock des juengsten Testlaufs, bei Gruen leer.
