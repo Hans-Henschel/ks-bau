@@ -44,7 +44,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # Der eine Pruef-Kern.
 from checks.mainfolder import (  # noqa: E402,F401  (F401: Re-Export der Kern-Namen)
-    HAUPTORDNER_GRUND, is_main_path, is_main_target, pruefe_edit, pruefe_shell,
+    HAUPTORDNER_GRUND, NUR_LESEN_GRUND, is_main_path, is_main_target, pruefe_edit, pruefe_shell,
 )
 __all__ = ["is_main_path", "is_main_target", "pruefe_edit", "pruefe_shell", "main"]
 
@@ -141,9 +141,9 @@ def main():
         _orte_hinweis(tool, tool_input, base, data)
         return 0
     # #5640 Runde 4: der geteilte Kern sperrt auch bei eigenem Fehler.
-    # Nur die positive Hauptordner-Erkennung ist hier eine gesunde Sperre;
+    # Positive Hauptordner- und Papier-Erkennung sind gesunde Sperren;
     # Fehlertext (mit moeglicher Nutzlast) nie an stdout/stderr weitergeben.
-    if urteil.grund != HAUPTORDNER_GRUND:
+    if urteil.grund not in (HAUPTORDNER_GRUND, NUR_LESEN_GRUND):
         return 3
     return _emit_block(urteil.grund)
 

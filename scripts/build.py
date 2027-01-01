@@ -107,6 +107,7 @@ im Adapter: auf dem Ticket-Weg gibt es keinen Lock-Eintrag.
 import argparse
 import copy
 import io
+import inspect
 import json
 import os
 import re
@@ -490,10 +491,8 @@ def run_adapter(cli, model, prompt_file, timeout, effort=None,
         argv += ["--workspace-root", workspace_root]
     if control_root:
         argv += ["--control-root", control_root]
-    # Nur der Verteiler braucht das Schreibziel fuer seinen E4-Ortsentscheid.
-    # Ausgeschaltet bleibt der bisherige Adapter-Aufruf unveraendert.
-    import verteiler
-    if out_dir is not None and verteiler.aktiv():
+    # Schreibziel fuer Papier-Schreibschutz und E4-Ortsentscheid, auch ohne Verteiler.
+    if out_dir is not None:
         argv += ["--out-dir", str(Path(out_dir).resolve())]
 
     fd, puls_datei = tempfile.mkstemp(suffix="_build_puls.json")
@@ -2481,8 +2480,9 @@ def _cmd_build_inner_lauf(args, task_text, out_dir, welle_id, set_id, main_root,
                     "angeben.\n" % feld.replace("_", "-"))
                 return EX_PATH
             marker_kwargs[feld] = wert
-        import verteiler
-        if verteiler.aktiv():
+        # Alte Test-Attrappen ohne Keyword bleiben an dieser Systemgrenze verwendbar.
+        parameter = inspect.signature(run_adapter).parameters
+        if "out_dir" in parameter or any(p.kind == p.VAR_KEYWORD for p in parameter.values()):
             marker_kwargs["out_dir"] = out_dir
         stand_vorher = _git_stand(out_dir)
         res = run_adapter(args.cli, args.model, tmp, args.timeout, args.effort,

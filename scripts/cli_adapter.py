@@ -1715,7 +1715,7 @@ def _claude_argv(exe, model, effort=None, rolle=None, prompt_text=None,
                  timeout=None, workspace_root=None, control_root=None,
                  bau_modus=False, werkzeuge=None, freigaben=None,
                  profil=None, setting_sources=None, code_review=False,
-                 bild=False):
+                 bild=False, lese_ordner=None):
     """Claude Code headless: -p/--print = nicht-interaktiv, Antwort ausgeben + Exit.
 
     `claude --help`: "use -p/--print for non-interactive output". Modell via --model
@@ -1881,6 +1881,18 @@ def _claude_argv(exe, model, effort=None, rolle=None, prompt_text=None,
         argv += ["--tools", ",".join(w.strip() for w in werkzeuge)]
     if freigaben:
         argv += ["--allowedTools"] + [f.strip() for f in freigaben]
+    if (lese_ordner is not None and werkzeuge is None and profil is None
+            and not code_review):
+        pfad = str(lese_ordner).replace("\\", "/")
+        if len(pfad) > 1 and pfad[1] == ":":
+            pfad = pfad[0].lower() + pfad[2:]
+        regel = "Read(//" + pfad.strip("/") + "/**)"
+        if "--allowedTools" not in argv:
+            argv += ["--allowedTools"]
+        i = argv.index("--allowedTools") + 1
+        while i < len(argv) and not argv[i].startswith("--"):
+            i += 1
+        argv.insert(i, regel)
     argv += _add_dir_argv("claude", control_root)
     return argv
 
@@ -6004,6 +6016,19 @@ def _verteiler_abbruch(args, code, stderr):
     return code
 
 
+def _papier_nur_lesen(args, w):
+    """Ticket-Papier nur fuer Bau-/Pruef-Helfer, nie deren Arbeitsordner."""
+    rolle = getattr(args, "lauf_rolle", None) or ""
+    if (rolle not in ("bauer", "test-schreiber", "kontra") and not rolle.startswith("pruefer")
+            or w.herkunft.get("papier_root") not in (
+                wurzeln.QUELLE_TICKET_PAPIER, wurzeln.QUELLE_UMGEBUNG)):
+        return None
+    papier = Path(w.papier_root).resolve()
+    if str(papier).casefold() == str(Path(w.workspace_root).resolve()).casefold():
+        return None
+    return papier
+
+
 def cmd_run(args):
     import verteiler
     verteiler_an = verteiler.aktiv()
@@ -6208,6 +6233,7 @@ def cmd_run(args):
         sys.stderr.write("FEHLER: %s\n" % exc)
         # SYS-ADAPTER-ZEITPUNKT-01: VOR dem Senden - nichts gesendet.
         return EX_USAGE
+    lese_ordner = _papier_nur_lesen(args, w)
     for meldung in w.meldungen:
         sys.stderr.write("HINWEIS (Wurzeln): %s\n" % meldung)
     ausdruecklich = w.herkunft["workspace_root"] in (wurzeln.QUELLE_PARAMETER,
@@ -6417,6 +6443,10 @@ def cmd_run(args):
                     zusatz["setting_sources"] = args.claude_setting_sources
                 if getattr(args, "claude_code_review", False):
                     zusatz["code_review"] = True
+                if (lese_ordner is not None and not begrenztes_lesen and not profil_name
+                        and getattr(args, "claude_werkzeuge", None) is None
+                        and not getattr(args, "claude_code_review", False)):
+                    zusatz["lese_ordner"] = lese_ordner
                 if profil_name:
                     zusatz["profil"] = profil_name
                 if bild_bloecke:
@@ -6684,6 +6714,12 @@ def cmd_run(args):
         overlay["small_model"] = model_registry.OPENCODE_TITEL_MODELL
         spawn_kwargs["extra_env"] = {
             **extra_env, DIENST_SPERRE_ENV: json.dumps(overlay)}
+    out_dir = getattr(args, "out_dir", None)
+    if (lese_ordner is not None and (out_dir is None or not (
+            str(Path(out_dir).resolve()).casefold().replace("\\", "/") + "/").startswith(
+                str(lese_ordner).casefold().replace("\\", "/") + "/"))):
+        spawn_kwargs["extra_env"] = {**spawn_kwargs.get("extra_env", {}),
+                                     "KS_NUR_LESEN_ORDNER": str(lese_ordner)}
     t0 = time.time()
     notbremse = False
     aufruf_fehler = False
