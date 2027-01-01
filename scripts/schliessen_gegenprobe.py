@@ -272,6 +272,7 @@ _PRAXIS_SCHRITT = re.compile(
     r"- [A-Za-z0-9_.-]+ · exit -?\d+ · \d+\.\d{3} s · (?:gruen"
     rf"(?: · Konto leer: {_PRAXIS_LEER}(?:, {_PRAXIS_LEER})*)?"
     rf"(?: · Anbieter gestoert: {_PRAXIS_KONTO}(?:, {_PRAXIS_KONTO})*)?"
+    r"|gruen · Hinweis: Füllstand offen im Prüf-Kommentar [0-9]+(?:, [0-9]+)*"
     r"|ABGEWAEHLT: \S.*)")
 _PRAXIS_AUFGERAEUMT = re.compile(r"Aufgeraeumt: [^\n;]+ in \d+\.\d s; Logs bleiben: \S.*")
 _PRAXIS_DAUER = re.compile(r"Gesamtdauer: \d+\.\d{3} s")
