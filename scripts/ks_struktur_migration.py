@@ -39,7 +39,6 @@ import ks_claude_verlauf as kv  # noqa: E402
 import orca_ticket as ot  # noqa: E402
 import ticket_sitzung as ts  # noqa: E402
 import wurzeln  # noqa: E402
-from start_hilfe import verborgen_kwargs  # noqa: E402
 # `ticket_sitzung` importiert `welle_merge` schon beim Laden: dieser Import hat keine eigene Nebenwirkung.
 from welle_merge import MERGIFY_CHECK_RUN  # noqa: E402
 
@@ -188,11 +187,10 @@ def opencode_orte():
     if programm is None:
         raise Vorbedingung("opencode nicht im Suchpfad", "den laufenden OpenCode beenden")
     # Zeitgrenze 30 s: ein haengender oder toter Server liesse den Befehl sonst ohne Ende warten. Nach
-    # Ablauf gilt die Messung als gescheitert (Grund), geaendert ist dann nichts.
+    # Ablauf gilt die Messung als gescheitert (Grund), geaendert ist dann nichts. `Naht.prozess` mit `zeit`:
+    # `opencode` ist unter Windows eine `.cmd`-Huelle, deren Kind sonst die Leitung offen haelt.
     try:
-        lauf = subprocess.run([programm, "api", "debug.location.list"], capture_output=True, text=True,
-                              encoding="utf-8", timeout=30, check=True, stdin=subprocess.DEVNULL,
-                              **verborgen_kwargs())
+        lauf = ot.Naht().prozess([programm, "api", "debug.location.list"], None, zeit=30)
     except subprocess.SubprocessError as exc:
         raise Vorbedingung("opencode api: %s" % exc, "den laufenden OpenCode beenden") from exc
     return json.loads(lauf.stdout)
@@ -947,8 +945,9 @@ def orca_schalter(befund, s, alt, neu, neue, frisch):
     return erg
 
 
-def set_aufruf(pfad, schalter):
-    return ["worktree", "set", "--worktree", "path:" + pfad, *schalter]
+def set_aufruf(pfad, schalter, art="path"):
+    """`art="id"`: wo zwei Repos denselben Pfad fuehren, trifft nur die Eintrags-Id den richtigen."""
+    return ["worktree", "set", "--worktree", "%s:%s" % (art, pfad), *schalter]
 
 
 def ps_wort(text):
@@ -1340,6 +1339,8 @@ def lies_journal(projekt):
             and set(j["schritte"]) == set(UMZUG_SCHRITTE)
             and all(z in SCHRITT_ZUSTAENDE for z in j["schritte"].values())
             and isinstance(j["baeume_offen"], bool) and isinstance(j["versteckt"], dict)
+            # Feld `orca_vorher` fehlt in aelteren Journalen und gilt dann als leer.
+            and all(isinstance(w["pfad"], str) for w in j.get("orca_vorher", []))
             and all(isinstance(b["kopf"], str) and isinstance(b["zweig"], str) for b in j["baeume"].values()))
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise Vorbedingung("Journal %s unlesbar: %r" % (pfad, exc), handgriff) from exc
@@ -1412,6 +1413,17 @@ def bed_orca(naht, u):
     return []
 
 
+def uebergehbar(liste, prozess):
+    """Nach verweigertem Lesen: True bei fremdem Benutzer oder inzwischen beendetem Prozess. False auch bei
+    jedem anderen Prozess-Fehler: der Aufrufer meldet dann "nicht messbar"."""
+    try:
+        return liste.anderer_benutzer(prozess)
+    except liste.NoSuchProcess:
+        return True
+    except (liste.Error, OSError):
+        return False
+
+
 def bed_opencode(naht, liste, ordnerliste):
     """Ein laufender OpenCode-Server haelt geladene Ordner fest. Laeuft keiner, ist nichts zu messen."""
     laeuft = False
@@ -1421,7 +1433,7 @@ def bed_opencode(naht, liste, ordnerliste):
         except liste.NoSuchProcess:
             continue
         except liste.AccessDenied:
-            if not liste.anderer_benutzer(p):
+            if not uebergehbar(liste, p):
                 return ["OpenCode nicht messbar: Name des Prozesses %s nicht lesbar" % p.pid]
     if not laeuft:
         return []
@@ -1429,9 +1441,15 @@ def bed_opencode(naht, liste, ordnerliste):
     if not (isinstance(geladen, list) and all(
             isinstance(e, dict) and isinstance(e.get("directory"), str) and e["directory"] for e in geladen)):
         raise ValueError("Antwort von `opencode api debug.location.list` unlesbar")
-    return ["OpenCode hat %s geladen; Abhilfe: opencode api debug.location.evict --param \"location[directory]=%s\""
-            % (e["directory"], e["directory"])
-            for e in geladen if any(ot.im_orca_ordner(e["directory"], o) for o in ordnerliste)]
+    gruende = []
+    for e in geladen:
+        lagen = [ot.im_orca_ordner(e["directory"], o) for o in ordnerliste]
+        if any(lagen):
+            gruende.append("OpenCode hat %s geladen; Abhilfe: opencode api debug.location.evict --param "
+                           "\"location[directory]=%s\"" % (e["directory"], e["directory"]))
+        elif None in lagen:         # nicht lesbarer Pfad ist keine Entwarnung
+            gruende.append("OpenCode nicht messbar: geladener Ordner %r nicht lesbar" % e["directory"])
+    return gruende
 
 
 def bed_landung(liste):
@@ -1442,7 +1460,7 @@ def bed_landung(liste):
         except liste.NoSuchProcess:
             continue
         except liste.AccessDenied:
-            if not liste.anderer_benutzer(p):
+            if not uebergehbar(liste, p):
                 gruende.append("Landung nicht messbar: Befehlszeile des Prozesses %s nicht lesbar" % p.pid)
             continue
         except (liste.Error, OSError) as exc:
@@ -1704,23 +1722,135 @@ def basis_soll():
     return (neuer_ort if art == "neu" else alter_ort)(wurzeln.CODE_ORDNERNAME)
 
 
+def repo_teil(eintrags_id):
+    """Repo-Id aus einer Orca-Eintrags-Id `<repoId>::<pfad>`."""
+    return eintrags_id.split("::", 1)[0]
+
+
+def lies_orca_angaben(naht, u):
+    """Vor der ersten Wirkung: Ticket-Nummer, Anzeigename und Eltern (als Pfad) jedes Eintrags des bewegten
+    Repos, dazu die Eltern der Kinder aus anderen Repos. Die Neuanmeldung vergibt eine neue Repo-Id und damit
+    neue, leere Eintraege. `repo`/`eltern_repo` None: das bewegte Repo."""
+    repo = lies_repos(naht, (u.quelle,)).get(ot.norm(u.quelle))
+    if repo is None:
+        return []
+    erg = []
+    for e in lies_orca(naht, (u.quelle, u.ziel)):
+        eigen = repo_teil(e["id"]) == repo["id"]
+        eltern_id = e.get("parentWorktreeId")
+        eltern = ot.worktree_pfad_teil(eltern_id)
+        eltern_repo = None if eltern is None or repo_teil(eltern_id) == repo["id"] else repo_teil(eltern_id)
+        if not eigen and (eltern is None or eltern_repo is not None):
+            continue
+        wert = {"pfad": e["path"], "repo": None if eigen else repo_teil(e["id"]),
+                "linkedIssue": e.get("linkedIssue") if eigen else None,
+                # Ein von Orca selbst vergebener Name wird nicht festgeschrieben.
+                "displayName": e.get("displayName") if eigen and e.get("displayNameMode") != "automatic" else None,
+                "eltern": eltern, "eltern_repo": eltern_repo}
+        if any(wert[k] for k in ("linkedIssue", "displayName", "eltern")):
+            erg.append(wert)
+    return erg
+
+
+def angaben_zusammen(frueher, jetzt):
+    """Blieb der Orca-Schritt eines frueheren Laufs offen, fuellt dessen Stand die Luecken des neuen."""
+    erg = {(ot.norm(w["pfad"]), w["repo"]): w for w in frueher}
+    for w in jetzt:
+        schluessel = (ot.norm(w["pfad"]), w["repo"])
+        basis = erg.get(schluessel, w)
+        erg[schluessel] = {k: basis[k] if v is None else v for k, v in w.items()}
+        if w["eltern"] is not None:             # Eltern-Pfad und Eltern-Repo gehoeren zusammen
+            erg[schluessel]["eltern_repo"] = w["eltern_repo"]
+    return list(erg.values())
+
+
+def orca_angaben(eintraege, u, vorher, neues_repo):
+    """(offene `worktree set`-Aufrufe, je Aufruf: sind Eintrag und Eltern in Orca da?). Verglichen wird am
+    Eintrag des Repos (Id-Anfang), nicht nur am Pfad. Ohne `eintraege` sind es die Ersatz-Befehle."""
+    da = {(repo_teil(e["id"]), ot.norm(e["path"])): e for e in eintraege if e.get("hostId") == "local"}
+    aufrufe, vorhanden = [], []
+    for w in vorher:
+        pfad = umgesetzt(w["pfad"], u, u.ziel)
+        if eintraege and not os.path.isdir(pfad):       # Baum inzwischen entfernt
+            continue
+        repo = w["repo"] or neues_repo
+        eintrag = da.get((repo, ot.norm(pfad)))
+        ist = eintrag or {}
+        schalter, fehlt = [], eintrag is None
+        if w["linkedIssue"] is not None and str(ist.get("linkedIssue")) != str(w["linkedIssue"]):
+            schalter += ["--issue", str(w["linkedIssue"])]
+        if w["displayName"] and ist.get("displayName") != w["displayName"]:
+            schalter += ["--display-name", w["displayName"]]
+        if w["eltern"]:
+            eltern_repo, eltern_pfad = w["eltern_repo"] or neues_repo, umgesetzt(w["eltern"], u, u.ziel)
+            eltern = da.get((eltern_repo, ot.norm(eltern_pfad)))
+            eltern_id = eltern["id"] if eltern else "%s::%s" % (eltern_repo, eltern_pfad)
+            if ist.get("parentWorktreeId") != eltern_id:
+                schalter += ["--parent-worktree", "id:" + eltern_id]
+                fehlt = fehlt or eltern is None
+        if schalter:
+            aufrufe.append(set_aufruf(ist.get("id") or "%s::%s" % (repo, pfad), schalter, "id"))
+            vorhanden.append(not fehlt)
+    return aufrufe, vorhanden
+
+
+class OrcaOffen(Vorbedingung):
+    """Orca fuehrt Angaben noch nicht; `aufrufe` sind die offenen `worktree set`-Aufrufe."""
+
+    def __init__(self, aufrufe):
+        super().__init__("%d Orca-Eintraege ohne die frueheren Angaben" % len(aufrufe), ORCA_LISTE)
+        self.aufrufe = aufrufe
+
+
+def ziehe_angaben_nach(naht, u, vorher, neues_repo):
+    """Nur Fehlendes und Abweichendes setzen, dann gegenlesen. Neue Eintraege stehen erst mit Verzug da."""
+    if not vorher:
+        return
+
+    def lies():
+        return orca_angaben(lies_orca(naht, (u.quelle, u.ziel)), u, vorher, neues_repo)
+
+    for lesung in range(1, ORCA_LESUNGEN + 1):
+        aufrufe, vorhanden = lies()
+        if all(vorhanden) or lesung == ORCA_LESUNGEN:
+            break
+        time.sleep(ORCA_PAUSE_S)
+    for aufruf, setzbar in zip(aufrufe, vorhanden):
+        if setzbar:
+            naht.orca(*aufruf)
+    if aufrufe:
+        rest, _ = lies()
+        if rest:
+            raise OrcaOffen(rest)
+
+
 def orca_umzug(naht, u, j, ids):
-    """Ziel anmelden oder einblenden, Basis setzen, Quelle ausblenden. Was ausgeblendet wird, steht VOR
-    dem Aufruf im Journal, damit der Rueckweg es nie vergisst."""
-    repos = lies_repos(naht, (u.quelle, u.ziel))
-    ids.update((pfad, r["id"]) for pfad, r in repos.items())
+    """Ziel anmelden oder einblenden, Basis setzen, Angaben der Eintraege nachziehen, Quelle ausblenden. Was
+    ausgeblendet wird, steht VOR dem Aufruf im Journal, damit der Rueckweg es nie vergisst."""
+    def lies():
+        repos = lies_repos(naht, (u.quelle, u.ziel))
+        ids.clear()
+        ids.update((pfad, r["id"]) for pfad, r in repos.items())
+        return repos
+
+    repos = lies()
     ziel, quelle = ot.norm(u.ziel), ot.norm(u.quelle)
     versteckt = j["versteckt"].get(ziel)
+    if versteckt is not None and repos.get(ziel, {}).get("id") != versteckt:
+        # In Orca entfernt oder neu angelegt: die Id aus dem Journal gilt nicht mehr.
+        del j["versteckt"][ziel]
+        schreib_journal(u.projekt, j)
+        versteckt = None
     if versteckt is None and repos.get(ziel, {}).get("hiddenAt"):
         versteckt = repos[ziel]["id"]
     if versteckt is not None:
         naht.orca("repo", "unhide", "--repo", "id:" + versteckt)
         if j["versteckt"].pop(ziel, None) is not None:
             schreib_journal(u.projekt, j)
+        lies()
     elif not any(ot.norm(e["path"]) == ziel for e in lokale_setups(naht)):
         naht.orca("repo", "add", "--path", u.ziel)
-        repos = lies_repos(naht, (u.quelle, u.ziel))
-        ids.update((pfad, r["id"]) for pfad, r in repos.items())
+        lies()
     if ziel not in ids:
         raise Vorbedingung("kein Orca-Repo fuer %s nach der Anmeldung" % u.ziel, ORCA_HANDGRIFF)
     naht.repo_sichtbar(ids[ziel])
@@ -1732,14 +1862,16 @@ def orca_umzug(naht, u, j, ids):
         soll = basis_soll()
         if not gleicher_pfad(treffer[0].get("worktreeBasePath"), soll):
             setze_basis(naht, treffer[0]["id"], soll)
+    ziehe_angaben_nach(naht, u, j["orca_vorher"], ids[ziel])
     if quelle in ids:
         j["versteckt"][quelle] = ids[quelle]
         schreib_journal(u.projekt, j)
         naht.orca("repo", "hide", "--repo", "id:" + ids[quelle])
 
 
-def ersatz_befehle(u, schritt, versteckt, ids):
-    """Fertige Befehle fuer den gescheiterten Schritt (c) oder (d)."""
+def ersatz_befehle(u, schritt, versteckt, ids, angaben):
+    """Fertige Befehle fuer den gescheiterten Schritt (c) oder (d). `angaben`: offene `worktree set`-Aufrufe,
+    sie stehen vor dem Ausblenden der Quelle."""
     if schritt == "verlauf":
         return ["python scripts/ks_claude_verlauf.py kopieren --alt-ort \"%s\" --neu-ort \"%s\" --genau --ja-echt"
                 % (u.quelle, u.ziel)]
@@ -1747,11 +1879,11 @@ def ersatz_befehle(u, schritt, versteckt, ids):
         return []
     ziel, quelle = ot.norm(u.ziel), ot.norm(u.quelle)
     aufrufe = []
-    if ziel in versteckt:
-        aufrufe.append(["repo", "unhide", "--repo", "id:" + versteckt[ziel]])
-    elif ziel not in ids:
+    if ziel not in ids:             # eine Id aus dem Journal zaehlt nur, wenn `repo list` sie am Ziel fuehrt
         aufrufe.append(["repo", "add", "--path", u.ziel])
-    aufrufe.append(["repo", "set", "--repo", "id:" + (ids.get(ziel) or versteckt.get(ziel) or "<Repo-Id am Ziel>"),
+    elif versteckt.get(ziel) == ids[ziel]:
+        aufrufe.append(["repo", "unhide", "--repo", "id:" + ids[ziel]])
+    aufrufe.append(["repo", "set", "--repo", "id:" + ids.get(ziel, "<Repo-Id am Ziel>"),
                     "--external-worktree-visibility", "show"])
     if u.projekt == wurzeln.CODE_ORDNERNAME:
         try:
@@ -1760,6 +1892,7 @@ def ersatz_befehle(u, schritt, versteckt, ids):
             soll = "<Basis>"
         aufrufe.append(["project", "setup-update", "--setup", "<Setup-Id am Ziel>", "--worktree-base-path", soll,
                         "--host", "local"])
+    aufrufe += angaben
     aufrufe.append(["repo", "hide", "--repo", "id:" + (ids.get(quelle) or versteckt.get(quelle)
                                                        or "<Repo-Id der Quelle>")])
     return [orca_zeile(a) for a in aufrufe]
@@ -1769,9 +1902,11 @@ def neues_journal(u, trees):
     alt = u.journal
     # Neue Richtung oder neuer Anlauf vom Ausgangsort: alle Schritte wieder offen.
     weiter = bool(alt) and alt["nach"] == u.nach and u.steht == u.ziel
+    offen = bool(alt) and alt["schritte"]["orca"] != FERTIG[alt["nach"]]
     return {"version": wurzeln.UMZUG_VERSION, "projekt": u.projekt, "nach": u.nach, "alt": u.alt, "neu": u.neu,
             "schritte": dict(alt["schritte"]) if weiter else dict.fromkeys(UMZUG_SCHRITTE, "geplant"),
             "baeume": trees, "baeume_offen": u.baeume_offen,
+            "orca_vorher": alt.get("orca_vorher", []) if weiter or offen else [],
             "versteckt": dict(alt["versteckt"]) if alt else {}, "notfall": notfall_zeile(u, trees), "zeit": ""}
 
 
@@ -1803,6 +1938,7 @@ def ziehe_grundkopie(naht, u, trees, bekannt):
     try:
         if u.steht == u.quelle:
             sag("Notfall-Befehl, falls die Verweise nach dem Umbenennen kaputt bleiben: %s" % j["notfall"])
+            j["orca_vorher"] = angaben_zusammen(j["orca_vorher"], lies_orca_angaben(naht, u))
             schreib_json(journal_pfad(u.projekt, ".inventar.json"), {"dateien": inventar(naht, u.quelle)},
                          "umbenennen_" + u.projekt)
         if offen():
@@ -1852,7 +1988,10 @@ def ziehe_grundkopie(naht, u, trees, bekannt):
             sag("Notfall: %s" % j["notfall"], sys.stderr)
             sag("(ohne diesen Befehl startet das Skript nicht, wenn es aus einem Baum dieses Repos laeuft)",
                 sys.stderr)
-        for zeile in ersatz_befehle(u, schritt, j["versteckt"], ids):
+        angaben = getattr(exc, "aufrufe", None)
+        if angaben is None:
+            angaben = orca_angaben([], u, j["orca_vorher"], ids.get(ot.norm(u.ziel), "<Repo-Id am Ziel>"))[0]
+        for zeile in ersatz_befehle(u, schritt, j["versteckt"], ids, angaben):
             sag("Ersatz:  %s" % zeile, sys.stderr)
         zeige_wege(u.projekt, u.nach, bekannt)
         return 1 if begonnen else 2

@@ -8,6 +8,7 @@ Prozess-Liste und Halter-Messung sind nachgebaut.
 import json
 import os
 import shutil
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -61,16 +62,18 @@ class Ps:
 
 
 def prozess(pid, zeile=(), cwd=None, benutzer="ich", name="x.exe"):
-    """`zeile`/`cwd` = None: Lesen wird verweigert."""
+    """`zeile`/`cwd`/`name` = None: Lesen wird verweigert. `benutzer` als Ausnahme-Klasse: wird geworfen."""
     def lies(wert):
         def lesen():
             if wert is None:
                 raise Ps.AccessDenied(pid)
+            if isinstance(wert, type):
+                raise wert(pid)
             return wert
         return lesen
     return SimpleNamespace(pid=pid, cmdline=lies(None if zeile is None else list(zeile)),
-                           cwd=lies(None if cwd is None else str(cwd)), username=lambda: benutzer,
-                           name=lambda: name)
+                           cwd=lies(None if cwd is None else str(cwd)), username=lies(benutzer),
+                           name=lies(name))
 
 
 class Rechner:
@@ -102,7 +105,9 @@ class Rechner:
             (haupt / "frei.txt").write_text("unversioniert", encoding="utf-8")
         self.repos = [{"id": "id-" + p, "path": str(self.alt[p]), "externalWorktreeVisibility": "show"}
                       for p in PROJEKTE]
-        self.versteckt, self.basis = set(), {}
+        self.versteckt, self.basis, self.vergeben = set(), {}, 0
+        self.meta = {}              # (Repo-Id, normierter Pfad) -> Orca-Angaben des Eintrags
+        self.set_wirkt = True       # False: `worktree set` meldet Erfolg und aendert nichts
         self.ausgelassen = ["runtime:a", "runtime:b"]       # Normalfall: gekoppelte Rechner fehlen in der Liste
         self.checks = {}            # PR-Kopf -> Zustand des Mergify-Check-Runs (None: Antwort unlesbar)
         self.opencode = []          # Antwort von `opencode api debug.location.list` (Ausnahme: wird geworfen)
@@ -157,9 +162,26 @@ class Rechner:
         if self.orca_aus is True or self.orca_aus == args[:2]:
             raise sm.ot.OrcaAusfall("antwortet nicht")
         if args == ("worktree", "list"):
-            return {"worktrees": [{"id": r["id"] + "::" + r["path"], "path": r["path"], "hostId": "local"}
-                                  for r in self.repos], "truncated": False,
+            return {"worktrees": self.eintraege(), "truncated": False,
                     "hostScope": {"omittedHostIds": list(self.ausgelassen)}}
+        if args[:3] == ("worktree", "set", "--worktree"):
+            art, _, wert = args[3].partition(":")
+            treffer = [e for e in self.eintraege() if (e["id"] == wert if art == "id" else gleich(e["path"], wert))]
+            angaben = self.meta.setdefault(self.schluessel(treffer[0]), {})
+            rest = list(args[4:])
+            neu = {}
+            while rest:
+                schalter = rest.pop(0)
+                if schalter == "--issue":
+                    neu["linkedIssue"] = int(rest.pop(0))
+                elif schalter == "--display-name":
+                    neu.update(displayName=rest.pop(0), displayNameMode="manual")
+                else:
+                    assert schalter == "--parent-worktree", args
+                    neu["parentWorktreeId"] = rest.pop(0).removeprefix("id:")
+            if self.set_wirkt:
+                angaben.update(neu)
+            return {}
         if args[:2] == ("agent", "list"):
             agenten = [{"orcaSessionId": "s1", "state": "working", "worktreeId": "x::%s" % p}
                        for p in self.sitzungen if gleich(args[-1].removeprefix("path:"), p)]
@@ -172,7 +194,8 @@ class Rechner:
                                 "worktreeBasePath": self.basis.get(r["id"])} for r in self.repos]}
         if args[:2] == ("repo", "add"):
             assert args[2] == "--path", args
-            self.repos.append({"id": "id-%d" % len(self.repos), "path": args[3], "externalWorktreeVisibility": "hide"})
+            self.vergeben += 1       # wie Orca: eine Repo-Id wird nie wiederverwendet
+            self.repos.append({"id": "id-%d" % self.vergeben, "path": args[3], "externalWorktreeVisibility": "hide"})
             return {}
         if args[:2] == ("repo", "set"):
             assert args[2] == "--repo" and args[4:] == ("--external-worktree-visibility", "show"), args
@@ -188,6 +211,32 @@ class Rechner:
         assert args[:3] == ("project", "setup-update", "--setup") and args[6:] == ("--host", "local"), args
         self.basis[args[3].removeprefix("s-")] = args[5]
         return {}
+
+    def eintraege(self):
+        """Je Repo die Grundkopie und ihre Baeume: das alte und das neue Repo fuehren dieselben Baum-Pfade."""
+        erg = []
+        for r in self.repos:
+            pfade = [r["path"]]
+            for p in PROJEKTE:
+                if gleich(r["path"], self.alt[p]) or gleich(r["path"], self.neu[p]):
+                    pfade += [str(b) for b in self.baeume[p]]
+            for pfad in pfade:
+                e = {"id": r["id"] + "::" + pfad, "path": pfad, "hostId": "local", "linkedIssue": None,
+                     "displayName": os.path.basename(pfad), "displayNameMode": "automatic", "parentWorktreeId": None}
+                erg.append({**e, **self.meta.get(self.schluessel(e), {})})
+        return erg
+
+    def schluessel(self, eintrag):
+        return eintrag["id"].split("::")[0], sm.ot.norm(eintrag["path"])
+
+    def eintrag(self, repo_pfad, pfad):
+        """Der Eintrag zu `pfad` im Repo, dessen Grundkopie `repo_pfad` ist."""
+        (treffer,) = [e for e in self.eintraege()
+                      if e["id"].split("::")[0] == self.kennung(repo_pfad) and gleich(e["path"], pfad)]
+        return treffer
+
+    def setze_angaben(self, repo_pfad, pfad, **angaben):
+        self.meta.setdefault(self.schluessel(self.eintrag(repo_pfad, pfad)), {}).update(angaben)
 
     def kennung(self, pfad):
         (treffer,) = [r["id"] for r in self.repos if gleich(r["path"], pfad)]
@@ -541,6 +590,9 @@ def test_verletzte_oder_nicht_messbare_bedingung_aendert_nichts(umgebung, monkey
         "opencode geladen": lambda: opencode([{"directory": str(baum)}]),
         "opencode unlesbar": lambda: opencode({"directory": str(baum)}),
         "opencode nicht messbar": lambda: opencode(OSError("keine Antwort")),
+        "opencode-ordner nicht lesbar": lambda: opencode([{"directory": "  "}]),
+        "benutzer nicht lesbar": lambda: setze(r.prozesse, prozess(12, None, benutzer=Ps.Error)),
+        "benutzer zum namen nicht lesbar": lambda: setze(r.prozesse, prozess(12, benutzer=Ps.Error, name=None)),
         "halter": lambda: halter(([(13, "bash.exe")], [])),
         "halter nicht messbar": lambda: halter(([], ["aus"])),
         "eltern drin": lambda: setze(r.eltern, prozess(14, cwd=haupt / "_runtime")),
@@ -600,6 +652,8 @@ def test_verletzte_oder_nicht_messbare_bedingung_aendert_nichts(umgebung, monkey
 
     # Fremde Prozesse, fremde Zweige, leere und genannte Ordner halten nichts auf.
     r.prozesse.append(prozess(15, None, benutzer="anderer"))
+    # Zwischen verweigertem Lesen und `username()` beendet: der Prozess ist weg.
+    r.prozesse.append(prozess(17, None, benutzer=Ps.NoSuchProcess, name=None))
     r.prs.append({"number": 2, "headRefName": "woanders", "autoMergeRequest": {"a": 1}})
     r.prs.append({"number": 3, "headRefName": zweig, "autoMergeRequest": None})
     ordner(welt.dach / "leer")
@@ -615,6 +669,20 @@ def test_verletzte_oder_nicht_messbare_bedingung_aendert_nichts(umgebung, monkey
     # Eine Messung: die Liste und je PR mit hiesigem Zweig ein Check-Run.
     assert [a[0] for a in r.ghs] == ["pr", "api"] and all("Hans-Henschel/ks-bau" in " ".join(a) for a in r.ghs)
     assert "/commits/kopf-3/check-runs?check_name=Mergify%20Merge%20Queue" in r.ghs[1][1]
+
+    # Die Abfrage an OpenCode geht ueber den Weg, dessen Zeitgrenze auch an einer `.cmd`-Huelle greift.
+    grenzen = []
+
+    def haengt(self, argv, cwd, erlaubt=(0,), zeit=None, umgebung=None):
+        grenzen.append(zeit)
+        raise subprocess.TimeoutExpired(argv, zeit)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(sm.shutil, "which", lambda name: str(welt.ort / "opencode.cmd"))
+        mp.setattr(sm.ot.Naht, "prozess", haengt)
+        with pytest.raises(sm.Vorbedingung):
+            sm.opencode_orte()
+    assert grenzen == [30]
 
 
 def mock_fehler(*a, **k):
@@ -678,6 +746,22 @@ def test_orca_schritt_wird_nachgeholt_und_zurueckgenommen(umgebung, capsys):
     assert r.kennung(neu) not in r.versteckt and "id-ks-bau" in r.versteckt
     assert not [a for a in r.aufrufe if a[:2] == ("repo", "add")]
 
+    # Das ausgeblendete Repo aus dem Journal gibt es in Orca nicht mehr: anmelden statt einblenden.
+    assert journal(welt)["versteckt"]
+    r.repos = [x for x in r.repos if x["id"] != "id-ks-bau"]
+    r.versteckt.discard("id-ks-bau")
+    schalter(welt, "ks-bau", "alt")
+    del r.aufrufe[:]
+    assert zieh(r, "ks-bau", "alt") == 0
+    assert [a for a in r.aufrufe if a[:2] == ("repo", "add")]
+    assert r.kennung(alt) not in r.versteckt and r.kennung(neu) in r.versteckt
+    schalter(welt, "ks-bau")
+    assert zieh(r, "ks-bau") == 0
+    # Auch der Ersatz-Befehl nennt keine Id, die `repo list` am Ziel nicht fuehrt.
+    u = SimpleNamespace(projekt="kalter-stern", quelle=str(alt), ziel=str(neu))
+    zeilen = " ".join(sm.ersatz_befehle(u, "orca", {sm.ot.norm(neu): "id-weg"}, {}, []))
+    assert "id-weg" not in zeilen and "repo add" in zeilen
+
     # kalter-stern: keine Basis. Am Ziel steht schon ein ausgeblendetes Repo, von dem kein Journal weiss.
     r.repos.append({"id": "id-vorher", "path": str(r.neu["kalter-stern"]), "externalWorktreeVisibility": "hide"})
     r.versteckt.add("id-vorher")
@@ -696,6 +780,64 @@ def test_orca_schritt_wird_nachgeholt_und_zurueckgenommen(umgebung, capsys):
     r.repos.pop()
     assert zieh(r, "kalter-stern", "alt") == 0
     assert "id-kalter-stern" not in r.versteckt and "id-vorher" in r.versteckt
+
+
+def test_orca_angaben_der_baeume_bleiben_erhalten(umgebung, monkeypatch, capsys):
+    welt = umgebung
+    monkeypatch.setattr(sm, "ORCA_PAUSE_S", 0)
+    r = Rechner(welt)
+    code, code_neu = r.alt["ks-bau"], r.neu["ks-bau"]
+    papier, papier_neu = r.alt["kalter-stern"], r.neu["kalter-stern"]
+    (sieben, acht), papier_sieben = r.baeume["ks-bau"], r.baeume["kalter-stern"][0]
+    r.setze_angaben(code, sieben, linkedIssue=7, displayName="Name sieben", displayNameMode="manual",
+                    parentWorktreeId=r.eintrag(code, code)["id"])
+    r.setze_angaben(code, acht, displayName="von selbst", parentWorktreeId=r.eintrag(code, sieben)["id"])
+    r.setze_angaben(papier, papier_sieben, displayName="Papier sieben", displayNameMode="manual",
+                    parentWorktreeId=r.eintrag(code, sieben)["id"])
+
+    def pruefe(code_ort, papier_ort, name):
+        grund, baum = r.eintrag(code_ort, code_ort), r.eintrag(code_ort, sieben)
+        assert (baum["linkedIssue"], baum["displayName"], baum["parentWorktreeId"]) == (7, name, grund["id"])
+        zweiter = r.eintrag(code_ort, acht)
+        assert zweiter["parentWorktreeId"] == baum["id"]
+        kind = r.eintrag(papier_ort, papier_sieben)
+        assert (kind["displayName"], kind["parentWorktreeId"]) == ("Papier sieben", baum["id"])
+
+    # Orca uebernimmt nichts: offen, Exit 1, fertige Befehle, die Quelle bleibt sichtbar.
+    r.set_wirkt = False
+    capsys.readouterr()
+    assert zieh(r, "ks-bau") == 1
+    ausgabe = text(capsys)
+    for teil in ("orca worktree set --worktree", "--issue 7", "'Name sieben'", "--parent-worktree",
+                 "orca repo hide --repo"):
+        assert teil in ausgabe, teil
+    assert journal(welt)["schritte"]["orca"] == "begonnen" and "id-ks-bau" not in r.versteckt
+    r.set_wirkt = True
+    assert zieh(r, "ks-bau") == 0
+    pruefe(code_neu, papier, "Name sieben")
+    # Der von selbst vergebene Name wird nicht festgeschrieben.
+    assert r.eintrag(code_neu, acht)["displayNameMode"] == "automatic"
+    assert "id-ks-bau" in r.versteckt
+
+    assert zieh(r, "kalter-stern") == 0
+    pruefe(code_neu, papier_neu, "Name sieben")               # Eltern liegen im anderen Repo
+
+    # Rueckweg: was am neuen Ort geaendert wurde, kommt mit zurueck.
+    r.setze_angaben(code_neu, sieben, displayName="Neuer Name")
+    assert zieh(r, "kalter-stern", "alt") == 0
+    assert zieh(r, "ks-bau", "alt") == 0
+    pruefe(code, papier, "Neuer Name")
+
+    # Zurueck aus einem Stand, in dem die Angaben noch nicht nachgezogen waren; dann ein Journal ohne das Feld.
+    abbruch_mitten(monkeypatch, r, "ks-bau", "neu", "orca")
+    assert zieh(r, "ks-bau", "alt") == 0
+    pruefe(code, papier, "Neuer Name")
+    abbruch_mitten(monkeypatch, r, "ks-bau", "neu", "orca")
+    pfad = welt.ort / "_betrieb" / "umzug" / "umbenennen_ks-bau.json"
+    alt_fassung = journal(welt)
+    del alt_fassung["orca_vorher"]
+    pfad.write_text(json.dumps(alt_fassung), encoding="utf-8")
+    assert zieh(r, "ks-bau") == 0
 
 
 def test_vorschau_aendert_nichts_und_nennt_handgriffe(umgebung, capsys):
