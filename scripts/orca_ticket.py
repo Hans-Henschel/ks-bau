@@ -2620,7 +2620,8 @@ def worktrees(naht, zeit=None, lesend=False, nr=None, sammel=False):
     from ticket_sitzung import WERKZEUG_PROJEKT, rolle_von_pfad
     quellen = [None]
     klon = naht.grundkopie_pfad(WERKZEUG_PROJEKT)      # ueber die Naht (wie `ohne_ordner_beenden`), nie am echten Rechner vorbei
-    if (klon / ".git").exists():
+    # #6466: umgeleitet ist ein nicht lesbarer Klon ein Abbruch, nie "fehlt"
+    if (_pfad_steht if isinstance(naht, _AltEndeNaht) else Path.exists)(klon / ".git"):
         quellen.append(klon)
     ziele = {}
     beginn = None if zeit is None else time.monotonic()    # Uhr nur mit Frist (Fern-Anlage lebt ohne Stoppuhr)
@@ -2630,9 +2631,12 @@ def worktrees(naht, zeit=None, lesend=False, nr=None, sammel=False):
         if rest is not None and rest <= 0:
             raise Abbruch(f"git worktree list: Zeitgrenze {zeit} s")
         try:
-            roh = naht.git("worktree", "list", "--porcelain", "-z",
-                           **({} if repo is None else {"cwd": repo}),
-                           **({} if rest is None else {"zeit": rest})).stdout
+            liste = naht.git("worktree", "list", "--porcelain", "-z",
+                             **({} if repo is None else {"cwd": repo}),
+                             **({} if rest is None else {"zeit": rest}))
+            if isinstance(naht, _AltEndeNaht) and (warn := lesung_vollstaendig(liste)):
+                raise LesungUnvollstaendig(warn)    # #6466: Exit 0 mit Lesewarnung ist keine Liste
+            roh = liste.stdout
         except subprocess.TimeoutExpired as exc:          # nur mit `zeit` moeglich
             raise Abbruch(f"git worktree list: Zeitgrenze {zeit} s") from exc
         except (Abbruch, OSError) as exc:
@@ -2674,7 +2678,9 @@ def ende_naht(naht, nr, *, lesend=False):
     if _skript_weg(naht) != "ks-bau":
         return naht
     umleitung = _AltEndeNaht(naht)
-    ziele = [z for z in worktrees(umleitung, lesend=lesend, nr=str(nr)) if z.nr == str(nr)]
+    ziele = [z for z in worktrees(umleitung, lesend=lesend, nr=str(nr)) if z.nr == str(nr)
+             # ks-bau-Ordner <nr> ohne Ticket-Zweig (HEAD los, fremder Zweig) zaehlt mit
+             or (z.repo is not None and z.pfad.name == str(nr) and _pfad_steht(z.pfad))]
     alte = [z for z in ziele if z.repo is None]
     if not alte:
         return naht
@@ -2683,7 +2689,8 @@ def ende_naht(naht, nr, *, lesend=False):
               file=sys.stderr)
         return naht
     if any(z.repo is not None for z in ziele):
-        raise Abbruch(f"Ticket #{nr}: {len(ziele)} passende Worktrees; Ziel nicht eindeutig")
+        raise Abbruch(f"Ticket #{nr}: {len(ziele)} passende Worktrees; Ziel nicht eindeutig: "
+                      + ", ".join(str(z.pfad) for z in ziele))
     _herkunft_pruefen(naht, haupt, TICKET_REPO)
     klon = Path(naht.grundkopie_pfad(WERKZEUG_PROJEKT))
     ort = f"lokal/origin ticket/{nr}-*"
@@ -2695,7 +2702,7 @@ def ende_naht(naht, nr, *, lesend=False):
             raise Abbruch(warn)
         zweige = [(name, sha, "lokal") for name, sha in
                   (zeile.split() for zeile in lokal.stdout.splitlines())]
-        zweige += [(name, sha, "origin") for name, sha in _remote_ticket_zweige(naht, nr, klon)]
+        zweige += [(name, sha, "origin") for name, sha in _remote_ticket_zweige(naht, nr, klon, streng=True)]
         for name, sha, quelle in zweige:
             ort = f"{quelle} {name} ({sha})"
             beleg = naht.git("merge-base", "--is-ancestor", sha, "origin/main",
@@ -5443,11 +5450,13 @@ def _ruht_marken(kommentare, nr):
             if (m := re.fullmatch(muster, k["body"].split("\n", 1)[0].rstrip("\r")))]
 
 
-def _remote_ticket_zweige(naht, nr, cwd=None):
+def _remote_ticket_zweige(naht, nr, cwd=None, *, streng=False):
     """Frisch gelesen: [(Name, SHA)] aller `ticket/<nr>-*` auf origin (nur lesend)."""
-    zeilen = naht.git("ls-remote", "--heads", "origin", f"ticket/{nr}-*", **_cw(cwd)).stdout.splitlines()
+    ergebnis = naht.git("ls-remote", "--heads", "origin", f"ticket/{nr}-*", **_cw(cwd))
+    if streng and (warn := lesung_vollstaendig(ergebnis)):
+        raise LesungUnvollstaendig(f"ls-remote origin ticket/{nr}-*: {warn}")
     treffer = []
-    for zeile in zeilen:
+    for zeile in ergebnis.stdout.splitlines():
         sha, ref = zeile.split()
         name = ref.removeprefix("refs/heads/")
         if (re.fullmatch(rf"ticket/{re.escape(str(nr))}-.+", name) is None
