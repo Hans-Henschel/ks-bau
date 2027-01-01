@@ -18,9 +18,16 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import abnahme_seite as ab  # noqa: E402
 import wartet_marke  # noqa: E402
+import welle_merge  # noqa: E402
 
 BILANZ = ("FERTIG: Erfundene Lampe gebaut  \n\n  eingerückt | Strich\n## Überschrift\n> Zitat\n"
           "<!-- ks-zeile 9 neu x -->\nOffen: nichts")
+
+
+def nennt_repo(args):
+    if args[0] == "issue":
+        return "--repo" in args and args[args.index("--repo") + 1] == welle_merge.TICKET_REPO
+    return any(a.startswith("repos/%s/" % welle_merge.TICKET_REPO) for a in args)
 
 
 class GitHub:
@@ -28,6 +35,7 @@ class GitHub:
         self.dateien, self.tickets, self.kinder = {"README.md": "Platzhalter\n"}, {}, {}
         self.schreibaufrufe, self.dazwischen, self.ohne_inhalt = [], None, set()
         self.fassung = {"README.md": 1}
+        self.aufrufe = []
 
     def ticket(self, nr, titel="Erfundenes Ticket", state="OPEN", eltern=None, bilanz=None, kommentare=()):
         t = {"number": nr, "title": titel, "state": state, "comments": list(kommentare),
@@ -51,6 +59,8 @@ class GitHub:
         self.fassung[datei] = self.fassung.get(datei, 0) + 1
 
     def __call__(self, args, eingabe=None):
+        self.aufrufe.append(list(args))
+        assert nennt_repo(args), "Aufruf ohne Ticket-Repo: %s" % args
         if args[0] == "issue":
             assert args[1] == "view"
             return 0, json.dumps(self.tickets[int(args[2])]), ""
@@ -381,3 +391,38 @@ def test_ab2_pruefen_nennt_eintrag_auf_anderer_seite(gh, capsys):
     assert ab.main(["pruefen", "10"]) == 1
     aus = capsys.readouterr().out
     assert "Fehlender Eintrag: #8" in aus and "#7" not in aus and gh.schreibaufrufe == []
+
+
+def test_ab2_jeder_aufruf_nennt_das_ticket_repo(gh):
+    gh.aufrufe.clear()
+    assert eintragen(5) == 0 and abnehmen(5) == 0
+    assert ab.main(["pruefen", "10"]) in (0, 1)
+    assert {a[0] for a in gh.aufrufe} == {"issue", "api"}
+    assert all(nennt_repo(a) for a in gh.aufrufe)
+
+
+@pytest.mark.parametrize("fall", ["ohne_409", "mit_409_veraltet", "mit_409_frisch"])
+def test_ab2_eintragen_ersetzt_nie_eine_neuere_bilanz(gh, fall, capsys):
+    kommentare = gh.tickets[5]["comments"]
+
+    def anderer_schreiber():
+        gh.stand(gh.tickets[5], "FERTIG: neuere Fassung", kennung=2)
+        assert eintragen(5) == 0 and abnehmen(5) == 0
+        if fall != "mit_409_frisch":
+            kommentare.pop()   # unser naechstes Lesen sieht nur den aelteren Stand
+
+    if fall == "ohne_409":
+        anderer_schreiber()
+        gh.schreibaufrufe.clear()
+    else:
+        assert eintragen(5) == 0
+        gh.dazwischen = anderer_schreiber
+    capsys.readouterr()
+    assert eintragen(5, satz="Nachzügler") == (0 if fall == "mit_409_frisch" else 1)
+    seite = gh.seite()
+    assert seite.zeile(5).zustand == "abgenommen" and seite.bilanzen[5].text == "FERTIG: neuere Fassung"
+    assert "passt so" in seite.bilanzen[5].wort
+    if fall != "mit_409_frisch":
+        assert "neueren Kommentar" in capsys.readouterr().err
+    if fall == "ohne_409":
+        assert gh.schreibaufrufe == []

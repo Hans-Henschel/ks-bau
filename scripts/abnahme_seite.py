@@ -308,6 +308,23 @@ def juengster_stand(kommentare):
     return None
 
 
+def kommentar_nr(url):
+    """Nummer des Kommentars am Link-Ende (GitHub vergibt sie aufsteigend); 0 ohne Sprungmarke."""
+    m = re.search(r"#issuecomment-(\d+)$", url)
+    return int(m[1]) if m else 0
+
+
+def bilanz_lesen(nr):
+    """Bilanz aus dem juengsten Abschluss-Stand am Ticket; ohne sie `Fehler`."""
+    ticket = ticket_lesen(nr)
+    stand = juengster_stand(ticket["comments"])
+    if stand is None or stand[1] is None:
+        raise Fehler("#%d: %s. Nichts geschrieben. Nächster Schritt: die Sitzung meldet FERTIG noch einmal."
+                     % (nr, "kein Abschluss-Stand am Ticket" if stand is None
+                        else "der jüngste Abschluss-Stand trägt keine Bilanz"))
+    return Bilanz(name_bereinigen(ticket["title"]), stand[0], stand[1])
+
+
 def ohne_einzelwort(ticket):
     """True: geschlossen durch die Halte-Tafel. Der Schliess-Kommentar ist der letzte bis zum Schliesszeitpunkt."""
     if ticket["state"] != "CLOSED":
@@ -414,7 +431,7 @@ def seite_lesen(nr):
 
 
 def ticket_lesen(nr):
-    d = _gh_json(["issue", "view", str(nr), "--json", "number,title,state,comments,closedAt"])
+    d = _gh_json(["issue", "view", str(nr), "--repo", REPO, "--json", "number,title,state,comments,closedAt"])
     if not isinstance(d, dict) or not isinstance(d.get("comments"), list) or d.get("state") not in ("OPEN", "CLOSED"):
         raise Fehler("Ticket #%d unlesbar. Nächster Schritt: Befehl wiederholen." % nr)
     return d
@@ -538,17 +555,8 @@ def befehl_eintragen(a):
     bereich = None if a.bereich is None else _bereich_name(a.bereich)
     satz = None if a.satz is None else zelle(a.satz)
     ziel = None if a.ziel is None else _ziel(a.ziel)
-    bilanz = None
-    if zustand == NEU:
-        if not (bereich and satz and ziel):
-            raise Aufruffehler("Für „neu“ sind --bereich, --satz und --ziel Pflicht.")
-        ticket = ticket_lesen(a.nr)
-        stand = juengster_stand(ticket["comments"])
-        if stand is None or stand[1] is None:
-            raise Fehler("#%d: %s. Nichts geschrieben. Nächster Schritt: die Sitzung meldet FERTIG noch einmal."
-                         % (a.nr, "kein Abschluss-Stand am Ticket" if stand is None
-                            else "der jüngste Abschluss-Stand trägt keine Bilanz"))
-        bilanz = Bilanz(name_bereinigen(ticket["title"]), stand[0], stand[1])
+    if zustand == NEU and not (bereich and satz and ziel):
+        raise Aufruffehler("Für „neu“ sind --bereich, --satz und --ziel Pflicht.")
     zeit = jetzt()
     abnahme = []   # "bleibt" oder "entfaellt", je Schreibversuch neu
 
@@ -557,8 +565,13 @@ def befehl_eintragen(a):
             raise Fehler("Seite %d.md fehlt. Nächster Schritt: `text %d --text \"…\"`." % (a.seite, a.seite))
         alt = seite.zeile(a.nr)
         abnahme.clear()
+        # Erst NACH der Seite und je Schreibversuch: ein Stand von vorher ersetzt sonst eine neuere Bilanz.
+        bilanz = bilanz_lesen(a.nr) if zustand == NEU else None
+        bisher = seite.bilanzen.get(a.nr)
+        if bilanz is not None and bisher is not None and kommentar_nr(bisher.url) > kommentar_nr(bilanz.url):
+            raise Fehler("#%d: Seite %d.md zeigt schon einen neueren Kommentar als der gelesene Abschluss-Stand. "
+                         "Nichts geschrieben. Nächster Schritt: denselben Befehl noch einmal." % (a.nr, a.seite))
         if bilanz is not None and alt is not None and alt.zustand == ABGENOMMEN:
-            bisher = seite.bilanzen[a.nr]
             if (bisher.url, bisher.text) == (bilanz.url, bilanz.text):
                 abnahme.append("bleibt")
                 return seite
