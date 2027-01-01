@@ -354,7 +354,7 @@ werden; jedes andere Kind sperrt. Ein Projekt-Ordner ohne Code-Ordner verlangt d
 danach Wiederholung.
 
 Vor jeder Seite und vor jeder einzelnen Räumwirkung darin (Orca-Rest, Registrierung, Ordner, jeder
-lokale Zweig) liest die Räum-Schleife den Ticket-Zustand. Ist das Ticket wieder offen, endet
+lokale Zweig, beim Projekt auch der Orca-Austrag danach) liest die Räum-Schleife den Ticket-Zustand. Ist das Ticket wieder offen, endet
 der Lauf ohne weitere Wirkung mit „Ticket inzwischen wieder geoeffnet“ und dem, was schon
 geräumt ist; er schließt dann nicht erneut und öffnet nicht. Ist der Zustand unlesbar, endet er
 mit „Ticket-Zustand unlesbar“ und räumt nicht weiter: Ist noch nichts geräumt, öffnet er ein in

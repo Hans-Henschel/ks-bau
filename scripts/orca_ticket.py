@@ -2238,7 +2238,8 @@ def werkstuecke_pruefen(naht, b, wort, lesend, sammel, repo_wurzeln):
     return b
 
 
-def werkstueck_raeumen(naht, w, beleg, *, steuer_id=None, gesichert=None, nach_rm=None, vor_rm=None):
+def werkstueck_raeumen(naht, w, beleg, *, steuer_id=None, gesichert=None, nach_rm=None, vor_rm=None,
+                       vor_wirkung=None):
     """Ausgang B: das Werkstueck ist ein Legacy-Git-Worktree, geraeumt wird wie beim
     Steuer-Ordner ueber Git in seiner Grundkopie (Halt-2-Muster; Sicherung beim Aufrufer).
 
@@ -2250,6 +2251,8 @@ def werkstueck_raeumen(naht, w, beleg, *, steuer_id=None, gesichert=None, nach_r
     `beleg` ist der vor jeder Wirkung begruendete lokale Beleg des Werkstueck-Ordners
     (`lokal_belegt`, Nachzug 2026-11-29); nach dem Raeumen (Ordner dann weg) traegt die
     Nachpruefung denselben Beleg weiter.
+    `vor_wirkung` laeuft beim Verwerfen unmittelbar vor `git worktree remove` (vor `vor_rm`),
+    `git branch -D` und dem Orca-Austrag; sein `_TicketNichtZu` geht unverpackt nach aussen.
 
     E2 (#4614): ein Rest ohne Git-Verknuepfung wird ueber `rest_ordner_loeschen` geraeumt
     (Wegwerf-Index-Beleg, I6-Frischlesung, I4-Halter, Python-Langpfad-Loeschung, R2/M4/M6);
@@ -2333,6 +2336,8 @@ def werkstueck_raeumen(naht, w, beleg, *, steuer_id=None, gesichert=None, nach_r
             if naht.terminale_im(p, lokaler_beleg=beleg):
                 raise Abbruch("Lebendes Terminal im Werkstueck; nichts entfernt")
             _einordnung_protokoll_sichern(p, w.ziel.nr, w.rolle)
+            if vor_wirkung is not None:
+                vor_wirkung()
             if vor_rm is not None:
                 vor_rm()
             naht.git("worktree", "remove", str(p), cwd=haupt)
@@ -2353,6 +2358,8 @@ def werkstueck_raeumen(naht, w, beleg, *, steuer_id=None, gesichert=None, nach_r
                 raise Abbruch(f"Werkstueck {p}: Zweig-Lesung unvollständig: {warn}; nichts geloescht")
             if beleg_zweig.returncode:
                 raise Abbruch(f"Restzweig ohne erneuten {gegen}-Beleg")
+            if vor_wirkung is not None:
+                vor_wirkung()
             naht.git("branch", "-D", zweig, cwd=haupt)
         nach_zweig = naht.git("branch", "--list", zweig, cwd=haupt)
         warn = lesung_vollstaendig(nach_zweig, f"branch --list {zweig} {haupt}")
@@ -2368,10 +2375,14 @@ def werkstueck_raeumen(naht, w, beleg, *, steuer_id=None, gesichert=None, nach_r
             if fehlt is not None:
                 raise Abbruch(f"Orca fuehrt den Eintrag {rest['id']} weiter; Handgriff in Orca noetig "
                               f"(Nachweis fehlt: {fehlt})")
+            if vor_wirkung is not None:
+                vor_wirkung()
             _orca_rest_raeumen(naht, nr, rest, vorbereitet="Werkstück-Ordner und Zweig geräumt",
                                tafel_nach_rm=True)
     except KindArbeitet:
         raise  # Sitzungs-Befund samt Kennung fuer die W5-Rueckkehr erhalten.
+    except _TicketNichtZu:
+        raise  # Der Untertyp entscheidet beim Verwerfen ueber Wiederoeffnen und Meldung.
     except (Abbruch, OSError) as exc:
         raise Abbruch(f"Werkstueck {p}: Raeum-Zustand unklar ({exc}); Steuer-Ordner bleibt stehen") from exc
 
@@ -4679,7 +4690,8 @@ def _verwerfen_seite_raeumen(naht, nr, s, struktur, werk, kopf, zweige, sicherun
     Bei Papier und Code liegt zwischen ihm und `orca worktree rm` nur die Sitzungs- und Terminal-Lesung.
     Beim Projekt folgt er auf die Loeschung der weiteren Zweige, unmittelbar vor `werkstueck_raeumen()`;
     dieses liest vor `git worktree remove` Status, ignorierte Dateien, HEAD-Zweig, Sitzungen und
-    Terminals selbst, den HEAD aber nur als Vorfahr des gesicherten Stands.
+    Terminals selbst, den HEAD aber nur als Vorfahr des gesicherten Stands. Den Ticket-Zustand liest es
+    ueber `vor_wirkung` vor jeder seiner Wirkungen.
     Orca-Reste der Seite (samt Git-Registrierung) gehen vor ihrem Ordner; ein Projekt wird erst nach
     frischem Beleg seines Stands auf origin (schon gelandet: origin/main) geraeumt.
     Merker werden nach erfolgreichem Eingriff VOR dessen Gegenlesung gesetzt: `wirkungen` fuer belegte
@@ -4744,11 +4756,11 @@ def _verwerfen_seite_raeumen(naht, nr, s, struktur, werk, kopf, zweige, sicherun
                     zu_pruefen()
                     restzweig_entfernen(naht, z, namen.get(z, z) if ungelandet else None,
                                         cwd=s.haupt, nach_loeschen=wirkt)
-            zu_pruefen()
             # Nach dem Loeschen: `werkstueck_raeumen()` belegt den HEAD nur als Vorfahr, nicht als gleich.
             frisch_pruefen()
             werkstueck_raeumen(naht, werk[0], beleg, steuer_id=struktur["code"][1]["id"],
-                               gesichert=gegen, nach_rm=ausgetragen_merken, vor_rm=versuch_merken)
+                               gesichert=gegen, nach_rm=ausgetragen_merken, vor_rm=versuch_merken,
+                               vor_wirkung=zu_pruefen)
             wirkt()
         else:
             _einordnung_protokoll_sichern(s.ordner, nr, s.art)

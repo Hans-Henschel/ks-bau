@@ -1351,11 +1351,11 @@ def test_ordnerlos_erlaubt_kommt_im_kern_an(bauen, monkeypatch, weg):
     else:
         aufrufe, original = [], ot._ordnerlos_weg
 
-        def erst_unlesbar(naht, nr):
+        def erst_unlesbar(naht, nr, **kw):
             aufrufe.append(nr)
             if len(aufrufe) == 1:
                 raise ot.Abbruch("voruebergehend unlesbar")
-            return original(naht, nr)
+            return original(naht, nr, **kw)
 
         for _, haupt, pfad, _, _ in w.seiten().values():
             _git(haupt, "worktree", "remove", str(pfad))
@@ -2178,3 +2178,35 @@ def test_wieder_geoeffnet_waehrend_der_letzten_seite_meldet_offen(bauen, capsys,
 def _beschreibbar(funktion, pfad, _):
     os.chmod(pfad, stat.S_IWRITE)
     funktion(pfad)
+
+
+@pytest.mark.parametrize("nach", ["lesung", "ordner", "zweig"])
+def test_projekt_wieder_geoeffnet_waehrend_werkstueck_raeumen_behaelt_zweig(bauen, capsys, monkeypatch, nach):
+    """Fehler: Projekt-Zweig oder Orca-Eintrag faellt, obwohl das Ticket waehrend der Raeumung wieder
+    geoeffnet wurde.
+
+    Naechster: test_wieder_geoeffnet_vor_zweig_loeschen_behaelt_zweige; neu: die drei Wirkungen innerhalb
+    der Werkstueck-Raeumung. `lesung`: Wechsel in den Git-Lesungen davor, der Ordner bleibt;
+    `ordner`: Wechsel bei `worktree remove`; `zweig`: Wechsel bei `branch -D`.
+    Rueckverfolgung: Bauplan V1 | "Arbeitet jemand oder ist der Zustand unlesbar, wird ein in diesem
+    Lauf geschlossenes Ticket wieder geoeffnet, nichts geraeumt."
+    """
+    w = bauen(True)
+    original_git = w.git
+
+    def git(*a, **kw):
+        antwort = original_git(*a, **kw)
+        ziel = ("worktree", "remove") if nach == "ordner" else ("branch", "-D")
+        in_lesung = nach == "lesung" and a[:3] == ("-C", str(w.projekt_dir), "merge-base")
+        if in_lesung or (nach != "lesung" and a[:2] == ziel and kw.get("cwd") == w.projekt_haupt):
+            w.state = "OPEN"
+        return antwort
+
+    monkeypatch.setattr(w, "git", git)
+    rc, out = lauf(w, capsys)
+    assert rc == 1 and "Ticket inzwischen wieder geoeffnet" in out, out
+    assert "bereits geraeumt: papier" in out and "Ticket zu" not in out, out
+    assert w.state == "OPEN" and not w.hat("gh", "issue", "reopen"), out
+    assert w.projekt_dir.exists() == (nach == "lesung") and w.projekt_entry and w.code.is_dir(), out
+    assert bool(_git(w.projekt_haupt, "branch", "--list", ZWEIG)) == (nach != "zweig"), out
+    assert not [a for a in w.effects if a[:3] == ("orca", "worktree", "rm") and str(w.projekt_dir) in a[-1]], out
