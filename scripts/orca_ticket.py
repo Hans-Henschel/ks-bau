@@ -2666,10 +2666,10 @@ def worktrees(naht, zeit=None, lesend=False, nr=None, sammel=False):
 
 def ende_naht(naht, nr, *, lesend=False):
     """#6466: alte Ordner sichtbar machen; Abschluss-Entscheide bleiben im Kern."""
-    from ticket_sitzung import PAPIER_PROJEKT
+    from ticket_sitzung import PAPIER_PROJEKT, WERKZEUG_PROJEKT
     from welle_merge import TICKET_REPO
     haupt = Path(naht.grundkopie_pfad(PAPIER_PROJEKT))
-    if not (haupt / ".git").exists():
+    if not _pfad_steht(haupt / ".git"):
         return naht            # ohne kalter-stern-Hauptordner kein zusaetzlicher Git-Aufruf
     if _skript_weg(naht) != "ks-bau":
         return naht
@@ -2678,11 +2678,36 @@ def ende_naht(naht, nr, *, lesend=False):
     alte = [z for z in ziele if z.repo is None]
     if not alte:
         return naht
-    if not any(os.path.lexists(z.pfad) for z in alte):
+    if not any(_pfad_steht(z.pfad) for z in alte):
         print(f"HINWEIS: Ticket #{nr}: alte Registrierung ohne Ordner; ks-bau-Weg unveraendert",
               file=sys.stderr)
         return naht
+    if any(z.repo is not None for z in ziele):
+        raise Abbruch(f"Ticket #{nr}: {len(ziele)} passende Worktrees; Ziel nicht eindeutig")
     _herkunft_pruefen(naht, haupt, TICKET_REPO)
+    klon = Path(naht.grundkopie_pfad(WERKZEUG_PROJEKT))
+    ort = f"lokal/origin ticket/{nr}-*"
+    try:
+        lokal = naht.git("for-each-ref", "--format=%(refname:short) %(objectname)",
+                         f"refs/heads/ticket/{nr}-*", cwd=klon)
+        warn = lesung_vollstaendig(lokal, f"Ticket-Zweige {klon}")
+        if warn:
+            raise Abbruch(warn)
+        zweige = [(name, sha, "lokal") for name, sha in
+                  (zeile.split() for zeile in lokal.stdout.splitlines())]
+        zweige += [(name, sha, "origin") for name, sha in _remote_ticket_zweige(naht, nr, klon)]
+        for name, sha, quelle in zweige:
+            ort = f"{quelle} {name} ({sha})"
+            beleg = naht.git("merge-base", "--is-ancestor", sha, "origin/main",
+                             cwd=klon, erlaubt=(0, 1, 128))
+            warn = lesung_vollstaendig(beleg, f"Vorfahren-Test {ort}")
+            if warn or beleg.returncode != 0:
+                raise Abbruch(warn or "nicht in origin/main belegt")
+    except (Abbruch, OSError, ValueError) as exc:
+        nachlesen = subprocess.list2cmdline(["git", "-C", str(klon), "fetch", "origin"])
+        raise Abbruch(f"ks-bau-Klon {klon}: {ort} nicht als gelandet lesbar: {exc}; "
+                      f"origin/main kann veraltet sein: {nachlesen} (git fetch), dann wiederholen; "
+                      "nichts geaendert") from exc
     return umleitung
 
 
@@ -10431,7 +10456,7 @@ def fern_beenden_vor_ort(naht, nr, wort, lesend, ort=None, handgriffe=None, *, o
         # (`hostScope.omittedHostIds`) werden nur uebergangen, wenn der bezogene Ordner
         # nachweislich lokal ist (`lokal_belegt`, wie `orca_liste`/`beenden` es lokal tun).
         naht.orca("worktree", "list")  # Schema auch ohne registriertes Git-Ziel pruefen.
-        ziele = [z for z in worktrees(naht, nr=str(nr)) if z.nr == nr]
+        ziele = [z for z in worktrees(naht, nr=str(nr), lesend=lesend) if z.nr == nr]
         if len(ziele) > 1:
             raise Abbruch(f"Ticket #{nr}: {len(ziele)} passende Worktrees; Ziel nicht eindeutig")
         if (not ziele or not os.path.lexists(ziele[0].pfad)) and not ordnerlos_erlaubt:

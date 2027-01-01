@@ -238,12 +238,23 @@ def test_ks_bau_ticket_unveraendert(welt, capsys, monkeypatch, lage):
     ("herkunft", False, False), ("herkunft", True, False),
     ("liste", False, False), ("liste", True, False),
     ("ks-bau-liste", False, False), ("ks-bau-liste", False, True),
+    ("pfad-git", False, False), ("pfad-ordner", False, False),
 ])
-def test_herkunft_und_liste_sperren(welt, capsys, fehler, lesend, fern):
+def test_herkunft_und_liste_sperren(welt, capsys, monkeypatch, fehler, lesend, fern):
     w = welt
     w.anlegen()
     w.falsche_herkunft = fehler == "herkunft"
     w.liste_fehler = fehler == "liste"
+    if fehler.startswith("pfad-"):
+        original_pfad = ot.wurzeln.pfad_steht
+        gesperrt = w.haupt / ".git" if fehler == "pfad-git" else w.target
+
+        def pfad_lesen(pfad):
+            if Path(pfad) == gesperrt:
+                raise ot.wurzeln.WurzelFehler("Pfad nicht lesbar")
+            return original_pfad(pfad)
+
+        monkeypatch.setattr(ot.wurzeln, "pfad_steht", pfad_lesen)
     if fehler == "ks-bau-liste":
         # Vor RED: Alt-Beleg umgeht die unlesbare zweite Quelle und raeumt trotz Doppelziel.
         w.neu = w.klon.parent.parent / "anderes-dach" / w.nr
@@ -254,7 +265,8 @@ def test_herkunft_und_liste_sperren(welt, capsys, fehler, lesend, fern):
     vorher = (git(w.haupt, "show-ref"), git(w.klon, "show-ref"))
     original = w.orca
     meldung = ("Herkunft nicht" if fehler == "herkunft" else
-               "ks-bau-Klon" if fehler == "ks-bau-liste" else "alte Ordnerliste unlesbar")
+               "ks-bau-Klon" if fehler == "ks-bau-liste" else
+               "Pfad nicht lesbar" if fehler.startswith("pfad-") else "alte Ordnerliste unlesbar")
     if fern:
         with pytest.raises(ot.Abbruch, match=meldung):
             ot.fern_beenden_vor_ort(w, w.nr, "ja", False)
@@ -270,6 +282,80 @@ def test_herkunft_und_liste_sperren(welt, capsys, fehler, lesend, fern):
     if fehler == "ks-bau-liste":
         assert w.neu.is_dir() and git(w.klon, "branch", "--list", w.zweig).strip()
     assert not any(a[0] == "fetch" for a, _ in w.git_calls)
+
+
+@pytest.mark.parametrize("lage,fern", [
+    ("lokal", False), ("origin", False), ("gelandet", False),
+    ("lokal", True), ("unbekannter-commit", False), ("lesefehler", False),
+    ("main-fehlt", False),
+])
+def test_ungelandeter_ks_bau_zweig_sperrt(welt, capsys, monkeypatch, lage, fern):
+    """Vor RED: alter Ordner wird trotz ungelandetem ks-bau-Zweig geschlossen/geraeumt.
+
+    Naechster Test: test_ordner_in_beiden_repos_sperrt verlangt zwei Ordner;
+    hier fehlt der ks-bau-Ordner, der Zweig allein muss den Alt-Abschluss sperren.
+    """
+    w = welt
+    w.anlegen()
+    # Eigener lokaler origin: kein Netz und keine Aenderung am Sitzungs-Ursprung.
+    origin = w.klon.parent / "origin.git"
+    git(w.klon.parent, "clone", "--bare", str(w.klon), str(origin))
+    git(w.klon, "remote", "set-url", "origin", str(origin))
+    name = f"ticket/{w.nr}-code-rest"
+    quelle = w.haupt if lage == "unbekannter-commit" else w.klon
+    git(quelle, "branch", name, "main")
+    if lage not in ("gelandet", "lesefehler", "main-fehlt"):
+        git(quelle, "checkout", name)
+        git(quelle, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+            "commit", "--allow-empty", "-m", "Noch nicht gelandet")
+        git(quelle, "checkout", "main")
+    if lage in ("origin", "unbekannter-commit"):
+        git(quelle, "push", str(origin), name)
+        git(quelle, "branch", "-D", name)
+    if lage == "main-fehlt":
+        git(w.klon, "update-ref", "-d", "refs/remotes/origin/main")
+    if lage == "lesefehler":
+        original_git = w.git
+
+        def unlesbar(*args, **kw):
+            if args[:2] == ("ls-remote", "--heads") and Path(kw.get("cwd", ot.steuer_wurzel())) == w.klon:
+                raise ot.Abbruch("origin nicht lesbar")
+            return original_git(*args, **kw)
+
+        monkeypatch.setattr(w, "git", unlesbar)
+    vorher = (git(w.klon, "show-ref"), git(origin, "show-ref"))
+    original_orca = w.orca
+    original_ende_naht = ot.ende_naht
+
+    def umleitung_lesen(*args, **kw):
+        start = len(w.git_calls)
+        try:
+            return original_ende_naht(*args, **kw)
+        finally:
+            assert not any(a[0] == "fetch" for a, _ in w.git_calls[start:])
+
+    monkeypatch.setattr(ot, "ende_naht", umleitung_lesen)
+    if lage == "gelandet":
+        assert ende(w) == 0, capsys.readouterr()
+        assert not w.target.exists() and w.state == "CLOSED"
+    else:
+        if fern:
+            with pytest.raises(ot.Abbruch) as exc:
+                ot.fern_beenden_vor_ort(w, w.nr, "ja", False)
+            text = str(exc.value)
+        else:
+            assert ende(w) == 1
+            text = capsys.readouterr().err
+        assert str(w.klon) in text and "nichts geaendert" in text
+        assert name in text or lage == "lesefehler"
+        assert "git fetch" in text
+        unveraendert(w)
+    assert w.orca == original_orca
+    assert (git(w.klon, "show-ref"), git(origin, "show-ref")) == vorher
+    # V7 (#6466): Fetch-Verbot oben an ende_naht selbst pruefen; der bestehende
+    # wirkende Abschluss-Kern holt anschliessend seine benoetigten Repo-Staende.
+    if lage != "gelandet":
+        assert not any(a[0] == "fetch" for a, _ in w.git_calls)
 
 
 def test_innere_kommentare_tragen_marke(welt):
@@ -331,11 +417,20 @@ def test_abbruch_nach_ordner_weg_nennt_rest_befehl(welt, monkeypatch):
     assert git(w.klon, "show-ref") == vorher
 
 
-def test_fern_vor_ort_nimmt_denselben_weg(welt):
+def test_fern_vor_ort_nimmt_denselben_weg(welt, monkeypatch):
     w = welt
     w.anlegen()
     original = w.orca
+    worktrees_original = ot.worktrees
+    lesungen = []
+
+    def worktrees_lesen(*args, **kw):
+        lesungen.append(kw.get("lesend", False))
+        return worktrees_original(*args, **kw)
+
+    monkeypatch.setattr(ot, "worktrees", worktrees_lesen)
     text = ot.fern_beenden_vor_ort(w, w.nr, "ja", True)
+    assert lesungen[:2] == [True, True]  # Umleitung UND anschliessende Ziel-Lesung.
     assert "nur geprueft" in text and str(w.target) in text
     assert w.orca == original
     unveraendert(w)
