@@ -599,7 +599,7 @@ def test_erststart_ohne_bestaetigung_startet_graphen(tmp_path, monkeypatch):
 
 
 # 10) --build-cli codex (nicht schreibfaehig) -> Abbruch vor dem Graphen.
-def test_build_cli_default_pi_und_opencode_override(tmp_path, monkeypatch, capsys):
+def test_build_cli_ohne_vorgabe_und_halbe_wuensche_abgewiesen(tmp_path, monkeypatch, capsys):
     # 4d: kein stilles Programm mehr; ein halber Wunsch nennt den Handgriff.
     parser = gs.build_parser()
     assert parser.parse_args([]).build_cli is None

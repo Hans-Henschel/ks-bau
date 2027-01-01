@@ -2191,7 +2191,8 @@ def _weiterzieh_zuege(args, ausschluss, wahl_bericht, leere_konten, benutzt,
             fehler = _wahl_bericht_oder_fehler(
                 wahl_bericht, {WAHL_BERICHT_FELD_WAHL: WAHL_GEZOGEN,
                                WAHL_BERICHT_FELD_CLI: args.cli,
-                               WAHL_BERICHT_FELD_MODEL: args.model})
+                               WAHL_BERICHT_FELD_MODEL: args.model,
+                               **wahl_info})
             if fehler:
                 sys.stderr.write(fehler)
                 return EX_RUN_ERROR

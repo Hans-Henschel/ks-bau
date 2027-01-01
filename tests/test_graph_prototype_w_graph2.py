@@ -1179,7 +1179,7 @@ def _no_go_stdout():
     })
 
 
-def _fake_runner(pruefen_rc, pruefen_stdout):
+def _fake_runner(pruefen_rc, pruefen_stdout, wahl_grund=None):
     """subprocess.run-Ersatz: build/pytest gruen, gegencheck nach Vorgabe.
 
     W-KONT-GRAPH-S2-BAU-1 (Test-Migration): traegt der Bau-Aufruf
@@ -1199,7 +1199,8 @@ def _fake_runner(pruefen_rc, pruefen_stdout):
             with open(pfad, "w", encoding="utf-8") as datei:
                 json.dump({"wahl": gp.WAHL_GEZOGEN,
                            gp.WAHL_BERICHT_FELD_CLI: "opencode",
-                           gp.WAHL_BERICHT_FELD_MODEL: "rotation-modell"},
+                           gp.WAHL_BERICHT_FELD_MODEL: "rotation-modell",
+                           **({"wahl_grund": wahl_grund} if wahl_grund is not None else {})},
                           datei)
         return FakeCompletedProcess(returncode=0, stdout="")
 
@@ -1212,12 +1213,15 @@ def _fake_runner(pruefen_rc, pruefen_stdout):
 # ---------------------------------------------------------------------------
 
 
-def test_no_go_zyklus_stufe_1_2_dann_abbruch(monkeypatch, capsys):
+@pytest.mark.parametrize("grund", [None, "Grund des neuen Modells"])
+def test_no_go_zyklus_stufe_1_2_dann_abbruch(monkeypatch, capsys, grund):
     monkeypatch.setattr(gp, "_current_head_sha", lambda cwd: "deadbeef")
 
-    calls, fake_run = _fake_runner(2, _no_go_stdout())
+    calls, fake_run = _fake_runner(2, _no_go_stdout(), wahl_grund=grund)
+    start = _esk_state()
+    start["wahl_grund"] = "Grund des alten Modells"
     with patch.object(subprocess, "run", side_effect=fake_run):
-        final = gp.run(_esk_state())
+        final = gp.run(start)
         # E2 #2221: jedes belegte Audit-NO-GO haelt vor dem naechsten Bau;
         # `bindet` (Router-Urteil) setzt den Zyklus wie bisher fort.
         halte = 0
@@ -1264,6 +1268,16 @@ def test_no_go_zyklus_stufe_1_2_dann_abbruch(monkeypatch, capsys):
     # der Board-Vorschlag entfaellt. Dieselbe Aussage (abbruch_node lief genau
     # einmal) jetzt ueber die laute stderr-Zeile.
     assert capsys.readouterr().err.count("[ESKALATION-ABBRUCH]") == 1
+    assert final["wahl_grund"] == grund
+    # Nach Fortsetzen muss auch der naechste feste Bau den neuen Grund tragen.
+    with patch.object(subprocess, "run", side_effect=fake_run):
+        gp.build_node(final)
+    fest = [c for c in calls if str(gp.BUILD_SCRIPT) in c][-1]
+    assert fest[fest.index("--model") + 1] == "rotation-modell"
+    if grund is None:
+        assert "--wahl-grund" not in fest
+    else:
+        assert fest[fest.index("--wahl-grund") + 1] == grund
 
 
 # ---------------------------------------------------------------------------
