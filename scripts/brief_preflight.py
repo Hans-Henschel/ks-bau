@@ -1145,21 +1145,22 @@ def _p24_plan_bindung(brief_text, wurzel, plan_docs):
 
 
 def _p25_plan_lesbar(brief_text, root, genannte):
+    from contextlib import suppress
     from pathlib import Path
     hinweise = []
-    texte = re.findall(r"[^\s`\"'<>|()]*?(?:BAUPLAN_|KONZEPT_|MEMO_)[^\s`\"'<>|()]*\.md", brief_text)
+    texte = [p for p in re.findall(
+        r"[^\s`\"'<>|()]*?(?:BAUPLAN_|KONZEPT_|MEMO_)[^\s`\"'<>|()]*\.md", brief_text)
+        if "/" in p.replace("\\", "/") and not any(c in p for c in "*?[]")]
     try:
         papier = _p19_papier_wurzel(root)
         for roh in dict.fromkeys(list(genannte) + texte):
             pfad = Path(roh)
             lesbar = []
             for basis in (root, papier):
-                ziel = Path(basis or root) / pfad
-                try:
+                with suppress(OSError):
+                    ziel = Path(basis or root) / pfad
                     ziel.read_bytes()
                     lesbar.append(ziel.resolve())
-                except OSError:
-                    pass
             if not lesbar:
                 hinweise.append(f"nicht lesbar: {roh}")
             elif roh in texte and not pfad.is_absolute() and not (Path(root) / pfad).exists():
@@ -1335,8 +1336,7 @@ def self_check(brief_text: str, welle_id: str, set_id: str,
 
     # #24 — Plan-Bindung (#4379): dieselbe Funktion wie der Starter-Vorflug.
     add(24, *_p24_plan_bindung(brief_text, repo_root or main_root, plan_docs))
-    add(25, *_p25_plan_lesbar(brief_text, repo_root or main_root,
-                            (plan_docs or []) + (plan_papiere or [])))
+    add(25, *_p25_plan_lesbar(brief_text, repo_root or main_root, (plan_docs or []) + (plan_papiere or [])))
 
     marker_set = {m for _n, m, _na, _t in rows}
     if _SC_IO in marker_set:

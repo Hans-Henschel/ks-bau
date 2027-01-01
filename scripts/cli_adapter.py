@@ -1881,18 +1881,15 @@ def _claude_argv(exe, model, effort=None, rolle=None, prompt_text=None,
         argv += ["--tools", ",".join(w.strip() for w in werkzeuge)]
     if freigaben:
         argv += ["--allowedTools"] + [f.strip() for f in freigaben]
-    if (lese_ordner is not None and werkzeuge is None and profil is None
-            and not code_review):
+    if lese_ordner is not None:
         pfad = str(lese_ordner).replace("\\", "/")
         if len(pfad) > 1 and pfad[1] == ":":
             pfad = pfad[0].lower() + pfad[2:]
-        regel = "Read(//" + pfad.strip("/") + "/**)"
         if "--allowedTools" not in argv:
             argv += ["--allowedTools"]
-        i = argv.index("--allowedTools") + 1
-        while i < len(argv) and not argv[i].startswith("--"):
-            i += 1
-        argv.insert(i, regel)
+        i = next((i for i in range(argv.index("--allowedTools") + 1, len(argv))
+                  if argv[i].startswith("--")), len(argv))
+        argv.insert(i, "Read(//" + pfad.strip("/") + "/**)")
     argv += _add_dir_argv("claude", control_root)
     return argv
 
@@ -6024,10 +6021,7 @@ def _papier_nur_lesen(args, w):
                 wurzeln.QUELLE_TICKET_PAPIER, wurzeln.QUELLE_UMGEBUNG)):
         return None
     papier = Path(w.papier_root).resolve()
-    if (str(Path(w.workspace_root).resolve()).casefold().replace("\\", "/") + "/").startswith(
-            str(papier).casefold().replace("\\", "/") + "/"):
-        return None
-    return papier
+    return None if Path(w.workspace_root).resolve().is_relative_to(papier) else papier
 
 
 def cmd_run(args):
@@ -6716,9 +6710,8 @@ def cmd_run(args):
         spawn_kwargs["extra_env"] = {
             **extra_env, DIENST_SPERRE_ENV: json.dumps(overlay)}
     out_dir = getattr(args, "out_dir", None)
-    if (lese_ordner is not None and (out_dir is None or not (
-            str(Path(out_dir).resolve()).casefold().replace("\\", "/") + "/").startswith(
-                str(lese_ordner).casefold().replace("\\", "/") + "/"))):
+    if (lese_ordner is not None
+            and (out_dir is None or not Path(out_dir).resolve().is_relative_to(lese_ordner))):
         spawn_kwargs["extra_env"] = {**spawn_kwargs.get("extra_env", {}),
                                      "KS_NUR_LESEN_ORDNER": str(lese_ordner)}
     t0 = time.time()

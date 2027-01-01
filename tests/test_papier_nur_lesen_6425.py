@@ -102,7 +102,8 @@ def test_claude_keine_leseregel_sonst(lauf, fall):
         w.workspace_root = w.papier_root / "teil"
         w.workspace_root.mkdir()
     elif fall == "begrenzt":
-        pfade = [w.papier_root / name for name in ("plan.md", "auftrag.md")]
+        # Treue verlangt zwei Fachpapiere direkt im expliziten Jobordner.
+        pfade = [w.workspace_root / name for name in ("plan.md", "auftrag.md")]
         for pfad in pfade:
             pfad.write_text("Probe", encoding="utf-8")
         extra.update(pruef_art="treue", papier_datei=[str(p) for p in pfade])
@@ -255,7 +256,8 @@ def test_self_check_hinweis(tmp_path, monkeypatch, fall):
     import brief_preflight as bp
     papier = tmp_path / "papier"
     papier.mkdir()
-    plan = papier / "MEMO_probe.md"
+    plan = papier / "docs" / "MEMO_probe.md"
+    plan.parent.mkdir()
     plan.write_text("Plan", encoding="utf-8")
     if fall == "systemexit":
         def wurzel(root):
@@ -271,7 +273,7 @@ def test_self_check_hinweis(tmp_path, monkeypatch, fall):
             return original(path)
         monkeypatch.setattr(Path, "read_bytes", lesen)
     kw = {"plan_papiere": ["MEMO_fehlt.md"]} if fall == "plan_papier" else {}
-    text = "MEMO_fehlt.md" if fall == "fehlt" else "MEMO_probe.md"
+    text = "docs/MEMO_fehlt.md" if fall == "fehlt" else "docs/MEMO_probe.md"
     _, rows = bp.self_check(text, "probe", "ticket-1", str(tmp_path), str(tmp_path),
                             None, None, None, lese_lauf=True, **kw)
     row = next(row for row in rows if row[0] == 25)
@@ -291,6 +293,14 @@ def test_self_check_ohne_hinweis(tmp_path, monkeypatch, fall):
     text = str(plan) if fall == "absolut" else plan.name if fall == "lokal" else ""
     kw = {"plan_docs": [plan.name]} if fall == "parameter_relativ" else {}
     assert _punkt25(tmp_path, monkeypatch, text, **kw)[1] == bp._SC_GREEN
+
+
+@pytest.mark.parametrize("text", ["docs/x/BAUPLAN_*.md", "MEMO_x.md",
+                                "docs/KONZEPT_?.md", "docs/MEMO_[ab].md"])
+def test_self_check_keine_pfadangabe(tmp_path, monkeypatch, text):
+    """Nachbar test_self_check_ohne_hinweis prueft keine Muster/blossen Namen."""
+    import brief_preflight as bp
+    assert _punkt25(tmp_path, monkeypatch, text)[1] == bp._SC_GREEN
 
 
 @pytest.mark.parametrize("rc", [0, 2])

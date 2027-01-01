@@ -20,8 +20,7 @@ Die base-Präzedenz `tool_input.cwd -> CLAUDE_PROJECT_DIR -> getcwd` ist Sache d
 EIN PRUEF-KERN, ZWEI EINSTIEGE (SYS-SPERRABRISS-01 E4, 2026-10-23): `pruefe_edit(pfad, base)` und
 `pruefe_shell(befehl, base)` sind seit dieser Welle die EINZIGEN Pruef-Einstiege des Hauptordners;
 alle Kanaele rufen sie (Claude Edit|Write|MultiEdit + Bash|PowerShell, OpenCode-, Codex- und
-pi-Adapter). Nach dem Hauptordner-Riegel folgt der Papier-Schreibschutz aus KS_NUR_LESEN_ORDNER.
-Die frueheren Set-Teile (zweite Stufe, Tabelle,
+pi-Adapter). Danach folgt KS_NUR_LESEN_ORDNER. Die alten Set-Teile (zweite Stufe, Tabelle,
 Freigabe-Datei) sind mit W-ABBAU-11 entfallen. Die Kanäle liefern nur noch ihre Nutzlast und ihre
 Fehler-Politik (`pruefe_edit`/`pruefe_shell` werfen bei einem echten Eigenfehler NICHT still:
 sie geben ein Urteil zurueck; ein Aufrufer, der einen Ausfall anders behandeln will, faengt die
@@ -200,14 +199,14 @@ def _shell_scanner():
 
 def pruefe_shell(befehl, base=None):
     """Scanner gegen Versehen, keine Sandbox: Papier-Schutz nur fuer absolute Ziele.
-    Relative Ziele nach cd/Arbeitsordner-Wechsel und Loeschen eines Elternordners erkennt er nicht.
-    """
+    Erkennt weder relative Ziele nach cd noch das Loeschen eines Elternordners."""
     if not isinstance(befehl, str) or not befehl.strip():
         return PruefUrteil(False)
     if _shell_scanner().writes(befehl):
         return PruefUrteil(True, SHELL_GRUND, "hauptordner")
     if os.environ.get("KS_NUR_LESEN_ORDNER"):
-        ziel = lambda pfad: bool(re.match(r"^(?:[A-Za-z]:[\\/\\\\]|/)", str(pfad))) and _nur_lesen_ziel(pfad, base)
+        def ziel(pfad):
+            return bool(re.match(r"^(?:[A-Za-z]:[\\/]|/)", str(pfad))) and _nur_lesen_ziel(pfad, base)
         scanner = _hooks_modul("_shell_write_scan").ShellWriteScan(
             is_file_target=ziel, is_path_target=ziel)
         if scanner.writes(befehl):
