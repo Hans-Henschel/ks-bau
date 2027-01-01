@@ -4829,17 +4829,59 @@ def _landen_park_hinweis(ordner):
         return [f"Park-Datum nicht geprüft: {grund} (ungemessen)"]
 
 
+def _landen_sortierregeln(ordner):
+    """Ein Leseweg fuer Werkzeug-Pruefung und unverbindlichen Umzug-Hinweis."""
+    from ks_bau_sortierung import REGEL_DATEI, _validiere
+    regeln = json.loads((ordner / REGEL_DATEI).read_text(encoding="utf-8"))
+    _validiere(regeln)
+    return regeln
+
+
+def _landen_umzug_hinweis(ordner):
+    """U6c: Doppelbestand im laufenden Werkzeug-Repo, niemals ein Formmangel."""
+    try:
+        from ks_bau_sortierung import art_von
+        regeln = _landen_sortierregeln(ordner)
+        diff = git("diff", "--name-only", "-z", "--no-renames", "--diff-filter=ACMRT",
+                   "origin/main...HEAD", cwd=str(ordner), check=False)
+        if diff.returncode != 0:
+            raise ValueError("Diff gegen origin/main nicht lesbar: %s" % diff.stderr.strip())
+        baum = git("ls-tree", "-r", "--name-only", "-z", "origin/main", "--",
+                   cwd=str(SKRIPTE.parent), check=False)
+        if baum.returncode != 0:
+            raise ValueError("ks-bau origin/main nicht lesbar: %s" % baum.stderr.strip())
+        vorhanden = set(baum.stdout.split("\0"))
+        pfade = sorted({p for p in diff.stdout.split("\0")
+                        if p and p in vorhanden and art_von(p, regeln) == "umzug_offen"})
+        if not pfade:
+            return []
+        antrag = Path(ordner).as_posix()
+        return [
+            "Die Datei gibt es auch in `ks-bau`; bei `text_ort: werkzeug` wirkt nur die Fassung dort.",
+            "Die Änderung auch dort landen; eigene Werte als Lücke `@@{NAME}`.",
+            "Prüfung nach `git add`, im `ks-bau`-Ordner: `python scripts/worker_werte.py gleichlauf "
+            '--werkstatt "%s" --werte "%s/config/worker_werte_werkstatt.json" --stand HEAD`; '
+            "Doku: `docs/tech/scripts/11ze_worker_werte.md`." % (antrag, antrag),
+            *["- " + " ".join(p.splitlines()) for p in pfade],
+        ]
+    except (Exception, SystemExit) as exc:  # Git-/Dateisystemgrenze: dieser Hinweis haelt nie
+        try:
+            grund = " ".join(str(exc).split())
+        except Exception:  # Auch ein defekter Fehlertext darf keinen Mangel erzeugen.
+            grund = type(exc).__name__
+        return ["Umzug-Hinweis nicht geprüft: %s" % grund]
+
+
 def _werkzeug_in_kalter_stern(ordner, grund, nur_pruefen=False):
     """P-B'7b: (Formmangel, PR-Abschnitt, Bildschirm-Hinweis), nur im Werkstatt-Weg.
 
     Unlesbare Sortierliste/Diffs werden laut; Abruf-Fehler erhalten den lokalen Befund.
     nur_pruefen liest ausschliesslich lokal, auch fuer den Abschnitt nach dem Rebase.
     """
-    from ks_bau_sortierung import REGEL_DATEI, _validiere, seite
+    from ks_bau_sortierung import REGEL_DATEI, seite
 
     try:
-        regeln = json.loads((ordner / REGEL_DATEI).read_text(encoding="utf-8"))
-        _validiere(regeln)
+        regeln = _landen_sortierregeln(ordner)
         def produkt_dateien():
             diff = git("diff", "--name-only", "-z", "--no-renames", "--diff-filter=d",
                        "origin/main...HEAD", cwd=str(ordner))
@@ -4953,7 +4995,7 @@ def _pruefreihe(args, ordner, zweig, nr, steuer, stand, nur_pruefen=False):
         # davon nichts mehr (Hans 2026-11-24 "landen prueft lokal nichts mehr vorab").
         yield from _papiere_form(ordner, nr, stand, nur_pruefen)
         yield from _karten_freigabe(ordner, zweig)
-        for zeile in _landen_park_hinweis(ordner):
+        for zeile in [*_landen_park_hinweis(ordner), *_landen_umzug_hinweis(ordner)]:
             # Pfade/Fehlertexte koennen Zeichen ausserhalb der Windows-Konsole tragen.
             print(zeile.encode("cp1252", "backslashreplace").decode("cp1252"))
 
