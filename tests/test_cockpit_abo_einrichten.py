@@ -9,6 +9,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import venv
 
 import pytest
 
@@ -19,8 +20,10 @@ SKRIPT = ROOT / "tools/cockpit/abo_dienst_einrichten.ps1"
 @pytest.fixture
 def lauf(tmp_path, monkeypatch):
     monkeypatch.setenv("KS_ABLAGE_ORDNER", str(tmp_path / "ablage"))
-    # Fremde Konfiguration wird nicht an Kindprozesse weitergegeben.
-    env = {k: v for k, v in os.environ.items() if not k.startswith("LANGFUSE_")}
+    # Fremde Konfiguration wird nicht an Kindprozesse weitergegeben; ein geerbter
+    # PSModulePath (PowerShell 7) braechte Windows PowerShell fremde Module.
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith("LANGFUSE_") and k.upper() != "PSMODULEPATH"}
     env["KS_COCKPIT_ORDNER"] = str(tmp_path / "cockpit")
     protokoll = tmp_path / "aufrufe.json"
 
@@ -49,7 +52,10 @@ function Invoke-AufgabenBefehl($Name, $Argumente) {
         }
         'Register-ScheduledTask' { return }
         'Get-ScheduledTask' {
-            if (-not $env:KS_TEST_AUFGABE) { return }
+            if (-not $env:KS_TEST_AUFGABE) {
+                # Wie der echte Befehl ohne Aufgabe: Fehler "nicht gefunden".
+                Write-Error -Message 'erfunden' -Category ObjectNotFound -ErrorId 'CmdletizationQuery_NotFound_TaskName'
+            }
             if ($script:gestoppt) { $script:nachStopp++ }
             # Nach dem Stopp laeuft sie noch eine Probe lang: Warten ist noetig.
             $laeuft = $env:KS_TEST_AUFGABE -eq 'haengt' -or $script:nachStopp -le 1
@@ -107,7 +113,8 @@ def test_w16_nur_zeigen_aendert_nichts(lauf, status):
 
 @pytest.mark.parametrize("nur_pruefen", [False, True])
 def test_w16_aufgabe_richtig_beschrieben(lauf, nur_pruefen):
-    p, calls = lauf("-Pruefen" if nur_pruefen else "")
+    # -Pruefen setzt eine eingetragene Aufgabe voraus.
+    p, calls = lauf("-Pruefen" if nur_pruefen else "", aufgabe="endet" if nur_pruefen else "")
     assert p.returncode == 0, p.stdout + p.stderr
     if nur_pruefen:
         assert [c["name"] for c in calls] == ["Get-ScheduledTask", "HTTP"]
@@ -150,7 +157,7 @@ def test_w16_dienst_antwortet_nicht_wird_gemeldet(lauf, antwort):
 
 
 def test_w16_entfernen_nimmt_nur_diese_aufgabe(lauf):
-    p, calls = lauf("-Entfernen")
+    p, calls = lauf("-Entfernen", aufgabe="endet")
     assert p.returncode == 0, p.stdout + p.stderr
     # Erst nachsehen (liest nur), dann stoppen und entfernen.
     assert [c["name"] for c in calls] == ["Get-ScheduledTask", "Stop-ScheduledTask",
@@ -247,6 +254,12 @@ def test_w16_alte_aufgabe_mit_rechtefehler_bricht_ab(lauf):
 def test_w16_zwei_python_im_suchpfad(tmp_path):
     # Echter Get-DienstKontext, also ohne die Fixture lauf, die ihn ersetzt.
     echt = Path(sys.executable).parent
+    if not (echt / "pythonw.exe").is_file():
+        # Get-DienstKontext fuehrt python.exe aus: eine leere Datei genuegt
+        # dafuer nicht, deshalb eine venv als lauffaehiges Paar.
+        venv.EnvBuilder(system_site_packages=True).create(tmp_path / "interpreter")
+        echt = tmp_path / "interpreter" / "Scripts"
+        (echt / "pythonw.exe").touch()  # Nur Treffer der Suche, wird nie gestartet.
     ohne_python = tmp_path / "nur_pythonw"
     zweiter = tmp_path / "WindowsApps"
     for ordner, namen in ((ohne_python, ["pythonw.exe"]),
@@ -254,7 +267,8 @@ def test_w16_zwei_python_im_suchpfad(tmp_path):
         ordner.mkdir()
         for name in namen:
             (ordner / name).touch()  # Nur Treffer der Suche, wird nie gestartet.
-    env = {k: v for k, v in os.environ.items() if not k.startswith("LANGFUSE_")}
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith("LANGFUSE_") and k.upper() != "PSMODULEPATH"}
     env.update(KS_ABLAGE_ORDNER=str(tmp_path / "ablage"),
                KS_COCKPIT_ORDNER=str(tmp_path / "cockpit"),
                KS_ABO_PORT="12345", KS_COCKPIT_PORT="12346", KS_TEST_SKRIPT=str(SKRIPT),

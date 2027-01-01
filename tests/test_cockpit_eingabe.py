@@ -50,7 +50,7 @@ def test_w16_neue_eingabe_im_journal():
 
 
 def grundlage():
-    assert rk.ausfuehren(['abo', 'Command Code', 'A', '10', 'aufladbar'])[0] == 0
+    assert rk.ausfuehren(['abo', 'Command Code', 'A', '7', 'aufladbar'])[0] == 0
 
 
 @pytest.mark.parametrize('ab', ['01.01.2027', '2027-01-01'])
