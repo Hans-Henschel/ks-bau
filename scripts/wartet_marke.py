@@ -113,10 +113,19 @@ def ist_auto_stand(body):
             and zeilen[1].strip() == _AUTO_QUELLE)
 
 
+def als_zitat(text):
+    """Zitat-Zeilen eines Wortlauts (`> ` davor, zwei Leerzeichen dahinter; leere Zeile = `>`)."""
+    return ["> %s  " % z if z else ">" for z in _zeilen(text)]
+
+
+def aus_zitat(zeile):
+    """Umkehrung von `als_zitat` fuer eine Zeile, die mit `>` beginnt."""
+    return zeile[2:].removesuffix("  ") if zeile.startswith("> ") else zeile[1:]
+
+
 def bilanz_anhaengen(stand, nr, wortlaut):
     """Auto-Stand + Trennzeile + FERTIG-Text als Zitat; Umkehrung: `bilanz_abtrennen`."""
-    zitat = ["> %s  " % z if z else ">" for z in _zeilen(wortlaut)]
-    return "\n".join([stand, BILANZ_TRENNER % nr, *zitat])
+    return "\n".join([stand, BILANZ_TRENNER % nr, *als_zitat(wortlaut)])
 
 
 def bilanz_abtrennen(text):
@@ -132,7 +141,7 @@ def bilanz_abtrennen(text):
     ende = start + 1
     while ende < len(zeilen) and zeilen[ende].startswith(">"):
         ende += 1
-    bilanz = [z[2:].removesuffix("  ") if z.startswith("> ") else z[1:] for z in zeilen[start + 1:ende]]
+    bilanz = [aus_zitat(z) for z in zeilen[start + 1:ende]]
     return "\n".join(zeilen[:start] + zeilen[ende:]), "\n".join(bilanz) if bilanz else None
 
 
