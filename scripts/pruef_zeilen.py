@@ -655,12 +655,14 @@ def _plan_gc_teil(laeufe, wurzel):
                 # #6085: familien=aus laesst dasselbe Modell zweimal pruefen.
                 zahl[name] = zahl.get(name, 0) + 1
                 platz = (name, zahl[name])
-                befunde[platz] = f
+                if platz not in verdikt:
+                    befunde[platz] = f
                 if platz not in reihenfolge:
                     reihenfolge.append(platz)
                 if f.get("verdict") in ("GO", "NO-GO") \
                         and f.get("adapter_exit") == 0 and f.get("returncode") == 0:
                     verdikt[platz] = f["verdict"]
+                    befunde[platz] = f
                 if f.get("verdict") == "NO-GO":
                     # gegencheck._judge bewahrt bei gekuerztem raw_output
                     # die volle Antwort separat auf. Nie aus dem Tail zitieren:

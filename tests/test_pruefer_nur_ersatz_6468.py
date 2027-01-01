@@ -412,6 +412,58 @@ def test_gleichstand_leerer_konten_behaelt_nachrang(monkeypatch, leer, nachrang)
     assert [(w.cli, w.model) for w in aus.wahlen] == list(reversed(pool) if nachrang else pool)
 
 
+@pytest.mark.parametrize("urteil", ["GO", "NO-GO"])
+@pytest.mark.parametrize("folge_grund", ["Grund B", None])
+def test_urteil_und_ersatz_grund_aus_demselben_versuch(urteil, folge_grund):
+    # Fehler: ein Ausfall der Wiederholung ersetzt den Befund zum gueltigen Urteil.
+    erster = dict(cli=DEEP[0], model=DEEP[1], verdict=urteil,
+                  adapter_exit=0, returncode=0, ersatz_grund="Grund A",
+                  pruefung_id="test-6468", raw_output="VERDIKT: " + urteil)
+    folge = dict(erster, verdict=None, adapter_exit=1, returncode=1)
+    if folge_grund is None:
+        folge.pop("ersatz_grund")
+    else:
+        folge["ersatz_grund"] = folge_grund
+    lauf = dict(plan_doc="plan.md", report={"findings": [erster]},
+                wiederholung={"report": {"findings": [folge]}})
+    teil = pz._plan_gc_teil([lauf], None)
+    assert teil["urteile"] == [("%s/%s" % DEEP,
+                                urteil + " · nur als Ersatz: Grund A")]
+
+
+def test_resume_behaelt_gesicherten_grund(werk, issue):
+    # Fehler: Nachtragen mit neuem Grund veraendert ein bereits gesichertes Urteil.
+    repo, daten = werk
+    finding = dict(audit_tests._finding(), ersatz_grund="Grund A",
+                   pruef_platz=0, pruef_versuch=0)
+    audit = cr.AuditLauf(repo, "3392", daten["lauf"], ["plan.md"])
+    audit.sichern(finding, nummer="r0-s0-v0")
+    vorher = issue[0][0]["body"]
+    resume = cr.AuditLauf(repo, "3392", daten["lauf"], ["plan.md"])
+    resume.sichern(dict(finding, ersatz_grund=""), nummer="r0-s0-v0")
+    resume.ersatz_nachtragen([dict(finding, ersatz_grund="Grund B")])
+    assert issue[0][0]["body"] == vorher
+    assert len(issue[0]) == 1
+    assert any("Grund A" in u and "Grund B" not in u for _, u in resume.urteile)
+
+
+@pytest.mark.parametrize("geheim", [True, False])
+def test_geheimnis_nicht_im_ersatz_grund(geheim):
+    # Fehler: Anbietertext aus einem Wechsel geht ungeprueft in die Ticket-Spur.
+    # Offensichtlich erfunden, kein Zugang: Zusammensetzen vermeidet einen Repo-Scanner-Fund.
+    text = "sk-" + "ERFUNDENES_TESTMUSTER_KEIN_ZUGANG_6468" if geheim else "Dienst nicht erreichbar"
+    historie = [dict(slot=0, ersetzt=dict(cli=OPUS[0], model=OPUS[1]),
+                     ersatz=dict(cli=DEEP[0], model=DEEP[1]),
+                     grund=text, herkunft="lauf")]
+    eintraege = gc.ersatz_eintraege(roh((DEEP,)), historie, {}, [])
+    zeile = gc.ersatz_zeile(eintraege)
+    if geheim:
+        assert text not in zeile
+        assert eintraege[0]["grund"] == "%s/%s ausgefallen: Pruefer-Ausfall" % OPUS
+    else:
+        assert text in zeile
+
+
 @pytest.mark.parametrize("nachrang", [True, False])
 def test_ersatz_kette_gleichstand_gemerkt_leer(monkeypatch, nachrang):
     # Fehler: auch die Lauf-Ersatzsortierung bevorzugte leeren DeepSeek vor Opus.

@@ -999,7 +999,7 @@ class AuditLauf:
                        finding.get("pruef_platz"), finding.get("pruef_versuch"))
             name = self.versuch_urteile[versuch]
             for i, (n, urteil) in enumerate(self.urteile):
-                if n == name:
+                if n == name and " · nur als Ersatz: " not in urteil:
                     neu = pruef_zeilen.urteil_mit_ersatz(
                         finding["verdict"] if finding["verdict"] is not None else "Ausfall", finding)
                     if neu != urteil:
