@@ -370,7 +370,9 @@ def test_zusaetzliche_freigabe_als_menge(welt, tokens):
 
 @pytest.mark.parametrize("rolle", ("bauer", "planer", "test-schreiber"))
 @pytest.mark.parametrize("eingabe", ("weiches-konto", "andere-cli"))
-def test_weiche_konten_nur_ausserhalb_bau(welt, rolle, eingabe):
+def test_weiche_konten_nur_ausserhalb_bau(welt, monkeypatch, rolle, eingabe):
+    # CLI-/Konto-Wahl pruefen, nicht den temporaeren Familiennachrang (#6468).
+    monkeypatch.setattr(gc, "PRUEFER_NUR_ERSATZ", frozenset())
     # Fund 5: diese Nachpruefer-Eingaben sind beim Bau Aufruf-Fehler,
     # keine neue Konto-Priorisierung vor der Basismodell-Entdopplung.
     kw = dict(gesperrte_konten={"konto-pi"}) if eingabe == "weiches-konto" else dict(
