@@ -159,14 +159,20 @@ function New-SystemPunkt($id) {
     %s
 }
 function Get-PunktPlatz { return 100 }
-function Save-Vorher($klasse, $ziel) {
+function Save-Vorher($klasse, $ziel, $winget) {
     [IO.Directory]::CreateDirectory($ziel) | Out-Null
     [IO.File]::WriteAllText((Join-Path $ziel 'zustand.txt'), $klasse)
+    [IO.File]::WriteAllText((Join-Path $ziel 'winget.txt'), [string]$winget)
     return $ziel
+}
+function Get-WingetOrdner {
+    Add-Content -LiteralPath %s -Value 'gesucht'
+    return %s
 }
 ''' % (ps(schutz), ps(tmp_path / 'angelegt'), alter, ps(aufrufe),
        "throw 'Testfehler'" if fehler else
-       '[IO.File]::WriteAllText(%s, "ja")' % ps(tmp_path / 'angelegt')), encoding='ascii')
+       '[IO.File]::WriteAllText(%s, "ja")' % ps(tmp_path / 'angelegt'),
+       ps(tmp_path / 'winget-suchen.txt'), ps(tmp_path / 'bin')), encoding='ascii')
     return pfad
 
 

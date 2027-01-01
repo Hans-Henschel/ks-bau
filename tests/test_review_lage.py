@@ -8,12 +8,15 @@ import hashlib
 import json
 import os
 import re
+import string
 from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 import review_antrag as ra
 import review_lage as rl
+import vertretung_schalter as vs
+import wartet_marke
 from _review_stubs import (
     FakeGh,
     JETZT,
@@ -22,6 +25,8 @@ from _review_stubs import (
     Prozesse,
     REPO,
     admin_antrag,
+    cswap_antwort,
+    cswap_stub,
     frei,
     iso,
     modell_stub,
@@ -33,6 +38,9 @@ from _review_stubs import (
     tor_log,
     zielkarten_antrag,
 )
+
+ECHTES_CSWAP = getattr(rl, "cswap_lauf", None)  # vor jedem Doppel gemerkt
+
 
 @pytest.fixture
 def welt(tmp_path, monkeypatch):
@@ -46,6 +54,7 @@ def welt(tmp_path, monkeypatch):
     welt_.w, welt_.gh = w, gh
     welt_.modell = []  # aufgezeichnete Modell-Aufrufe
     welt_.halter = []  # vom Test gehaltene Arbeiter-Sperren
+    cswap_stub(monkeypatch, welt_)  # nie das echte cswap
     yield welt_
     sperre_frei(welt_)
 
@@ -202,6 +211,7 @@ def test_arbeiter_zielkarte_freigegeben_kommentar_beleg_protokoll(welt, monkeypa
     # Beleg-Datei im S5-Format mit der Formel aus S4
     karte_norm = rl.ziel_karte_block(KARTE_TEXT).replace("\r\n", "\n").replace("\r", "\n")
     assert karte_norm == "\nKernziel Z1\nZeile\n"
+    karte_norm = "\nKernziel Z1\nZeile"  # R4: Leerzeilen am Blockende zählen nicht zum Prüfwert
     beleg = json.loads((welt.w / "abnahmen" / "4980-karte-1.json").read_text(encoding="utf-8"))
     assert beleg == {"version": 1, "antrag_id": "4980-karte-1", "ticket": 4980, "zeit": iso(JETZT),
                      "kommentar_url": url, "karte_sha12": hashlib.sha256(karte_norm.encode("utf-8")).hexdigest()[:12]}
@@ -689,3 +699,698 @@ def test_karte_sha12_ohne_abnahme_zeilen():
     assert rl.karte_sha12(karte) == rl.karte_sha12(mit_bot)
     assert rl.karte_sha12("Kernziel Z1\n  **Von Hans abgenommen am 2026-12-18**\r\n") == rl.karte_sha12("Kernziel Z1\n")
     assert rl.karte_sha12(karte.replace("Z1", "Z9")) != rl.karte_sha12(karte)
+
+
+# ---------------------------------------------------------------- R1 Kontowechsel
+
+def _ereignisse(welt_, monkeypatch, folge):
+    """Modell-Doppel: je Aufruf das nächste aus `folge` (Exception oder "ok"); merkt, was `cswap` davor tat."""
+    davor = []
+
+    def modell(prompt, soul, schema):
+        davor.append(list(welt_.cswap))
+        a = folge[min(len(davor), len(folge)) - 1]
+        if isinstance(a, Exception):
+            raise a
+        return a if isinstance(a, str) and a != "ok" else json.dumps({"is_error": False, "structured_output": frei()})
+    monkeypatch.setattr(rl, "claude_lauf", modell)
+    return davor
+
+
+def _karten(welt_, *kennungen):
+    for k in kennungen:
+        welt_.gh.antrag(4980, zielkarten_antrag(f"4980-{k}"))
+
+
+def test_r1_wechsel_vor_der_ersten_frage_nur_einmal_je_lauf_nur_nummern(welt, monkeypatch):
+    schalter(welt.w)
+    cswap_stub(monkeypatch, welt, best=cswap_antwort(True, "switched", 2, 4))
+    davor = _ereignisse(welt, monkeypatch, ["ok"])
+    _karten(welt, "a", "b")
+    assert rl.arbeiter(welt.w, jetzt=JETZT) == 0
+    assert davor == [["best"], ["best"]] and welt.cswap == ["best"]
+    assert "Konto gewechselt · 2 -> 4" in tor_log(welt.w)
+    assert "@" not in tor_log(welt.w)
+    _karten(welt, "c")  # neuer Arbeiter-Lauf: der Merker ist zurückgesetzt
+    assert rl.arbeiter(welt.w, jetzt=JETZT) == 0
+    assert welt.cswap == ["best", "best"]
+
+
+@pytest.mark.parametrize("zweiter", ["ok", "kaputt"])
+def test_r1_konto_fehler_wechselt_und_fragt_genau_einmal_neu(welt, monkeypatch, zweiter):
+    schalter(welt.w)
+    cswap_stub(monkeypatch, welt, next_available=cswap_antwort(True, "switched", 2, 3))
+    fehler = rl.KontoFehler("401")
+    davor = _ereignisse(welt, monkeypatch, [fehler, "ok" if zweiter == "ok" else fehler, "ok"])
+    _karten(welt, "a")
+    assert rl.arbeiter(welt.w, jetzt=JETZT) == (0 if zweiter == "ok" else 1)
+    assert len(davor) == 2 and welt.cswap == ["best", "next-available"]
+    assert [a["antrag_id"] for a in ra.offene_antraege()] == ([] if zweiter == "ok" else ["4980-a"])
+
+
+@pytest.mark.parametrize("antwort", [
+    cswap_antwort(False, "usage-unavailable"),
+    (1, json.dumps({"error": {"type": "ConfigError", "message": "x@example.invalid"}})),
+    (1, "Traceback x@example.invalid"),
+    FileNotFoundError("cswap nicht gefunden"),
+])
+def test_r1_ohne_echten_wechsel_kein_zweiter_aufruf(welt, monkeypatch, antwort):
+    schalter(welt.w)
+    cswap_stub(monkeypatch, welt, best=antwort, next_available=antwort)
+    davor = _ereignisse(welt, monkeypatch, [rl.KontoFehler("401")])
+    _karten(welt, "a")
+    assert rl.arbeiter(welt.w, jetzt=JETZT) == 1
+    assert len(davor) == 1
+    log = tor_log(welt.w)
+    assert ("Konto bleibt · usage-unavailable" in log) or ("Kontowechsel nicht möglich · " in log)
+    assert "@" not in log
+
+
+def test_r1_anderer_fehler_wechselt_nicht(welt, monkeypatch):
+    schalter(welt.w)
+    davor = _ereignisse(welt, monkeypatch, [rl.ModellFehler("claude Exit 1: Status 500")])
+    _karten(welt, "a")
+    assert rl.arbeiter(welt.w, jetzt=JETZT) == 1
+    assert len(davor) == 1 and welt.cswap == ["best"]
+
+
+@pytest.mark.parametrize("status, text, konto", [
+    (401, "x", True), (403, "x", True), (429, "x", True), (500, "You've hit your limit", False),
+    (None, "You've hit your limit", True), (None, "Please run /login", True), (None, "Not logged in", True),
+    (None, "overloaded", False)])
+@pytest.mark.parametrize("weg", ["exit", "is_error"])
+def test_r1_konto_fehler_an_beiden_stellen_erkannt(welt, monkeypatch, status, text, konto, weg):
+    antwort = {"is_error": True, "result": text}
+    if status is not None:
+        antwort["api_error_status"] = status
+    roh = json.dumps(antwort)
+    with pytest.raises(rl.ModellFehler) as e:
+        if weg == "exit":
+            _claude_echt(welt, monkeypatch, 1, roh)
+        else:
+            rl.modell_antwort_parsen(roh)
+    assert isinstance(e.value, rl.KontoFehler) is konto
+
+
+def test_r1_ohne_modellbedarf_kein_wechsel(welt, monkeypatch):
+    schalter(welt.w)
+    modell_stub(monkeypatch, welt, AssertionError("kein Modell"))
+    welt.gh.antrag(4980, zielkarten_antrag("4980-form", Gegenstand=None))
+    welt.gh.antrag(4980, admin_antrag(welt.w, "4980-sperre", klasse="loeschen"))
+    assert rl.arbeiter(welt.w, jetzt=JETZT) == 0
+    assert welt.cswap == [] and welt.modell == []
+
+
+def test_r1_uebergehende_variable_nur_mit_name_im_protokoll(welt, monkeypatch):
+    schalter(welt.w)
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "geheimer-wert-test")
+    modell_stub(monkeypatch, welt, frei())
+    _karten(welt, "a")
+    assert rl.arbeiter(welt.w, jetzt=JETZT) == 0
+    log = tor_log(welt.w)
+    assert "Kontowechsel wirkungslos" in log and "CLAUDE_CODE_OAUTH_TOKEN" in log
+    assert "geheimer-wert-test" not in log
+
+
+def test_r1_cswap_pfad_hoechste_version_und_fehlendes_programm(welt, monkeypatch, tmp_path):
+    monkeypatch.setattr(rl.shutil, "which", lambda name: None)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    assert rl._cswap_pfad() is None
+    monkeypatch.setattr(rl, "cswap_lauf", ECHTES_CSWAP)
+    assert rl.konto_wechseln(welt.w, "best", JETZT) is False
+    assert "Kontowechsel nicht möglich · cswap nicht gefunden" in tor_log(welt.w)
+    for version in ("Python39", "Python312", "Python310"):
+        ordner = tmp_path / "appdata" / "Python" / version / "Scripts"
+        ordner.mkdir(parents=True)
+        (ordner / "cswap.exe").write_bytes(b"")
+    assert rl._cswap_pfad() == str(tmp_path / "appdata" / "Python" / "Python312" / "Scripts" / "cswap.exe")
+
+
+def test_r1_cswap_aufruf_ohne_fenster_und_ohne_eingabe(welt, monkeypatch):
+    aufrufe = []
+
+    def lauf(args, **kw):
+        aufrufe.append((args, kw))
+        return type("P", (), {"returncode": 2, "stdout": b"{}"})()
+    monkeypatch.setattr(rl, "_cswap_pfad", lambda: "cswap-doppel")
+    monkeypatch.setattr(rl.subprocess, "run", lauf)
+    assert ECHTES_CSWAP("next-available") == (2, "{}")
+    args, kw = aufrufe[0]
+    assert args == ["cswap-doppel", "switch", "--strategy", "next-available", "--json"]
+    assert kw["stdin"] == rl.subprocess.DEVNULL
+    assert os.name != "nt" or kw["creationflags"] == rl.subprocess.CREATE_NO_WINDOW
+
+
+# ---------------------------------------------------------------- R2 Fehlertext und Meldung
+
+def _claude_echt(welt_, monkeypatch, code, stdout, stderr=""):
+    """Die echte Naht `claude_lauf` gegen ein Doppel von `subprocess.run`."""
+    p = type("P", (), {"returncode": code, "stdout": stdout.encode(), "stderr": stderr.encode()})()
+    monkeypatch.setattr(rl.shutil, "which", lambda name: "claude-doppel")
+    monkeypatch.setattr(rl.subprocess, "run", lambda *a, **k: p)
+    return rl.claude_lauf("p", welt_.w / "bot" / "ks-review.SOUL.md", "{}")
+
+
+def test_r2_grund_aus_stdout_ohne_adresse_und_schluessel(welt, monkeypatch):
+    roh = json.dumps({"is_error": True, "api_error_status": 401,
+                      "result": "Invalid bearer token fuer a.b@example.invalid, sk-ant-oat01-AbC_123, Bearer xyz.987"})
+    with pytest.raises(rl.ModellFehler) as e:
+        _claude_echt(welt, monkeypatch, 1, roh, "Fehler bei c@example.invalid")
+    text = str(e.value)
+    assert "claude Exit 1" in text and "401" in text and "Invalid bearer token" in text
+    assert "<mail>" in text and "<geheim>" in text
+    for verboten in ("example.invalid", "sk-ant-", "AbC_123", "xyz.987"):
+        assert verboten not in text
+    with pytest.raises(rl.ModellFehler) as e:
+        rl.modell_antwort_parsen(roh)
+    assert "example.invalid" not in str(e.value) and "sk-ant-" not in str(e.value)
+
+
+def test_r2_stdout_kein_json_nur_laenge_und_kuerzung(welt, monkeypatch):
+    with pytest.raises(rl.ModellFehler) as e:
+        _claude_echt(welt, monkeypatch, 3, "kaputt x@example.invalid", "y" * 500)
+    text = str(e.value)
+    assert "stdout kein JSON, 24 Bytes" in text and "kaputt" not in text
+    assert "y" * 300 in text and "y" * 301 not in text
+
+
+def _lauf(welt_, monkeypatch, modell, minute=0):
+    modell_stub(monkeypatch, welt_, modell)
+    return rl.arbeiter(welt_.w, jetzt=JETZT + timedelta(minutes=minute))
+
+
+def _kommentare(welt_, anfang):
+    return [c["body"] for t in welt_.gh.tickets.values() for c in t["comments"] if c["body"].startswith(anfang)]
+
+
+def _ausfall(welt_):
+    return json.loads((welt_.w / "stempel" / "ausfall.json").read_text(encoding="utf-8"))
+
+
+AUS = rl.ModellFehler("claude Exit 1: Status 500")
+AUSFALL_LEER = {"zaehler": 0, "beginn": "", "ticket": 0, "meldung": "", "offen": []}
+
+
+def _drei_fehllaeufe(welt_, monkeypatch, ab=0):
+    for nr in range(ab, ab + 3):
+        _lauf(welt_, monkeypatch, AUS, nr * 15)
+
+
+def _aus_bei_leerer_abfrage(welt_, monkeypatch):
+    """Der Schalter geht während der letzten offene_antraege()-Abfrage aus."""
+    echt = ra.offene_antraege
+
+    def abfrage():
+        offen = echt()
+        if not offen:
+            schalter(welt_.w, "aus")
+        return offen
+    monkeypatch.setattr(ra, "offene_antraege", abfrage)
+    return lambda: (monkeypatch.setattr(ra, "offene_antraege", echt), schalter(welt_.w))
+
+
+def test_r2_schalter_aus_waehrend_letzter_abfrage_kein_erledigt(welt, monkeypatch):
+    schalter(welt.w)
+    _karten(welt, "a")
+    _drei_fehllaeufe(welt, monkeypatch)
+    wieder_an = _aus_bei_leerer_abfrage(welt, monkeypatch)
+    assert _lauf(welt, monkeypatch, frei(), 45) == 0
+    assert _kommentare(welt, "Erledigt: ") == []
+    assert _ausfall(welt)["zaehler"] == 0 and len(_ausfall(welt)["offen"]) == 1
+    wieder_an()
+    assert _lauf(welt, monkeypatch, frei(), 60) == 0
+    assert len(_kommentare(welt, "Erledigt: ")) == 1 and _ausfall(welt) == AUSFALL_LEER
+
+
+def _antwort_geht_verloren(welt_, monkeypatch, anfang):
+    einmal = [True]
+
+    def gh(args, eingabe=None):
+        antwort = welt_.gh(args, eingabe)
+        if einmal[0] and args[:2] == ["issue", "comment"] and eingabe.startswith(anfang):
+            einmal[0] = False
+            raise ra.GhFehler("Antwort verloren")
+        return antwort
+    monkeypatch.setattr(ra, "gh_lauf", gh)
+
+
+@pytest.mark.parametrize("anfang", ["## Bot-Ausfall", "Erledigt: "])
+def test_r2_antwort_nach_dem_posten_verloren_kein_doppelter_kommentar(welt, monkeypatch, anfang):
+    schalter(welt.w)
+    _karten(welt, "a")
+    _antwort_geht_verloren(welt, monkeypatch, anfang)
+    _drei_fehllaeufe(welt, monkeypatch)
+    _lauf(welt, monkeypatch, AUS, 45)
+    for minute in (60, 75):
+        _lauf(welt, monkeypatch, frei(), minute)
+    assert len(_kommentare(welt, "## Bot-Ausfall")) == 1 and len(_kommentare(welt, "Erledigt: ")) == 1
+    assert _ausfall(welt) == AUSFALL_LEER
+
+
+def _ausfall_schreiben_stoert(monkeypatch, nr, fehler):
+    """Der `nr`-te Schreibvorgang auf ausfall.json ab jetzt endet mit `fehler`."""
+    echt, zahl = rl._atomar, [0]
+
+    def schreiben(pfad, text):
+        if pfad.name == "ausfall.json":
+            zahl[0] += 1
+            if zahl[0] == nr:
+                raise fehler
+        echt(pfad, text)
+    monkeypatch.setattr(rl, "_atomar", schreiben)
+    return lambda: monkeypatch.setattr(rl, "_atomar", echt)
+
+
+@pytest.mark.parametrize("stoerung", [OSError("voll"), RuntimeError("Prozess endet")], ids=["schreibfehler", "abbruch"])
+@pytest.mark.parametrize("phase, nr", [(p, n) for p in ("meldung", "erledigt") for n in (1, 2, 3)])
+def test_r2_stoerung_an_jedem_schreibvorgang_genau_ein_paar(welt, monkeypatch, phase, nr, stoerung):
+    schalter(welt.w)
+    _karten(welt, "a")
+    for lauf in range(2):
+        _lauf(welt, monkeypatch, AUS, lauf * 15)
+    if phase == "erledigt":
+        _lauf(welt, monkeypatch, AUS, 30)
+    heil = _ausfall_schreiben_stoert(monkeypatch, nr, stoerung)
+    try:
+        _lauf(welt, monkeypatch, AUS if phase == "meldung" else frei(), 45)
+    except RuntimeError:
+        pass
+    heil()
+    if phase == "meldung":
+        _lauf(welt, monkeypatch, AUS, 60)
+    for minute in (75, 90):
+        _lauf(welt, monkeypatch, frei(), minute)
+    meldungen, erledigt = _kommentare(welt, "## Bot-Ausfall"), _kommentare(welt, "Erledigt: ")
+    assert len(meldungen) == 1 and len(erledigt) == 1
+    assert erledigt[0].split()[1] == wartet_marke.grund_kennungen(meldungen[0])[0]
+    assert _ausfall(welt) == AUSFALL_LEER
+
+
+def test_r2_erledigt_offen_neuer_ausfall_meldet_eigenstaendig(welt, monkeypatch):
+    schalter(welt.w)
+    _karten(welt, "a")
+    _drei_fehllaeufe(welt, monkeypatch)
+    kaputt = [True]
+
+    def gh(args, eingabe=None):
+        if kaputt[0] and args[:2] == ["issue", "comment"] and eingabe.startswith("Erledigt: "):
+            raise ra.GhFehler("kein Netz")
+        return welt.gh(args, eingabe)
+    monkeypatch.setattr(ra, "gh_lauf", gh)
+    assert _lauf(welt, monkeypatch, frei(), 45) == 0
+    _karten(welt, "b")
+    _drei_fehllaeufe(welt, monkeypatch, ab=4)
+    kennungen = [wartet_marke.grund_kennungen(m)[0] for m in _kommentare(welt, "## Bot-Ausfall")]
+    assert len(set(kennungen)) == 2 and _kommentare(welt, "Erledigt: ") == []
+    kaputt[0] = False
+    _lauf(welt, monkeypatch, AUS, 120)  # nachgeholt beim Start, auch wenn der Lauf scheitert
+    assert [c.split()[1] for c in _kommentare(welt, "Erledigt: ")] == kennungen[:1]
+
+
+def test_r2_fremde_kommentare_zaehlen_nicht_als_gemeldet(welt, monkeypatch):
+    schalter(welt.w)
+    _karten(welt, "a")
+    kennung = "bot-ausfall-20261219-123000"
+    welt.gh.antrag(4980, f"## Bot-Ausfall\nWartet auf Hans: [{kennung}] ohne Marke")
+    welt.gh.antrag(4980, f"Zitat\n## Bot-Ausfall\n[{kennung}]\n\n<!-- ks-sitzung bot-review-20261219-1230 -->")
+    for c in welt.gh.tickets[4980]["comments"]:
+        c["viewerDidAuthor"] = True  # hier zählen Kopfzeile und Marke
+    _drei_fehllaeufe(welt, monkeypatch)
+    assert len([m for m in _kommentare(welt, "## Bot-Ausfall") if "ks-sitzung bot-review-" in m]) == 1
+
+
+def test_r2_suche_scheitert_nichts_gepostet_naechster_lauf_holt_nach(welt, monkeypatch):
+    schalter(welt.w)
+    _karten(welt, "a")
+    kaputt = [True]
+
+    def gh(args, eingabe=None):
+        if kaputt[0] and args[:2] == ["issue", "view"] and "comments" in args:
+            raise ra.GhFehler("kein Netz")
+        return welt.gh(args, eingabe)
+    monkeypatch.setattr(ra, "gh_lauf", gh)
+    _drei_fehllaeufe(welt, monkeypatch)
+    assert _kommentare(welt, "## Bot-Ausfall") == []
+    kaputt[0] = False
+    _lauf(welt, monkeypatch, AUS, 45)
+    assert len(_kommentare(welt, "## Bot-Ausfall")) == 1
+
+
+def test_r2_zwei_ausfaelle_in_derselben_minute_verschiedene_kennung():
+    a, b = ({"beginn": f"2026-12-19T12:30:{s}Z"} for s in ("05", "40"))
+    assert rl._ausfall_kennung(a) != rl._ausfall_kennung(b)
+
+
+@pytest.mark.parametrize("offen, abfrage_ok, erwartet", [
+    (("neu", "haengt"), True, "4980-haengt"), (("neu",), True, "4980-neu"), ((), True, None), (("neu",), False, None)])
+def test_r2_start_meldung_nur_zu_offenem_antrag(welt, monkeypatch, offen, abfrage_ok, erwartet):
+    schalter(welt.w)
+    (welt.w / "stempel").mkdir()
+    (welt.w / "stempel" / "ausfall.json").write_text(
+        json.dumps({**AUSFALL_LEER, "zaehler": 3, "beginn": iso(JETZT)}), encoding="utf-8")
+    (welt.w / "stempel" / "lebenszeichen.json").write_text(json.dumps({"antrag_id": "4980-haengt"}), encoding="utf-8")
+    welt.gh.tickets[4980] = {"labels": {ra.LABEL}, "comments": []}
+    _karten(welt, *offen)
+    echt, vor_dem_antrag = ra.offene_antraege, []
+
+    def abfrage():
+        if not vor_dem_antrag:
+            vor_dem_antrag.append(True)
+            if not abfrage_ok:
+                raise ra.GhFehler("kein Netz")
+        return echt()
+    monkeypatch.setattr(ra, "offene_antraege", abfrage)
+    gemeldet = []
+
+    def modell(prompt, soul, schema):
+        gemeldet.append(_kommentare(welt, "## Bot-Ausfall"))
+        return json.dumps({"is_error": False, "structured_output": frei()})
+    monkeypatch.setattr(rl, "claude_lauf", modell)
+    rl.arbeiter(welt.w, jetzt=JETZT)
+    meldungen = _kommentare(welt, "## Bot-Ausfall")
+    if erwartet is None:
+        assert meldungen == []
+    else:
+        assert len(meldungen) == 1 and f"Offener Antrag: {erwartet}\n" in meldungen[0]
+        assert gemeldet[0] == meldungen  # vor der ersten Frage an das Modell
+
+
+@pytest.mark.parametrize("zaehler, abfragen", [(0, 2), (3, 3)])
+def test_r2_start_abfrage_nur_wenn_meldung_ansteht(welt, monkeypatch, zaehler, abfragen):
+    schalter(welt.w)
+    (welt.w / "stempel").mkdir()
+    (welt.w / "stempel" / "ausfall.json").write_text(
+        json.dumps({**AUSFALL_LEER, "zaehler": zaehler, "beginn": iso(JETZT) if zaehler else ""}), encoding="utf-8")
+    _karten(welt, "a")
+    modell_stub(monkeypatch, welt, frei())
+    assert rl.arbeiter(welt.w, jetzt=JETZT) == 0
+    assert len(welt.gh.aufrufe_mit("issue", "list")) == abfragen
+
+
+@pytest.mark.parametrize("text, geheim", [
+    ("Bearer token-AbC123", "AbC123"), ("Bearer token AbC123def", "AbC123def"), ("bearer xyz.987", "xyz.987"),
+    ("Authorization: Bearer token abcdefghijklmnopqrst", "abcdefghijklmnopqrst"),
+    ("Bearer token qzx", "qzx"), ("Bearer: qzx", "qzx"), ("Bearer token: qzx", "qzx"), ('Bearer token "qzx"', "qzx"),
+    ("Bearer token is qzx", "qzx"), ("Bearer=qzx", "qzx"), ("Bearer and Bearer qzx", "qzx")])
+def test_r2_bearer_werte_ersetzt(text, geheim):
+    aus = rl._entschaerfen(text)
+    assert geheim not in aus and "<geheim>" in aus
+
+
+@pytest.mark.parametrize("text", ["Invalid bearer token", "Invalid bearer token.", "Invalid bearer token -- ...",
+                                  "Invalid bearer token expired"])
+def test_r2_bearer_satz_bleibt_lesbar(text):
+    assert rl._entschaerfen(text) == text
+
+
+def test_r2_drei_fehllaeufe_genau_eine_meldung_mit_allen_kennungen(welt, monkeypatch):
+    schalter(welt.w)
+    _karten(welt, "a", "b", "c", "d", "e")
+    for nr in range(2):
+        assert _lauf(welt, monkeypatch, AUS, nr * 15) == 1
+    assert _kommentare(welt, "## Bot-Ausfall") == []
+    for nr in range(2, 6):
+        assert _lauf(welt, monkeypatch, AUS, nr * 15) == 1
+    meldungen = _kommentare(welt, "## Bot-Ausfall")
+    assert len(meldungen) == 1
+    assert all(f"4980-{k}" in meldungen[0] for k in "abcde")
+    assert wartet_marke.grund_kennungen(meldungen[0]) == ["bot-ausfall-20261219-123000"]
+    assert "500" not in meldungen[0]  # der Fehlertext bleibt im örtlichen Protokoll
+    assert len(ra.offene_antraege()) == 5  # die Meldung ist kein Antrag
+    assert _ausfall(welt)["zaehler"] == 6 and _ausfall(welt)["meldung"].startswith("https://github.com/")
+
+
+def test_r2_fehlerfreier_lauf_erledigt_und_neuer_ausfall_meldet_wieder(welt, monkeypatch):
+    schalter(welt.w)
+    _karten(welt, "a")
+    for nr in range(3):
+        _lauf(welt, monkeypatch, AUS, nr * 15)
+    assert _lauf(welt, monkeypatch, frei(), 45) == 0
+    erledigt = _kommentare(welt, "Erledigt: ")
+    assert len(erledigt) == 1 and erledigt[0].splitlines()[0] == "Erledigt: bot-ausfall-20261219-123000"
+    assert _ausfall(welt) == AUSFALL_LEER
+    _karten(welt, "b")
+    for nr in range(4, 7):
+        _lauf(welt, monkeypatch, AUS, nr * 15)
+    meldungen = _kommentare(welt, "## Bot-Ausfall")
+    assert len(meldungen) == 2 and "[bot-ausfall-20261219-133000]" in meldungen[1]
+
+
+def test_r2_abgebrochene_laeufe_zaehlen_und_melden_beim_start(welt, monkeypatch):
+    schalter(welt.w)
+    _karten(welt, "haengt")
+    for nr in range(3):  # Lauf ohne Abschluss (Absturz, wie beendeter Hänger)
+        with pytest.raises(RuntimeError):
+            _lauf(welt, monkeypatch, RuntimeError("abgebrochen"), nr * 15)
+    assert _ausfall(welt)["zaehler"] == 3 and _kommentare(welt, "## Bot-Ausfall") == []
+
+    def modell(prompt, soul, schema):
+        assert len(_kommentare(welt, "## Bot-Ausfall")) == 1, "Meldung gleich nach dem Start"
+        return json.dumps({"is_error": False, "structured_output": frei()})
+    monkeypatch.setattr(rl, "claude_lauf", modell)
+    assert rl.arbeiter(welt.w, jetzt=JETZT + timedelta(minutes=45)) == 0
+    assert "4980-haengt" in _kommentare(welt, "## Bot-Ausfall")[0]
+    assert len(_kommentare(welt, "Erledigt: ")) == 1
+
+
+def test_r2_erledigter_letzter_antrag_wird_beim_start_nicht_gemeldet(welt, monkeypatch):
+    schalter(welt.w)
+    _karten(welt, "alt")
+    assert _lauf(welt, monkeypatch, frei()) == 0  # entschieden; das Lebenszeichen behält seine Id
+    echt = ra.offene_antraege
+
+    def abbruch():
+        raise RuntimeError("abgebrochen")
+    monkeypatch.setattr(ra, "offene_antraege", abbruch)
+    for nr in range(1, 4):  # Fehlläufe vor dem ersten Antrag
+        with pytest.raises(RuntimeError):
+            rl.arbeiter(welt.w, jetzt=JETZT + timedelta(minutes=nr * 15))
+    monkeypatch.setattr(ra, "offene_antraege", echt)
+    _karten(welt, "neu")
+    assert _lauf(welt, monkeypatch, AUS, 60) == 1
+    meldungen = _kommentare(welt, "## Bot-Ausfall")
+    assert len(meldungen) == 1 and "4980-neu" in meldungen[0] and "4980-alt" not in meldungen[0]
+    assert _ausfall(welt)["zaehler"] == 4
+
+
+def test_r2_meldung_sagt_nur_das_gemessene(welt, monkeypatch):
+    schalter(welt.w)
+    _karten(welt, "a")
+    for nr in range(3):
+        _lauf(welt, monkeypatch, AUS, nr * 15)
+    text = _kommentare(welt, "## Bot-Ausfall")[0]
+    assert f"Seit {iso(JETZT)} enden Arbeiter-Läufe mit Fehler." in text
+    assert "Zuletzt gescheiterte Anträge: 4980-a" in text
+    assert "arbeitet nicht" not in text
+
+
+def test_r2_schalter_aus_ohne_fehler_laesst_zaehler_unveraendert(welt, monkeypatch):
+    schalter(welt.w)
+    _karten(welt, "a")
+    _lauf(welt, monkeypatch, AUS)
+    vorher = _ausfall(welt)
+    assert vorher["zaehler"] == 1
+
+    def modell(prompt, soul, schema):
+        schalter(welt.w, "aus")
+        return json.dumps({"is_error": False, "structured_output": frei()})
+    monkeypatch.setattr(rl, "claude_lauf", modell)
+    assert rl.arbeiter(welt.w, jetzt=JETZT) == 0
+    assert _ausfall(welt) == vorher
+    assert _kommentare(welt, "Erledigt: ") == []
+
+
+def test_r2_ohne_sperre_wird_nichts_geschrieben(welt, monkeypatch):
+    schalter(welt.w)
+    sperre_halten(welt, 77, JETZT)
+    assert rl.arbeiter(welt.w, jetzt=JETZT) == 0
+    assert not (welt.w / "stempel" / "ausfall.json").exists()
+
+
+def test_r2_kommentar_scheitert_naechster_lauf_holt_nach(welt, monkeypatch):
+    schalter(welt.w)
+    _karten(welt, "a")
+    kaputt = [True]
+
+    def gh(args, eingabe=None):
+        if kaputt[0] and args[:2] == ["issue", "comment"] and not eingabe.startswith("## Bot-Entscheid"):
+            raise ra.GhFehler("kein Netz")
+        return welt.gh(args, eingabe)
+    monkeypatch.setattr(ra, "gh_lauf", gh)
+    for nr in range(3):
+        _lauf(welt, monkeypatch, AUS, nr * 15)
+    assert _ausfall(welt) == {**AUSFALL_LEER, "zaehler": 3, "beginn": iso(JETZT), "ticket": 4980}
+    kaputt[0] = False
+    _lauf(welt, monkeypatch, AUS, 45)
+    assert len(_kommentare(welt, "## Bot-Ausfall")) == 1
+    kaputt[0] = True  # auch „Erledigt“ bleibt stehen, bis es gepostet ist
+    assert _lauf(welt, monkeypatch, frei(), 60) == 0
+    assert [e[1] for e in _ausfall(welt)["offen"]] == [4980]
+    kaputt[0] = False
+    assert _lauf(welt, monkeypatch, frei(), 75) == 0
+    assert len(_kommentare(welt, "Erledigt: ")) == 1 and _ausfall(welt)["zaehler"] == 0
+
+
+def test_r2_datei_unlesbar_oder_nicht_schreibbar_entscheidet_trotzdem(welt, monkeypatch):
+    schalter(welt.w)
+    _karten(welt, "a")
+    (welt.w / "stempel").mkdir()
+    (welt.w / "stempel" / "ausfall.json").write_text("{kaputt", encoding="utf-8")
+    assert _lauf(welt, monkeypatch, AUS) == 1
+    assert "Ausfall-Stand unlesbar" in tor_log(welt.w) and _ausfall(welt)["zaehler"] == 1
+    echt = rl._atomar
+
+    def schreiben(pfad, text):
+        if pfad.name == "ausfall.json":
+            raise OSError("voll")
+        echt(pfad, text)
+    monkeypatch.setattr(rl, "_atomar", schreiben)
+    assert _lauf(welt, monkeypatch, frei()) == 0
+    assert "Ausfall-Stand nicht geschrieben" in tor_log(welt.w)
+    assert len(welt.gh.entscheide(4980)) == 1
+
+
+# ---------------------------------------------------------------- R4 Karten-Prüfsumme
+
+KARTE_LAGEN = ("\n- **Z1** Ziel", "\n- **Z1** Ziel\n\n", "\n- **Z1** Ziel  \t\n \n",
+               "\n- **Z1** Ziel\n\n---\n\n", "\n- **Z1** Ziel\n --- \n\n")
+
+
+def test_r4_blockende_zaehlt_nicht_inhalt_zaehlt():
+    for fassung in (rl.karte_sha12, vs.karte_sha12):
+        werte = {fassung(k) for k in KARTE_LAGEN}
+        assert len(werte) == 1
+        assert fassung(KARTE_LAGEN[0].replace("Ziel", "Anderes")) not in werte
+        assert fassung("\nA\n---\nB\n") != fassung("\nA\nB\n")
+        assert fassung("\n----\n") != fassung("\n")
+        assert fassung("\nA\u2028\n") != fassung("\nA\n")
+        assert fassung("  A\n") != fassung("A\n")  # der Anfang bleibt bytegenau
+
+
+@pytest.mark.parametrize("text", [*KARTE_LAGEN, "", "\n\n", "**Von Hans abgenommen am 2026-12-18**\n", "A\r\nB\r---\r",
+                                  "Ziel\u2028x \u00a0\n", "A\n---\n**Vom Review-Bot abgenommen am 2026-12-19** · x\n",
+                                  "A\n\u00a0**Von Hans abgenommen am 2026-12-18**\n"])
+def test_r4_bot_und_pruefstelle_rechnen_gleich(text):
+    assert rl.karte_sha12(text) == vs.karte_sha12(text)
+
+
+# ---------------------------------------------------------------- R6 Hänger-Schwelle
+
+@pytest.mark.parametrize("minuten, beendet", [(29, []), (31, [77])])
+def test_r6_schwelle_29_laeuft_31_wird_beendet(welt, monkeypatch, minuten, beendet):
+    schalter(welt.w)
+    prozesse = Prozesse(monkeypatch, lebt=True, bei_beenden=lambda: sperre_frei(welt))
+    sperre_halten(welt, 77, JETZT - timedelta(minutes=50), lebenszeichen=JETZT - timedelta(minutes=minuten))
+    assert rl.tor(welt.w, jetzt=JETZT)[0] == 0
+    assert prozesse.beendet == beendet
+    assert ("Arbeiter hängt" in tor_log(welt.w)) is bool(beendet)
+
+
+@pytest.mark.parametrize("eigen", [False, None], ids=["fremd", "feld-fehlt"])
+def test_r2_nur_eigene_kommentare_zaehlen(welt, monkeypatch, eigen):
+    schalter(welt.w)
+    _karten(welt, "a")
+    welt.gh.antrag(4980, "## Bot-Ausfall\nWartet auf Hans: [bot-ausfall-20261219-123000] nachgemacht"
+                         "\n\n<!-- ks-sitzung bot-review-20261219-1230 -->")
+    if eigen is not None:
+        welt.gh.tickets[4980]["comments"][-1]["viewerDidAuthor"] = eigen
+    _drei_fehllaeufe(welt, monkeypatch)
+    assert len(_kommentare(welt, "## Bot-Ausfall")) == 2
+
+
+def _gespeichertes_ziel(welt_, ticket):
+    (welt_.w / "stempel").mkdir()
+    (welt_.w / "stempel" / "ausfall.json").write_text(
+        json.dumps({**AUSFALL_LEER, "zaehler": 3, "beginn": iso(JETZT), "ticket": ticket}), encoding="utf-8")
+    welt_.gh.tickets[ticket] = {"labels": {ra.LABEL}, "comments": []}
+
+
+def test_r2_ziel_ohne_offenen_antrag_wechselt_und_wird_vorher_gespeichert(welt, monkeypatch):
+    schalter(welt.w)
+    _gespeichertes_ziel(welt, 4000)
+    _karten(welt, "a")
+    gesehen = []
+
+    def gh(args, eingabe=None):
+        if args[:2] == ["issue", "comment"] and eingabe.startswith("## Bot-Ausfall"):
+            gesehen.append((int(args[2]), _ausfall(welt)["ticket"]))
+        return welt.gh(args, eingabe)
+    monkeypatch.setattr(ra, "gh_lauf", gh)
+    _lauf(welt, monkeypatch, AUS)
+    assert gesehen == [(4980, 4980)]
+
+
+def test_r2_ziel_mit_vorhandener_meldung_bleibt(welt, monkeypatch):
+    schalter(welt.w)
+    _gespeichertes_ziel(welt, 4000)
+    welt.gh.antrag(4000, "## Bot-Ausfall\nWartet auf Hans: [bot-ausfall-20261219-123000] x"
+                         "\n\n<!-- ks-sitzung bot-review-20261219-1230 -->")
+    welt.gh.tickets[4000]["comments"][-1]["viewerDidAuthor"] = True
+    _karten(welt, "a")
+    _lauf(welt, monkeypatch, AUS)
+    assert len(_kommentare(welt, "## Bot-Ausfall")) == 1 and _ausfall(welt)["ticket"] == 4000
+    assert _ausfall(welt)["meldung"].startswith("https://github.com/")
+
+
+def test_r2_abschluss_bei_schalter_aus_ohne_gh_aufruf(welt):
+    schalter(welt.w, "aus")
+    stand = {**AUSFALL_LEER, "offen": [["bot-ausfall-20261219-123000", 4980]]}
+    rl._ausfall_erledigen(welt.w, stand, JETZT)
+    assert welt.gh.aufrufe == [] and len(stand["offen"]) == 1
+
+
+def _stand_json(**ueber):
+    return json.dumps({**AUSFALL_LEER, "zaehler": 3, "beginn": iso(JETZT), "ticket": 4980, **ueber}).encode()
+
+
+def _roh(feld, wert):
+    """Gültiger Stand, in dem `feld` den rohen JSON-Text `wert` trägt."""
+    return _stand_json(**{feld: "@@"}).replace(b'"@@"', wert.encode())
+
+
+KAPUTT = {
+    "leer": b"", "liste": b"[]", "zahl": b"7", "null": b"null", "tief": b"[" * 100000 + b"]" * 100000,
+    "tief-im-feld": _roh("offen", "[" * 100000 + "]" * 100000), "kein-utf8": b"\xff\xfe\x00{",
+    **{f"{feld}={wert}": _roh(feld, wert) for feld in ("zaehler", "ticket")
+       for wert in ("1e999", "-1e999", "NaN", "Infinity", "-1", "1.5", "true", "null", '"3"', "[]", "{}")},
+    **{f"{feld}={wert}": _roh(feld, wert) for feld in ("beginn", "meldung") for wert in ("7", "null", "[]", "{}")},
+    "beginn=unsinn": _roh("beginn", '"gestern"'), "beginn=leer": _roh("beginn", '""'),
+    "beginn=ueberlauf": _roh("beginn", '"0001-01-01T00:00:00+14:00"'), "meldung=unsinn": _roh("meldung", '"x"'),
+    **{f"offen={wert}": _roh("offen", wert) for wert in (
+        "7", "null", '"ab"', "{}", "[1]", "[[]]", '[["bot-ausfall-20261219-123000"]]', "[[7, 4980]]",
+        '[["x", 4980]]', '[["\\ud800", 4980]]', '[["bot-ausfall-20261219-123000", 1e999]]',
+        '[["bot-ausfall-20261219-123000", NaN]]', '[["bot-ausfall-20261219-123000", -1]]')},
+}
+
+
+@pytest.mark.parametrize("inhalt", KAPUTT.values(), ids=KAPUTT.keys())
+def test_r2_kaputter_ausfall_stand_haelt_keinen_antrag_auf(welt, monkeypatch, inhalt):
+    schalter(welt.w)
+    (welt.w / "stempel").mkdir()
+    (welt.w / "stempel" / "ausfall.json").write_bytes(inhalt)
+    _karten(welt, "a")
+    assert _lauf(welt, monkeypatch, frei()) == 0
+    assert len(welt.gh.entscheide(4980)) == 1
+    assert "Ausfall-Stand unlesbar" in tor_log(welt.w) and _ausfall(welt) == AUSFALL_LEER
+
+
+# Alle druckbaren ASCII-Zeichen außerhalb des Schlüssel-Alphabets, dazu Gedankenstrich und Mittelpunkt.
+TRENNER = [c for c in string.printable if not c.isalnum() and c not in "._~+/-"] + ["\u2013", "\u2014", "\u00b7"]
+
+
+@pytest.mark.parametrize("trenner", TRENNER, ids=[f"U+{ord(c):04X}" for c in TRENNER])
+@pytest.mark.parametrize("form", ["Bearer{t}qzx9", "Bearer token{t}qzx9", "Bearer{t}token{t}qzx9", "Bearer {t} qzx9"])
+def test_r2_bearer_jeder_trenner_schwaerzt(form, trenner):
+    aus = rl._entschaerfen(form.format(t=trenner) + " Ende")
+    assert "qzx9" not in aus and "<geheim>" in aus
+
+
+@pytest.mark.parametrize("text", [
+    "Authorization: Bearer qzx9", '"Bearer qzx9"', '{"Authorization": "Bearer qzx9"}', "Bearer\r\nqzx9",
+    "Bearer - qzx9", "Bearer ... qzx9", "Bearer token (qzx9)", "Bearer <mail> qzx9", "Bearer abc9= und Bearer qzx9"])
+def test_r2_bearer_uebliche_formen(text):
+    assert "qzx9" not in rl._entschaerfen(text)
+
+
+def test_r2_bearer_marke_wird_nicht_doppelt_geklammert():
+    assert rl._entschaerfen("Bearer sk-ant-oat01-AbC_123") == "Bearer <geheim>"

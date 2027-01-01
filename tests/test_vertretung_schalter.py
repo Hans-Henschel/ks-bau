@@ -30,9 +30,10 @@ def welt(tmp_path, monkeypatch, block="Karte", stand="an"):
 
 def test_karte_sha12_fester_wert_und_abnahme_invariant():
     # #4980: unabhaengiger SHA-256-Vektor ueber exakt diese UTF-8-Bytes,
-    # nicht aus der Funktion unter Test berechnet. Leerraum bleibt Teil der Karte.
+    # nicht aus der Funktion unter Test berechnet. Leerraum am Blockende zählt nicht (R4),
+    # der Vektor ist der von "\n- **Z1** Ziel".
     block = "\n- **Z1** Ziel  \n\n"
-    erwartet = "fb85e6350e43"
+    erwartet = "73a7761d631c"
     assert vs.karte_sha12(block) == erwartet
     for zeile in (
         "**Von Hans abgenommen am 2026-12-20**",
@@ -49,7 +50,7 @@ def test_karte_sha12_unicode_zeilentrenner_bleibt_inhalt():
     # Runde 4 / #4980: nur CRLF/CR/LF sind Zeilenenden, U+2028 ist Inhalt.
     # Fester SHA-256-Vektor ueber die gesamten UTF-8-Bytes, unabhaengig gerechnet.
     block = "Ziel\u2028**Von Hans abgenommen am nicht-zeilenanfang\n"
-    erwartet = "534d0bb3b789"
+    erwartet = "0e1997ac45fc"
     assert vs.karte_sha12(block) == erwartet
     assert vs.karte_sha12(block.replace("\n", "\r\n")) == erwartet
     assert vs.karte_sha12(block.replace("\n", "\r")) == erwartet
@@ -61,7 +62,7 @@ def test_karten_block_gemeinsamer_s4_schnitt():
             "<!-- ## Ziel-Karte\nfalsch -->\n## Ziel-Karte\n- **Z1** Ziel  \n\n"
             "## Danach\nNicht im Hash\n")
     assert vs.ziel_karte_block(text) == "\n- **Z1** Ziel  \n\n"
-    assert vs.karte_sha12(vs.ziel_karte_block(text)) == "fb85e6350e43"
+    assert vs.karte_sha12(vs.ziel_karte_block(text)) == "73a7761d631c"
     assert vs.ziel_karte_block("# Ohne Karte\n") is None
 
 
@@ -215,3 +216,68 @@ def test_vertretung_deny_in_quelle_und_erzeugnissen():
     for cmd in ("python scripts/vertretung_schalter.py an", "python -m scripts.vertretung_schalter aus", r"py scripts\vertretung_schalter.py aus"):
         assert any(fnmatch.fnmatchcase(cmd, m) for m in res["opencode_bash_deny"])
     assert not any(fnmatch.fnmatchcase("python scripts/vertretung_schalter.py zeigen", m) for m in res["opencode_bash_deny"])
+
+
+def _installiert(tmp_path, monkeypatch, *, messung=True, probe=True):
+    """Dieses Skript liegt als installierte Kopie unter einem Test-Ort; die Belege liegen nur im Hauptordner."""
+    import wurzeln
+    code = tmp_path / "ort" / "ks-bau-installiert"
+    (code / "scripts").mkdir(parents=True)
+    haupt = tmp_path / "ort" / wurzeln.HAUPTORDNER_NAME
+    belege = haupt / vs.BELEGE_REL
+    belege.mkdir(parents=True)
+    if messung:
+        (belege / vs.VORHER_DATEI).write_text(json.dumps(
+            {"woche": "2026-W50", "grund": "zielkarte", "stunden": 5, "faelle": 1, "offen": 0}) + "\n",
+            encoding="utf-8")
+    if probe:
+        (belege / vs.PROBE_DATEI).write_text(json.dumps(
+            {"version": 1, "ergebnisse": dict.fromkeys("abcde", "bestanden")}), encoding="utf-8")
+    for name in (*wurzeln.ENV_PAPIER_ROOT, *wurzeln.ENV_STATE_ROOT, *wurzeln.ENV_FREMD_ORDNER,
+                 *wurzeln.ENV_ARBEITSORDNER_DACH):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv(wurzeln.ENV_SYSTEM_ORT[0], str(tmp_path / "ort"))
+    monkeypatch.setenv("KS_FREIGABE_WURZEL", str(tmp_path / "freigabe"))
+    monkeypatch.setattr(vs, "__file__", str(code / "scripts" / "vertretung_schalter.py"))
+    return code, haupt
+
+
+def _an():
+    aufrufe = []
+    code = vs.main(["an"], uac=lambda *args: aufrufe.append(args) or False)
+    return code, len(aufrufe)
+
+
+def test_r5_installierte_kopie_nimmt_belege_aus_dem_hauptordner(tmp_path, monkeypatch):
+    _installiert(tmp_path, monkeypatch)
+    assert _an() == (1, 1)  # die Rückfrage wird erreicht (Doppel lehnt ab)
+
+
+@pytest.mark.parametrize("fehlt", ["messung", "probe"])
+def test_r5_fehlender_beleg_verweigert(tmp_path, monkeypatch, fehlt):
+    _installiert(tmp_path, monkeypatch, **{fehlt: False})
+    assert _an() == (2, 0)
+
+
+@pytest.mark.parametrize("ziel", ["fremd", "kopie"])
+def test_r5_gesetzter_papier_ordner_behaelt_seinen_weg(tmp_path, monkeypatch, ziel):
+    code, _ = _installiert(tmp_path, monkeypatch)
+    ordner = code if ziel == "kopie" else tmp_path / "leer"
+    ordner.mkdir(exist_ok=True)
+    monkeypatch.setenv("KS_PAPIER_ROOT", str(ordner))
+    assert _an() == (2, 0)
+
+
+def test_r5_nicht_installierter_ordner_unveraendert(tmp_path, monkeypatch):
+    _installiert(tmp_path, monkeypatch)
+    anderer = tmp_path / "ort" / "anderer-klon" / "scripts"
+    anderer.mkdir(parents=True)
+    monkeypatch.setattr(vs, "__file__", str(anderer / "vertretung_schalter.py"))
+    assert _an() == (2, 0)
+
+
+def test_r5_unbestimmbarer_ort_bleibt_exit_2(tmp_path, monkeypatch, capsys):
+    _installiert(tmp_path, monkeypatch)
+    monkeypatch.setenv("KS_MAIN_ROOT", str(tmp_path / "gibt-es-nicht"))
+    assert _an() == (2, 0)
+    assert "nicht bestimmbar" in capsys.readouterr().err

@@ -24,6 +24,7 @@ from _review_stubs import (
     KARTE_URL,
     FakeGh,
     Prozesse,
+    cswap_stub,
     frei,
     iso,
     modell_stub,
@@ -31,6 +32,7 @@ from _review_stubs import (
     sha,
     sperre_frei,
 )
+import vertretung_schalter as vs
 
 HANS_ZEILE = "**Von Hans abgenommen am 2026-12-18**"
 S4_RE = re.compile(r"^\*\*Vom Review-Bot abgenommen am (\d{4}-\d{2}-\d{2})\*\* · Beleg (\S+)$", re.MULTILINE)
@@ -53,6 +55,7 @@ def welt(tmp_path, monkeypatch):
     monkeypatch.setattr(ra, "gh_lauf", gh)
     welt_ = type("Welt", (), {})()
     welt_.w, welt_.gh, welt_.modell, welt_.halter = w, gh, [], []
+    cswap_stub(monkeypatch, welt_)
     yield welt_
     sperre_frei(welt_)
 
@@ -243,3 +246,20 @@ def test_konsumentenpfad_sperrliste_bleibt_liegen(welt, monkeypatch, tmp_path, f
     assert ra.offene_antraege() == []  # entschieden (liegen gelassen), die Sitzung wartet auf Hans wie heute
     assert abnahme_erkennen(welt.w, KARTE_MIT_HANS, aid)[0] is False
 
+
+
+def test_konsumentenpfad_abnahme_ueberlebt_leerzeile_trennlinie_und_abschnitt(welt, monkeypatch, capsys):
+    # fängt: die Prüfstelle (`vertretung_schalter`) rechnet nach dem Einbetten in den Bauplan einen anderen Prüfwert
+    schalter(welt.w)
+    welt.gh.karten[555] = KARTE_MIT_HANS
+    assert einreichen_zielkarte() == 0
+    modell_stub(monkeypatch, welt, frei())
+    assert tor_und_arbeiter(welt, monkeypatch)[2] is True
+    kommentar = welt.gh.entscheide(4980)[0]
+    beleg = json.loads((welt.w / "abnahmen" / "4980-karte-1.json").read_text(encoding="utf-8"))
+    zeile = S4_RE.search(kommentar).group(0)
+    plan = f"# Plan\n\n## Ziel-Karte\nKernziel Z1\n{HANS_ZEILE}\n{zeile}\n\n---\n\n## Weiter\nText\n"
+    assert vs.karte_sha12(vs.ziel_karte_block(plan)) == beleg["karte_sha12"]
+    assert abnahme_erkennen(welt.w, plan, "4980-karte-1") == (True, "anerkannt")
+    geaendert = plan.replace("Kernziel Z1", "Kernziel Z2")
+    assert vs.karte_sha12(vs.ziel_karte_block(geaendert)) != beleg["karte_sha12"]

@@ -14,6 +14,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
+# One source for both runs: the first creates these folders, the second checks them.
+$FreigabeOrdner = @('eingang','freigaben','abnahmen','verbraucht','ausgang','protokoll','stempel','stempel\entscheide','bot','arbeit')
 function Test-IstAdministrator {
     $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
     return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -96,6 +98,10 @@ function Set-BereichAcl([string]$Pfad, [string[]]$Schreiber) {
     $everyone = New-Object Security.Principal.SecurityIdentifier('S-1-1-0')
     $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($everyone, 'ReadAndExecute', $inherit, 'None', 'Allow')))
     Set-Acl -LiteralPath $Pfad -AclObject $acl
+    Assert-BereichAcl $Pfad $Schreiber
+}
+# Read-only half: the second run checks existing rights and never repairs them.
+function Assert-BereichAcl([string]$Pfad, [string[]]$Schreiber) {
     # ACL inspection is not the wrapper's provenance check; that remains handle-only.
     $actual = Get-Acl -LiteralPath $Pfad
     if (-not $actual.AreAccessRulesProtected) { throw ('ACL: Vererbung offen ' + $Pfad) }
@@ -104,6 +110,96 @@ function Set-BereichAcl([string]$Pfad, [string[]]$Schreiber) {
     })
     $owner = $actual.GetOwner([Security.Principal.SecurityIdentifier]).Value
     $null = Test-FreigabeAcl $entries $owner $Schreiber $Pfad
+}
+function Get-VorhandeneAufgabe([string]$Name) {
+    # A failing query throws; it never counts as "not there".
+    $task = @(Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.TaskName -eq $Name -and $_.TaskPath -eq '\' })
+    if ($task.Count -eq 0) { return $null }
+    return @{konto=[string]$task[0].Principal.UserId
+             argumente=[string](@($task[0].Actions | ForEach-Object { $_.Arguments }) -join ' ')
+             befehl=[string](@($task[0].Actions | ForEach-Object { $_.Execute }) -join ' ')
+             aktionen=@($task[0].Actions).Count}
+}
+# 'erster': neither task exists. 'zweiter': both exist and match the plan. Else abort.
+function Get-LaufArt($Plan, $Wrapper, $Bot, [string]$BotSid, [string]$Rechner = $env:COMPUTERNAME) {
+    if ($null -eq $Wrapper -and $null -eq $Bot) { return 'erster' }
+    if ($null -eq $Wrapper -or $null -eq $Bot) {
+        throw 'Aufgabe: nur eine von KS-Freigabe-Lauf und KS-Review-Bot vorhanden; nichts geaendert'
+    }
+    $system = @($Plan.wrapper.konto)
+    if ($Plan.wrapper.konto -ieq 'SYSTEM') { $system += @('NT AUTHORITY\SYSTEM', 'S-1-5-18') }
+    $review = @('ks-review', ($Rechner + '\ks-review'))
+    if ($BotSid) { $review += $BotSid }
+    if ($Wrapper.aktionen -ne 1 -or $Bot.aktionen -ne 1) {
+        throw 'Aufgabe: nicht genau eine Aktion je Aufgabe; nichts geaendert'
+    }
+    # The bot program stays unchecked (it is printed); the SYSTEM wrapper program must be PowerShell.
+    $programme = @('powershell.exe', (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'))
+    if ([Environment]::ExpandEnvironmentVariables($Wrapper.befehl) -notin $programme) {
+        throw 'Aufgabe KS-Freigabe-Lauf: anderes Programm als powershell.exe; nichts geaendert'
+    }
+    if ($Wrapper.konto -notin $system -or $Wrapper.argumente -ine $Plan.wrapper.argumente) {
+        throw 'Aufgabe KS-Freigabe-Lauf: Konto oder Argumente passen nicht zum Plan; nichts geaendert'
+    }
+    if ($Bot.konto -notin $review -or $Bot.argumente -ine $Plan.bot.argumente) {
+        throw 'Aufgabe KS-Review-Bot: Konto oder Argumente passen nicht zum Plan; nichts geaendert'
+    }
+    return 'zweiter'
+}
+function Assert-SchalterAus([string]$Wurzel) {
+    # Same rule as probe_konto.ps1: no worker starts and the wrapper runs nothing while off.
+    try {
+        $schalter = [IO.File]::ReadAllText((Join-Path $Wurzel 'vertretung.json')) | ConvertFrom-Json
+        $aus = $schalter.version -eq 1 -and @($schalter.verlauf).Count -gt 0 -and @($schalter.verlauf)[-1].stand -eq 'aus'
+    } catch { $aus = $false }
+    if (-not $aus) { throw 'Schalter muss aus sein (vertretung.json); nichts geaendert' }
+}
+# Lock of an already started run. Read access only: nothing is created or changed (admins may
+# only read in stempel). A missing file means nobody holds it; creating it would set a wrong owner.
+function Open-LaufSperre([string]$Pfad, [bool]$ByteSperre, [string]$Lauf) {
+    if (-not [IO.File]::Exists($Pfad)) { return $null }
+    $stream = $null
+    try {
+        if (-not $ByteSperre) { return [IO.File]::Open($Pfad, 'Open', 'Read', 'None') }
+        # Worker: msvcrt lock on byte 0. FileShare None would make its open() raise instead of ending.
+        $stream = [IO.File]::Open($Pfad, 'Open', 'Read', 'ReadWrite')
+        $stream.Lock(0, 1)
+        return $stream
+    } catch [IO.IOException] {
+        if ($null -ne $stream) { $stream.Dispose() }
+        throw ($Lauf + ' arbeitet noch; kurz warten und den Befehl wiederholen; nichts geaendert')
+    }
+}
+# Second run: every check comes before the first copy; no rights, account, task or switch writes.
+function Invoke-ZweiterLauf([string]$Wurzel, [string]$Quelle, $Kopien, [byte[]]$RollenBytes,
+                            [string]$BotSid, [string]$HansSid) {
+    Assert-SchalterAus $Wurzel
+    foreach ($bereich in @('') + $FreigabeOrdner) {
+        $pfad = if ($bereich) { Join-Path $Wurzel $bereich } else { $Wurzel }
+        if (-not [IO.Directory]::Exists($pfad)) { throw ('Ordner fehlt: ' + $pfad + '; nichts geaendert') }
+        $h = [KsNative]::Open($pfad, $null, $true, $false)
+        try { Assert-BereichAcl $pfad (Get-AclSchreiber $bereich $BotSid $HansSid) } finally { $h.Dispose() }
+    }
+    $dateien = @($Kopien.Values) + @('bot\ks-review.SOUL.md')
+    foreach ($datei in $dateien) {
+        $target = Join-Path $Wurzel $datei
+        # A new file would not get the protected rights of its neighbours.
+        if (-not [IO.File]::Exists($target)) { throw ('Datei fehlt: ' + $target + '; nichts geaendert') }
+        ([KsNative]::Open($target, $null, $false, $false)).Dispose()
+        Assert-BereichAcl $target @('S-1-5-18','S-1-5-32-544')
+    }
+    $sperren = @()
+    try {
+        $sperren += Open-LaufSperre (Join-Path $Wurzel 'arbeit\wrapper.lock') $false 'Ein Administrator-Lauf (KS-Freigabe-Lauf)'
+        $sperren += Open-LaufSperre (Join-Path $Wurzel 'stempel\arbeiter.lock') $true 'Ein Bot-Lauf (KS-Review-Bot)'
+        Assert-SchalterAus $Wurzel # again, now that no started run can be active
+        # Overwriting keeps owner and rights of the target.
+        foreach ($source in $Kopien.Keys) {
+            [IO.File]::Copy((Join-Path $Quelle $source), (Join-Path $Wurzel $Kopien[$source]), $true)
+        }
+        [IO.File]::WriteAllBytes((Join-Path $Wurzel 'bot\ks-review.SOUL.md'), $RollenBytes)
+        foreach ($datei in $dateien) { Assert-BereichAcl (Join-Path $Wurzel $datei) @('S-1-5-18','S-1-5-32-544') }
+    } finally { foreach ($sperre in $sperren) { if ($null -ne $sperre) { $sperre.Dispose() } } }
 }
 function Get-AufgabenPlan([string]$Wurzel, [string]$Konto, [string]$Python) {
     return @{
@@ -152,6 +248,11 @@ try {
     $Wurzel = Resolve-FreigabeWurzel $Wurzel
     $echt = $Wurzel -ieq 'C:\ProgramData\KS-Freigabe'
     if ($PruefElement -and $echt) { throw 'Testparameter an echter Wurzel abgelehnt' }
+    if (-not $echt) {
+        # Test roots never query tasks or inspect rights without an explicit double.
+        function Get-VorhandeneAufgabe([string]$Name) { return $null }
+        function Assert-BereichAcl([string]$Pfad, [string[]]$Schreiber) { }
+    }
     if ($PruefElement) { . $PruefElement }
     # PS 5.1 does not reliably bind PSScriptRoot in parameter default expressions.
     if ($Quelle) { $Quelle = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Quelle) }
@@ -211,7 +312,30 @@ try {
             Write-Output ('w' + [char]0x00fc + 'rde: ' + $step)
         }
         Write-Output ('Computerschutz ' + (Get-Computerschutz))
-        Write-Output 'Hans: Anmeldung im Konto selbst einrichten (CLAUDE_CODE_OAUTH_TOKEN, GH_TOKEN); keine Werte hier eingeben.'
+        Write-Output 'Hans: Anmeldung im Konto ks-review selbst einrichten (cswap login je Konto, GH_TOKEN wie bisher); keine Werte hier eingeben.'
+        exit 0
+    }
+    # Decided before the first change. Both tasks present means: refresh the program files only.
+    $botSid = ''; $hansSid = ''
+    if ($echt) {
+        $vorhanden = Get-LocalUser -Name 'ks-review' -ErrorAction SilentlyContinue
+        if ($null -ne $vorhanden) { $botSid = $vorhanden.SID.Value }
+    }
+    $botTask = Get-VorhandeneAufgabe 'KS-Review-Bot'
+    $art = Get-LaufArt $plan (Get-VorhandeneAufgabe 'KS-Freigabe-Lauf') $botTask $botSid
+    if ($art -eq 'zweiter') {
+        if ($echt) {
+            if (-not $botSid) { throw 'Konto ks-review fehlt; nichts geaendert' }
+            $admins = Get-LocalGroup -SID 'S-1-5-32-544'
+            if (@(Get-LocalGroupMember -Group $admins | Where-Object { $_.SID.Value -eq $botSid }).Count -gt 0) { throw 'ks-review darf kein Administrator sein' }
+            $hansSid = (New-Object Security.Principal.NTAccount($HansBenutzer)).Translate([Security.Principal.SecurityIdentifier]).Value
+        } else { $botSid = 'S-1-5-18'; $hansSid = 'S-1-5-18' } # placeholders, rights are not inspected
+        Invoke-ZweiterLauf $Wurzel $Quelle $copies $RollenBytes $botSid $hansSid
+        Write-Output 'KS-Freigabe-Lauf: vorhanden, nicht neu angelegt'
+        Write-Output ('KS-Review-Bot: vorhanden, nicht neu angelegt (Programm: ' + $botTask.befehl + ')')
+        Write-Output ('probe_skript.ps1 sha256=' + (Get-FileHash -LiteralPath (Join-Path $Wurzel 'probe_skript.ps1') -Algorithm SHA256).Hash.ToLowerInvariant())
+        Write-Output ('Computerschutz ' + (Get-Computerschutz))
+        Write-Output 'Hans: Anmeldung im Konto ks-review selbst einrichten (cswap login je Konto, GH_TOKEN wie bisher); keine Werte hier eingeben.'
         exit 0
     }
     if ($echt) {
@@ -232,9 +356,8 @@ try {
         $h = [KsNative]::Open($Wurzel, $null, $true, $false)
         try { Set-BereichAcl $Wurzel (Get-AclSchreiber '' $botSid $hansSid) } finally { $h.Dispose() }
     }
-    $unterordner = @('eingang','freigaben','abnahmen','verbraucht','ausgang','protokoll','stempel','stempel\entscheide','bot','arbeit')
-    foreach ($bereich in $unterordner) { $null = [IO.Directory]::CreateDirectory((Join-Path $Wurzel $bereich)) }
-    foreach ($bereich in $unterordner[($unterordner.Count - 1)..0]) {
+    foreach ($bereich in $FreigabeOrdner) { $null = [IO.Directory]::CreateDirectory((Join-Path $Wurzel $bereich)) }
+    foreach ($bereich in $FreigabeOrdner[($FreigabeOrdner.Count - 1)..0]) {
         $path = Join-Path $Wurzel $bereich
         if ($echt) {
             $h = [KsNative]::Open($path, $null, $true, $false)
@@ -285,5 +408,5 @@ try {
     $hash = (Get-FileHash -LiteralPath (Join-Path $Wurzel 'probe_skript.ps1') -Algorithm SHA256).Hash.ToLowerInvariant()
     Write-Output ('probe_skript.ps1 sha256=' + $hash)
     Write-Output ('Computerschutz ' + (Get-Computerschutz))
-    Write-Output 'Hans: Anmeldung im Konto selbst einrichten (CLAUDE_CODE_OAUTH_TOKEN, GH_TOKEN); keine Werte hier eingeben. Danach probe_konto.ps1, dann probe_nutzer.ps1. B5 bleibt offen.'
+    Write-Output 'Hans: Anmeldung im Konto ks-review selbst einrichten (cswap login je Konto, GH_TOKEN wie bisher); keine Werte hier eingeben. Danach probe_konto.ps1, dann probe_nutzer.ps1. B5 bleibt offen.'
 } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
