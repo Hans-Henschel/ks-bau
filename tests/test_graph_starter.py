@@ -4101,9 +4101,9 @@ def test_3473_konsument_start_fortsetzen_neustart_mit_echten_quittungen(
         "run_id": "quelle", "start_angaben": gespeichert})
     faden = {"build_cli": paar[0], "build_model": paar[1], "wahl_grund": "Fadengrund"}
     if startart == "fortsetzen_wechsel":
-        # Das alte Paar darf weder geprueft noch in die neue Quittung gelangen.
-        faden.update(build_cli="codex", build_model="altes-modell",
-                     bau_cli_override=paar[0], bau_modell_override=paar[1])
+        # Start A bleibt Pruef-/Quittungsidentitaet, wirksam baut B weiter.
+        faden.update(bau_cli_override="claude", bau_modell_override="claude-sonnet-5-5",
+                     plandoc_schreibmodell=paar[1])
     monkeypatch.setattr(gs._gp(), "faden_steuere_stand", lambda *a: {
         "fehler": None, "vorhanden": True, "werte": faden,
         "wartender_halt_grund": None})
@@ -4120,6 +4120,17 @@ def test_3473_konsument_start_fortsetzen_neustart_mit_echten_quittungen(
     if angabe in {"paar", "halb_modell"}:
         argv += ["--build-model", "claude-sonnet-5-5" if (
             startart.startswith("fortsetzen") and angabe == "paar") else paar[1]]
+    if startart == "fortsetzen_wechsel":
+        argv = _ohne_schalter(argv, "--plan-modell")
+        auftrag = tmp_path / "plan_auftrag.md"
+        auftrag.write_text("Schreibe den Plan", encoding="utf-8")
+        beispiele = tmp_path / "beispiele.md"
+        beispiele.write_text("Schreibe Tests", encoding="utf-8")
+        argv += ["--plan-auftrag", str(auftrag), "--beispiel-auftrag", str(beispiele),
+                 "--beispiel-test", "tests/test_probe.py", "--beispiel-cli", "claude",
+                 "--beispiel-model", "claude-sonnet-5-5"]
+        if angabe == "paar":
+            argv += ["--plan-modell", paar[1]]
     zuege = []
     def waehle(*, wahl_info):
         zuege.append(True)
@@ -4152,7 +4163,8 @@ def test_3473_konsument_start_fortsetzen_neustart_mit_echten_quittungen(
     else:
         assert _wert(cmd, "--build-cli") == paar[0]
     assert _wert(cmd, "--build-model") == paar[1]
-    grund = ("Fadengrund" if startart.startswith("fortsetzen") else "Neugrund" if zieht else
+    grund = (None if startart == "fortsetzen_wechsel" else
+             "Fadengrund" if startart.startswith("fortsetzen") else "Neugrund" if zieht else
              "Altgrund" if startart != "frisch" and angabe == "keine"
              and quittung_art == "voll" else None)
     if grund is None:
@@ -4165,14 +4177,25 @@ def test_3473_konsument_start_fortsetzen_neustart_mit_echten_quittungen(
     if startart == "pruefung":
         assert "einmalige Bau-Wahl" not in ausgabe
     if startart == "fortsetzen_wechsel":
-        assert f"Fortsetzen mit Bau-Paar aus dem Faden: {paar[0]}/{paar[1]}: Fadengrund" in ausgabe
-        assert _wert(geschrieben[-1]["start_angaben"], "--build-model") == paar[1]
-        # Derselbe echte Quittungsinhalt wird beim Neustart geerbt.
+        assert (f"baut weiter mit claude/claude-sonnet-5-5, gestartet mit {paar[0]}/{paar[1]}"
+                in ausgabe)
+        assert "Fadengrund" in ausgabe
+        angaben = geschrieben[-1]["start_angaben"]
+        assert _wert(angaben, "--build-model") == paar[1]
+        assert gs._plan_modell_aus_angaben(angaben) == paar[1]
+        # Dieselbe echte Quittung erbt A ohne den Grund von B.
         monkeypatch.setattr(gs, "_lade_quittung", lade_echt)
+        fortsetz_quittung = lade_echt("ticket-42", "ticket-42", None)
         rc, neu = _run(monkeypatch, ["--von", "bau", "--bis", "bau"])
         assert rc == 0 and not zuege
         assert _wert(neu.call_for("graph"), "--build-model") == paar[1]
-        assert _wert(neu.call_for("graph"), "--wahl-grund") == "Fadengrund"
+        assert "--wahl-grund" not in neu.call_for("graph")
+        # Gegencheck startet unabhaengig aus der Fortsetz-Quittung, nicht
+        # aus dem inzwischen geschriebenen reinen Bau-Teil ohne Plan-Auftrag.
+        monkeypatch.setattr(gs, "_lade_quittung", lambda *a: fortsetz_quittung)
+        rc, pruefung = _run(monkeypatch, ["--von", "gegencheck", "--bis", "gegencheck"])
+        assert rc == 0 and not zuege
+        assert _wert(pruefung.call_for("graph"), "--plan-modell") == paar[1]
     if (startart, quittung_art, angabe) == ("frisch", "voll", "paar"):
         monkeypatch.setattr(gs, "_lade_quittung", lade_echt)
         monkeypatch.setattr(gs, "_LAUF_DIR", str(tmp_path / "rundlauf"))

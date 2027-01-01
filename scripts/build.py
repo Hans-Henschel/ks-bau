@@ -1724,7 +1724,8 @@ def _waehle_bau_modell(melder=None, ausschluss=None, leere_konten=None,
     """Ein Stand vor zieh(), eine Wahl darunter; kein eigener Modell-Filter.
 
     Ausschluss (art, cli, model): `modell` sperrt alle Zugaenge der Basis,
-    `konto` nur diesen Abrufnamen. Leere Konten und benutzte Paare bleiben
+    `konto` nur diesen Abrufnamen. Mit cli=None gilt der Startname unabhaengig
+    vom Programm und ohne Gross-/Kleinschreibung (Test-Schreiber-Vergleich). Leere Konten und benutzte Paare bleiben
     Gedaechtnis dieses Aufrufs; die gemeinsame Wahl filtert vor dem Dedupe.
     `wahl_info` bekommt bei Erfolg den Grund, sonst die Rueckkehr-Zeit nach
     dem Vertrag von Wahl.kontingent_bis. None bleibt fail-closed, ohne Ersatz.
@@ -1746,7 +1747,7 @@ def _waehle_bau_modell(melder=None, ausschluss=None, leere_konten=None,
         art, cli, modell = ausschluss
         feld = ("ausgeschlossene_basismodelle" if art == AUSSCHLUSS_ART_MODELL
                 else "ausgeschlossene_modelle")
-        eingaben[feld] = ((cli, modell),)
+        eingaben[feld] = (modell,) if cli is None else ((cli, modell),)
         melder("[build:modellwahl] Ausschluss Art=%s %s / %s" % ausschluss)
 
     def waehle_fn(zuletzt):

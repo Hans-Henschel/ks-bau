@@ -2738,7 +2738,7 @@ def starte(args) -> int:
     if braucht_bauer and bool(args.build_cli) != bool(args.build_model):
         return _fail("Bau-Paar unvollstaendig: --build-cli und --build-model "
                      "beide angeben oder beide weglassen.")
-    if (braucht_bauer and args.fortsetzen is None
+    if ((stationen is None or "plan" in stationen) and args.fortsetzen is None
             and args.plan_auftrag and args.plan_modell is not None
             and args.build_cli is None and args.build_model is None):
         return _fail("Das Schreib-Modell steht erst nach der Wahl fest und wird "
@@ -2750,7 +2750,8 @@ def starte(args) -> int:
             return _fail("Fortsetzen: Faden nicht lesbar oder nicht vorhanden; "
                          "keine neue Wahl. " + str(stand.get("fehler") or "Kein gespeicherter Zustand."))
         werte = stand["werte"]
-        faden_paar = _gp().wirksames_bau_paar(werte)
+        faden_paar = (werte.get("build_cli"), werte.get("build_model"))
+        wirksames_paar = _gp().wirksames_bau_paar(werte)
         if braucht_bauer and not all(faden_paar):
             return _fail("Fortsetzen: vollstaendiges Bau-Paar im Faden nicht lesbar; "
                          "keine neue Wahl.")
@@ -2760,11 +2761,16 @@ def starte(args) -> int:
                   "angewendet; massgeblich ist das Paar im Faden.")
         args.build_cli, args.build_model = faden_paar
         args.wahl_grund = (werte.get("wahl_grund")
-                           if args.build_cli and args.build_model else None)
+                           if all(faden_paar) and faden_paar == wirksames_paar else None)
         if all(faden_paar):
-            print("[graph-starter] Fortsetzen mit Bau-Paar aus dem Faden: %s/%s%s" % (
-                args.build_cli, args.build_model,
-                ": " + args.wahl_grund if args.wahl_grund is not None else ""))
+            if wirksames_paar != faden_paar:
+                print("[graph-starter] Fortsetzen: baut weiter mit %s/%s, gestartet mit %s/%s%s" % (
+                    *wirksames_paar, *faden_paar,
+                    ": " + werte["wahl_grund"] if werte.get("wahl_grund") is not None else ""))
+            else:
+                print("[graph-starter] Fortsetzen mit Bau-Paar aus dem Faden: %s/%s%s" % (
+                    args.build_cli, args.build_model,
+                    ": " + args.wahl_grund if args.wahl_grund is not None else ""))
     python = args.python or sys.executable
 
     # SYS-GRAPH-PFLEGE-01 E3: ein gewaehlter Teil verlangt nur, was seine
@@ -3014,7 +3020,10 @@ def starte(args) -> int:
         from build import _waehle_bau_modell
         wahl_info = {}
         try:
-            paar = _waehle_bau_modell(wahl_info=wahl_info)
+            ausschluss = (("konto", None, args.beispiel_model)
+                          if args.beispiel_model is not None else None)
+            paar = (_waehle_bau_modell(wahl_info=wahl_info, ausschluss=ausschluss)
+                    if ausschluss is not None else _waehle_bau_modell(wahl_info=wahl_info))
         except Exception as exc:  # noqa: BLE001 — Wahl-/Karten-Systemgrenze
             return _fail(f"Bau-Wahl nicht lesbar ({type(exc).__name__}: {exc}); "
                          "kein Graph-Start, kein Ersatzmodell.")
