@@ -1937,6 +1937,8 @@ def _lies_wahl_bericht(pfad: str, returncode: int, wahl_info=None) -> tuple:
                 "Paar (%s/%s) — kein geratenes Modell, Abbruch statt Raten."
                 % (pfad, WAHL_GEZOGEN, WAHL_BERICHT_FELD_CLI,
                    WAHL_BERICHT_FELD_MODEL))
+        if wahl_info is not None and "wahl_grund" in daten:
+            wahl_info["wahl_grund"] = daten["wahl_grund"]
         return WAHL_GEZOGEN, (daten[WAHL_BERICHT_FELD_CLI],
                               daten[WAHL_BERICHT_FELD_MODEL])
     if wort == eskalation.BAU_WAHL_KEIN_MODELL_FREI:
@@ -2256,6 +2258,9 @@ def build_node(state: GraphState) -> dict:
             # (pruefen_node --bau-modell, naechster Ausschluss).
             updates["bau_cli_override"] = gezogen[0]
             updates["bau_modell_override"] = gezogen[1]
+            # Ein Grund gehoert nur zu seinem Paar. Alte Berichte ohne Grund
+            # loeschen ihn; build.py begruendet dann den festen Wunsch selbst.
+            updates["wahl_grund"] = wahl_info.get("wahl_grund")
         updates["bau_wahl_lage"] = lage
         updates["bau_kontingent_bis"] = wahl_info.get("kontingent_bis")
         updates["bau_kontingent_frueher_moeglich"] = wahl_info.get("kontingent_frueher_moeglich", False)
