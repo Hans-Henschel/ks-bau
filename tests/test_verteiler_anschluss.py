@@ -227,12 +227,19 @@ def test_go_pruefarten_bleiben_oertlich(anschluss, monkeypatch, capsys, art):
 
 
 @pytest.mark.parametrize('quelle', ['parameter', 'umgebung'])
-def test_projekt_ordner_laeuft_oertlich_mit_meldung(anschluss, monkeypatch, quelle):
+def test_projekt_ordner_verteilt_beide_stande(anschluss, monkeypatch, quelle):
     projekt = anschluss['tmp'] / 'projekt'
     projekt.mkdir()
     schreiben(projekt / '.gitignore', b'_runtime/\n')
-    git(projekt, 'init', '-q')
-    monkeypatch.delenv('KS_VERTEILER_LISTE')
+    git(projekt, 'init', '-q', '-b', 'main')
+    git(projekt, 'config', 'user.name', 'Test')
+    git(projekt, 'config', 'user.email', 'test@localhost')
+    git(projekt, 'add', '.')
+    git(projekt, '-c', 'core.hooksPath=NUL', 'commit', '-qm', 'Projektbasis')
+    origin = anschluss['tmp'] / 'projekt.git'
+    git(anschluss['tmp'], 'init', '--bare', '-q', str(origin))
+    git(projekt, 'remote', 'add', 'origin', str(origin))
+    git(projekt, 'push', '-q', 'origin', 'main')
     if quelle == 'umgebung':
         monkeypatch.setenv('REPO_ROOT', str(projekt))
     res = build.run_adapter('claude', 'testmodell', anschluss['task'], 0,
@@ -240,8 +247,9 @@ def test_projekt_ordner_laeuft_oertlich_mit_meldung(anschluss, monkeypatch, quel
                             control_root=str(anschluss['ticket']))
     assert res['adapter_exit'] == 0, res
     assert (projekt / 'ziel.txt').read_text() == 'gebaut\n'
-    assert not (anschluss['ticket'] / '_runtime/verteiler').exists()
-    assert '[verteiler] Projekt-Ordner: oertlicher Lauf' in res['stderr_tail']
+    assert akte(anschluss)['zustand'] == 'abgeholt'
+    assert akte(anschluss)['projekt']['ticket_ordner'] == projekt.as_posix()
+    assert '[verteiler] Projekt-Ordner: oertlicher Lauf' not in res['stderr_tail']
 
 
 @pytest.mark.parametrize('zielart', ['extern', 'intern', 'relativ_extern', 'aus'])
@@ -374,18 +382,27 @@ def test_worker_marke_erreicht_den_modell_prozess(anschluss, capsys):
     assert akte(anschluss)['zustand'] == 'abgeholt'
 
 
-def test_fremdes_repo_ohne_schalter_laeuft_oertlich(anschluss, monkeypatch):
+def test_fremdes_repo_ohne_schalter_verteilt_mit_steuerwurzel(anschluss, monkeypatch):
     t = anschluss['ticket']
     projekt = anschluss['tmp'] / 'fremdes-repo'
     projekt.mkdir()
-    git(projekt, 'init', '-q')
+    git(projekt, 'init', '-q', '-b', 'main')
+    git(projekt, 'config', 'user.name', 'Test')
+    git(projekt, 'config', 'user.email', 'test@localhost')
+    schreiben(projekt/'.gitignore', b'_runtime/\n')
+    git(projekt, 'add', '.')
+    git(projekt, '-c', 'core.hooksPath=NUL', 'commit', '-qm', 'Projektbasis')
+    origin = anschluss['tmp'] / 'projekt.git'
+    git(anschluss['tmp'], 'init', '--bare', '-q', str(origin))
+    git(projekt, 'remote', 'add', 'origin', str(origin))
+    git(projekt, 'push', '-q', 'origin', 'main')
     monkeypatch.chdir(projekt)
-    monkeypatch.delenv('KS_VERTEILER_LISTE')
     res = build.run_adapter('claude', 'testmodell', anschluss['task'], 0,
                             control_root=str(t))
     assert res['adapter_exit'] == 0, res
     assert (projekt / 'ziel.txt').read_text() == 'gebaut\n'
-    assert '[verteiler] Projekt-Ordner: oertlicher Lauf' in res['stderr_tail']
+    assert '[verteiler] Projekt-Ordner: oertlicher Lauf' not in res['stderr_tail']
+    assert akte(anschluss)['zustand'] == 'abgeholt'
     assert not (projekt / '_runtime/verteiler').exists()
 
 

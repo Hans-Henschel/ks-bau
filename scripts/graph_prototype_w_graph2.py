@@ -4036,17 +4036,26 @@ def _test_node_projekt(state, arbeitsbaum, commit_sha) -> dict:
     if mangel:
         zeilen = [z.strip() for z in mangel.splitlines() if z.strip()]
         return rueck(2, zeilen, mangel=mangel)
+    import verteiler
+    oertlicher_befehl = befehl
+    befehl = verteiler.lauf_befehl(befehl, arbeitsbaum, steuer_ordner=REPO_ROOT)
     try:
-        # SYS-PCLAST-01 W7 E3 (#1670): Stelle graph_pytest; wartet ab 80 % Gesamt-CPU (GL-2d); Beobachtung nur Rueckfall None.
-        with startkoordination.einlass("graph_pytest", state.get("set_id"), oertlich=True):
-            ergebnis = subprocess.run(befehl, cwd=str(arbeitsbaum), capture_output=True,
-                                      text=True, encoding="utf-8", errors="replace",
-                                      env=umgebung)
+        # Oertliche Projekt-Tests behalten Einlass und Ausschalter unveraendert.
+        with startkoordination.einlass("graph_pytest", state.get("set_id"),
+                                      oertlich=befehl is oertlicher_befehl):
+            ausfuehren = (subprocess.run if befehl is oertlicher_befehl else verteiler.lauf_vertreter)
+            ergebnis = ausfuehren(befehl, cwd=str(arbeitsbaum), capture_output=True,
+                                 text=True, encoding="utf-8", errors="replace",
+                                 env=umgebung)
     except OSError as exc:
         text = ("ABBRUCH: Testbefehl aus %s nicht startbar - nicht gelandet: %s"
                 % (ts.PROJEKT_DATEI, exc))
         return rueck(2, [z.strip() for z in text.splitlines() if z.strip()],
                      mangel=text)
+    stoerung = verteiler.lauf_stoerung(ergebnis.returncode, ergebnis.stderr)
+    if stoerung is not None:
+        grund = '[TEST] Infrastruktur: Verteiler-Stoerung: ' + stoerung
+        return {**rueck(3, [grund], mangel=grund), 'rot_tor_exit': 3}
     # W-GRAPH-5: Tail aus stdout UND stderr (Fehler-Fingerabdruck).
     roh = "%s\n%s" % (ergebnis.stdout or "", ergebnis.stderr or "")
     zeilen = [z.strip() for z in roh.splitlines() if z.strip()]
@@ -4311,8 +4320,9 @@ def test_node(state: GraphState) -> dict:
         # Der Vertreter wartet ohne Lastplatz, nur der Worker haelt graph_pytest.
         with startkoordination.einlass("graph_pytest", state.get("set_id"),
                                       oertlich=cmd is oertlicher_cmd):
-            result = subprocess.run(cmd, capture_output=True, text=True,
-                                    encoding="utf-8", errors="replace", **zusatz)
+            ausfuehren = subprocess.run if cmd is oertlicher_cmd else verteiler.lauf_vertreter
+            result = ausfuehren(cmd, capture_output=True, text=True,
+                                encoding="utf-8", errors="replace", **zusatz)
         anzahl, uebersprungen = (
             e4_testbericht_zaehlen(bericht) if scharf else (None, None))
     finally:
@@ -8127,8 +8137,9 @@ def beispiel_node(state: GraphState) -> dict:
         cmd = verteiler.lauf_befehl(oertlicher_cmd, wurzel, ergebnisse=[junit])
         with startkoordination.einlass("graph_pytest", state.get("set_id"),
                                       oertlich=cmd is oertlicher_cmd):
-            result = subprocess.run(cmd, cwd=str(wurzel), capture_output=True, text=True,
-                                    encoding="utf-8", errors="replace")
+            ausfuehren = subprocess.run if cmd is oertlicher_cmd else verteiler.lauf_vertreter
+            result = ausfuehren(cmd, cwd=str(wurzel), capture_output=True, text=True,
+                                encoding="utf-8", errors="replace")
         stoerung = verteiler.lauf_stoerung(result.returncode, result.stderr)
         if stoerung is not None:
             return block('Infrastruktur: Verteiler-Stoerung: ' + stoerung)

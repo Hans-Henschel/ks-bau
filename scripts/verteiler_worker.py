@@ -516,6 +516,93 @@ def _ignorierte_aufnehmen(kopie, env, *, geschuetzt=(), ziele=(), scan=None, geh
     return ausgelassen, funde
 
 
+@contextmanager
+def _projekt_klonsperre(pfad, takt, pause):
+    """OS-Sperre lebt nur so lange wie ihr Prozess, keine Sperrfrist."""
+    pfad.parent.mkdir(parents=True, exist_ok=True)
+    with pfad.open('a+b') as datei:
+        if datei.tell() == 0:
+            datei.write(b'0')
+            datei.flush()
+        if os.name == 'nt':
+            import msvcrt
+            while True:
+                try:
+                    datei.seek(0)
+                    msvcrt.locking(datei.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError as exc:
+                    if exc.errno not in (13, 36):
+                        raise
+                    pause(takt)
+            try:
+                yield
+            finally:
+                datei.seek(0)
+                msvcrt.locking(datei.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(datei.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(datei.fileno(), fcntl.LOCK_UN)
+
+
+def _projekt_kopie(projekt, a, kopie, pause):
+    """Vollstaendiger dauerhafter Klon je origin, private Kopie je Auftrag."""
+    basis = Path(a['worker_klon']).resolve().parent / 'projekt-klone'
+    name = summe(projekt['origin'].encode())
+    klon = basis / name
+    bundle = sicherer_pfad(kopie, projekt['bundle'])
+    if summe(bundle.read_bytes()) != projekt['bundle_summe']:
+        raise PaketFehler('Projekt-Buendel: Pruefsumme falsch')
+    with _projekt_klonsperre(basis / (name + '.lock'), a['puls_abstand_s'], pause):
+        if not klon.exists():
+            tmp = Path(tempfile.mkdtemp(prefix='klon-', dir=basis))
+            try:
+                git(basis, 'clone', '-q', '--no-checkout', '--', projekt['origin'], str(tmp))
+                tmp.rename(klon)
+            finally:
+                if tmp.exists():
+                    _raeumen(tmp)
+        if textgit(klon, 'remote', 'get-url', 'origin') != projekt['origin']:
+            raise TransportFehler('Projekt-Klon passt nicht: origin abweichend')
+        if textgit(klon, 'rev-parse', '--is-shallow-repository') != 'false':
+            raise TransportFehler('Projekt-Klon passt nicht: flacher Klon')
+        try:
+            git(klon, 'bundle', 'verify', str(bundle))
+        except TransportFehler:
+            # Systemgrenze origin: inzwischen veroeffentlichte Voraussetzungen
+            # nachholen, niemals das Buendel oder einen eigenen Stand pushen.
+            git(klon, 'fetch', '-q', '--no-write-fetch-head', 'origin')
+            git(klon, 'bundle', 'verify', str(bundle))
+    ziel = Path(tempfile.mkdtemp(prefix='p-', dir=kopie.parent))
+    try:
+        git(ziel.parent, 'clone', '-q', '--shared', '--no-checkout', '--origin', 'ks-worker', str(klon), str(ziel))
+        git(ziel, 'remote', 'add', 'origin', projekt['origin'])
+        git(ziel, 'bundle', 'verify', str(bundle))
+        # Nur unveroeffentlichte Geschichte im Buendel; Voraussetzungen im
+        # vollstaendigen Projekt-Klon. Keine Projekt-Refs auf dem Transport-Server.
+        git(ziel, 'fetch', '-q', '--no-write-fetch-head', str(bundle), '+refs/*:refs/ks-bundle/*')
+        git(ziel, '-c', 'core.autocrlf=false', 'checkout', '-q', '--detach', projekt['eingabe'])
+        git(ziel, 'reset', '-q', '--mixed', projekt['head'])
+        if projekt['origin_main'] is not None:
+            git(ziel, 'update-ref', 'refs/remotes/origin/main', projekt['origin_main'])
+        git(ziel, 'config', '--local', 'core.longpaths', 'true')
+        return ziel, klon
+    except BaseException:
+        _raeumen(ziel)
+        raise
+
+
+def _projekt_baum(kopie, env):
+    # Projekt-Pakete bleiben ignoriert. Keine Suche/Lesung in node_modules.
+    leer = textgit(kopie, 'mktree', eingabe=b'')
+    git(kopie, '--attr-source=' + leer, '-c', 'core.autocrlf=false', 'add', '-A', '--', '.', env=env)
+    return textgit(kopie, 'write-tree', env=env)
+
+
 def ausfuehren(angaben, *, pause=time.sleep):
     """75 Last, 76 Holen/Anlegen, 77 Einrichtung; nur VOR Modellstart.
 
@@ -543,6 +630,8 @@ def ausfuehren(angaben, *, pause=time.sleep):
     geschoben = False
     eigene_kopie = None
     blind_kopien = []
+    projekt_kopie = None
+    projekt_klon = None
     paketphase = False
     texte_lesen = False
     eingerichtet = False
@@ -601,6 +690,9 @@ def ausfuehren(angaben, *, pause=time.sleep):
         git(kopie, 'reset', '-q', '--mixed', paket['head'])
         atomar(kopie / '.git/info/exclude', ('/' + META + '/\n').encode())
         karte = {paket['ticket_ordner']: str(kopie).replace('\\', '/')}
+        if 'projekt' in paket:
+            projekt_kopie, projekt_klon = _projekt_kopie(paket['projekt'], a, kopie, pause)
+            karte[paket['projekt']['ticket_ordner']] = projekt_kopie.as_posix()
         beigabe_texte = []
         for nr, beigabe in enumerate(paket['beigaben']):
             if beigabe['blind']:
@@ -643,6 +735,10 @@ def ausfuehren(angaben, *, pause=time.sleep):
         shutil.copy2(kopie / '.git/index', index_env['GIT_INDEX_FILE'])
         _ignorierte_aufnehmen(kopie, index_env)
         vorher = index_baum(kopie, index_env)
+        if projekt_kopie is not None:
+            projekt_env = {'GIT_INDEX_FILE': str(projekt_kopie / '.git/ks-verteiler-index')}
+            shutil.copy2(projekt_kopie / '.git/index', projekt_env['GIT_INDEX_FILE'])
+            projekt_vorher = _projekt_baum(projekt_kopie, projekt_env)
         runtime = kopie / '_runtime'
         # Nur mitgereiste Runtime-Eingaben nach der Umschreibung erfassen.
         # Kein Lesen des unveraenderten Repo-Bestands.
@@ -659,7 +755,7 @@ def ausfuehren(angaben, *, pause=time.sleep):
                 if wert is None:
                     env.pop(name, None)
                 else:
-                    env[name] = wert
+                    env[name] = ersetzen(wert, karte)
             for rel in paket['lauf']['ergebnisse']:
                 sicherer_pfad(kopie, rel).parent.mkdir(parents=True, exist_ok=True)
         # Die Worker-Orte dienen nur dem Einlass, niemals dem Modell oder
@@ -670,11 +766,14 @@ def ausfuehren(angaben, *, pause=time.sleep):
             env['KS_FAKE_CLI'] = ersetzen(env['KS_FAKE_CLI'], karte)
         _status(status, zustand='laeuft',
                 grund='Testlauf laeuft' if 'lauf' in paket else 'Adapter laeuft',
-                rechner=rechner, zuweisung=alloc, kopie=str(kopie))
-        (kopie / paket['arbeits_rel']).mkdir(parents=True, exist_ok=True)
+                rechner=rechner, zuweisung=alloc, kopie=str(kopie),
+                projekt_klon=None if projekt_klon is None else str(projekt_klon))
+        arbeitsordner = (Path(ersetzen(paket['arbeitsordner'], karte))
+                        if 'projekt' in paket else kopie / paket['arbeits_rel'])
+        arbeitsordner.mkdir(parents=True, exist_ok=True)
         # Ab HIER darf keine Exception einen Neustart des Modell-Laufs ausloesen.
         begonnen = True
-        lauf = subprocess.run(befehl, cwd=kopie / paket['arbeits_rel'], env=env, stdin=subprocess.DEVNULL,
+        lauf = subprocess.run(befehl, cwd=arbeitsordner, env=env, stdin=subprocess.DEVNULL,
                               capture_output=True,
                               **({'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}))
         stdout, stderr = lauf.stdout, lauf.stderr
@@ -686,10 +785,8 @@ def ausfuehren(angaben, *, pause=time.sleep):
         ausgelassen, neben_funde = _ignorierte_aufnehmen(
             kopie, index_env, geschuetzt=geschuetzt, ziele=paket['genannte_ziele'],
             scan=scan, geheim=geheim)
-        if ausgelassen:
-            stderr += ('\n[verteiler] Nebenprodukte bleiben auf Rechner ' + rechner +
-                       ' in Kopie ' + str(kopie) + ': ' +
-                       ', '.join(p + ' (' + g + ')' for p, g in ausgelassen.items())).encode()
+        # Fundorte stehen strukturiert im Ergebnis. Die Uebernahme meldet sie
+        # NACH der Pfaduebersetzung, auch bei binaerer lauf-Ausgabe.
         nachher_baum = index_baum(kopie, index_env, ausgelassen)
         aktuell = unterschied(kopie, vorher, nachher_baum)
         runtime_namen = {p.relative_to(kopie).as_posix() for p in nutzdateien(runtime)} if runtime.exists() else set()
@@ -703,6 +800,25 @@ def ausfuehren(angaben, *, pause=time.sleep):
                  if not p.startswith(META + '/') and p not in namensfunde and
                  (p not in runtime_vorher or nachher.get(p) is None or
                   summe(nachher[p]) != runtime_vorher[p])}
+        projekt_dateien = {}
+        projekt_ignoriert = []
+        if projekt_kopie is not None:
+            projekt_nachher = _projekt_baum(projekt_kopie, projekt_env)
+            projekt_namen = unterschied(projekt_kopie, projekt_vorher, projekt_nachher)
+            for p in projekt_namen:
+                if p == META or p.startswith(META + '/'):
+                    raise PaketFehler('Reservierter Projekt-Ergebnispfad')
+            projekt_inhalte = inhalte(projekt_kopie, projekt_namen, baum=projekt_nachher)
+            for p in sorted(projekt_namen):
+                transportpfad = META + '/projekt_ergebnis/' + p
+                delta[transportpfad] = projekt_inhalte.get(p)
+                projekt_dateien[p] = None if delta[transportpfad] is None else True
+            projekt_ignoriert = sorted({Path(p.decode('utf-8')).parts[0] for p in git(
+                projekt_kopie, 'ls-files', '--others', '--ignored', '--exclude-standard',
+                '--directory', '-z').split(b'\0') if p})
+            if projekt_ignoriert:
+                stderr += ('\n[verteiler] Ignorierte Projekt-Ordner kommen nicht zurueck: ' +
+                           ', '.join(projekt_ignoriert)).encode()
         zu_pruefen = {p: d for p, d in delta.items() if d is not None}
         zu_pruefen.update({'stdout': stdout, 'stderr': stderr})
         funde = sorted(set(namensfunde + pruefen(zu_pruefen, scan, geheim)))
@@ -712,18 +828,25 @@ def ausfuehren(angaben, *, pause=time.sleep):
                     'karte': karte, 'nebenprodukte': ausgelassen,
                     'dateien': {p: None if d is None else True
                                               for p, d in delta.items()}}
+        if projekt_kopie is not None:
+            ergebnis['projekt'] = {'dateien': projekt_dateien, 'kopie': projekt_kopie.as_posix(),
+                                   'klon': str(projekt_klon)}
         if 'lauf' in paket and not funde:
             ergebnis['stdout_bytes'] = base64.b64encode(stdout).decode('ascii')
             ergebnis['stderr_bytes'] = base64.b64encode(stderr).decode('ascii')
         if funde:
             ergebnis.update(exit_code=3, stdout='', stderr='Geheimnis-Treffer: ' + ', '.join(funde),
                             grund='geheimnis', dateien={})
+            if 'projekt' in ergebnis:
+                ergebnis['projekt']['dateien'] = {}
         _ergebnis_schieben(a, kopie, eingabe, ergebnis, status, alloc, pause,
                           {} if funde else delta)
         geschoben = True
         if not funde and not ausgelassen:
             # Nachweis durch ls-remote in _ergebnis_schieben, niemals vorher.
             _raeumen(kopie)
+            if projekt_kopie is not None:
+                _raeumen(projekt_kopie)
             for blind_kopie in blind_kopien:
                 _raeumen(blind_kopie)
         return 0
@@ -756,7 +879,7 @@ def ausfuehren(angaben, *, pause=time.sleep):
         return 0 if begonnen or dauerhaft else 76 if eingerichtet else 77
     finally:
         if not begonnen:
-            for selbst_angelegt in ([eigene_kopie] if eigene_kopie is not None else []) + blind_kopien:
+            for selbst_angelegt in ([eigene_kopie] if eigene_kopie is not None else []) + blind_kopien + ([projekt_kopie] if projekt_kopie is not None else []):
                 try:
                     _raeumen(selbst_angelegt)
                 except OSError:
@@ -817,7 +940,8 @@ def _ergebnis_schieben(a, kopie, eingabe, ergebnis, status, alloc, pause, dateie
     # Danach darf auch ein Statusfehler kein zweites Ergebnis erzeugen.
     try:
         _status(status, zustand='fertig', grund=ergebnis['grund'], rechner=ergebnis['rechner'],
-                kopie=str(kopie), zuweisung=alloc, ref=ref)
+                kopie=str(kopie), zuweisung=alloc, ref=ref,
+                projekt_klon=ergebnis['projekt']['klon'] if 'projekt' in ergebnis else None)
     except OSError:
         print('[verteiler] Ergebnis nachgewiesen; Endstatus nicht schreibbar',
               file=sys.stderr, flush=True)
