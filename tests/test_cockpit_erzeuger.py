@@ -1429,8 +1429,11 @@ def test_w16_aelterer_lauf_ueberschreibt_neueren_nicht(w16_welt, monkeypatch, ae
         return subprocess.CompletedProcess(befehl, 0)
     monkeypatch.setattr(ce, 'quellprozess', prozess)
     frueh, spaet = '2026-12-21T12:00:00+01:00', '2026-12-21T12:00:30+01:00'
+    # Die Uhr des alten Laufs geht weiter: beim Schreiben ist `spaet` vorbei.
+    alte_uhr = iter([frueh])
     with ThreadPoolExecutor(max_workers=1) as pool:
-        job = pool.submit(ce.sammeln_quelle, 'realkosten', ['alter Lauf'], w16_welt.ziel, uhr=lambda: frueh)
+        job = pool.submit(ce.sammeln_quelle, 'realkosten', ['alter Lauf'], w16_welt.ziel,
+                          uhr=lambda: next(alte_uhr, '2026-12-21T12:01:00+01:00'))
         try:
             assert gelesen.wait(10)
             ce.sammeln_quelle('realkosten', ['neuer Lauf'], w16_welt.ziel, uhr=lambda: spaet)
@@ -1461,7 +1464,9 @@ def test_w16_guter_lauf_schlaegt_spaeteren_ausfall(w16_welt, monkeypatch):
         return subprocess.CompletedProcess(befehl, 0)
     monkeypatch.setattr(ce, 'quellprozess', prozess)
     def lauf(befehl, zeit):
-        return ce.sammeln_quelle('realkosten', [befehl], w16_welt.ziel, uhr=lambda: zeit)
+        beginn = iter([zeit])  # Danach geht die Uhr weiter, wie eine echte.
+        return ce.sammeln_quelle('realkosten', [befehl], w16_welt.ziel,
+                                 uhr=lambda: next(beginn, '2026-12-21T12:01:00+01:00'))
     assert lauf('Ausfall', spaet)['zustand'] == 'ausgefallen'
     h = lauf('guter Lauf', frueh)
     assert h == json.loads(w16_welt.pfad.read_text(encoding='utf-8'))
@@ -1475,3 +1480,43 @@ def test_w16_guter_lauf_schlaegt_spaeteren_ausfall(w16_welt, monkeypatch):
     monkeypatch.setattr(rq, 'preisteil_einsetzen', kaputt)
     h = lauf('alter Lauf', frueh)
     assert (h['versuch_um'], h['zustand'], h['fehler']['seit']) == (spaet, 'ausgefallen', spaet)
+
+
+def test_w16_zukunfts_zeit_friert_kosten_nicht_ein(w16_welt, monkeypatch):
+    # Nachbar: test_w16_aelterer_lauf_ueberschreibt_neueren_nicht; dort liegt der
+    # spaetere Versuch vor „jetzt“, hier danach (Uhr wurde zurueckgestellt).
+    import cockpit_realkosten_quelle as rq
+    from test_cockpit_claude_verbrauch import JETZT
+    alt = json.loads(w16_welt.pfad.read_text(encoding='utf-8'))
+    ce.json_schreiben(w16_welt.pfad, {**alt, 'versuch_um': '2026-12-21T18:00:00+01:00'})
+    neu = rq.lesen(jetzt=JETZT)
+    neu['indiz']['hinweis'] = 'neuer Lauf'
+    def prozess(befehl, **kw):
+        kw['stdout'].write(json.dumps(neu).encode('utf-8'))
+        return subprocess.CompletedProcess(befehl, 0)
+    monkeypatch.setattr(ce, 'quellprozess', prozess)
+    jetzt = '2026-12-21T12:00:00+01:00'
+    h = ce.sammeln_quelle('realkosten', ['Test-Quelle'], w16_welt.ziel, uhr=lambda: jetzt)
+    assert h == json.loads(w16_welt.pfad.read_text(encoding='utf-8'))
+    assert (h['versuch_um'], h['zustand'], h['daten']['indiz']['hinweis']) == (jetzt, 'ok', 'neuer Lauf')
+
+
+def test_w16_preisfehler_startet_quelle_nicht(w16_welt, monkeypatch):
+    # Nachbar: test_w16_preisschritt_kippt_nur_realkosten prueft nur den Ausfall,
+    # nicht, ob die Quelle trotzdem laeuft.
+    import cockpit_realkosten_quelle as rq
+    vorher = json.loads(w16_welt.pfad.read_text(encoding='utf-8'))
+    laeufe = []
+    def prozess(befehl, **kw):
+        laeufe.append(befehl)
+        kw['stdout'].write(json.dumps(vorher['daten']).encode('utf-8'))
+        return subprocess.CompletedProcess(befehl, 0)
+    def kaputt(**kw):
+        raise OSError('erfunden: Liste gesperrt')
+    monkeypatch.setattr(ce, 'quellprozess', prozess)
+    monkeypatch.setattr(rq, 'preisteil', kaputt)
+    h = ce.sammeln_quelle('realkosten', ['Test-Quelle'], w16_welt.ziel)
+    assert laeufe == []
+    assert h == json.loads(w16_welt.pfad.read_text(encoding='utf-8'))
+    assert (h['zustand'], h['erzeugt_um'], h['daten']) == ('ausgefallen', vorher['erzeugt_um'], vorher['daten'])
+    assert h['fehler']['text'] == 'Preisteil: erfunden: Liste gesperrt'

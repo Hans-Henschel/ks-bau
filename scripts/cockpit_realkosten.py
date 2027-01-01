@@ -820,8 +820,17 @@ def _zuruecknehmen(daten, zeit):
     # Ihre Wirkung entspricht einem weiteren rueckwaerts ausgewerteten Sperr-Pfeil.
     neu_journal = [*journal, {'zeit': None, 'eingabe': ['zuruecknehmen', zeit]}]
     neu = _wirksame_eingaben(neu_journal) - {len(journal)}
-    unwirksam = set(range(len(journal))) - (alt & neu)
-    start = min(unwirksam)
+    # Abgespielt wird ab der fruehesten Eingabe, deren Wirkung sich jetzt aendert:
+    # aeltere Ruecknahmen und Handkorrekturen stecken schon im Stand davor.
+    start = min(alt ^ neu)
+    stellen_je_zeit = {z['zeit']: i for i, z in enumerate(journal)}
+    while True:
+        # Eine Ruecknahme ab hier mit frueherem Ziel braucht den Stand vor dem Ziel.
+        ziele = [stellen_je_zeit[z['eingabe'][1]] for z in neu_journal[start:]
+                 if z['eingabe'][0] == 'zuruecknehmen']
+        if min(ziele, default=start) >= start:
+            break
+        start = min(ziele)
     try:
         bisher = _neu_abspielen(journal, alt, start)
     except EingabeAbgewiesen as exc:

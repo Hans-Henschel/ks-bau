@@ -235,6 +235,28 @@ def abo_zeile(reihe, p, n, heute):
                 endet=bool(reihe[-1]['bis']), notiz=', '.join(notiz), ab=a['ab'], bis=a['bis'], geplant=geplant)
 
 
+def wirksamer_tag(abos, e, heute):
+    """Tag, ab dem die Seiten-Aktion `preis` wirklich gilt.
+
+    Trifft der gewaehlte Tag einen Abschnitt ohne Preis, auf den ein schon
+    begonnener mit eigenem Preis folgt, ist dieser gemeint: Der leere bleibt
+    als Frage offen. Der Befehl `preis` selbst bleibt unveraendert, weil
+    Journale neu abgespielt werden.
+    """
+    ab, heute = rk._datum(e['ab']).isoformat(), heute.isoformat()
+    reihe = sorted((a for a in abos if (a['anbieter'], a['bezeichnung']) == (e['anbieter'], e['name'])),
+                   key=lambda a: a['ab'] or '')
+    if reihe:
+        gemeint = max(ab, reihe[0]['ab'] or '')  # Vor dem Abo-Beginn gilt er ab Beginn.
+        for i, a in enumerate(reihe):
+            if (a['ab'] or '') <= gemeint and (a['bis'] is None or a['bis'] >= gemeint):
+                if a['betrag'] is None:
+                    return next((x['ab'] for x in reihe[i + 1:]
+                                 if x['ab'] <= heute and x['betrag'] is not None), ab)
+                break
+    return ab
+
+
 def doch_nicht(journal, p, n):
     """Kennung der einzigen wirksamen Eingabe, die dieses Abo angelegt hat.
 
@@ -399,6 +421,15 @@ class Nachzug:
                 meldung=('Die Übersicht konnte nicht nachrechnen.' if self.fehler else
                          'Die Übersicht rechnet gerade nach.' if self.aktiv or self.folge or self.preis_folge else
                          f'Was das Abo bringt rechnet {wann} nach.' if not self.angeschlossen else ''))
+
+    def preis_eingesetzt(self):
+        """Ohne Langfuse IST der geglueckte Sofort-Schritt die ganze Uebersicht.
+
+        Mit Langfuse belegt erst ein geglueckter Quellenlauf das Ende (lage).
+        """
+        with self.cv:
+            if not self.angeschlossen:
+                self.fehler = self.fehler_um = None
 
     def vormerken(self):
         with self.cv:
@@ -686,6 +717,8 @@ class Anfrage(BaseHTTPRequestHandler):
                            (e['anbieter'], e['name'], e['ab'] or None)]
                 if len(treffer) != 1 or treffer[0]['betrag'] is not None:
                     raise rk.EingabeAbgewiesen('Der fehlende Preis wurde inzwischen geändert. Bitte die Seite neu verbinden.')
+            if e['aktion'] == 'preis':
+                befehl[-1] = wirksamer_tag(d['abos'], e, heute)
             if e['aktion'] == 'neu':
                 ab = rk._datum(e['ab']).isoformat()
                 if any((a['anbieter'], a['bezeichnung']) == (e['anbieter'], e['name'])
@@ -755,7 +788,9 @@ class Anfrage(BaseHTTPRequestHandler):
         except Exception:  # Bestaetigt gespeichert, unabhaengige Schritte weiter versuchen.
             anzeigefehler = True
         try:
-            if not uebersicht_sofort(self.server.ziel, jetzt=jetzt):
+            if uebersicht_sofort(self.server.ziel, jetzt=jetzt):
+                self.server.nachzug.preis_eingesetzt()
+            else:
                 self.server.nachzug.vormerken()
         except Exception:  # Echter Lese-/Schreibfehler: der Arbeiter holt nach.
             anzeigefehler = True

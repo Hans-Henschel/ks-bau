@@ -321,7 +321,8 @@
       await nachlesen(); male(); sag(text); return;
     }
     let gelesen = false;
-    if (art === 'merkmal' || art === 'monat') gelesen = await nachlesen(); else freigeben();
+    // Gespeichert ohne neuen Stand: der alte darf weder stehen bleiben noch beschrieben werden.
+    if (art === 'merkmal' || art === 'monat' || (r.code === 200 && !r.daten.stand)) gelesen = await nachlesen(); else freigeben();
     const x = k ? e.get(k) : null, unveraendert = x === gesendet && formstand(x) === vor;
     if (r.code === 200) {
       const zurueck = koerper.aktion === 'zuruecknehmen';

@@ -194,7 +194,11 @@ HTTP-Grenze; kein Test legt Aufgaben an oder startet den Dienst dauerhaft.
   gespeichert, bitte unter Letzte Eingaben nachsehen“; bestätigter Erfolg mit
   Anzeigefehler: „Gespeichert, aber die Anzeige ließ sich nicht erneuern“.
   Nur eine ausdrückliche Merkmal-Abweisung darf die spätere Seite einmal
-  wiederholen; andere Fehler niemals still wiederholen.
+  wiederholen; andere Fehler niemals still wiederholen. Kommt „gespeichert“ ohne
+  neuen Stand, liest die Seite nach wie bei „unklar“.
+  Trifft die Aktion `preis` einen Abschnitt ohne Preis, auf den ein schon
+  begonnener mit eigenem Preis folgt, gilt der Preis ab dessen Beginn; der leere
+  bleibt als Frage offen. Der Befehl `preis` und die Aktion `erstpreis` bleiben.
 - Übersicht: sofort nur `preisliste` und `rk_zahlt` mit `preisteil()` /
   `preiskachel()` nachziehen, an `rk_bringt` „neuer Preis wird noch eingerechnet“
   anhängen. Dann höchstens ein laufender und ein folgender Quellenlauf über
@@ -203,6 +207,11 @@ HTTP-Grenze; kein Test legt Aufgaben an oder startet den Dienst dauerhaft.
   und Schreiben der Datei, im Takt wie im Dienst; nie den Quellprozess.
   Vor jedem Austausch setzt der Sammler den Preisteil aus der jetzt gültigen
   Liste mit `preisteil()` / `preiskachel()` neu ein, auch im Quellenfehlerweg.
+  Ein Lauf gilt nur als überholt, wenn der gespeicherte `versuch_um` nach seinem
+  Beginn und nicht nach „jetzt“ liegt (zurückgestellte Uhr friert nichts ein).
+  Scheitert schon der erste Preisschritt, startet der Quellenlauf nicht.
+  Ohne Langfuse erledigt der nächste geglückte Sofortschritt einen früheren
+  Übersichts-Fehler.
   Hat sich die Liste seit Laufbeginn geändert, bleibt an `rk_bringt` der Hinweis
   „neuer Preis wird noch eingerechnet“. Ein erfolgreicher Folgelauf mit seit
   Beginn unveränderter Liste entfernt ihn. Ein Ausfall allein behauptet keinen
@@ -337,8 +346,11 @@ HTTP-Grenze; kein Test legt Aufgaben an oder startet den Dienst dauerhaft.
 - `zuruecknehmen <Zeit>` nimmt gezielt eine Journal-Eingabe zurück und nennt
   sie in der Ausgabe. Wirksam ist ein Eintrag, solange keine wirksame spätere
   Rücknahme auf ihn zeigt; eine Rücknahme ist selbst rücknehmbar. Der Speicher
-  spielt alle wirksamen Befehle ab dem Snapshot vor dem frühesten vorher oder
-  nachher unwirksamen Eintrag neu ab, mit dem jeweiligen Eingabedatum in
+  spielt alle wirksamen Befehle ab dem Snapshot vor dem frühesten Eintrag neu
+  ab, dessen Wirkung sich jetzt ändert; zeigt eine Rücknahme ab dort auf ein
+  früheres Ziel, beginnt es vor diesem Ziel. Ältere Rücknahmen und spätere
+  Handkorrekturen der Liste sperren so kein neues Rückgängig. Abgespielt wird
+  mit dem jeweiligen Eingabedatum in
   `ANZEIGE_ZONE`, nicht dem heutigen Tag. Zuerst muss das Abspielen der bisher
   wirksamen Eingaben den heutigen Zustand ergeben (Abo-/Zahlungs-Reihenfolge
   zählt beim Vergleich nicht), sonst wird ohne Schreiben abgewiesen.

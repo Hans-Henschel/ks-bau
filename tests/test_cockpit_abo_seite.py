@@ -507,6 +507,25 @@ def test_w16_meldung_ohne_doppelten_vorsatz(welt, monkeypatch):
     expect(f).to_have_value('200')
 
 
+def test_w16_gespeichert_ohne_stand_liest_nach(welt, monkeypatch):
+    # Nachbar: test_w16_meldung_nach_ausgang prueft den Meldetext, nicht ob Feld
+    # und Summe danach den neuen Stand zeigen.
+    p = oeffne(welt)
+    echt = ad.stand
+    def stand(ziel, nachzug, **kw):
+        if 'jetzt' in kw:  # Nur die Antwort auf das Speichern, nicht das Lesen.
+            raise OSError('erfunden: Stand nicht lesbar')
+        return echt(ziel, nachzug)
+    monkeypatch.setattr(ad, 'stand', stand)
+    f = p.get_by_label('Claude A, Preis im Monat', exact=True)
+    f.fill('200')
+    f.press('Enter')
+    expect(p.locator('#ae-meldung')).to_contain_text('Gespeichert, aber die Anzeige')
+    expect(p.locator('.ae[aria-busy]')).to_have_count(0)
+    summe(p, 730)
+    expect(f).to_have_value('200')
+
+
 def test_w16_unklare_eintraege_heissen_nicht_zurueckgenommen(welt):
     # Nachbar: test_w16_rueckgaengig_mit_fremder_eingabe; alte Kennung ohne Datum.
     assert rk.ausfuehren(['aufladung', 'Command Code', '2026-12-20', '25'])[0] == 0

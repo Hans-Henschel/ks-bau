@@ -1004,3 +1004,39 @@ def test_w16_schreibfehler_der_uebersicht_wird_nachgeholt(welt, monkeypatch):
         assert n.cv.wait_for(lambda: not n.aktiv and not n.folge, TEST_DECKEL_S)
     d = json.loads(welt.pfad.read_text(encoding='utf-8'))['daten']
     assert d['kacheln']['rk_zahlt']['text'] == '45 €'
+
+
+def test_w16_preis_aendern_trifft_das_laufende_abo(welt):
+    # Nachbar: test_w16_erstpreis_trifft_die_richtige_stelle; dort die Aktion
+    # `erstpreis`, hier `preis` mit einem Tag im leeren Abschnitt davor.
+    _liste_setzen(welt, [(None, '2026-12-14', None), ('2026-12-15', None, 20)])
+    d = dict(aktion='preis', anbieter='Claude', name='A', betrag='25', ab='2026-12-01')
+    status, _, aus = anfrage(welt, 'POST', '/eingabe', daten=d)
+    assert status == 200 and aus['art'] == 'gespeichert', aus
+    liste = _LADER()
+    assert [(a['ab'], a['bis'], a['betrag']) for a in liste['abos']] == [
+        (None, '2026-12-14', None), ('2026-12-15', None, 25)]
+    assert liste['journal'][-1]['eingabe'][-1] == '2026-12-15'
+    assert 'ab 15. Dezember' in aus['gespeichert']['text']
+    assert any(a['art'] == 'erstpreis' for a in aus['stand']['aufgaben'])
+
+
+def test_w16_stoerung_endet_ohne_langfuse(welt, monkeypatch):
+    # Nachbar: test_w16_nachrechnen_fehler_verschwindet_nach_gutem_lauf; dort
+    # belegt ein Quellenlauf das Ende, ohne Langfuse laeuft keiner.
+    echt, gehalten = ce.json_schreiben, [True]
+    def schreiben(pfad, daten):
+        if Path(pfad) == welt.pfad and gehalten:
+            raise PermissionError('erfunden: Datei gehalten')
+        echt(pfad, daten)
+    monkeypatch.setattr(ce, 'json_schreiben', schreiben)
+    assert anfrage(welt, 'POST', '/eingabe', daten=zahlung())[2]['art'] == 'anzeige'
+    n = welt.dienst.nachzug
+    with n.cv:
+        assert n.cv.wait_for(lambda: not n.aktiv and not n.folge, TEST_DECKEL_S)
+    assert anfrage(welt)[2]['uebersicht']['meldung'] == 'Die Übersicht konnte nicht nachrechnen.'
+    gehalten.clear()
+    status, _, aus = anfrage(welt, 'POST', '/eingabe', daten={**zahlung(), 'betrag': '30'})
+    assert status == 200 and aus['art'] == 'gespeichert', aus
+    assert aus['stand']['uebersicht']['fehler'] is None
+    assert 'konnte nicht' not in aus['stand']['uebersicht']['meldung']

@@ -853,37 +853,39 @@ def _sammeln_quelle(quelle, befehl, ziel, *, zeitgrenze=ZEITGRENZE_S, uhr=jetzt_
             # §4/Z3: beschädigter Bestand ist nur ein Ausfall dieser Quelle.
             # Keine erfundene letzte gute Zahl, kein Abbruch des Laufindex.
             raise ValueError(alt_fehler)
-        # V2: quellprozess beendet/wartet bei Timeout den eigenen Prozessbaum.
-        # stdout in Datei: Enkel können nach Abschuss keine geerbte PIPE offenhalten.
-        # V9: auch die Prozess-Ausgaben bleiben ausschließlich im eigenen Ausgabeort.
-        with tempfile.TemporaryFile(dir=pfad.parent) as aus, tempfile.TemporaryFile(dir=pfad.parent) as err:
-            p = quellprozess(befehl, stdout=aus, stderr=err, timeout=zeitgrenze)
-            aus.seek(0)
-            err.seek(0)
-            diagnose = err.read().decode("utf-8")
-            if diagnose:
-                print(f"{quelle}: {diagnose}", end="", file=sys.stderr)
-            if p.returncode:
-                raise subprocess.CalledProcessError(p.returncode, befehl, stderr=diagnose)
-            daten = json.loads(aus.read().decode("utf-8"))
-        if quelle == "tests_quarantaene" and isinstance(daten, dict) and "defekte_anzahl" in daten:
-            pruefe(daten, {"defekte_anzahl": int, "defekte_zeilen": [int], "hinweise": [str]})
-            quarantaene_diagnose = {k: daten[k] for k in ("defekte_anzahl", "defekte_zeilen", "hinweise")}
-        schema_pruefen(quelle, daten)
-        if quelle == 'langfuse':
-            # W13 E6: Seitenzeilen aus den geprueften Kacheln; Import erst hier (Zyklus).
-            from cockpit_realkosten_quelle import langfuse_details
-            try:
-                langfuse_details(daten)
-                # W13 E6b: auch die neu erzeugte Projektion hat den Schema-Vertrag.
-                schema_pruefen(quelle, daten)
-            except (ValueError, TypeError, KeyError) as exc:
-                # Nur die drei Seiten sperren, nicht die zuvor geprueften Kacheln.
-                for ident in ('ke_nein', 'ke_merge', 'ke_runden'):
-                    if ident in daten.get('kacheln', {}):
-                        kachel = daten['kacheln'][ident]
-                        kachel.pop('detail', None)
-                        kachel['detail_fehler'] = str(exc)
+        # Steht der Preisfehler fest, ist der Ausfall entschieden: kein Quellenlauf.
+        if preis_fehler is None:
+            # V2: quellprozess beendet/wartet bei Timeout den eigenen Prozessbaum.
+            # stdout in Datei: Enkel können nach Abschuss keine geerbte PIPE offenhalten.
+            # V9: auch die Prozess-Ausgaben bleiben ausschließlich im eigenen Ausgabeort.
+            with tempfile.TemporaryFile(dir=pfad.parent) as aus, tempfile.TemporaryFile(dir=pfad.parent) as err:
+                p = quellprozess(befehl, stdout=aus, stderr=err, timeout=zeitgrenze)
+                aus.seek(0)
+                err.seek(0)
+                diagnose = err.read().decode("utf-8")
+                if diagnose:
+                    print(f"{quelle}: {diagnose}", end="", file=sys.stderr)
+                if p.returncode:
+                    raise subprocess.CalledProcessError(p.returncode, befehl, stderr=diagnose)
+                daten = json.loads(aus.read().decode("utf-8"))
+            if quelle == "tests_quarantaene" and isinstance(daten, dict) and "defekte_anzahl" in daten:
+                pruefe(daten, {"defekte_anzahl": int, "defekte_zeilen": [int], "hinweise": [str]})
+                quarantaene_diagnose = {k: daten[k] for k in ("defekte_anzahl", "defekte_zeilen", "hinweise")}
+            schema_pruefen(quelle, daten)
+            if quelle == 'langfuse':
+                # W13 E6: Seitenzeilen aus den geprueften Kacheln; Import erst hier (Zyklus).
+                from cockpit_realkosten_quelle import langfuse_details
+                try:
+                    langfuse_details(daten)
+                    # W13 E6b: auch die neu erzeugte Projektion hat den Schema-Vertrag.
+                    schema_pruefen(quelle, daten)
+                except (ValueError, TypeError, KeyError) as exc:
+                    # Nur die drei Seiten sperren, nicht die zuvor geprueften Kacheln.
+                    for ident in ('ke_nein', 'ke_merge', 'ke_runden'):
+                        if ident in daten.get('kacheln', {}):
+                            kachel = daten['kacheln'][ident]
+                            kachel.pop('detail', None)
+                            kachel['detail_fehler'] = str(exc)
     except subprocess.TimeoutExpired:
         fehler = ("zeitgrenze", f"V2: Quelle nach {zeitgrenze} s beendet")
         if quelle == "tickets":
@@ -927,8 +929,11 @@ def _sammeln_quelle(quelle, befehl, ziel, *, zeitgrenze=ZEITGRENZE_S, uhr=jetzt_
             # E8c: Takt und Dienst laufen nebeneinander. Das Ergebnis eines spaeter
             # begonnenen Versuchs bleibt; dieser Lauf erneuert nur den Preisteil.
             # Ein geglueckter eigener Lauf ersetzt auch einen spaeteren Ausfall.
+            # Ein Versuch aus der Zukunft (Uhr zurueckgestellt) lief nicht nebenher:
+            # sonst bliebe der alte Stand stehen, bis die Uhr ihn einholt.
             ueberholt = (alt is not None and (alt['zustand'] == 'ok' or fehler is not None)
-                         and datetime.fromisoformat(alt['versuch_um']) > datetime.fromisoformat(versuch))
+                         and datetime.fromisoformat(versuch) < datetime.fromisoformat(alt['versuch_um'])
+                         <= datetime.fromisoformat(uhr()))
         if ueberholt:
             huelle = dict(alt)
         elif fehler is None:

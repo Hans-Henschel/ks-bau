@@ -524,6 +524,21 @@ def test_w16_zuruecknehmen_laesst_fremdes_stehen():
     assert d['kurs'] == {'usd_je_eur': 1.1, 'datum': '2026-12-22'}
 
 
+def test_w16_ruecknahme_nach_handkorrektur(ablage):
+    # Nachbar: test_w16_zuruecknehmen_laesst_fremdes_stehen; dort steht jede
+    # Aenderung im Journal, hier liegt eine von Hand nach einer Ruecknahme.
+    _w16_tu('abo', 'Claude', 'A', '10')
+    d, _ = _w16_tu('abo', 'Claude', 'B', '15')
+    _w16_tu('zuruecknehmen', d['journal'][-1]['zeit'])
+    def von_hand(liste):
+        liste['abos'][0]['betrag'] = 11
+        return liste
+    assert az.aendere(rk.ABLAGE_NAME, von_hand, lambda t: pytest.fail(t))
+    d, _ = _w16_tu('abo', 'Claude', 'C', '12')
+    d, _ = _w16_tu('zuruecknehmen', d['journal'][-1]['zeit'])
+    assert [(a['bezeichnung'], a['betrag']) for a in d['abos']] == [('A', 11)]
+
+
 def test_w16_zuruecknehmen_gleiche_stelle_abgelehnt(ablage):
     # Nachbar: test_w16_zurueck_nur_erwartete_eingabe; neu: gleicher Teil statt nur letzte Kennung.
     d, _ = _w16_tu('abo', 'Claude', 'A', '10')
