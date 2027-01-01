@@ -566,6 +566,22 @@ def test_verletzte_oder_nicht_messbare_bedingung_aendert_nichts(umgebung, monkey
             r.opencode = []
         return zurueck
 
+    def opencode_stumm(antwort):
+        """Befehlszeile und Benutzer verweigert, der Name ist lesbar: er zaehlt trotzdem."""
+        zurueck = opencode(antwort)
+        r.prozesse[-1] = prozess(16, None, benutzer=Ps.AccessDenied, name="opencode.exe")
+        return zurueck
+
+    def repo_unter_anderem_ordner():
+        """Wie an `Naht.repo_id` beschrieben: angemeldet an einem Arbeitsbaum, nicht an der Grundkopie."""
+        aus = attr("ausgelassen", [])           # ohne gekoppelte Rechner faengt es die Orca-Liste nicht ab
+        r.repos[0]["path"] = str(baum)
+
+        def zurueck():
+            r.repos[0]["path"] = str(haupt)
+            aus()
+        return zurueck
+
     landung = ["python", "C:/x/scripts/ticket_sitzung.py", "landen", "7"]
     faelle = {
         "gesperrt": gesperrt,
@@ -593,6 +609,9 @@ def test_verletzte_oder_nicht_messbare_bedingung_aendert_nichts(umgebung, monkey
         "opencode-ordner nicht lesbar": lambda: opencode([{"directory": "  "}]),
         "benutzer nicht lesbar": lambda: setze(r.prozesse, prozess(12, None, benutzer=Ps.Error)),
         "benutzer zum namen nicht lesbar": lambda: setze(r.prozesse, prozess(12, benutzer=Ps.Error, name=None)),
+        "repo unter anderem ordner": repo_unter_anderem_ordner,
+        "opencode-name nicht messbar": lambda: setze(r.prozesse, prozess(16, name=Ps.Error)),
+        "opencode ohne befehlszeile und benutzer": lambda: opencode_stumm([{"directory": str(baum)}]),
         "halter": lambda: halter(([(13, "bash.exe")], [])),
         "halter nicht messbar": lambda: halter(([], ["aus"])),
         "eltern drin": lambda: setze(r.eltern, prozess(14, cwd=haupt / "_runtime")),
@@ -661,10 +680,13 @@ def test_verletzte_oder_nicht_messbare_bedingung_aendert_nichts(umgebung, monkey
     r.checks["kopf-3"] = "completed"
     r.nicht_lesbar = 218
     opencode([{"directory": str(welt.ort / "woanders")}])
+    # Systemprozesse verweigern Befehlszeile und Benutzer: kein Grund, aber gezaehlt.
+    r.prozesse.extend(prozess(1000 + i, None, benutzer=Ps.AccessDenied, name=None) for i in range(137))
     del r.ghs[:]
     capsys.readouterr()
     assert zieh(r, "ks-bau", "neu", "--bekannt", str(welt.ablage / "ks-bau" / "fremd")) == 0
-    assert "218" in text(capsys)
+    ausgabe = text(capsys)
+    assert "218" in ausgabe and "137 Prozesse" in ausgabe
     heil(r, "ks-bau", "neu")
     # Eine Messung: die Liste und je PR mit hiesigem Zweig ein Check-Run.
     assert [a[0] for a in r.ghs] == ["pr", "api"] and all("Hans-Henschel/ks-bau" in " ".join(a) for a in r.ghs)
@@ -838,6 +860,83 @@ def test_orca_angaben_der_baeume_bleiben_erhalten(umgebung, monkeypatch, capsys)
     del alt_fassung["orca_vorher"]
     pfad.write_text(json.dumps(alt_fassung), encoding="utf-8")
     assert zieh(r, "ks-bau") == 0
+
+
+@pytest.mark.parametrize("fall", ["eltern-schon-weg", "eltern-spaeter-weg", "neuere-angaben", "rueckweg-halb",
+                                  "repo-nicht-gefuehrt"])
+def test_orca_angaben_bei_halbem_stand_und_fehlenden_eltern(umgebung, monkeypatch, capsys, fall):
+    welt = umgebung
+    monkeypatch.setattr(sm, "ORCA_PAUSE_S", 0)
+    r = Rechner(welt)
+    code, neu = r.alt["ks-bau"], r.neu["ks-bau"]
+    sieben, acht = r.baeume["ks-bau"]
+
+    def angaben(ort, pfad):
+        e = r.eintrag(ort, pfad)
+        return e["linkedIssue"], e["displayName"], e["parentWorktreeId"]
+
+    def acht_entfernen():
+        (acht / "frei.txt").unlink()
+        git(neu if (neu / ".git").is_dir() else code, "worktree", "remove", str(acht))
+        r.baeume["ks-bau"].remove(acht)
+
+    if fall == "repo-nicht-gefuehrt":
+        r.repos = [x for x in r.repos if x["id"] != "id-ks-bau"]
+        capsys.readouterr()
+        assert zieh(r, "ks-bau") == 0
+        assert "--parent-environment" in text(capsys)         # Eltern anderer Rechner: nur von Hand
+        heil(r, "ks-bau", "neu")
+        assert r.kennung(neu)
+        return
+
+    eltern = r.eintrag(code, acht)["id"]
+    r.setze_angaben(code, sieben, linkedIssue=7, displayName="Name sieben", displayNameMode="manual",
+                    parentWorktreeId=eltern)
+
+    if fall == "eltern-schon-weg":
+        acht_entfernen()                                      # Orca fuehrt den Eltern-Eintrag schon vorher nicht
+        capsys.readouterr()
+        assert zieh(r, "ks-bau") == 0
+        assert acht.as_posix() in text(capsys)
+        assert journal(welt)["orca_vorher"][0]["eltern"] is None
+        assert angaben(neu, sieben) == (7, "Name sieben", None)
+        return
+
+    if fall == "eltern-spaeter-weg":
+        r.orca_aus = ("repo", "add")
+        assert zieh(r, "ks-bau") == 1
+        r.orca_aus = None
+        acht_entfernen()
+        capsys.readouterr()
+        assert zieh(r, "ks-bau") == 0
+        assert acht.as_posix() in text(capsys)
+        assert angaben(neu, sieben) == (7, "Name sieben", None)
+        assert journal(welt)["schritte"]["orca"] == "geprueft"
+        return
+
+    r.setze_angaben(code, code, displayName="Grund", displayNameMode="manual")
+    papier, kind = r.alt["kalter-stern"], r.baeume["kalter-stern"][0]
+    r.setze_angaben(papier, kind, parentWorktreeId=r.eintrag(code, sieben)["id"])
+
+    if fall == "neuere-angaben":
+        r.orca_aus = ("worktree", "set")                      # angemeldet, aber noch nichts nachgezogen
+        assert zieh(r, "ks-bau") == 1
+        r.orca_aus = None
+        anderes = r.eintrag(neu, neu)["id"]
+        r.setze_angaben(neu, sieben, linkedIssue=99, displayName="neuer", displayNameMode="manual",
+                        parentWorktreeId=anderes)
+        assert zieh(r, "ks-bau") == 0
+        assert angaben(neu, sieben) == (99, "neuer", anderes)
+        assert angaben(neu, neu)[1] == "Grund"                # Luecke: aus dem Journal
+        assert angaben(papier, kind)[2] == r.eintrag(neu, sieben)["id"]     # zeigte noch auf die Quelle
+        return
+
+    r.orca_aus = ("repo", "add")
+    assert zieh(r, "ks-bau") == 1
+    r.orca_aus = None
+    r.setze_angaben(code, sieben, linkedIssue=99, displayName="spaeter")   # Orca fuehrt noch das alte Repo
+    assert zieh(r, "ks-bau", "alt") == 0
+    assert angaben(code, sieben) == (99, "spaeter", eltern)
 
 
 def test_vorschau_aendert_nichts_und_nennt_handgriffe(umgebung, capsys):
