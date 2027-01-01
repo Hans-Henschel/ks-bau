@@ -1486,7 +1486,16 @@ def test_nachpruefung_nennt_kontingent_als_grund(monkeypatch, welt, aufrufer):
             call()
         assert "Kontingent" in str(exc.value)
         assert ks.bis_kurz(zeile["reset"]) in str(exc.value)
+        assert "bei einem neuen Aufruf frueher gehen" not in str(exc.value)
     assert len(aufrufe) == 2
+
+    # Meldet die Wahl "frueher moeglich", reicht jeder Weg das in seinen Text.
+    wahl = es.Wahl(None, None, None, None, None, "Test-Wahl", (),
+                   ks._zeit(zeile["reset"]), True)
+    monkeypatch.setattr(es, "waehle", lambda *a, **kw: wahl)
+    with pytest.raises((ValueError, RuntimeError, ws.WorkerFehler)) as exc:
+        call()
+    assert "bei einem neuen Aufruf frueher gehen" in str(exc.value)
 
 
 @pytest.mark.parametrize("spaeter", ["merker", "stand"])
@@ -2094,7 +2103,8 @@ def test_worker_ohne_kandidaten_nennt_gefilterte_rueckkehr(monkeypatch, welt, la
     assert aufrufe == ["prozess"]
     # Die Rueckkehr kommt jetzt aus Wahl.kontingent_bis; kein Nebenkanal am Aussen.
     if lage == "spaetere_freigabe":
-        assert text == "kein routing-Modell: Kontingent leer; frueheste Rueckkehr " + spaet
+        assert text == ("kein routing-Modell: Kontingent leer. "
+                        + es.kontingent_rueckkehr_text(spaet))
         assert frueh not in text
     else:
         assert "kein rufbares Modell traegt heute die Freigabe 'routing'" in text

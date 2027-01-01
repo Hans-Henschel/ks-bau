@@ -1,4 +1,4 @@
-"""Alte Funktionen gegen waehle, keine echten Starts oder Rotations-Schreiber.
+"""Alte Bot-Wecker-Wahl gegen waehle, keine echten Starts oder Rotations-Schreiber.
 
 Die absichtlich gebauten Zustaende liegen nur unter tmp_path. Laufzeiten sind
 Vergleichswerte im selben Prozess, kein Leistungstor und keine Live-Messung.
@@ -25,10 +25,11 @@ FAELLE = ("normal", "leer-pi", "leer-opencode", "leer-claude", "alle-leer",
           "alle-leer-merker", "hart-konto", "alle-nur-merker", "eines-benutzt-eines-leer")
 
 
-# 4b: Bau/Worker/Nachpruefer wurden vor dem Umschalten gruen verglichen.
-@pytest.mark.parametrize("weg", ("pruefung", "smoke", "bot-wecker"))
+# 4b/4c: Bau, Worker, Nachpruefer, Pruefung und smoke wurden vor dem Umschalten
+# gruen verglichen; offen ist nur der Bot-Wecker (4e).
 @pytest.mark.parametrize("fall", FAELLE)
-def test_alt_gleich_neu(monkeypatch, tmp_path, record_property, weg, fall):
+def test_alt_gleich_neu(monkeypatch, tmp_path, record_property, fall):
+    weg = "bot-wecker"
     # Runde 6 / Fund 4: unterschiedliche Freigaben machen Rollenfehler sichtbar.
     # Zwei Claude-Routing-Modelle trennen Kartenfolge von gemeinsamer Rangfolge.
     freigaben = ({"bau", "pruefung", "recon"},
@@ -60,8 +61,7 @@ def test_alt_gleich_neu(monkeypatch, tmp_path, record_property, weg, fall):
         return karte
 
     def registry():
-        pool = PAARE[:2] if fall == "eines-benutzt-eines-leer" and weg != "bot-wecker" else PAARE
-        return [] if fall == "registry-leer" else [dict(cli=c, model=m) for c, m in pool]
+        return [] if fall == "registry-leer" else [dict(cli=c, model=m) for c, m in PAARE]
 
     bis = datetime(2030, 1, 1, 3 if fall == "hart-konto" else 1, tzinfo=timezone.utc)
     def bewerten(s, c, m, kto):
@@ -90,30 +90,12 @@ def test_alt_gleich_neu(monkeypatch, tmp_path, record_property, weg, fall):
         return waehle_fn(zuletzt)
     monkeypatch.setattr(pr, "zieh", nicht_fortschreiben)
 
-    rolle = {"pruefung": "pruefer", "smoke": "smoke", "bot-wecker": "worker"}[weg]
-    kw = dict(kontingent=stand, rotation_pfad=pfad)
-    pruef_statistik = {}
-    if weg in ("pruefung", "smoke"):
-        alt_fn = lambda: gc.kandidaten_pruefer("claude", zuletzt=zuletzt,
-            rotation_pfad=pfad, kontingent=stand,
-            pruef_art="smoke" if weg == "smoke" else "audit", statistik=pruef_statistik)
-        kw.update(pruef_art="smoke" if weg == "smoke" else "audit", zuletzt=zuletzt)
-    else:
-        alt_fn = wa.modell_waehlen
-        kw.update(dauerhaft=True, erlaubte_programme=tuple(wa.GEMESSENE_AGENTEN))
-
-    alt_bis = None
+    kw = dict(kontingent=stand, rotation_pfad=pfad, dauerhaft=True,
+              erlaubte_programme=tuple(wa.GEMESSENE_AGENTEN))
     start = perf_counter()
     try:
-        alt = alt_fn()
-        if weg in ("pruefung", "smoke"):
-            if not alt:
-                zeit = ks.frueheste_rueckkehr(
-                    pruef_statistik.get("kontingent_leer", []) +
-                    pruef_statistik.get("kontingent_ausgeschlossen", []), lambda e: True)
-                alt_bis = ks.bis_kurz(zeit) if zeit is not None else None
-            alt = (alt[0]["cli"], alt[0]["model"]) if alt else None
-        elif isinstance(alt, dict):
+        alt = wa.modell_waehlen()
+        if isinstance(alt, dict):
             alt = (alt["cli"], alt["model"])
     except (ValueError, mk.ModellkarteError, wa.WorkerFehler):
         alt = None
@@ -122,30 +104,30 @@ def test_alt_gleich_neu(monkeypatch, tmp_path, record_property, weg, fall):
     if fall == "karte-unlesbar":
         # Wie die alten Aufrufer jetzt ein technischer Fehler, kein Wahl-Ergebnis.
         with pytest.raises(mk.ModellkarteError, match="Modellkarte unlesbar"):
-            es.waehle(rolle, **kw)
+            es.waehle("worker", **kw)
         neu = None
         paar = neu_bis = None
     else:
-        neu = es.waehle(rolle, **kw)
+        neu = es.waehle("worker", **kw)
         paar = (neu.cli, neu.startname) if neu.model is not None else None
         neu_bis = ks.bis_kurz(neu.kontingent_bis) if neu.kontingent_bis is not None else None
     neu_dauer = perf_counter() - start
     record_property("vergleich", dict(weg=weg, fall=fall, alt=alt, neu=paar,
-                    alt_bis=alt_bis, neu_bis=neu_bis, alt_s=alt_dauer, neu_s=neu_dauer))
+                    neu_bis=neu_bis, alt_s=alt_dauer, neu_s=neu_dauer))
     print("VERGLEICH " + json.dumps(dict(weg=weg, fall=fall, alt=alt, neu=paar,
-                    alt_bis=alt_bis, neu_bis=neu_bis, alt_s=alt_dauer, neu_s=neu_dauer)))
+                    neu_bis=neu_bis, alt_s=alt_dauer, neu_s=neu_dauer)))
     # Auch eine neu hinzugekommene Zeit ohne alte Zeit ist eine Abweichung.
-    assert neu_bis == alt_bis, (weg, fall, alt_bis, neu_bis)
+    assert neu_bis is None, (fall, neu_bis)  # dauerhafte Wahl kennt keine Zeit
     assert pfad.read_bytes() == vorher
     assert set(tmp_path.iterdir()) == dateien
-    if (fall, weg) == ("registry-leer", "bot-wecker"):
+    if fall == "registry-leer":
         # Plan 4a, erklaerter Unterschied (2): alt liest nur die Karte;
         # neu verlangt auch fuer dauerhafte Wahlen einen Registry-Kandidaten.
         assert alt == PAARE[2]
         assert neu.model is None
         assert paar is None
         assert neu.grund.strip()
-    elif weg == "bot-wecker" and fall != "karte-unlesbar":
+    elif fall != "karte-unlesbar":
         # Plan 4a, erklaerter Unterschied (4): alt Kartenfolge (Haiku),
         # neu gemeinsame Rangfolge (Sonnet), beide ausdruecklich pruefen.
         assert alt == PAARE[2]

@@ -516,8 +516,9 @@ def modell_waehlen(aussen, ausgeschlossen=()):
         aussen.wahl_grund = wahl.grund
         return wahl.cli, wahl.startname
     if wahl.kontingent_bis is not None:
-        raise WorkerFehler("kein routing-Modell: Kontingent leer; frueheste Rueckkehr %s"
-                           % kontingent_stand.bis_kurz(wahl.kontingent_bis))
+        import eskalation
+        raise WorkerFehler("kein routing-Modell: Kontingent leer. " + eskalation.kontingent_rueckkehr_text(
+            kontingent_stand.bis_kurz(wahl.kontingent_bis), wahl.kontingent_frueher_moeglich))
     raise WorkerFehler("kein rufbares Modell traegt heute die Freigabe 'routing'")
 
 
