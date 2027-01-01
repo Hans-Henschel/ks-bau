@@ -19,6 +19,18 @@ sys.path.insert(0, str(_REPO / "scripts"))
 
 import regeln_index as ri  # noqa: E402
 import worker_regeln as wr  # noqa: E402
+
+
+# Naechster: test_beide_auftraege_bekommen_werte_vor_dem_modell prueft nur eine Fassung.
+# Plan U6, Testliste | „je übriger Leser ein Fall in seiner vorhandenen Testdatei“.
+def test_text_ort_auftraege_aus_werkzeug(tmp_path, monkeypatch):
+    from test_worker_werte import text_orte
+    w = text_orte(tmp_path, monkeypatch)
+    for rel in (wr.AUFTRAG_REL, wr.PAAR_AUFTRAG_REL):
+        for root, text in ((w.werkstatt, 'alt'), (w.werkzeug, 'neu')):
+            (root / rel).write_text(text, encoding='utf-8')
+        assert wr.auftrag_text_lesen(w.werkstatt, rel) == 'neu'
+
 from _ort_hilfe import wurzeln as _ort_wurzeln  # noqa: E402
 
 _ARCHIV = _ort_wurzeln.ARCHIV_ORDNER

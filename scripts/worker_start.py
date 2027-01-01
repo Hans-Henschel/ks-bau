@@ -484,6 +484,9 @@ def auftrag_lesen(aussen, root, routine, trocken):
     """Normal: aus `origin/main`; trocken: Arbeitsbaum; Werte vor dem Kopf-Parser."""
     import worker_werte
 
+    root = worker_werte.text_wurzel(root)
+    if _norm(aussen.root) != _norm(root):
+        aussen = Aussen(root)
     rel = "docs/worker/%s.md" % routine
     if trocken:
         pfad = Path(root) / rel
@@ -896,7 +899,8 @@ def _repo_themen(repo, woerter):
 def beobachtung_laden(aussen):
     """#2759 E1: Beobachtungsliste laden, fail-closed: fehlt sie oder ist sie ungueltig, bricht der Lauf laut ab."""
     import worker_newsfeed as wn
-    pfad = aussen.root / wn.BEOBACHTUNG_DATEI
+    from worker_werte import text_wurzel
+    pfad = text_wurzel(aussen.root) / wn.BEOBACHTUNG_DATEI
     try:
         return wn.beobachtung_pruefen(wn.lesen(pfad))
     except (OSError, ValueError) as exc:
@@ -948,6 +952,7 @@ def newsfeed_stufen(aussen, daten, trocken):
     Nur die Projektion suchbegriff + Datum darf die Web-Grenze ueberqueren.
     """
     import worker_newsfeed as wn
+    from worker_werte import text_wurzel
     daten["modelle_stufen"] = []
     # Bestehende Text-Berichte ohne #2171 bleiben vor JEDEM Modellaufruf gesperrt.
     if ADAPTER_SCHALTER_OHNE_WERKZEUGE not in adapter_profile(aussen):
@@ -960,7 +965,7 @@ def newsfeed_stufen(aussen, daten, trocken):
     hinweis = "keiner"
     for versuch in range(wn.SUCH_NEUAUFRUFE + 1):
         try:
-            prosa = (aussen.root / "docs/worker/newsfeed.themen.md").read_text(encoding="utf-8")
+            prosa = (text_wurzel(aussen.root) / "docs/worker/newsfeed.themen.md").read_text(encoding="utf-8")
             # E6b: Die Themen-KI arbeitet ohne Werkzeuge; Quellen sind Repos, Ideen-Tickets, feste Quellen und Websuche.
             roh, cli, model = stufen_modell(aussen, ADAPTER_SCHALTER_OHNE_WERKZEUGE,
                                            themen_prompt(prosa, daten, hinweis))
@@ -1006,6 +1011,7 @@ def suchstufe(aussen, daten, trocken):
     Aus `newsfeed_stufen` herausgeloest: Stufe 1 ruft sie dort auf, die Stufen 2 bis 4 ruft `starten` auf.
     """
     import worker_newsfeed as wn
+    from worker_werte import text_wurzel
     # Lokaler Dateibeleg bleibt beim Schreiber; nie Teil der Web-Eingabe.
     # Auch HN erhaelt ausschliesslich die geprueften Begriffe. Kein Repo-Neuabruf.
     if not trocken:
@@ -1022,7 +1028,7 @@ def suchstufe(aussen, daten, trocken):
     try:
         if ADAPTER_PROFIL_NUR_WEB not in adapter_profile(aussen):
             raise WorkerFehler('Adapter-Profil nur Web fehlt (#2171)')
-        prosa = (aussen.root / 'docs/worker/newsfeed.suche.md').read_text(encoding='utf-8')
+        prosa = (text_wurzel(aussen.root) / 'docs/worker/newsfeed.suche.md').read_text(encoding='utf-8')
         # Keine Serialisierung des Themen-Objekts: positive Feld-Auswahl.
         suchdaten = {'suchbegriffe': [e['suchbegriff'] for e in daten['suchbegriffe']],
                      'fenster_seit': daten['fenster_seit'], 'fenster_bis': daten['stand']}
@@ -2250,12 +2256,14 @@ def starten(routine, trocken=False, *, root=None, main_root=None, aussen=None, h
         _loesch_schutz(werkzeug)
         if not trocken:
             aussen.git("fetch", "origin")
-        auftrag = auftrag_lesen(aussen, root, routine, trocken)
-        kopie = aussen
-        if _norm(root) != _norm(werkzeug):
-            kopie = Aussen(werkzeug)
-            if not trocken:
-                kopie.git("fetch", "origin")    # sonst nennt der Berichtskopf ein veraltetes origin/main
+        import worker_werte
+        text_aus_werkzeug = worker_werte.text_ort() == 'werkzeug'
+        kopie = aussen if _norm(root) == _norm(werkzeug) else Aussen(werkzeug)
+        if text_aus_werkzeug and kopie is not aussen and not trocken:
+            kopie.git("fetch", "origin")  # vor git show der Anleitung, nicht ein zweites Mal
+        auftrag = auftrag_lesen(kopie if text_aus_werkzeug else aussen, root, routine, trocken)
+        if not text_aus_werkzeug and kopie is not aussen and not trocken:
+            kopie.git("fetch", "origin")  # alte Reihenfolge bei werkstatt
         stand = skriptstand(kopie)
         skript = Path(werkzeug) / auftrag["skript"]
         if not skript.is_file():
@@ -2966,11 +2974,12 @@ def warten(routine, bis_min=WARTEN_MINUTEN, *, ausgabe=print, uhr=None, schlafen
     Geschrieben wird nur im Tot-Fall: EINE Fehler-Zeile in die Ablage — der Lauf ist ohne
     Ergebnis gestorben, sonst haelt die Tafel ihn bis zur Lauf-Frist fuer laufend.
     """
+    from worker_werte import text_wurzel
     uhr = uhr or time.monotonic
     schlafen = schlafen or time.sleep
     if not re.fullmatch(r"[a-z0-9_-]+", routine) or (
             routine not in GEKAPSELTE_ROUTINEN
-            and not (_repo() / "docs" / "worker" / (routine + ".md")).is_file()):
+            and not (text_wurzel(_repo()) / "docs" / "worker" / (routine + ".md")).is_file()):
         ausgabe("FEHLER · unbekannte Routine: %s" % routine, flush=True)
         return EXIT_AUFRUF
     if bis_min <= 0:

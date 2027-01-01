@@ -22,6 +22,20 @@ sys.path.insert(0, str(_REPO / "scripts"))
 
 import worker_pakete as wp  # noqa: E402
 import worker_start as ws  # noqa: E402
+
+
+# Naechster: test_auftrag_bekommt_werte_oder_bricht_ab prueft Ersetzung, nicht Ortswahl.
+# Plan U6, Testliste | „je übriger Leser ein Fall in seiner vorhandenen Testdatei“.
+def test_text_ort_auftrag_aus_werkzeug(tmp_path, monkeypatch):
+    from test_worker_werte import text_orte
+    w = text_orte(tmp_path, monkeypatch)
+    monkeypatch.setattr(wp, '_REPO', w.werkstatt)
+    for root, text in ((w.werkstatt, 'alt'), (w.werkzeug, 'neu')):
+        (root / wp.AUFTRAG_REL).write_text(text, encoding='utf-8')
+    aussen = wp.Aussen(root=w.werkzeug)
+    assert aussen.lesen(wp.AUFTRAG_REL, True) == 'neu'
+    assert aussen.auftrag_root == w.werkzeug
+
 from _ort_hilfe import wurzeln as _ort_wurzeln  # noqa: E402
 
 _ARCHIV = _ort_wurzeln.ARCHIV_ORDNER

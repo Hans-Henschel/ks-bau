@@ -174,13 +174,13 @@ try {
         'scripts/review_antrag.py'='bot\review_antrag.py'
         'scripts/absender_vormerkung.py'='bot\absender_vormerkung.py'
     }
-    # Resolve ONLY the role via the common workshop selector, never via $Quelle by default.
+    # Resolve ONLY the role via the machine text selector, never via $Quelle by default.
     # Relative -Quelle and -Python keep their meaning from the caller's start directory.
     # -P excludes Python's implicit start/script directory (Python >= 3.11).
     # Unlike -I it preserves explicit PYTHONPATH dependencies of partial code copies.
     # The required scripts directory is inserted explicitly by both entry points.
     if (-not $RollenWurzel) {
-        $rootJson = & $Python -P -c 'import sys,json; sys.path.insert(0,sys.argv[1]); from worker_tafel import werkstatt_wurzel,werkstatt_pruefen; print(json.dumps(str(werkstatt_pruefen(werkstatt_wurzel()))))' (Split-Path $PSScriptRoot -Parent)
+        $rootJson = & $Python -P -c 'import sys,json; sys.path.insert(0,sys.argv[1]); from worker_werte import text_wurzel; from worker_tafel import werkstatt_wurzel,werkstatt_pruefen; print(json.dumps(str(werkstatt_pruefen(text_wurzel(werkstatt_wurzel())))))' (Split-Path $PSScriptRoot -Parent)
         if ($LASTEXITCODE -ne 0) { throw 'Rollen-Quelle nicht bestimmbar' }
         $RollenWurzel = $rootJson | ConvertFrom-Json
     }

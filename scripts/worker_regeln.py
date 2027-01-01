@@ -303,13 +303,13 @@ def paar_prompt_bauen(auftrag, gruppe):
 
 
 def auftrag_text_lesen(root, rel):
-    """Auftrag aus dem Aufruf-Ordner, Werte beim Lesen eingesetzt.
+    """Auftrag vom Rechner-Text-Ort, Werte beim Lesen eingesetzt.
 
     Fehlender Wert: lauter Abbruch (Name und Ort zum Eintragen), nie ein Modell-Aufruf
     mit offener Lücke und nie halbfertiger Text. Ohne @@{...} bleibt der Text wie heute.
     """
     import worker_werte
-    pfad = Path(root) / rel
+    pfad = Path(worker_werte.text_wurzel(root)) / rel
     if not pfad.is_file():
         raise Abbruch("Auftrag %s fehlt" % rel)
     try:

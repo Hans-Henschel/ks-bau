@@ -1,7 +1,7 @@
 """Worker-Texte mit eigenen Werten lesen; Git-Muster auf Gleichlauf pruefen.
 
 Keine Zugangsdaten: die Namensliste enthaelt nur neutrale Vorgaben oder null.
-Ohne @@{...} werden weder Namensliste noch Rechner-Datei geoeffnet.
+Ohne @@{...} liest einsetzen() keine Werte; die Orts-Wahl liest nur den Rechner-Schalter.
 """
 from __future__ import annotations
 
@@ -138,13 +138,33 @@ def einsetzen(text, herkunft):
     return _einsetzen(text, herkunft, laden(), ablage_zustand.pfad(RECHNER_DATEI))
 
 
+def text_ort():
+    """Rechnerweiter Schalter; fehlende Datei/Feld bedeutet unveraendert Werkstatt."""
+    datei = Path(ablage_zustand.pfad(RECHNER_DATEI))
+    if not datei.exists():
+        return 'werkstatt'
+    roh = _bytes(datei)
+    _json(roh, datei)  # derselbe Datei-Vertrag wie beim Laden eigener Werte
+    ort = json.loads(roh).get('text_ort', 'werkstatt')
+    if ort not in ('werkstatt', 'werkzeug'):
+        raise WorkerFehler('Werte-Datei %s: Feld text_ort erwartet werkstatt oder werkzeug' % datei)
+    return ort
+
+
+def text_wurzel(bisher):
+    """Nur Texte umschalten; explizite Leser-Orte und Werkstatt-Daten bleiben beim Aufrufer."""
+    if text_ort() == 'werkstatt':
+        return bisher
+    return werkstatt_pruefen(Path(__file__).resolve().parents[1])
+
+
 def lesen(rel, wurzel=None):
     """rel zaehlt ab docs/worker; bytegetreue UTF-8-Dekodierung ohne newline-Umsetzung."""
     rel = str(rel)
     win = PureWindowsPath(rel)
     if not rel or Path(rel).is_absolute() or win.anchor or '..' in win.parts or '..' in Path(rel).parts:
         raise WorkerFehler('Worker-Pfad muss relativ ohne .. sein: %s' % rel)
-    root = werkstatt_pruefen(werkstatt_wurzel() if wurzel is None else wurzel)
+    root = werkstatt_pruefen(text_wurzel(werkstatt_wurzel()) if wurzel is None else wurzel)
     basis = (root / 'docs/worker').resolve()
     datei = basis / rel
     if not datei.resolve().is_relative_to(basis):

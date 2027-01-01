@@ -681,7 +681,7 @@ def soul_angleichen(bot, *, schreiben=False, repo=None, bots_dir=None, jetzt=Non
     if not BOT_NAME.fullmatch(bot):
         raise WorkerFehler("Bot-Name ungültig: %r" % bot)
     repo = Path(repo) if repo else worker_tafel.werkstatt_pruefen(_REPO)
-    quelle = repo / "docs" / "worker" / "bots" / ("%s.SOUL.md" % bot)
+    quelle = Path(worker_werte.text_wurzel(repo)) / "docs" / "worker" / "bots" / ("%s.SOUL.md" % bot)
     ordner = Path(bots_dir or Path.home() / ".orca" / "bots") / bot
     ziel = ordner / "SOUL.md"
     if not quelle.is_file():

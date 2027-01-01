@@ -27,6 +27,25 @@ def offline(monkeypatch):
     monkeypatch.setattr(socket.socket, "connect", verboten)
 
 
+# Naechster: test_main_echter_einstieg_nimmt_inventar prueft keine zwei Quellen-Fassungen.
+# Plan U6, Testliste | „je übriger Leser ein Fall in seiner vorhandenen Testdatei“.
+def test_text_ort_quellen_aus_werkzeug(tmp_path, monkeypatch):
+    from test_worker_werte import text_orte
+    from test_worker_werte_beispiele import _neuerungen
+    w = text_orte(tmp_path, monkeypatch)
+    assert _neuerungen(w, w.werkzeug, monkeypatch) == 'NEBEN'
+    gesehen = []
+    monkeypatch.setattr(pl, '__file__', str(w.werkzeug / 'scripts/programm_liste.py'))
+    monkeypatch.setattr(pl, 'Befehle', lambda root: None)
+    monkeypatch.setattr(pl, 'Register', lambda: None)
+    monkeypatch.setattr(pl, 'inventar', lambda *a, **kw: {'programme': [{}], 'warnungen': []})
+    monkeypatch.setattr(pl, 'quellen_aufloesen', lambda inv, register, zuordnung: gesehen.append(zuordnung))
+    monkeypatch.setattr(pl, 'installiert_lesen', lambda *a: None)
+    monkeypatch.setattr(pl, 'werkzeugnamen_zuordnen', lambda *a: None)
+    assert pl.main(['--json']) == 0
+    assert gesehen == [{'probe': {'grund': 'NEBEN'}}]
+
+
 def test_inventar_alle_fundwege(tmp_path):
     (tmp_path / "scripts").mkdir()
     (tmp_path / "scripts/cli_adapter.py").write_text('CLIS = {"claude": {}, "codex": {}, "opencode": {}, "pi": {}, "agy": {}}\n')

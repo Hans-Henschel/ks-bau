@@ -40,6 +40,17 @@ def installieren(tmp_path, quelle, trocken=False, admin=True, *extra):
 # Naechster: test_installiert_wrapper_sperrliste_schreibskript_probe_skript_und_antrag_mit_gleichen_bytes
 # gibt -Quelle vor und prueft keine abweichende Rollen-Kopie. Plan U1 Beispiel 3:
 # „benutzt jedes der vier die Fassung aus der Werkstatt“.
+# Naechster: test_ohne_quelle_kommt_die_rolle_vom_auftragsort prueft Schalter aus.
+# Plan U6, Testliste | „je übriger Leser ein Fall in seiner vorhandenen Testdatei“.
+def test_text_ort_rolle_aus_werkzeug(tmp_path, monkeypatch):
+    from test_worker_werte import text_orte
+    from test_worker_werte_beispiele import _einrichtung
+    w = text_orte(tmp_path, monkeypatch)
+    # _einrichtung kopiert das echte Python/PS-Paar nach quelle: dies ist dessen Code-Ort.
+    # Erwartung NEBEN wird nur bei wirksamer Ortswahl statt WERKSTATT geliefert.
+    assert _einrichtung(w, tmp_path) == 'Rolle NEBEN'
+
+
 def test_ohne_quelle_kommt_die_rolle_vom_auftragsort(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from test_worker_werte_beispiele import _einrichtung

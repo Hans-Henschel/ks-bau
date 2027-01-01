@@ -15,6 +15,52 @@ import test_worker_werte_beispiele as ex
 welt = ex.welt
 
 
+def text_orte(tmp_path, monkeypatch):
+    """Zwei Fassungen und echte, abgeschirmte Rechner-Einstellung; nur Code-Ort ersetzt."""
+    from pathlib import Path
+    from types import SimpleNamespace
+    import ablage_zustand
+    import worker_werte
+    from scripts import worker_werte as paket
+    w = SimpleNamespace(werkstatt=tmp_path / 'werkstatt', werkzeug=tmp_path / 'werkzeug')
+    for root in (w.werkstatt, w.werkzeug):
+        (root / 'docs/worker').mkdir(parents=True)
+    w.rechner = Path(ablage_zustand.pfad('worker_werte_rechner.json'))
+    w.rechner.parent.mkdir(parents=True, exist_ok=True)
+    w.rechner.write_text(json.dumps({'version': 1, 'werte': {}, 'text_ort': 'werkzeug'}), encoding='utf-8')
+    monkeypatch.setenv('KS_AUFTRAG_ORT', str(w.werkstatt))
+    for m in {worker_werte, paket}:
+        monkeypatch.setattr(m, '__file__', str(w.werkzeug / 'scripts/worker_werte.py'))
+    return w
+
+
+# Naechster: test_kaputte_datei_und_unbekannter_name_brechen_ab prueft Werte, nicht text_ort.
+# Plan U6, Testliste | „Tippfehler gilt still als „wie bisher““.
+@pytest.mark.parametrize('wert', ['tippfehler', '', None, [], {}])
+def test_text_ort_tippfehler_bricht_ab(tmp_path, monkeypatch, wert):
+    import worker_werte as ww
+    w = text_orte(tmp_path, monkeypatch)
+    w.rechner.write_text(json.dumps({'version': 1, 'werte': {}, 'text_ort': wert}), encoding='utf-8')
+    (w.werkstatt / 'docs/worker/probe.md').write_text('alt', encoding='utf-8')
+    with pytest.raises(ww.WorkerFehler) as e:
+        ww.lesen('probe.md')
+    assert all(t in str(e.value) for t in (str(w.rechner), 'text_ort', 'werkstatt', 'werkzeug'))
+
+
+# Naechster: test_ausgeben_schreibt_bei_fehlendem_wert_keine_datei prueft Wertefehler, nicht Ortswahl.
+# Plan U6, Testliste | „je übriger Leser ein Fall in seiner vorhandenen Testdatei“.
+def test_text_ort_werkzeug_lesen_nimmt_code_wurzel(tmp_path, monkeypatch):
+    import worker_werte as ww
+    w = text_orte(tmp_path, monkeypatch)
+    for root, text in ((w.werkstatt, 'alt'), (w.werkzeug, 'neu')):
+        (root / 'docs/worker/probe.md').write_text(text, encoding='utf-8')
+    assert ww.lesen('probe.md') == 'neu'
+    ziel = tmp_path / 'ausgabe.md'
+    assert ww.main(['ausgeben', 'probe.md', '--ziel', str(ziel)]) == 0
+    assert ziel.read_text(encoding='utf-8') == 'neu'
+    assert ww.lesen('probe.md', w.werkstatt) == 'alt'
+
+
 @pytest.fixture(autouse=True)
 def import_zustand(monkeypatch):
     # Die isolierte Skriptkopie ergaenzt beim Import ihren scripts-Ort (H4).
@@ -329,7 +375,11 @@ def test_text_ohne_platzhalter_oeffnet_keine_wertedatei(welt, monkeypatch):
     monkeypatch.setattr(m, 'laden', lambda *a, **k: pytest.fail('Wertedatei geoeffnet'))
     text = 'Grüße\r\n@@ -1 +1 @@ @@NAME {KS_SYSTEM_ORT}\n'
     ex.vorlage(welt, 'probe.md', text)
-    assert m.lesen('probe.md') == text
+    # U6: expliziter Ort isoliert Werte-Ersetzung von der neuen Schalter-Pruefung.
+    # Kaputte Rechner-Datei ohne expliziten Ort muss nun abbrechen (Plan Technik 1).
+    assert m.lesen('probe.md', wurzel=welt.werkstatt) == text
+    with pytest.raises(m.WorkerFehler, match='Kaputte Werte-Datei'):
+        m.lesen('probe.md')
 
 
 # Naechster: Beispiel 2 nur fehlende Werte, keine kaputte Form oder unbekannte Schluessel.
