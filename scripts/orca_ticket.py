@@ -2667,10 +2667,10 @@ def ende_naht(naht, nr, *, lesend=False):
     """#6466: alte Ordner sichtbar machen; Abschluss-Entscheide bleiben im Kern."""
     from ticket_sitzung import PAPIER_PROJEKT
     from welle_merge import TICKET_REPO
-    if _skript_weg(naht) != "ks-bau":
-        return naht
     haupt = Path(naht.grundkopie_pfad(PAPIER_PROJEKT))
     if not (haupt / ".git").exists():
+        return naht            # ohne kalter-stern-Hauptordner kein zusaetzlicher Git-Aufruf
+    if _skript_weg(naht) != "ks-bau":
         return naht
     umleitung = _AltEndeNaht(naht)
     ziele = [z for z in worktrees(umleitung, lesend=lesend, nr=str(nr)) if z.nr == str(nr)]
