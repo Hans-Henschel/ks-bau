@@ -370,7 +370,7 @@ def _basis_args(tmp_path):
         # SYS-HELFER-FREIGABE-01 B.5 (E2): der Starter prueft die Bau-Freigabe
         # vor dem Graph-Start; `kimi-for-coding/k3` traegt keine. Freigegeben
         # fuer CLI opencode ist `opencode-go/deepseek-v4.1-flash`.
-        "--build-model", "opencode-go/deepseek-v4.1-flash",
+        "--build-cli", "opencode", "--build-model", "opencode-go/deepseek-v4.1-flash",
         "--plan-modell", "claude-sonnet-5-5",
         "--build-task-file", str(task), "--prompt-file", str(prompt),
         "--build-out-dir", str(bau), "--test-path", str(testdir),

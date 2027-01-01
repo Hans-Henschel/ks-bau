@@ -141,6 +141,8 @@ PROBE_QUELLE = textwrap.dedent('''\
     ap.add_argument("--state-out")
     ap.add_argument("--checkpoint-db")
     ap.add_argument("--welle-id")
+    ap.add_argument("--build-cli")
+    ap.add_argument("--build-model")
     ap.add_argument("--fortsetzen", default=None)
     a, _rest = ap.parse_known_args()
     ctrl = Path(a.state_out).parent
@@ -164,6 +166,8 @@ PROBE_QUELLE = textwrap.dedent('''\
 
     class S(TypedDict, total=False):
         welle_id: str
+        build_cli: str
+        build_model: str
         steuer_profil_name: str
         plan: str
         ergebnis: str
@@ -219,6 +223,7 @@ PROBE_QUELLE = textwrap.dedent('''\
         c.invoke(None, config=cfg)
     else:
         c.invoke({"plan": "", "welle_id": a.welle_id,
+                  "build_cli": a.build_cli, "build_model": a.build_model,
                   "steuer_profil_name": "test",
                   "steuer_profil_halt_vor": halt_vor,
                   "erwarteter_plan_fp": fp if halt_vor else ""}, config=cfg)
@@ -378,7 +383,7 @@ class _Umg:
             # SYS-HELFER-FREIGABE-01 B.5 (E2): der Starter prueft die Bau-Freigabe
             # vor dem Graph-Start; `kimi-for-coding/k3` traegt keine. Freigegeben
             # fuer CLI opencode ist `opencode-go/deepseek-v4.1-flash`.
-            "--build-model", "opencode-go/deepseek-v4.1-flash",
+            "--build-cli", "opencode", "--build-model", "opencode-go/deepseek-v4.1-flash",
             "--plan-modell", "claude-sonnet-5-5",
             "--build-task-file", str(task), "--prompt-file", str(prompt),
             "--konzept-doc", "keins", "--hauptplan-doc", str(prompt),

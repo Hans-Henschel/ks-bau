@@ -36,6 +36,8 @@ exit_code, stdout_text, stderr_text = uebernehmen(a)
 
 `build` reicht sein `--out-dir` nur bei eingeschaltetem Verteiler an den Adapter durch. Liegt das aufgelöste Schreibziel in einem anderen Git-Repo (auch relativ oder über eine Verknüpfung), reist dieses Repo als Werkstück mit. Ohne Git bleibt der Bau mit Projekt-Meldezeile und regulärem Adapter-Einlass örtlich. Das Arbeitsverzeichnis bleibt davon unberührt. Ein internes Schreibziel wird weiterhin verteilt; ausgeschaltet bleibt der bisherige Adapter-Aufruf unverändert.
 
+Bei Adapter-Aufrufen reisen `--pruefung-id` und `--wahl-grund` unverändert mit, zählen aber weder zur Auftrags-Identität noch zum Fingerabdruck (`packen() in scripts/verteiler.py`). Ein geänderter Wahl-Grund oder eine neue Prüf-Kennung erzeugt also keinen zweiten bezahlten Auftrag. Bei freien Befehlen über `lauf` zählen dieselben Argumente dagegen vollständig zu Identität und Fingerabdruck: Dort ist ihre Bedeutung nicht als Adapter-Metadatum festgelegt.
+
 `--main-root` und die örtliche Puls-Datei reisen nicht mit; der echte Adapter auf dem Worker bekommt eine eigene Puls-Datei. Der Python-Pfad wird durch den des Workers ersetzt.
 
 `config/verteiler.json`:
