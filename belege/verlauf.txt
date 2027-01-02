@@ -185,3 +185,4 @@
    weg (10088, 7080, 'MoUsoCoreWorker.exe', 'running', 24, 0, 10)
 01:23:47 cpu=99.3 frei_mb=13180 swap%=22.2 n=157 runner={'Runner.Worker.exe': (1412, 'running', 6), 'Runner.Listener.exe': (2020, 'running', 2)}
    weg (692, 952, 'sppsvc.exe', 'running', 17, 1, 10)
+01:23:54 cpu=99.8 frei_mb=13125 swap%=22.2 n=163 runner={'Runner.Worker.exe': (1412, 'running', 6), 'Runner.Listener.exe': (2020, 'running', 2)}
