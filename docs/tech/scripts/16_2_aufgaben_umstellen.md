@@ -24,6 +24,12 @@ Werkzeug-Kopie zur jetzigen Kopie, je mit Unterordner. Ein Arbeitsordner am jetz
 beider bleibt, Auslöser und Konto auch. Ein Arbeitsordner des Hauptordners zieht nie in die Kopie:
 `set_phase_prom.py` fragt `gh` ohne Repo-Angabe und läse dort die Tickets des falschen Repos.
 
+**Voraussetzung `KS_SYSTEM_ORT` im laufenden Fenster:** Die Orte kommen allein aus dieser Variable und der
+Regel alt/neu (`grundkopien()` in `scripts/wurzeln.py`); `KS_MAIN_ROOT`, `MAIN_ROOT`, `REPO_ROOT` und
+`KS_FREMD_ABLAGE` zählen nicht. Liegt ein Arbeitsordner unter einem Ordnernamen der Grundkopien und fehlt die
+Variable, sind Hauptordner und Kopie derselbe Ort oder steht an einem kein Klon, ist das ein Hindernis.
+Handgriff: `KS_SYSTEM_ORT` als Benutzer-Variable setzen und ein neues Fenster öffnen.
+
 **Vor der ersten Änderung geprüft:** Ziel ist ein Werkzeug-Klon (`ist_werkzeug_klon()`), `KS_SYSTEM_ORT` ist
 Benutzer- oder Rechner-Variable, jedes Skript liegt in der Kopie, jeder neue Arbeitsordner ist vorhanden,
 je Aufgabe ist die Aufgaben-Datei zum
@@ -75,8 +81,9 @@ Sicherung ab, nennt es ein Hinweis.
 
 **Deaktivierte Aufgabe, Dauerläufer läuft:** Hindernis vor der ersten Änderung; er wird nicht beendet.
 
-**`--zurueck`:** Fehlt eine Aufgabe oder ihr altes Skript, wird nur diese übersprungen (`UEBERSPRUNGEN: …`), die
-übrigen werden zurückgestellt, Exit 1. Fehlende Rechte brechen weiter vor der ersten Änderung ab.
+**`--zurueck`:** Fehlt eine Aufgabe, ihr altes Skript oder der gesicherte Arbeitsordner, auf den sie zurück
+müsste, wird nur diese übersprungen (`UEBERSPRUNGEN: …`): Sie bleibt unverändert, ihr Dauerläufer wird nicht
+beendet. Die übrigen werden zurückgestellt, Exit 1. Fehlende Rechte brechen weiter vor der ersten Änderung ab.
 
 **Fehler:** Die betroffene Aufgabe bekommt ihr vorheriges XML zurück (nur wenn sie nicht schon darauf steht), ein
 beendeter Dauerläufer startet wieder, auch wenn das Zurückschreiben scheitert und die Aufgabe nachweislich die alte

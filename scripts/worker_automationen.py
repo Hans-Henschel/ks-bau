@@ -891,15 +891,11 @@ def _andere_fundstellen(texte, haupt):
     return [t[0] for text in texte.values() if text for t in re.finditer(muster, text, _PFAD_FLAGS)]
 
 
-def _grundkopie_quellen(haupt, ziel):
+def _grundkopie_quellen(orte, ziel):
     """Alle Orte, an denen ein Wecker Hauptordner oder Werkzeug-Kopie suchen kann (alt und neu), ohne das Ziel."""
     def form(ort):
         return os.path.normcase(os.path.normpath(ort))
 
-    try:
-        orte = (haupt,) + wurzeln.grundkopie_orte()
-    except wurzeln.WurzelFehler as exc:
-        raise WorkerFehler(str(exc)) from exc
     return list({form(o): o for o in orte if form(o) != form(ziel)}.values())
 
 
@@ -1054,7 +1050,15 @@ def umstellen(*, ausfuehren=False, nur=None, zurueck=False, orca=orca_lauf, ausg
     if ausfuehren and not aus_kopie:
         raise WorkerFehler("--ausfuehren läuft nur aus der Werkzeug-Kopie: python %s/scripts/worker_automationen.py "
                            "umstellen (nichts geändert)" % ziel_ordner.as_posix())
-    haupt, ziel = wecker_hauptordner(), ziel_ordner.as_posix()
+    try:
+        orte = wurzeln.grundkopien()
+    except wurzeln.WurzelFehler as exc:
+        raise WorkerFehler(str(exc)) from exc
+    # Quell-Orte haengen allein an KS_SYSTEM_ORT. `wecker_hauptordner()` nennt ohne uebersteuernde Variable
+    # denselben Ort; ist eine gesetzt, zaehlt nur die Regel.
+    uebersteuert = any((os.environ.get(n) or "").strip() for n in ("REPO_ROOT", *wurzeln.ENV_STATE_ROOT))
+    haupt = Path(orte.hauptordner).as_posix() if uebersteuert else wecker_hauptordner()
+    ziel = ziel_ordner.as_posix()
     if os.path.normcase(os.path.realpath(haupt)) == os.path.normcase(os.path.realpath(ziel)):
         raise WorkerFehler("Hauptordner und Werkzeug-Kopie sind derselbe Ort: %s" % ziel)
     ausgabe("Hauptordner %s · Ziel %s%s" % (haupt, ziel, " · zurück" if zurueck else ""))
@@ -1066,7 +1070,7 @@ def umstellen(*, ausfuehren=False, nur=None, zurueck=False, orca=orca_lauf, ausg
         if not wecker:
             raise WorkerFehler("kein Wecker namens %r" % nur)
 
-    quellen = _grundkopie_quellen(haupt, ziel)
+    quellen = _grundkopie_quellen((haupt, *orte.haupt_orte, *orte.kopie_orte), ziel)
 
     def umgestellt(stand):
         """Derselbe Stand mit getauschtem Skript-Pfad in Auftragstext und Vorpruefung."""

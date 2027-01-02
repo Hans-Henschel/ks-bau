@@ -75,30 +75,14 @@ def _mit_rechnerwerten(namen, werte):
 
 
 def _grundkopie_ordner(name):
-    """Pfad der Grundkopie unter dem System-Ort mit `/`; nicht bestimmbar oder ausserhalb: WorkerFehler."""
+    """Pfad der Grundkopie unter dem System-Ort mit `/` (`wurzeln.grundkopien`); nicht bestimmbar: WorkerFehler."""
     import wurzeln
     try:
-        # Wie `wurzeln.loesch_schutz`: ohne Ortsvariable gilt der ueber Git gefundene Hauptordner (`env={}`).
-        # Ist das die Werkzeug-Kopie, waeren beide Werte falsch.
-        if (not any((os.environ.get(n) or '').strip() for n in wurzeln.ENV_SYSTEM_ORT)
-                and wurzeln.ist_werkzeug_klon(wurzeln.systemorte(env={}).hauptordner)):
-            raise WorkerFehler('Wert %s nicht bestimmbar: ohne KS_SYSTEM_ORT gaelte die Werkzeug-Kopie als '
-                               'Hauptordner' % name)
-        orte = wurzeln.systemorte()
-        pfad =(orte.hauptordner if name == 'BOT_HAUPT_ORDNER'
-                else wurzeln.code_grundkopie(orte.fremd_ordner))
+        orte = wurzeln.grundkopien(klone=True)
     except wurzeln.WurzelFehler as exc:
         raise WorkerFehler('Wert %s nicht bestimmbar: %s' % (name, exc)) from exc
-    for meldung in orte.meldungen:
-        print('WARNUNG · %s: %s' % (name, meldung), file=sys.stderr)
-    try:
-        rel = Path(pfad).relative_to(orte.system_ort).as_posix()
-    except ValueError as exc:
-        raise WorkerFehler('Wert %s nicht bestimmbar: %s liegt nicht unter dem System-Ort %s' %
-                           (name, pfad, orte.system_ort)) from exc
-    if rel == '.':
-        raise WorkerFehler('Wert %s nicht bestimmbar: %s ist der System-Ort selbst' % (name, pfad))
-    return rel
+    pfad = orte.hauptordner if name == 'BOT_HAUPT_ORDNER' else orte.werkzeug_kopie
+    return Path(pfad).relative_to(orte.system_ort).as_posix()
 
 
 def _einsetzen(text, herkunft, werte, datei):
@@ -110,12 +94,14 @@ def _einsetzen(text, herkunft, werte, datei):
     werte = dict(werte, **{n: _grundkopie_ordner(n) for n in namen
                            if n in GRUNDKOPIE_NAMEN and n in werte and werte[n] is None})
     for n in GRUNDKOPIE_NAMEN:
-        # Stehen unzitiert in Bash-Regeln hinter BOT_ORT_BASH.
+        # Stehen unzitiert in Bash-Regeln hinter BOT_ORT_BASH und in Rechte-Mustern: nur feste Namen, kein
+        # Platzhalter- oder Shell-Zeichen. Der End-Punkt-Ausschluss deckt . und .. mit ab.
         if n in namen and (werte.get(n) or '').strip() and (
-                not re.fullmatch(r'[^/\\:\s]+(?:/[^/\\:\s]+)*', werte[n])
+                not re.fullmatch(r'[\w.-]+(?:/[\w.-]+)*', werte[n])
                 or any(t.endswith('.') for t in werte[n].split('/'))):
-            raise WorkerFehler('Wert %s in %s: erwartet Ordner/Unterordner unter dem System-Ort, mit /, ohne '
-                               'Leerzeichen, Laufwerk, . oder .. (Quelle %s)' % (n, datei, herkunft))
+            raise WorkerFehler('Wert %s in %s: erwartet Ordner/Unterordner unter dem System-Ort, mit /, je '
+                               'Teilstueck nur Buchstaben, Ziffern und _ . -, kein . oder .., kein End-Punkt '
+                               '(Quelle %s)' % (n, datei, herkunft))
     fehlt = sorted(n for n in namen if not (werte.get(n) or '').strip())
     if fehlt:
         raise WorkerFehler('Fehlende oder leere Werte in %s: %s; eintragen in %s' %

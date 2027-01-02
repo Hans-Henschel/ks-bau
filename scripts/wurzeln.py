@@ -905,11 +905,54 @@ def grundkopie_orte_je(*, system_ort=None, env=None) -> tuple:
     return tuple(dict.fromkeys(haupt)), kopie
 
 
-def grundkopie_orte(*, system_ort=None, env=None) -> tuple:
-    """Alle alten und neuen Orte beider Grundkopien (Hauptordner und Werkzeug-Kopie), ob vorhanden oder nicht.
-    Fuer Umsteller: wer dort noch hinzeigt, zeigt nach einem Umzug womoeglich ins Leere."""
-    haupt, kopie = grundkopie_orte_je(system_ort=system_ort, env=env)
-    return tuple(dict.fromkeys(haupt + kopie))
+@dataclass(frozen=True)
+class Grundkopien:
+    """Die zwei Grundkopien (jetzt) und alle Orte, an denen sie je liegen koennen."""
+
+    system_ort: str
+    hauptordner: str
+    werkzeug_kopie: str
+    haupt_orte: tuple
+    kopie_orte: tuple
+
+
+ORTS_HANDGRIFF = "Handgriff: KS_SYSTEM_ORT als Benutzer-Variable setzen und ein neues Fenster oeffnen"
+
+
+def grundkopien(*, env=None, klone=False) -> Grundkopien:
+    """Die eine Ortsregel fuer alles, was einen Ort der Grundkopien weitergibt (Rechte, Wecker, Aufgaben):
+    allein `KS_SYSTEM_ORT` des laufenden Prozesses und die Regel alt/neu. Andere Orts-Variablen des
+    Aufrufers (`KS_MAIN_ROOT`, `MAIN_ROOT`, `REPO_ROOT`, `KS_FREMD_ABLAGE`) zaehlen nicht.
+
+    `klone=True`, wenn die Orte selbst ausgegeben oder eingetragen werden: dann muss an beiden ein Klon
+    stehen. Wer nur alte Pfade ersetzt, braucht das nicht (ein verlassener Ort ist gerade der Anlass)."""
+    env = os.environ if env is None else env
+    nur = {n: env[n] for n in ENV_SYSTEM_ORT if (env.get(n) or "").strip()}
+    if not nur:
+        raise WurzelFehler("Grundkopien nicht bestimmbar: KS_SYSTEM_ORT fehlt in diesem Fenster. %s"
+                           % ORTS_HANDGRIFF)
+    orte = systemorte(env=nur)
+    kopie = code_grundkopie(orte.fremd_ordner, env=nur)
+
+    def ziel(pfad):
+        return os.path.normcase(os.path.realpath(pfad))
+
+    if ziel(orte.hauptordner) == ziel(kopie):
+        raise WurzelFehler("Grundkopien nicht bestimmbar: Hauptordner und Werkzeug-Kopie sind derselbe Ort %s. "
+                           "%s" % (kopie, ORTS_HANDGRIFF))
+    for pfad in (orte.hauptordner, kopie) if klone else ():
+        if not pfad_steht(os.path.join(pfad, ".git")):
+            raise WurzelFehler("Grundkopien nicht bestimmbar: an %s steht kein Klon. %s" % (pfad, ORTS_HANDGRIFF))
+    haupt_orte, kopie_orte = grundkopie_orte_je(env=nur)
+    return Grundkopien(orte.system_ort, orte.hauptordner, kopie, haupt_orte, kopie_orte)
+
+
+def nennt_grundkopie(pfad) -> bool:
+    """Kann `pfad` in einer Grundkopie liegen (alter oder neuer Ordnername)? Ohne Ortsvariable beantwortbar:
+    nein heisst, kein Umzug beruehrt ihn."""
+    teile = [t.casefold() for t in re.split(r"[/\\]+", str(pfad).strip('"')) if t]
+    paare = {(PAPIER_ORDNERNAME, KLON_PAAR[1]), (CODE_ORDNERNAME, KLON_PAAR[1])}
+    return HAUPTORDNER_NAME.casefold() in teile or any(p in paare for p in zip(teile, teile[1:]))
 
 
 def neues_dach(projekt: str, *, system_ort=None, env=None):

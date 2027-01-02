@@ -275,16 +275,20 @@ und **ohne jedes Leerzeichen**, weil der Pfad unzitiert in Bash-Regeln steht.
 `BOT_HAUPT_ORDNER` (Hauptordner) und `BOT_KOPIE_ORDNER` (Werkzeug-Kopie) sind
 Pfade **unter** dem System-Ort mit Vorwärts-Schrägstrichen und stehen in den
 Mustern hinter `BOT_ORT_BASH` bzw. `BOT_ORT_RECHTE`. Sie brauchen keinen Eintrag:
-`einsetzen()` berechnet sie, wenn ein Text sie benutzt, aus `systemorte()` und
-`code_grundkopie()` in `scripts/wurzeln.py` (unverändert `Bau_System` und
+`einsetzen()` berechnet sie, wenn ein Text sie benutzt, mit `grundkopien()` aus
+`scripts/wurzeln.py` (unverändert `Bau_System` und
 `Bau_System.fremd/ks-bau/_haupt`, nach dem Umzug `kalter-stern/_haupt` und
-`ks-bau/_haupt`). Liegt der Ordner nicht unter dem System-Ort oder ist er nicht
-bestimmbar, bricht der Aufruf laut ab. Ein Eintrag in der Rechner-Datei geht vor
-(ohne Leerzeichen, Laufwerk, `.` und `..`). Die neue Werkzeug-Kopie wird nur mit
-gesetztem `KS_SYSTEM_ORT` erkannt. Fehlt die Variable und ist der über Git gefundene
-Hauptordner die Werkzeug-Kopie selbst (Aufruf aus der Kopie), bricht der Aufruf laut ab,
-statt Rechte auszugeben, die auf keinen Befehl passen. `gleichlauf` berechnet die beiden Werte ebenso:
-Nach einem Umzug meldet er Werkstatt-Texte, die noch den alten Ordner nennen.
+`ks-bau/_haupt`). Ein Eintrag in der Rechner-Datei geht vor: je Teilstück nur
+Buchstaben, Ziffern und `_ . -`, kein `.`/`..`, kein End-Punkt; sonst lauter Abbruch.
+
+**Voraussetzung:** `KS_SYSTEM_ORT` ist im laufenden Fenster gesetzt. Nur daraus und aus
+der Regel alt/neu entstehen die Orte; `KS_MAIN_ROOT`, `MAIN_ROOT`, `REPO_ROOT` und
+`KS_FREMD_ABLAGE` zählen nicht. Fehlt die Variable, sind beide Orte derselbe oder steht
+an einem kein Klon, bricht der Aufruf laut ab. Handgriff: `KS_SYSTEM_ORT` als
+Benutzer-Variable setzen und ein neues Fenster öffnen. Dieselbe Regel liefert die
+Quell-Orte für `umstellen` der Wecker und die Aufgaben- und Cockpit-Umsteller.
+`gleichlauf` berechnet die beiden Werte ebenso: Nach einem Umzug meldet er
+Werkstatt-Texte, die noch den alten Ordner nennen.
 
 ### Nach einem Umzug der Grundkopien
 
@@ -297,7 +301,8 @@ In dieser Reihenfolge, auf dem Rechner mit Bots und Weckern:
    dem Ziel. Zeilen „nennt einen Ort, den es nicht gibt“ (Exit 1) von Hand klären.
    `umstellen --zurueck` lässt einen Wecker aus, dessen Sicherung an diesen Orten Skripte nennt,
    die es nicht gibt (genannt, Exit 1, die Sicherung bleibt).
-4. **Cockpit:** `python scripts/cockpit_umstellen.py` aus der neuen Kopie.
+4. **Cockpit:** `python scripts/cockpit_umstellen.py` aus der neuen Kopie. `--zurueck` ändert nichts,
+   wenn Skript oder Arbeitsordner einer Sicherung fehlen (genannt, Exit 1).
 5. **Aufgaben:** `python scripts/aufgaben_umstellen.py` (Trockenlauf), dann `--ausfuehren`
    im Administrator-Fenster. Ein Arbeitsordner unter einem alten Ort zieht mit: vom Hauptordner
    zum jetzigen Hauptordner, von der Werkzeug-Kopie zur jetzigen Kopie (Details in 16.2).

@@ -60,7 +60,7 @@ def regelzahl(rel):
 
 
 # Rueckverfolgung: Plan B'8, P-B'8-6 Teil 2 Punkt 4 | "Stellen mit fest eingetragenem Pfad der Werkzeug-Kopie"
-def test_bot_texte_folgen_dem_ort_der_grundkopien(welt, monkeypatch):
+def test_bot_texte_folgen_dem_ort_der_grundkopien(welt):
     rechner_werte()
     klon(welt.ort, ALT[0]), klon(welt.ort, ALT[1])
     vorher = {rel: regelzahl(rel) for rel in VORLAGEN if rel.endswith(".json")}
@@ -77,14 +77,10 @@ def test_bot_texte_folgen_dem_ort_der_grundkopien(welt, monkeypatch):
     for teil in NEU:
         assert "%s/%s/scripts/worker_start.py" % (ORT_TEXT, teil) in waechter
     assert {rel: regelzahl(rel) for rel in vorher} == vorher
-    # Ein Eintrag in der Rechner-Datei geht vor; ein Ordner ausserhalb des System-Orts bricht ab.
+    # Ein Eintrag in der Rechner-Datei geht vor. KS_FREMD_ABLAGE verschiebt den Wert nicht mehr (frueher Abbruch
+    # ausserhalb des System-Orts); das prueft test_ort_kommt_nur_aus_der_ortsvariable.
     rechner_werte(BOT_KOPIE_ORDNER="eigen/kopie")
     assert "%s/eigen/kopie/scripts/" % ORT_TEXT in fertig("docs/worker/bots/ks-waechter.settings.json")
-    rechner_werte()
-    monkeypatch.setenv("KS_FREMD_ABLAGE", str(ordner(welt.ort.parent, welt.ort.name + "-fremd")))
-    with pytest.raises(ww.WorkerFehler) as fehler:
-        fertig("docs/worker/bots/ks-waechter.settings.json")
-    assert "BOT_KOPIE_ORDNER" in str(fehler.value)
 
 
 # Rueckverfolgung: Plan B'8, P-B'8-6 Teil 2 Punkt 4 | "Stellen mit fest eingetragenem Pfad der Werkzeug-Kopie"
@@ -168,6 +164,8 @@ def test_aufgaben_nehmen_den_arbeitsordner_mit(welt, capsys):
         (ordner(kopie, "scripts") / name).write_text("", encoding="utf-8")
     alt_haupt, alt_kopie, fremd = welt.ort / ALT[0], welt.ort / ALT[1], welt.ort / "anderswo"
     (ordner(alt_haupt, "scripts") / "langfuse_modell_bericht.py").write_text("", encoding="utf-8")
+    ordner(alt_haupt, ".git")
+    ordner(alt_kopie, "scripts")      # der Rueckweg geht nur auf Ordner, die es gibt
     aufgaben = ta.Welt()
 
     def lege(name, arbeitsordner, argumente=None):
@@ -183,6 +181,7 @@ def test_aufgaben_nehmen_den_arbeitsordner_mit(welt, capsys):
     # Ohne Umzug des Hauptordners bleibt ein Arbeitsordner dort stehen.
     im_haupt = aufgaben.aufgaben["KS_set_phase"].replace(str(alt_kopie / "scripts"), str(alt_haupt))
     assert au._umgestellt("KS_set_phase", im_haupt, kopie)[0] is None
+    (alt_haupt / ".git").rmdir()
     klon(welt.ort, NEU[0])
 
     def arbeitsordner(name):
@@ -259,16 +258,14 @@ def test_ohne_ortsvariable_keine_falschen_rechte(welt, monkeypatch):
     haupt, kopie = klon(welt.ort, ALT[0]), klon(welt.ort, ALT[1])
     monkeypatch.setattr(w, "_origin_adresse", lambda pfad, *a: (0, "https://example.invalid/t/ks-bau.git"))
     monkeypatch.delenv("KS_SYSTEM_ORT")
-    # Gefundener Hauptordner ist der Hauptordner: ohne Variable wie bisher.
-    monkeypatch.setattr(w, "_BAU_SYSTEM_MAIN_ROOT", haupt.as_posix())
-    assert ww.einsetzen("@@{BOT_HAUPT_ORDNER}|@@{BOT_KOPIE_ORDNER}", "probe.md") == "|".join(ALT)
-    # Der Aufruf kommt aus der Werkzeug-Kopie: die Regel hielte sie selbst fuer den Hauptordner.
-    monkeypatch.setattr(w, "_BAU_SYSTEM_MAIN_ROOT", kopie.as_posix())
-    for name in ("BOT_HAUPT_ORDNER", "BOT_KOPIE_ORDNER"):
+    # Ohne Variable nie: weder vom Hauptordner noch aus der Werkzeug-Kopie gefunden.
+    for gefunden in (haupt, kopie):
+        monkeypatch.setattr(w, "_BAU_SYSTEM_MAIN_ROOT", gefunden.as_posix())
+        for name in ("BOT_HAUPT_ORDNER", "BOT_KOPIE_ORDNER"):
+            with pytest.raises(ww.WorkerFehler):
+                ww.einsetzen("@@{%s}" % name, "probe.md")
         with pytest.raises(ww.WorkerFehler):
-            ww.einsetzen("@@{%s}" % name, "probe.md")
-    with pytest.raises(ww.WorkerFehler):
-        fertig("docs/worker/bots/ks-waechter.settings.json")
+            fertig("docs/worker/bots/ks-waechter.settings.json")
 
 
 # Rueckverfolgung: Plan B'8, P-B'8-6 Teil 2 Punkt 4 | "Stellen mit fest eingetragenem Pfad der Werkzeug-Kopie"
@@ -299,3 +296,142 @@ def test_rueckweg_der_wecker_prueft_die_skripte(welt, monkeypatch):
     aus = []
     assert wau.umstellen(ausfuehren=True, zurueck=True, orca=orca, ausgabe=aus.append) == wau.EXIT_OK, aus
     assert len(orca.edits()) == 2 and alt_haupt.as_posix() + "/scripts/" in orca.stand[0]["prompt"], aus
+
+
+# Rueckverfolgung: Plan B'8, P-B'8-6 Teil 2 Punkt 4 | "Stellen mit fest eingetragenem Pfad der Werkzeug-Kopie"
+def test_rechte_werte_lassen_keine_platzhalter_zu(welt):
+    klon(welt.ort, ALT[0]), klon(welt.ort, ALT[1])
+    spaeher = "docs/worker/bots/ks-spaeher.settings.json"
+    for name in ("BOT_HAUPT_ORDNER", "BOT_KOPIE_ORDNER"):
+        for wert in ("**", "*", "a/*", "a?", "a[1]", "a{b}", "a(b)", 'a"b', "a'b", "a$b", "a;b", "a&b", "a|b",
+                     "a%b%", "a!", "a,b", "..", "a/..", "./a", "a./b", "a.", "/a", "a/", "a//b", "C:/a", "a b"):
+            rechner_werte(**{name: wert})
+            with pytest.raises(ww.WorkerFehler) as fehler:
+                ww.einsetzen("@@{%s}" % name, "probe.md")
+            assert name in str(fehler.value), wert
+        rechner_werte(**{name: "**"})
+        with pytest.raises(ww.WorkerFehler):
+            fertig(spaeher)
+    rechner_werte(BOT_HAUPT_ORDNER="Eigen_1/k-2.alt/Ordner")
+    assert ww.einsetzen("@@{BOT_HAUPT_ORDNER}", "probe.md") == "Eigen_1/k-2.alt/Ordner"
+
+
+# Rueckverfolgung: Plan B'8, P-B'8-6 Teil 2 Punkt 4 | "Stellen mit fest eingetragenem Pfad der Werkzeug-Kopie"
+def test_ort_kommt_nur_aus_der_ortsvariable(welt, monkeypatch, capsys):
+    rechner_werte()
+    haupt, kopie = klon(welt.ort, ALT[0]), klon(welt.ort, ALT[1])
+    ticket = klon(welt.ort, "Bau_System.worktrees", "4611")
+    probe = "@@{BOT_HAUPT_ORDNER}|@@{BOT_KOPIE_ORDNER}"
+    waechter = "docs/worker/bots/ks-waechter.settings.json"
+    soll = fertig(waechter)
+    for name in ("KS_MAIN_ROOT", "MAIN_ROOT", "REPO_ROOT", "KS_FREMD_ABLAGE"):
+        for ziel in (ticket, kopie):
+            monkeypatch.setenv(name, str(ziel))
+            assert ww.einsetzen(probe, "probe.md") == "|".join(ALT), name
+            assert fertig(waechter) == soll, name
+            monkeypatch.delenv(name)
+    for name in ("KS_MAIN_ROOT", "MAIN_ROOT", "REPO_ROOT"):
+        monkeypatch.setenv(name, str(ticket))
+    werkzeug, aufgaben = aufgaben_welt(welt, KS_set_phase=haupt)
+    vorher = dict(aufgaben.aufgaben)
+    # Die neue Kopie allein: der Arbeitsordner im Hauptordner bleibt, trotz der Variablen des Aufrufers.
+    assert au.main(["--ausfuehren"], aussen=aufgaben, klon=werkzeug) == 0, capsys.readouterr().out
+    assert steht_in(aufgaben, "KS_set_phase") == str(haupt)
+    assert w.grundkopien().hauptordner == haupt.as_posix()
+    aufgaben.aufgaben = dict(vorher)
+    # Wecker: ein Ticket-Ordner aus REPO_ROOT ist weder Hauptordner noch Quell-Ort.
+    monkeypatch.setattr(w, "_origin_adresse", lambda pfad, *a: (0, "https://example.invalid/t/ks-bau.git"))
+    skripte(kopie), skripte(ticket)
+    monkeypatch.setattr(wau, "_HERE", kopie / "scripts")
+    orca = Orca([wecker(ticket.as_posix(), "KS-Worker-a", 1), wecker(haupt.as_posix(), "KS-Worker-b", 2)])
+    aus = []
+    wau.umstellen(ausfuehren=True, orca=orca, ausgabe=aus.append)
+    assert [e[2] for e in orca.edits()] == ["id-2"], aus
+
+    def bricht_ab():
+        with pytest.raises(ww.WorkerFehler) as fehler:
+            ww.einsetzen(probe, "probe.md")
+        capsys.readouterr()
+        assert au.main(["--ausfuehren"], aussen=aufgaben, klon=werkzeug) == 1
+        assert aufgaben.aufgaben == vorher
+        return str(fehler.value), capsys.readouterr().out
+
+    # Beide Orte sind derselbe.
+    with monkeypatch.context() as m:
+        m.setattr(w, "code_grundkopie", lambda *a, **k: haupt.as_posix())
+        bricht_ab()
+    # Am Ort des Hauptordners steht kein Klon.
+    (haupt / ".git").rmdir()
+    for text in bricht_ab():
+        assert haupt.as_posix() in text
+    (haupt / ".git").mkdir()
+    # Ohne die Ortsvariable im laufenden Fenster: der Handgriff nennt sie.
+    monkeypatch.delenv("KS_SYSTEM_ORT")
+    for text in bricht_ab():
+        assert "KS_SYSTEM_ORT" in text
+    with pytest.raises(wau.WorkerFehler):
+        wau.umstellen(orca=Orca([]), ausgabe=lambda z: None)
+
+
+# Rueckverfolgung: Plan B'8, P-B'8-6 Teil 2 Punkt 4 | "Stellen mit fest eingetragenem Pfad der Werkzeug-Kopie"
+def test_rueckweg_geht_nie_auf_verlassene_orte(welt, cockpit, capsys, monkeypatch):
+    # Windows-Aufgaben: der gesicherte Arbeitsordner ist nach dem Umzug weg.
+    ort = ordner(welt.ort, "aufgaben")
+    monkeypatch.setenv("KS_SYSTEM_ORT", str(ort))
+    haupt = klon(ort, ALT[0])
+    werkzeug = klon(ort, NEU[1])
+    for name in ta.NAMEN_IN_KOPIE:
+        (ordner(werkzeug, "scripts") / name).write_text("", encoding="utf-8")
+    aufgaben = ta.Welt()
+    aufgaben.aufgaben = {name: ta.aufgabe(ta.ARGUMENTE[name]).replace(
+        "<WorkingDirectory>%s<" % ta.HAUPT, "<WorkingDirectory>%s<" % haupt)
+        for name in ("KS_set_phase", "KS_lastwaechter")}
+    neu_haupt = ort / NEU[0]
+    neu_haupt.parent.mkdir()
+    haupt.rename(neu_haupt)
+    assert au.main(["--ausfuehren"], aussen=aufgaben, klon=werkzeug) == 0, capsys.readouterr().out
+    assert steht_in(aufgaben, "KS_lastwaechter") == str(neu_haupt)
+    stand = dict(aufgaben.aufgaben), dict(aufgaben.prozessliste)
+    aufgaben.aufrufe.clear()
+    capsys.readouterr()
+    assert au.main(["--zurueck"], aussen=aufgaben, klon=werkzeug) == 1
+    assert str(haupt) in capsys.readouterr().out
+    # Keine Wirkung: kein Beenden des Dauerlaeufers, kein Anlegen.
+    assert aufgaben.aufrufe == [] and (aufgaben.aufgaben, aufgaben.prozessliste) == stand
+    neu_haupt.rename(haupt)
+    assert au.main(["--zurueck"], aussen=aufgaben, klon=werkzeug) == 0, capsys.readouterr().out
+    assert steht_in(aufgaben, "KS_lastwaechter") == str(haupt)
+
+    # Cockpit: Skript oder Arbeitsordner der Sicherung sind weg.
+    monkeypatch.setenv("KS_SYSTEM_ORT", str(cockpit.ort))
+    alt_haupt, alt_kopie = cockpit.haupt, cockpit.kopie
+    neu_haupt, neu_kopie = klon(cockpit.ort, NEU[0]), klon(cockpit.ort, NEU[1])
+    for teil in ("docs/vorhaben", "docs/worker"):
+        ordner(neu_haupt, teil)
+    (ordner(neu_kopie, "scripts") / "cockpit_takt_start.py").write_text("", encoding="utf-8")
+    for name, alt in zip(tc.NAMEN, (alt_kopie, alt_haupt)):
+        cockpit.aufgaben[name]["xml"] = tc._xml(alt, name)
+    vorher = cockpit.stand()
+    cockpit.haupt, cockpit.kopie = neu_haupt, neu_kopie
+    monkeypatch.setattr(cockpit.modul, "__file__", str(neu_kopie / "scripts" / "cockpit_umstellen.py"))
+    capsys.readouterr()
+    rc, text = tc._lauf(cockpit, capsys)
+    assert rc == 0, text
+
+    def bleibt(fehlt):
+        cockpit.ereignisse.clear()
+        rc, text = tc._lauf(cockpit, capsys, "--zurueck")
+        assert rc != 0 and str(fehlt) in text, text
+        assert cockpit.aendernde() == [] and cockpit.stand() == cockpit.neu(), text
+
+    skript = alt_kopie / "scripts" / "cockpit_takt_start.py"
+    skript.rename(skript.with_name("weg.py"))
+    bleibt(skript)
+    skript.with_name("weg.py").rename(skript)
+    weg = alt_haupt.with_name("verschoben")
+    alt_haupt.rename(weg)
+    bleibt(alt_haupt)
+    weg.rename(alt_haupt)
+    rc, text = tc._lauf(cockpit, capsys, "--zurueck")
+    assert rc == 0, text
+    assert cockpit.stand() == vorher, text
