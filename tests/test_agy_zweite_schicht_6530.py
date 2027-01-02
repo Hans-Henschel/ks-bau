@@ -84,6 +84,34 @@ def _heim(monkeypatch, tmp_path):
     return heim
 
 
+def test_schluessel_ort_mit_platzhalter(monkeypatch, tmp_path):
+    heim = _heim(monkeypatch, tmp_path)
+    ws = tmp_path / "werk"
+    ws.mkdir()
+    relativ = "AppData/Roaming/orca/claude-profiles"
+    profile = heim / relativ
+    ohne = _bau_satz(ws)
+    assert not any(str(profile) in p for p in _regeln(ohne, "deny", "read_file"))
+
+    dateien = [profile / name / "home" / ".credentials.json" for name in ("abc", "xyz")]
+    for datei in dateien:
+        datei.parent.mkdir(parents=True)
+        datei.write_text("", encoding="utf-8")
+    satz = _bau_satz(ws)
+    for regeln in (ohne, satz):  # Shell-Sperre gilt auch vor dem Entstehen eines Profils.
+        for name in ("abc", "xyz"):
+            pfad = "~/%s/%s/home/.credentials.json" % (relativ, name)
+            assert _gesperrt(regeln, "cat " + pfad)
+            assert _gesperrt(regeln, "cat " + pfad.replace("/", "\\"))
+        for ende in ("abc/home/settings.json", "abc/def/home/.credentials.json"):
+            pfad = "~/%s/%s" % (relativ, ende)
+            assert not _gesperrt(regeln, "cat " + pfad)
+            assert not _gesperrt(regeln, "cat " + pfad.replace("/", "\\"))
+    gelesen = _regeln(satz, "deny", "read_file")
+    assert sorted(p for p in gelesen if str(profile) in p) == sorted(map(str, dateien))
+    assert all("*" not in p for p in gelesen)
+
+
 def test_regex_deckt_jede_form_des_waechters(tmp_path):
     satz = ca._agy_inline_settings("lese")
     formen = list(_formen_des_waechters())
