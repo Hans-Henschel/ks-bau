@@ -9,3 +9,6 @@
 01:17:28 cpu=99.9 frei_mb=12822 swap%=0.0 n=158 runner={'Runner.Worker.exe': (1412, 'running', 6), 'Runner.Listener.exe': (2020, 'running', 1)}
 01:17:35 cpu=99.0 frei_mb=12749 swap%=0.0 n=160 runner={'Runner.Worker.exe': (1412, 'running', 6), 'Runner.Listener.exe': (2020, 'running', 1)}
 01:17:41 cpu=99.9 frei_mb=12712 swap%=0.0 n=160 runner={'Runner.Worker.exe': (1412, 'running', 6), 'Runner.Listener.exe': (2020, 'running', 1)}
+01:17:48 cpu=99.5 frei_mb=12775 swap%=0.0 n=157 runner={'Runner.Worker.exe': (1412, 'running', 6), 'Runner.Listener.exe': (2020, 'running', 1)}
+   weg (3160, 7068, 'node.exe', 'running', 39, 0, 12)
+   weg (9420, 740, 'WmiPrvSE.exe', 'running', 14, 1, 5)
