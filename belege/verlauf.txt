@@ -8,3 +8,4 @@
    weg (2888, 720, 'TiWorker.exe', 'running', 27, 2, 5)
 01:07:32 cpu=100.0 frei_mb=12735 swap%=0.0 n=149 runner={'Runner.Worker.exe': (772, 'running', 4), 'Runner.Listener.exe': (8420, 'running', 1)}
 01:07:39 cpu=99.2 frei_mb=12811 swap%=0.0 n=149 runner={'Runner.Worker.exe': (772, 'running', 4), 'Runner.Listener.exe': (8420, 'running', 1)}
+01:07:46 cpu=99.3 frei_mb=12758 swap%=0.0 n=152 runner={'Runner.Worker.exe': (772, 'running', 4), 'Runner.Listener.exe': (8420, 'running', 1)}
