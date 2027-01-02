@@ -1917,7 +1917,8 @@ class LageZweiGh(LageGh):
     def __call__(self, *args):
         if args[:2] == ("repo", "view"):
             self.aufrufe.append(args)
-            return json.dumps({"nameWithOwner": self.cwd_repo})
+            # #6506: mit Repo-Angabe (Namensabfrage) antwortet gh zu diesem Repo, sonst zum CWD.
+            return json.dumps({"nameWithOwner": self.cwd_repo if args[2] == "--json" else args[2]})
         if args[:2] == ("api", "graphql"):
             self.aufrufe.append(args)
             owner = next((a[6:] for a in args if a.startswith("owner=")), "{owner}")

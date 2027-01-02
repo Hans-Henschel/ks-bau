@@ -2505,6 +2505,12 @@ class _AltEndeNaht:
     def __getattr__(self, name):
         return getattr(self._naht, name)
 
+    @property
+    def antrags_repo(self):
+        """#6506: Repo der PR-Suche ohne Code-Seite, ausdruecklich statt ueber den Arbeitsordner."""
+        from welle_merge import TICKET_REPO
+        return TICKET_REPO
+
     def git(self, *args, **kw):
         from ticket_sitzung import PAPIER_PROJEKT
         if "cwd" not in kw:
@@ -7888,7 +7894,10 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
         # Eine gelesene Landung ist ein positiver Beleg. Ihr Fehlen ist nur
         # bei vollstaendigen Kommentaren belegt, sonst koennte sie im Ausfall liegen.
         landung = fehlt
-    code_prs = teile.lesen("Code-Antraege", lambda: _gemergte_ticket_prs(naht, nr, code.repo if code else None))
+    # #6506: Ohne Code-Seite gilt `antrags_repo` der Naht (Alt-Ende aus ks-bau: das Ticket-Repo). Ohne Angabe
+    # fragte die Namensabfrage am Code-Repo, und die Umleitung in `_AltEndeNaht.gh` griffe nicht mehr.
+    code_prs = teile.lesen("Code-Antraege", lambda: _gemergte_ticket_prs(
+        naht, nr, code.repo if code else getattr(naht, "antrags_repo", None)))
     papier_prs = fehlt
     if code is not None:
         TICKET_REPO = teile.lesen("Import TICKET_REPO", lambda: _praxis_import("welle_merge").TICKET_REPO)

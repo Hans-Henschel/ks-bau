@@ -212,9 +212,9 @@ def offene_halte(limit, basis, repo, meldungen, gh=None):
     gh = gh or _gh
     args = ["pr", "list", "--state", "open", "--base", basis, "--label", LABEL_HALT,
             "--limit", str(limit + 1), "--json", "number,labels,createdAt"]
-    if repo:
-        args += ["--repo", repo]
     try:
+        # #6506: wie `_pr_liste` unter dem aktuellen Namen, sonst liefert gh still `[]`.
+        args += ["--repo", wurzeln.repo_name_aktuell(repo or None, gh, ordner=WURZEL, fehler=MessFehler)]
         roh = json.loads(gh(args))
         if not isinstance(roh, list):
             raise ValueError("Liste erwartet")

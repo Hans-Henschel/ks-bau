@@ -6192,8 +6192,14 @@ def _lage_repos():
     _form(isinstance(daten, dict) and isinstance(daten.get("nameWithOwner"), str), "Repo-Name fehlt")
     repo = daten["nameWithOwner"]
     _form(repo.count("/") == 1 and all(repo.split("/")), "Repo-Name nicht als owner/name lesbar")
-    beide = (TICKET_REPO, _repo_von(TICKET_REPO, WERKZEUG_PROJEKT))
-    return beide if repo in beide else (repo,)
+    code = _repo_von(TICKET_REPO, WERKZEUG_PROJEKT)
+    # #6506: das Code-Repo gilt unter beiden Namen; gesucht wird unter dem aktuellen (`repo:` kennt keine Umleitung).
+    if wurzeln.repo_passt(repo, code):
+        return (TICKET_REPO, repo)
+    if repo != TICKET_REPO:
+        return (repo,)
+    return (TICKET_REPO, wurzeln.repo_name_aktuell(code, lambda args: _lage_gh_json(*args),
+                                                   fehler=lambda text: SystemExit("ABBRUCH: " + text)))
 
 
 def _lage_prs_der_tickets(nrs, repos=None):

@@ -12,6 +12,7 @@ import pytest
 from scripts import annahme_zeile as az
 from scripts import code_bild as cb
 from scripts import ks_ort_abgleich as ab
+from scripts import messdaten_raeumen as mr
 from scripts import orca_ticket as ot
 from scripts import schlank_messung as sm
 from scripts import weck_warten as ww
@@ -239,6 +240,93 @@ def test_herzschlag_takt_fragt_namen_neu(monkeypatch):
         suchen = gh.suchen()[vorher:]
         assert [s[s.index("--repo") + 1] for s in suchen] == [name, name]
     assert ww._lies()["e"]["letzter_fehler"] is None
+
+
+def test_alt_ende_sucht_weiter_im_ticket_repo(tmp_path, monkeypatch):
+    """Faengt: der Abschluss eines Alt-Tickets aus ks-bau sucht die Antraege im Code-Repo statt im Ticket-Repo."""
+    from test_wksbau6_b7_u6 import _Alt6049, _ende6049, _marke
+    from welle_merge import TICKET_REPO
+
+    w = _Alt6049(tmp_path, monkeypatch, weg="alt")
+    w.praxis_kommentare = [_marke("papier")]
+    w.p_branch = True
+    echt = w.gh
+
+    def gh(*args):
+        # Die echte Lage: ohne Repo-Angabe antwortet `repo view` im ks-bau-Ordner mit dem Code-Repo.
+        if args[:2] == ("repo", "view"):
+            return json.dumps({"nameWithOwner": NEU if args[2] in ("--json", *BEIDE) else args[2]})
+        return echt(*args)
+
+    w.gh = gh
+    _ende6049(w)
+    assert w.state == "CLOSED"
+    repos = [c[c.index("--repo") + 1] for c in w.calls if c[:3] == ("gh", "pr", "list")]
+    assert TICKET_REPO in repos, repos
+
+
+@pytest.mark.parametrize("cwd", [ALT, NEU, "Hans-Henschel/kalter-stern"])
+def test_lage_kennt_beide_namen(cwd, monkeypatch):
+    """Faengt: `lage` laesst unter dem neuen Namen die Papier-Antraege weg oder sucht unter dem alten Namen."""
+    aufrufe = []
+
+    def gh(*args):
+        aufrufe.append(args)
+        assert args[:2] == ("repo", "view"), args
+        return json.dumps({"nameWithOwner": cwd if args[2] == "--json" else NEU})
+
+    monkeypatch.setattr(ts, "_gh", gh)
+    code = cwd if cwd in BEIDE else NEU
+    assert ts._lage_repos() == (ts.TICKET_REPO, code)
+    assert ts._lage_repos() == (ts.TICKET_REPO, code)
+    # Die zusaetzliche Namensabfrage faellt nur aus dem Ticket-Repo und nur einmal je Prozess an.
+    assert len(aufrufe) == (2 if cwd in BEIDE else 3)
+
+
+def test_messdaten_raeumen_kennt_beide_namen(tmp_path, monkeypatch):
+    """Faengt: Projekt ks-bau wird unter origin bothends gesperrt, oder mehr als der zweite Name wird angenommen."""
+    orte = SimpleNamespace(fremd_ordner=tmp_path / "fremd", hauptordner=tmp_path / "haupt",
+                           arbeitsordner_dach=tmp_path / "dach")
+    (orte.fremd_ordner / "ks-bau" / "_haupt").mkdir(parents=True)
+    orte.arbeitsordner_dach.mkdir()
+    herkunft, wiederanlauf = [NEU], []
+    monkeypatch.setattr(mr.wurzeln, "systemorte", lambda: orte)
+    monkeypatch.setattr(ot, "raeum_liste_lesen", lambda: [])
+    monkeypatch.setattr(ot, "kern_raeum_orte_eingebaut", lambda: True)
+    monkeypatch.setattr(mr, "git", lambda repo, *args: ("https://github.com/%s.git" % herkunft[0]).encode())
+    monkeypatch.setattr(mr, "projekt_freigegeben", lambda *a: True)
+    monkeypatch.setattr(mr, "_lokaler_wiederanlauf",
+                        lambda *a, **kw: wiederanlauf.append(set(kw["projekt_tickets"])) or [])
+    for name, passt in ((NEU, True), (ALT, True), ("anderer/bothends", False), ("Hans-Henschel/anderes", False)):
+        herkunft[0] = name
+        tickets = mr.umgebung(gh=lambda url: [], wiederherstellen=True)[0]
+        assert ("ks-bau" not in tickets.projekt_fehler) is passt, (name, tickets.projekt_fehler)
+        assert wiederanlauf.pop() == ({"ks-bau"} if passt else set()), name
+
+    def historie(alt, heute, aufgegeben=()):
+        (tmp_path / "alt.jsonl").write_bytes(
+            (json.dumps({"phase": "quellen", "quellen": [{"repo": alt}]}) + "\n").encode())
+        mr._quellen_historie(tmp_path, [(tmp_path, r) for r in heute], aufgegeben)
+
+    historie(ALT, [NEU])
+    historie(NEU, [ALT])
+    historie(NEU, [], {"ks-bau"})
+    for alt, heute in (("anderer/ks-bau", [NEU]), (ALT, ["anderer/bothends"]),
+                       (NEU, ["Hans-Henschel/anderes"]), ("Hans-Henschel/anderes", [NEU])):
+        with pytest.raises(mr.NichtPruefbar, match="fehlt"):
+            historie(alt, heute)
+
+
+def test_offene_halte_unter_aktuellem_namen():
+    """Faengt: offene Halte werden unter dem alten Namen still als 0 gemeldet."""
+    gh = _Gh()
+    meldungen = []
+    assert sm.offene_halte(5, "main", ALT, meldungen, gh=lambda args: gh(*args)) == []
+    assert gh.suchen()[0][-2:] == ("--repo", NEU) and not meldungen
+    _vergessen()
+    kaputt = _Gh("{}")
+    assert sm.offene_halte(5, "main", ALT, meldungen, gh=lambda args: kaputt(*args)) is None
+    assert not kaputt.suchen() and "nicht lesbar" in meldungen[0]
 
 
 def test_gh_fehler_geht_durch(monkeypatch, tmp_path):
