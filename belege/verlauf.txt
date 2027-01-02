@@ -19,3 +19,5 @@
 01:18:09 cpu=96.3 frei_mb=12636 swap%=0.0 n=160 runner={'Runner.Worker.exe': (1412, 'running', 6), 'Runner.Listener.exe': (2020, 'running', 1)}
    weg (7796, 7896, 'python.exe', 'running', 30, 0, 5)
    weg (7896, 6056, 'python.exe', 'running', 4, 0, 3)
+01:18:17 cpu=98.1 frei_mb=12707 swap%=0.0 n=157 runner={'Runner.Worker.exe': (1412, 'running', 6), 'Runner.Listener.exe': (2020, 'running', 1)}
+   weg (2932, 6056, 'powershell.exe', 'running', 116, 1, 19)
