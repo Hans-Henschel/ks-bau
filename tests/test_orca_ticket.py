@@ -16587,8 +16587,9 @@ def test_6593_1_naechster_vorfahr_mit_ordner(welt_5327, welt_5443, capsys, weg, 
         assert s[s.index("--parent-worktree") + 1] == "id:" + eltern["id"]
     ausgabe = capsys.readouterr()
     text = ausgabe.out + ausgabe.err
-    ohne = ", ".join(f"#{n}" for n in (3330, *mitte))
-    assert text.count(f"HINWEIS: ohne Ticket-Ordner: {ohne}; genommen wird der Ordner des Vorfahren #3000") == 1
+    # Inhalt statt Wortlaut: eine HINWEIS-Zeile nennt die uebersprungenen und die genommene Nummer.
+    zeilen = [z for z in text.splitlines() if all(f"#{n}" in z for n in (3330, *mitte, 3000))]
+    assert len(zeilen) == 1 and zeilen[0].startswith("HINWEIS:")
 
 
 # Fehler: bei unklarer Lage wird trotzdem ein Vorfahr eingehaengt. Naechster:
@@ -16694,3 +16695,67 @@ def test_6593_5_fremder_eintrag_bleibt_beim_spaeten_start(welt_5327, welt_5443, 
     assert ot.main(["auf", "2700"], naht=w) == 0
     assert not sets_5327(w) and w.shows[(host, ot.norm(kind["path"]))] == vorher
     assert "anderer Verweis unveraendert: #5188" in capsys.readouterr().out
+
+
+def verweis_6593(host, ziel):
+    """Eltern-Eintrag auf `ziel`, wie Orca ihn fuer oertliche bzw. ferne Kinder fuehrt."""
+    return ({"lineage": {"parent": {"workspaceKey": "worktree:" + ziel["id"]}}} if host
+            else {"parent": ziel["id"]})
+
+
+def zeigt_auf_6593(w, host, kind, ziel):
+    stand = w.shows[(host, ot.norm(kind["path"]))]
+    # json.dumps auch fuer die Id: sonst verfehlt der Vergleich Windows-Pfade.
+    return json.dumps(ziel["id"])[1:-1] in json.dumps([stand["parentWorktreeId"], stand["crossStoreLineage"]])
+
+
+# Fehler: nur der heute naechste Ordner gilt als voriger; der Planer-Eintrag bleibt stehen, sobald
+# dazwischen ein Ticket einen Ordner bekam. Naechster: test_6593_4 hat nur einen Vorfahren-Ordner.
+@pytest.mark.parametrize("fall", ["lokal", "kind-fern", "vorfahr-unklar"])
+def test_6593_6_start_von_oben_nach_unten(welt_5327, welt_5443, capsys, fall):
+    w = welt_5327
+    kette_6593(w, 3330, 3000, planer=(3000,))
+    w.tickets[2700] = {"parent": 3330, "labels": []}
+    planer = w.eintrag(3000)
+    w.eintrag(3330)
+    kinder_5327(w, 5188)
+    host = "hans-mini" if fall == "kind-fern" else None
+    kind = w.eintrag(5188, host, **verweis_6593(host, planer))
+    if fall == "vorfahr-unklar":
+        w.tickets[3000] = ot.Abbruch("gh Testfehler")
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    ausgabe = capsys.readouterr()
+    if fall == "vorfahr-unklar":
+        assert not sets_5327(w) and zeigt_auf_6593(w, host, kind, planer)
+        assert "Vorfahren-Ordner ueber #2700 nicht bestimmt" in ausgabe.out + ausgabe.err
+    else:
+        assert "Kinder eingehaengt: #5188" in ausgabe.out
+        assert not zeigt_auf_6593(w, host, kind, planer)
+
+
+# Fehler: das Kind selbst kommt nicht vom eigenen Vorfahren weg (`fremd`). Naechster:
+# test_6593_4 haengt Kinder nur beim Start des Eltern-Tickets um.
+@pytest.mark.parametrize("weg", ["einhaengen", "auf", "rechner"])
+def test_6593_7_kind_zieht_selbst_um(welt_5327, welt_5443, capsys, weg):
+    w = welt_5327
+    kette_6593(w, 3330, 3000, planer=(3000,))
+    planer = w.eintrag(3000)
+    eltern = w.eintrag(3330)
+    host = "hans-mini" if weg == "rechner" else None
+    if weg == "auf":  # Bestand: Git fuehrt den Ordner, Auftrag.md liegt, keine Sitzung laeuft.
+        p = w.basis_dir / "2700"
+        p.mkdir(parents=True)
+        (p / "Auftrag.md").write_text("# Auftrag\n", encoding="utf-8")
+        w.ziele = [(p, "ticket/2700-test")]
+        kind = {"path": str(p)}
+        w.shows[(None, ot.norm(p))] = {"id": "r::" + str(p), "path": str(p), "repoId": "repo-1",
+                                       "parentWorktreeId": planer["id"], "crossStoreLineage": None}
+    else:
+        kind = w.eintrag(2700, host, **verweis_6593(host, planer))
+    args = {"einhaengen": ["einhaengen", "2700"], "auf": ["auf", "2700"],
+            "rechner": ["auf", "2700", "--rechner", "hans-mini"]}[weg]
+    assert ot.main(args, naht=w) == 0
+    ausgabe = capsys.readouterr()
+    assert "fremder Eltern-Verweis" not in ausgabe.out + ausgabe.err
+    assert len(sets_5327(w)) == 1
+    assert zeigt_auf_6593(w, host, kind, eltern) and not zeigt_auf_6593(w, host, kind, planer)
