@@ -19,7 +19,7 @@ from subprocess import run as run_echt
 from types import SimpleNamespace
 
 import pytest
-from test_orca_ticket import Fake, FakeAuf, FakeFremdEnde, Fern5329, unter_kind5329
+from test_orca_ticket import Fake, FakeAuf, FakeFremdEnde, Fern5329, ohne_kontogrund, unter_kind5329
 from test_orca_ticket_4467_beispiele import NR, ZWEIG, Welt, _git
 
 from scripts import orca_ticket as ot
@@ -303,7 +303,8 @@ def test_t87(tmp_path, monkeypatch, capsys, fall):
     out = capsys.readouterr()
     assert any(c[:3] == ("orca", "agent", "launch") for c in welt.log)
     if fall == "keine-fenster":
-        assert out.err == ""
+        # 4e: genau ein Kontogrund ist gewollt, jede weitere stderr-Zeile bleibt verboten.
+        assert ohne_kontogrund(out.err) == ""
         assert "WARNUNG" not in out.out
     else:
         assert "WARNUNG" in out.out + out.err
