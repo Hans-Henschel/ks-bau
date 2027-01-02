@@ -280,7 +280,8 @@ def test_w16_platzhalter_fuer_eingabe(tmp_path, monkeypatch):
         monkeypatch.setenv('KS_ABO_PORT', str(port))
         assert ce.vorlagen_kopieren(ziel, vorlagen, port) == {}
         assert 'abo: ' + str(port) in (ziel / 'glance/glance.yml').read_text()
-        for name, marker in [('abo_eingabe.js', '@@ABO_JS_V@@'), ('abo_eingabe.css', '@@ABO_CSS_V@@'), ('idiomorph.min.js', '@@IDIO_JS_V@@')]:
+        for name, marker in [('abo_eingabe.js', '@@ABO_JS_V@@'), ('abo_eingabe.css', '@@ABO_CSS_V@@'), ('idiomorph.min.js', '@@IDIO_JS_V@@'),
+                             ('leitstand.js', '@@LS_JS_V@@'), ('leitstand.css', '@@LS_CSS_V@@')]:
             config.write_text('version: ' + marker, encoding='utf-8')
             assert ce.vorlagen_kopieren(ziel, vorlagen, port), 'Referenzierte fehlende Datei bleibt laut'
             (assets / name).write_bytes(b'/* erfunden */')

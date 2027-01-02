@@ -1435,6 +1435,30 @@ def z5_abo_ausnahme(root):
         return False
 
 
+# W18 E2: die gelesenen Ansichts-Knöpfe der Leitstand-Seite. Jede Quellzeile ist wortgleich an
+# genau eine wortgleiche Handler-Zeile derselben Datei gebunden; jede Abweichung bleibt ein Fund.
+Z5_LEITSTAND_KNOEPFE = (
+    ("element('button', {type: 'button', 'data-ls': 'zeile', 'data-nr': i.nr, title: i.titel}, markiert(i.titel))),",
+     "else if (aktion === 'zeile') oeffnen(Number(b.dataset.nr));", 'Initiative aus der Tabelle öffnen'),
+    ("return element('button', {type: 'button', class: 'li', 'data-ls': 'liste', 'data-nr': i.nr, title: i.titel},",
+     "else if (aktion === 'liste') oeffnen(Number(b.dataset.nr));", 'Initiative aus der Seitenspalte öffnen'),
+    ("? element('button', {type: 'button', class: 'li', 'data-ls': 'verbindung', 'data-nr': nr, title: da.get(nr).titel},",
+     "else if (aktion === 'verbindung') oeffnen(Number(b.dataset.nr));", 'Verbundene Initiative öffnen'),
+    ("element('button', {type: 'button', id: 'ls-zurueck', class: 'btn', 'data-ls': 'zurueck'}, '← zurück (Esc)'),",
+     "else if (aktion === 'zurueck') zurueck();", 'Zurück zur Übersicht'),
+    ("element('button', {type: 'button', class: 'name', 'data-ls': 'umschalten', 'data-id': reglerId(r), title: name + ': auf 100 oder 0'}, name),",
+     "else if (aktion === 'umschalten') umschalten(b.dataset.id);", 'Regler auf 100 oder 0'),
+    ("r.frei ? element('button', {type: 'button', 'data-ls': 'entfernen', 'data-id': reglerId(r), 'aria-label': 'Regler ' + r.name + ' entfernen'}, '✕') : null),",
+     "else if (aktion === 'entfernen') entfernen(b.dataset.id);", 'Eigenen Regler entfernen'),
+    ("element('button', {type: 'button', id: 'ls-dazu', class: 'btn', 'data-ls': 'dazu'}, 'als Regler dazu'),",
+     "if (aktion === 'dazu') dazu();", 'Suchwort als Regler (Browser-Speicher)'),
+    ("element('button', {type: 'button', id: 'ls-vorgabe', class: 'btn', 'data-ls': 'vorgabe'}, 'zurück auf Vorgabe'))),",
+     "else if (aktion === 'vorgabe') zurVorgabe();", 'Regler auf Vorgabe (Browser-Speicher)'),
+    ("root.addEventListener('click', klick);",
+     "root.addEventListener('click', klick);", 'Klicks am Seitenrahmen: Ansicht umstellen'),
+)
+
+
 def z5_funde(root):
     browser = re.compile(r'fetch\s*\(|XMLHttpRequest|sendBeacon|<form\b|\bmethod\s*:', re.I)
     python = re.compile(
@@ -1463,7 +1487,9 @@ def z5_funde(root):
         ("d.addEventListener('click'", "d.addEventListener('click'", 'Navigation/Fenster und Browser-Auswahl'))
     js = root / 'tools/cockpit/assets/cockpit.js'
     handler = js.read_text(encoding='utf-8').splitlines() if js.exists() else []
-    knopf = re.compile(r'<button\b|element\(\s*[\x27"]button[\x27"]|onclick\b|addEventListener\(\s*[\x27"]click[\x27"]')
+    knopf = re.compile(r'<button\b|[Ee]lement\(\s*[\x27"]button[\x27"]|onclick\b|addEventListener\(\s*[\x27"]click[\x27"]')
+    ls_js = root / 'tools/cockpit/assets/leitstand.js'
+    ls_zeilen = [z.strip() for z in ls_js.read_text(encoding='utf-8').splitlines()] if ls_js.exists() else []
     for p in (root / 'tools/cockpit').rglob('*'):
         if p.suffix in ('.js', '.css', '.yml', '.yaml', '.html'):
             if abo_ok and p == abo_pfad:
@@ -1475,7 +1501,18 @@ def z5_funde(root):
             for n, z in enumerate(p.read_text(encoding='utf-8').splitlines(), 1):
                 if browser.search(z):
                     funde['browser_konfiguration'].append(f'{p.relative_to(root)}:{n}: {z}')
-                if knopf.search(z):
+                if knopf.search(z) and p == ls_js:
+                    hs = [(i, s, art) for quelle, h, art in Z5_LEITSTAND_KNOEPFE
+                          if quelle == z.strip() and ls_zeilen.count(quelle) == 1
+                          for i, s in enumerate(ls_zeilen, 1) if s == h]
+                    ok = len(hs) == 1
+                    row = {'fundstelle': f'{p.relative_to(root)}:{n}', 'zeile': z,
+                           'handler': [f'tools/cockpit/assets/leitstand.js:{i}: {s}' for i, s, _ in hs],
+                           'einordnung': hs[0][2] if ok else 'ungeprüft; Wirkung nicht ausgeschlossen'}
+                    funde['schaltflaechen'].append(row)
+                    if not ok:
+                        funde['schaltflaechen_mit_wirkung'].append(row)
+                elif knopf.search(z):
                     klassifikation = [(h, art) for muster, h, art in gelesen if muster in z]
                     hs = [(i, s, art) for h, art in klassifikation for i, s in enumerate(handler, 1) if h in s]
                     ok = len(hs) == 1 and p.relative_to(root).as_posix() in (
@@ -1805,7 +1842,7 @@ class Probe:
         from collections import Counter
         cfg = yaml.safe_load((ROOT / 'tools/cockpit/glance.yml').read_text(encoding='utf-8').replace('@@PORT@@', '8081'))
         befunde = {}
-        for seite in cfg['pages'][2:]:
+        for seite in [s for s in cfg['pages'] if s['slug'].endswith('-detail')]:
             widget = seite['columns'][0]['widgets'][0]
             ident = widget['options']['teil']
             # Gezielte Mutationsprobe: nur das veränderte Ziel erneut laden;
