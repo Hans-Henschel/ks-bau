@@ -333,6 +333,79 @@ def _eintrag_merken(tmp_path, entry):
     _EINTRAEGE[str(tmp_path)] = entry
 
 
+def test_punkt20_zeigt_gemeldete_funde(lock_tmp, monkeypatch):
+    """#6065: echter R6 bleibt mit allen Zeilen bedingt, kein importierter Fremdkern."""
+    import test_docwacht_bauplan_waechter as tw
+    tmp_path, rel = lock_tmp
+    (tmp_path / rel).write_text(tw.welle_text(), encoding="utf-8")
+    marker, text = bp._p20_docwacht(_read_entry(tmp_path), str(tmp_path), str(tmp_path), "W-BW5", "ticket-42", None)
+    assert marker == bp._SC_BEDINGT
+    assert " R6 " in text and wd.MELDE_PRAEFIX in text and "hält nicht an" in text
+    monkeypatch.setitem(sys.modules, "docwacht_bauplan_waechter", None)
+    for ergebnis, zeilen in (("nicht_geprueft", ["Kern nicht ladbar"]),
+                            ("weiter", ["R6 Fund", wd.MELDE_PRAEFIX + " Schluss"])):
+        monkeypatch.setattr(bp, "_docwacht_tor_sicher", lambda *a, **k: (ergebnis, zeilen))
+        def lokal():
+            assert ergebnis != "nicht_geprueft", "Ausfall darf Kern nicht erneut laden"
+            return types.SimpleNamespace(MELDE_PRAEFIX=wd.MELDE_PRAEFIX)
+        monkeypatch.setattr(bp, "_docwacht_kern_lokal", lokal)
+        marker, text = bp._p20_docwacht(_read_entry(tmp_path), str(tmp_path), str(tmp_path), "W-BW5", "ticket-42", None)
+        assert marker == bp._SC_BEDINGT and all(z in text for z in zeilen)
+
+
+@pytest.mark.parametrize("wiederholung", [False, True])
+@pytest.mark.parametrize("hart", [False, True])
+def test_gegencheck_knoten_zeigt_formfund(tmp_path, monkeypatch, capsys, wiederholung, hart):
+    """#6065: je Kindlauf Fund-Zeilen genau einmal, auch beim Halt."""
+    import graph_prototype_w_graph2 as gp
+    plan = _plan_halt_fehler(tmp_path)
+    laeufe = []
+    def lauf(cmd):
+        nr = len(laeufe) + 1
+        zeilen = [f"[DOCWACHT] {'R4' if hart else 'R6'} Fund Lauf {nr}",
+                  f"{wd.HALT_PRAEFIX if hart else wd.MELDE_PRAEFIX} Lauf {nr}"]
+        laeufe.append(zeilen)
+        result = types.SimpleNamespace(returncode=1 if hart else (0 if wiederholung and nr == 1 else 5),
+                                       stdout="", stderr="\n".join(zeilen) + "\nsonstige Ausgabe\n")
+        return result, {}, {"geheimnis": False, "bindend": None, "ausgefallen": ["Pruefer fehlt"]}
+    monkeypatch.setattr(gp, "_plan_gc_lauf", lauf)
+    monkeypatch.setattr(gp, "_pruefrunden_halt", lambda *a: {"rundenhalt": True})
+    out = gp.gegencheck_node({"vorfeld_tor_scharf": True, "native": "claude", "plan_docs": [str(plan)]})
+    assert out.get("docwacht_halt") if hart else out == {"rundenhalt": True}
+    assert len(laeufe) == (2 if wiederholung and not hart else 1)
+    text = capsys.readouterr().err
+    for zeilen in laeufe:
+        for zeile in zeilen:
+            assert text.splitlines().count(zeile) == 1
+
+
+@pytest.mark.parametrize("notiz_ok", [True, False])
+def test_punkt20_notausgang_zeigt_alle_zeilen(lock_tmp, monkeypatch, notiz_ok):
+    """#6065 Runde 12: Notausgang behaelt harte, gemeldete und Ausfall-Zeilen.
+
+    Naechster Test: test_brief_preflight_punkt20_notausgang_bedingt;
+    dort fehlen weitere Papiere und der Fall einer fehlgeschlagenen Notiz.
+    Rueckverfolgung: Auftrag Runde 12 Punkt 2; liste.md E3/E4.
+    """
+    import test_docwacht_bauplan_waechter as tw
+    tmp_path, rel = lock_tmp
+    unlesbar = _schreibe(tmp_path, PAPIER_ORDNER, "BAUPLAN_B.md", "")
+    unlesbar.write_bytes(b"\xff")
+    gemeldet = _schreibe(tmp_path, PAPIER_ORDNER, "BAUPLAN_C.md", tw.welle_text())
+    entry = _golden_entry(tmp_path, claimed_files=[
+        rel, PAPIER_ORDNER + "/" + unlesbar.name,
+        PAPIER_ORDNER + "/" + gemeldet.name])
+    _fake_notiz(monkeypatch, ok=notiz_ok)
+    marker, text = bp._p20_docwacht(entry, str(tmp_path), str(tmp_path),
+                                   "W-BW5", "ticket-42", "bewusst: P20")
+    assert marker == (bp._SC_BEDINGT if notiz_ok else bp._SC_IO)
+    for name in (os.path.basename(rel), unlesbar.name, gemeldet.name):
+        assert name in text
+    assert " R4 " in text and " R6 " in text and "Wächter nicht geprüft" in text
+    assert text.endswith("Notausgang: bewusst: P20 · Notiz auf dem Board" if notiz_ok else
+                         "Notausgang-Notiz nicht geschrieben — Halt bleibt (override nie still)")
+
+
 def test_brief_preflight_punkt20_blockt(lock_tmp):
     tmp_path, datei_rel = lock_tmp
     _eintrag_merken(tmp_path, _golden_entry(tmp_path, claimed_files=[datei_rel]))
@@ -387,11 +460,12 @@ def test_uebersicht_halt_regeln_nur_freigegebene(tmp_path):
     assert ue["plaene"] == 3 and ue["voll_geprueft"] == []
     haupt_rel = "%s/%s" % (PAPIER_ORDNER, tw.HAUPT)
     r4_rel = "%s/BAUPLAN_R4.md" % PAPIER_ORDNER
-    assert set(ue["haltende_plaene"]) == {haupt_rel, r4_rel}, ue["haltende_plaene"]
-    assert [b["regel"] for b in ue["haltende_plaene"][haupt_rel]] == ["R7", "R7"]
+    # #6065 Hans 2027-01-01: R7 bleibt Befund, aber kein haltender Plan.
+    assert set(ue["haltende_plaene"]) == {r4_rel}, ue["haltende_plaene"]
+    assert haupt_rel not in ue["haltende_plaene"]
     regeln_r4 = {wd.freigabe_kennung(b) for b in ue["haltende_plaene"][r4_rel]}
     assert regeln_r4 <= set(wd.HALT_FREIGABE) and "R4" in regeln_r4
-    assert ue["je_regel"]["R7"] == 1 and ue["je_regel"]["R4"] == 1
+    assert "R7" not in ue["je_regel"] and ue["je_regel"]["R4"] == 1
     # Nur freigegebene Regeln: leere Freigabe → nichts würde anhalten.
     leer = wd.uebersicht_halt_regeln(root, freigabe=())
     assert leer["haltende_plaene"] == {} and leer["je_regel"] == {}
@@ -400,7 +474,7 @@ def test_uebersicht_halt_regeln_nur_freigegebene(tmp_path):
     assert r5["voll_geprueft"] == ["R5"]
     assert all(b["regel"] == "R5" for bs in r5["haltende_plaene"].values() for b in bs)
     assert wd.uebersicht_zeile(ue).startswith(
-        "2 von 3 aktiven Plänen würden beim Anfassen anhalten")
+        "1 von 3 aktiven Plänen würden beim Anfassen anhalten")
 
 
 def test_uebersicht_unlesbarer_plan_bricht_nicht_ab(tmp_path, monkeypatch):

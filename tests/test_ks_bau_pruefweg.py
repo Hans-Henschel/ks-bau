@@ -879,7 +879,7 @@ PRUEFWEG_DATEIEN = [
     r"requirements-ci-hosted\.txt|"
     r"scripts/(ci_teststufe|testgate|testgate_klassen|testlast_erfassung|pytest_lastriegel)\.py)$",
     r"-files ~= ^(integrity_check\.py|scripts/(vortest_hook|ci_meldung|ci_testliste_vergleich|papier_check|"
-    r"docwacht_bauplan_waechter|gate_vorflug|hygiene_checks|befunde_schutz|befunde|worker_neuerungen|"
+    r"docwacht_bauplan_waechter|gate_vorflug|hygiene_checks|befunde_schutz|befunde|pruef_sammlung|worker_neuerungen|"
     r"generate_deny_policy|bench_live_replay_validator)\.py|scripts/testgate_ausnahmen\.txt)$",
 ]
 PRUEFWEG = {"or": ["label = ks-pruefweg", {"and": PRUEFWEG_DATEIEN}]}

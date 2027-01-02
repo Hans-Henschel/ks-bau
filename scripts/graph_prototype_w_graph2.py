@@ -6995,6 +6995,15 @@ def _docwacht_halt_praefix() -> Optional[str]:
     return None
 
 
+def _docwacht_meldungen_ausgeben(result, *, halt_ausgabe_folgt):
+    """Meldungen je Lauf einmal; bei folgender Halt-Rueckgabe dort ausgeben."""
+    if halt_ausgabe_folgt and _docwacht_halt_zeilen(result):
+        return
+    for zeile in dict.fromkeys((result.stderr or "").splitlines()):
+        if "[DOCWACHT]" in zeile:
+            sys.stderr.write(zeile + "\n")
+
+
 def _docwacht_halt_zeilen(result) -> list:
     """Die Waechter-Zeilen eines Laufs, wenn er an einem Waechter-Halt endete
     (Exit 1 + eine stderr-Zeile mit `HALT_PRAEFIX`); sonst []."""
@@ -8260,6 +8269,7 @@ def beispiel_node(state: GraphState) -> dict:
         for versuch in range(BEISPIEL_AUSFALL_WIEDERHOLUNGEN + 1):
             sys.stderr.write("[BEISPIEL] Machbarkeits-Prüfung, Versuch %d.\n" % (versuch + 1))
             result, report, werte = _plan_gc_lauf(cmd)
+            _docwacht_meldungen_ausgeben(result, halt_ausgabe_folgt=True)
             if werte["geheimnis"]:
                 return block("Machbarkeits-Prüfung: Geheimnis (Exit 3), kein Bau.")
             dw = _docwacht_halt_zeilen(result)
@@ -9170,9 +9180,13 @@ def plandoc_node(state: GraphState) -> dict:
                          "weiter zu Kontra; das Vorfeld muss die Notiz "
                          "schreiben (kein Fertig-Urteil).\n")
         return updates
-    sys.stderr.write("[PLANDOC] ✅ build.py Rueckgabewert 0, Form der "
-                     "Plan-Dokumente ok (kein Fertig-Urteil) — weiter zu "
-                     "Kontra.\n")
+    if any(z.startswith(_plandoc_waechter_modul().MELDE_PRAEFIX) for z in zeilen):
+        sys.stderr.write("[PLANDOC] ⚠ Formfunde gemeldet, hält nicht an — "
+                         "weiter zu Kontra (kein Fertig-Urteil)\n")
+    else:
+        sys.stderr.write("[PLANDOC] ✅ build.py Rueckgabewert 0, Form der "
+                         "Plan-Dokumente ok (kein Fertig-Urteil) — weiter zu "
+                         "Kontra.\n")
     return updates
 
 
@@ -9484,6 +9498,7 @@ def gegencheck_node(state: GraphState) -> dict:
         finally:
             if pruefspur:
                 os.unlink(prompt.name)
+        _docwacht_meldungen_ausgeben(result, halt_ausgabe_folgt=True)
         if result.returncode == 5:
             return _pruefrunden_halt("Plan-Gegencheck", result,
                                     {"plan_gc_report": {"laeufe": laeufe},
@@ -9526,6 +9541,7 @@ def gegencheck_node(state: GraphState) -> dict:
             finally:
                 if pruefspur:
                     os.unlink(prompt.name)
+            _docwacht_meldungen_ausgeben(result2, halt_ausgabe_folgt=False)
             if result2.returncode == 5:
                 return _pruefrunden_halt("Plan-Gegencheck", result2,
                                         {"plan_gc_report": {"laeufe": laeufe},

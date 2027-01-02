@@ -8,7 +8,7 @@ mit dem Fehler, den sie verhindern sollen:
   (1) Maskierte Pipes gehoeren zum Text        — sonst gilt eine korrekte Zeile als kaputt
                                                   (Plan-Gegencheck R2, Fall :319)
   (2) Zwei Ableitungs-Muster je Akte           — Fettdruck (Ausfall) vs. H2 (Fehlerbilder)
-  (3) Leere Wertemenge => Exit 3, nie Gruen    — Werkzeug urteilt nicht ins Blaue
+  (3) Leere Wertemenge => Exit 2, nie Gruen    — bewiesener Strukturmangel
   (4) Bestandsschutz ueber STICHTAG            — Alt-Luecken sind Hinweis, kein Fehler
   (5) Neuer Verstoss NACH Stichtag => Exit 2   — Gruen muss auch rot werden koennen
   (6) add-ausfall weist erfundenes Etikett ab  — Regel 2
@@ -448,8 +448,9 @@ def test_leerer_katalog_bricht_ab():
             encoding="utf-8",
         )
         code, text = lauf(["check"])
-    pruefe("3 leere Wertemenge => Exit 3, nicht 0", code == 3, "Exit %d" % code)
-    pruefe("3b Abbruch wird laut gemeldet", "ABBRUCH" in text)
+    # #6065 Runde 9: lesbarer leerer Katalog ist ein Formfund, kein Ausfall.
+    pruefe("3 leere Wertemenge => Exit 2, nicht 0", code == 2, "Exit %d" % code)
+    pruefe("3b Formfund wird laut gemeldet", "FORMFEHLER" in text)
 
 
 def test_bestandsschutz():
@@ -890,7 +891,7 @@ def test_geloest_zyklus():
     pruefe("29b1 check meldet ihn als Formfehler (Exit 2)", code == 2 and "Gelöst-Marker ungueltig" in ausgabe, "Exit %d" % code)
     pruefe("29b2 archiv laesst A-Zeile stehen", acode == 0 and any("**A**" in z for z in rest), "rest %s" % rest)
 
-    # (30) Waisen-Marker (Buchstabe nicht im Katalog) => Exit 3
+    # #6065 Runde 9: Waisen-Marker am lesbaren Katalog => Formfund Exit 2
     with Fall(ausfall=GELOEST_VORLAGE) as f:
         text = f.ausfall.read_text(encoding="utf-8").replace(
             "**A · Abbruch mitten in der Arbeit.** Text.",
@@ -898,7 +899,7 @@ def test_geloest_zyklus():
         )
         f.ausfall.write_text(text, encoding="utf-8")
         code, _ = lauf(["check"])
-    pruefe("30 Waisen-Marker => Exit 3", code == 3, "Exit %d" % code)
+    pruefe("30 Waisen-Marker => Exit 2", code == 2, "Exit %d" % code)
 
 
 def _ungueltiger_marker_A(einschub):
