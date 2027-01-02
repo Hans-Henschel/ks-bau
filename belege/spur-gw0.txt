@@ -52,3 +52,5 @@
 01:00:56 2808 > tests/test_verteiler.py::test_ordner_mit_versionierten_dateien_ohne_hinweis[False]
 01:01:01 2808 < tests/test_verteiler.py::test_ordner_mit_versionierten_dateien_ohne_hinweis[False]
 01:01:01 2808 > tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[netz-False]
+01:01:08 2808 < tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[netz-False]
+01:01:08 2808 > tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[netz-True]
