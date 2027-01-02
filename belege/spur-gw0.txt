@@ -28,3 +28,5 @@
 00:58:48 9412 > tests/test_verteiler.py::test_gewoehnliches_wort_ist_kein_ziel
 00:58:51 9412 < tests/test_verteiler.py::test_gewoehnliches_wort_ist_kein_ziel
 00:58:51 9412 > tests/test_verteiler.py::test_langes_wort_im_auftrag_stoert_packen_nicht
+00:59:11 9412 < tests/test_verteiler.py::test_langes_wort_im_auftrag_stoert_packen_nicht
+00:59:11 9412 > tests/test_verteiler.py::test_transport_server_getrennt_von_origin

@@ -43,3 +43,9 @@
    weg (9724, 4248, 'python.exe', 'running', 4, 0, 3)
    weg (6772, 9724, 'python.exe', 'running', 14, 0, 4)
    weg (5732, 4232, 'python.exe', 'running', 31, 0, 4)
+00:59:13 cpu=99.4 frei_mb=13133 swap%=0.0 n=158 runner={'Runner.Worker.exe': (3848, 'running', 4), 'Runner.Listener.exe': (4624, 'running', 1)}
+   weg (9280, 7212, 'python.exe', 'running', 31, 0, 6)
+   weg (7212, 5916, 'python.exe', 'running', 4, 0, 3)
+   weg (796, 4248, 'python.exe', 'running', 4, 0, 3)
+   weg (5916, 796, 'python.exe', 'running', 14, 0, 3)
+   weg (7360, 948, 'sppsvc.exe', 'running', 17, 1, 10)
