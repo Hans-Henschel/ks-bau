@@ -160,3 +160,5 @@
 00:48:33 8344 > tests/test_verteiler.py::test_vertreten_packt_nach_abbruch_neu
 00:48:45 8344 < tests/test_verteiler.py::test_vertreten_packt_nach_abbruch_neu
 00:48:45 8344 > tests/test_verteiler.py::test_abbruch_vor_dem_einreichen_haelt[vor_der_pruefung]
+00:48:55 8344 < tests/test_verteiler.py::test_abbruch_vor_dem_einreichen_haelt[vor_der_pruefung]
+00:48:55 8344 > tests/test_verteiler.py::test_abbruch_vor_dem_einreichen_haelt[im_einreichen]
