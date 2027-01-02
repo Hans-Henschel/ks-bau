@@ -600,3 +600,5 @@
 02:31:36 4732 > tests/test_verteiler.py::test_konflikt_schreibt_nichts
 02:31:40 4732 < tests/test_verteiler.py::test_konflikt_schreibt_nichts
 02:31:40 4732 > tests/test_verteiler.py::test_uebernehmen_nach_abbruch_wiederholbar
+02:31:46 4732 < tests/test_verteiler.py::test_uebernehmen_nach_abbruch_wiederholbar
+02:31:46 4732 > tests/test_verteiler.py::test_gleichnamige_runtime_datei_zweier_auftraege
