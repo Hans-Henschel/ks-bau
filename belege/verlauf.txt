@@ -14,3 +14,6 @@
 00:59:04 cpu=98.5 frei_mb=12604 swap%=0.0 n=162 runner={'Runner.Listener.exe': (3732, 'running', 1), 'Runner.Worker.exe': (6808, 'running', 4)}
 00:59:11 cpu=96.1 frei_mb=12492 swap%=0.0 n=165 runner={'Runner.Listener.exe': (3732, 'running', 1), 'Runner.Worker.exe': (6808, 'running', 4)}
    weg (1272, 940, 'svchost.exe', 'running', 10, 1, 4)
+00:59:19 cpu=97.8 frei_mb=12576 swap%=0.0 n=161 runner={'Runner.Listener.exe': (3732, 'running', 1), 'Runner.Worker.exe': (6808, 'running', 4)}
+   weg (8348, 6244, 'powershell.exe', 'running', 53, 0, 1)
+   weg (6244, 6252, 'powershell.exe', 'running', 125, 1, 20)

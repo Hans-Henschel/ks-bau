@@ -154,3 +154,7 @@
 00:59:05 2812 > tests/test_verteiler.py::test_fehlende_einstellung_beendet_warten[worker-einreichen]
 00:59:10 2812 < tests/test_verteiler.py::test_fehlende_einstellung_beendet_warten[worker-einreichen]
 00:59:10 2812 > tests/test_verteiler.py::test_leerraum_vor_transport_adresse
+00:59:12 2812 < tests/test_verteiler.py::test_leerraum_vor_transport_adresse
+00:59:12 2812 > tests/test_verteiler.py::test_altes_origin_main_wird_geprueft
+00:59:17 2812 < tests/test_verteiler.py::test_altes_origin_main_wird_geprueft
+00:59:17 2812 > tests/test_verteiler.py::test_aussetzer_nach_fertig_verliert_ergebnis_nicht
