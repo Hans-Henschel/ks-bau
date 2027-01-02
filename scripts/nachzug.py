@@ -1160,6 +1160,7 @@ def _bericht(daten, *, start=None):
         _bericht_warnen("Die Antwort verweist nur nach oben: nichts gesendet.")
         return
     if oben is not None:
+        daten = dict(daten, ks_nachgereicht=text)              # kommt sie ohne `oben` wieder, ist sie nicht neu
         text = _zusammensetzen(oben, text if isinstance(text, str) else "")
     if not isinstance(text, str) or not text.strip():          # kein Text: nichts zu pruefen
         return
@@ -1322,7 +1323,7 @@ def _fertig_vorabprobe(daten, cwd, text, ticket=None):
         ordner = _auftrag_ordner(cwd)
         stand = _abschluss_stand_text(ordner, cwd, text)
         merk = _meldung_merk_pfad(_sitzung(daten), cwd)
-        if _merk_lesen(merk[:-len(".meldung.json")] + ".autostand.json") == _abschluss_schluessel(stand, text):
+        if _abschluss_gemerkt(merk[:-len(".meldung.json")] + ".autostand.json", stand, text):
             return False
         nr = _ticket_nr(ordner, cwd)
         lesen = partial(_gh_lesen, cwd)
@@ -1563,7 +1564,7 @@ def _sperre_loesen(daten, cwd):
 def _bericht_melden(daten, cwd, marke, text):
     """Sendet die Meldung und schreibt ihre Folge (Log-Zeile oder Block-Text) auf die Ausgabe."""
     zweiter = daten.get("stop_hook_active") is True
-    ergebnis = _mini_melden(cwd, _sitzung(daten), marke, text, zweiter)
+    ergebnis = _mini_melden(cwd, _sitzung(daten), marke, text, zweiter, daten.get("ks_nachgereicht"))
     if ergebnis is None:
         return
     art, inhalt = ergebnis
@@ -1703,7 +1704,7 @@ def _versand_gescheitert(ordner, cwd, merk, betreff, koerper, fehler):
                       "Ticket: %s" % (fehler, kommentar))
 
 
-def _mini_melden(cwd, session, marke, text, zweiter):
+def _mini_melden(cwd, session, marke, text, zweiter, nachgereicht=None):
     """E7.10c: Meldung an den Mini. Rueckgabe (art, inhalt) oder None (schon gesendet):
       ("zeile", text)   eine Zeile ohne Block (Legacy ohne Eltern/Kommentar-Ziel/`Starter:`; Fehlersperre)
       ("fehler", text)  der Versand scheiterte in diesem Durchlauf
@@ -1723,7 +1724,7 @@ def _mini_melden(cwd, session, marke, text, zweiter):
     fuer_merker = _meldung_teile(ordner, cwd, marke, text, ohne_vorzeile=True)[1]
     stand = hashlib.sha256((betreff + "\n" + fuer_merker).encode("utf-8")).hexdigest()
     if gemerkt == stand:                         # derselbe Bericht war schon beim Mini
-        return _abschluss_stand(ordner, cwd, merk, text) if marke == "FERTIG" else None
+        return _abschluss_stand(ordner, cwd, merk, text, nachgereicht) if marke == "FERTIG" else None
     try:
         weg = _meldeweg(ordner)
     except (OSError, UnicodeDecodeError, ValueError) as exc:
@@ -1772,7 +1773,7 @@ def _mini_melden(cwd, session, marke, text, zweiter):
         rueck = "zeile", "Meldung als Kommentar am Ticket #%s geschrieben, %s" % (ziel or _ticket_nr(ordner, cwd), hinweis)
     if marke != "FERTIG":
         return rueck
-    auto = _abschluss_stand(ordner, cwd, merk, text)      # #5107 E1: erst nach erfolgreicher Zustellung
+    auto = _abschluss_stand(ordner, cwd, merk, text, nachgereicht)   # #5107 E1: erst nach erfolgreicher Zustellung
     if auto is None or rueck is None:
         return auto or rueck
     return ("fehler" if "fehler" in (auto[0], rueck[0]) else "zeile"), rueck[1] + " | " + auto[1]
@@ -1854,7 +1855,14 @@ def _abschluss_schluessel(koerper, text):
     return hashlib.sha256(inhalt.encode("utf-8")).hexdigest()
 
 
-def _abschluss_stand(ordner, cwd, merk, text):
+def _abschluss_gemerkt(merk_auto, koerper, text):
+    """Der Merker traegt den Schluessel aus Stand und Bilanz, nach einer nachgereichten Marke auch den der
+    nachgereichten Antwort allein: ihr fehlt beim Wiederholen der obere Text, sie ist trotzdem nicht neu."""
+    gemerkt = (_merk_lesen(merk_auto) or "").split()
+    return _abschluss_schluessel(koerper, text) in gemerkt or _abschluss_schluessel("", text) in gemerkt
+
+
+def _abschluss_stand(ordner, cwd, merk, text, nachgereicht=None):
     """Schreibt den Auto-Stand ans EIGENE Ticket (ein gh-Schreibaufruf, `GH_SEKUNDEN` in der Hook-Frist). Nur FERTIG,
     nur nach erfolgreicher Zustellung. Rueckgabe None (geschrieben oder schon da) oder ("fehler", Satz) — laut, nie
     still; ohne Stand bleibt die Gegenprobe bei S5 (fail-closed). Merker gegen Doppel: je Bericht-Hash eine Datei;
@@ -1866,8 +1874,10 @@ def _abschluss_stand(ordner, cwd, merk, text):
         return "fehler", "FERTIG zugestellt, aber Abschluss-Stand am Ticket nicht geschrieben (%s); Gegenprobe bleibt S5" % ursache
     merk_auto = merk[:-len(".meldung.json")] + ".autostand.json"
     schluessel = _abschluss_schluessel(koerper, text)
-    if (_merk_lesen(merk_auto) or "") == schluessel:
+    if _abschluss_gemerkt(merk_auto, koerper, text):
         return None
+    if isinstance(nachgereicht, str):
+        schluessel += " " + _abschluss_schluessel("", nachgereicht)
     _surrogate_melden(_ohne_surrogate(text)[1])
     status = _ticket_kommentar(ordner, cwd, "", koerper, kopf="")
     import wartet_marke
