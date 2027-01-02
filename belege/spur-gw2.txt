@@ -36,3 +36,7 @@
 01:09:37 4944 > tests/test_verteiler.py::test_halbes_uebernehmen_mit_loeschung[False]
 01:09:47 4944 < tests/test_verteiler.py::test_halbes_uebernehmen_mit_loeschung[False]
 01:09:47 4944 > tests/test_verteiler.py::test_halbes_uebernehmen_mit_loeschung[True]
+01:09:56 4944 < tests/test_verteiler.py::test_halbes_uebernehmen_mit_loeschung[True]
+01:09:56 4944 > tests/test_verteiler.py::test_genannte_datei_in_anderer_grossschreibung
+01:09:59 4944 < tests/test_verteiler.py::test_genannte_datei_in_anderer_grossschreibung
+01:09:59 4944 > tests/test_verteiler.py::test_veroeffentlichte_geschichte_wird_nicht_geprueft
