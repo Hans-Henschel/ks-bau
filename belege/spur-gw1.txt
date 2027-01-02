@@ -760,3 +760,5 @@
 02:31:27 1276 > tests/test_verteiler.py::test_pfade_in_verschachteltem_json_werden_uebersetzt[5]
 02:31:33 1276 < tests/test_verteiler.py::test_pfade_in_verschachteltem_json_werden_uebersetzt[5]
 02:31:33 1276 > tests/test_verteiler.py::test_gleichzeitiges_uebernehmen_verwechselt_nichts
+02:31:44 1276 < tests/test_verteiler.py::test_gleichzeitiges_uebernehmen_verwechselt_nichts
+02:31:44 1276 > tests/test_verteiler.py::test_blinder_ordner_liegt_ausserhalb_von_git
