@@ -1222,6 +1222,74 @@ def test_e8c9_laeuft_noch_bleibt_nicht_stehen(welt, monkeypatch, ausgang):
     assert len(posts) == 1, posts
 
 
+def test_e8c9_zweites_formular_ist_kein_doppelklick(welt, monkeypatch):
+    # Nachbar: test_e8c9_anderer_knopf_bleibt_gemeldet; hier ist der Inhalt beider Auftraege gleich.
+    p = oeffne(welt)
+    p.locator('.ae-fehlt li').filter(has_text='Command Code').get_by_role('button', name='Jetzt eintragen').click()
+    p.get_by_role('button', name='Command Code aufgeladen', exact=True).click()
+    felder = p.get_by_label('Command Code aufgeladen mit', exact=True)
+    expect(felder).to_have_count(2)
+    felder.nth(0).fill('29')
+    felder.nth(1).fill('29')
+    posts = []
+    p.on('request', lambda r: posts.append(r.url) if r.method == 'POST' else None)
+    erreicht, frei_ = antwort_halten(monkeypatch)
+    try:
+        felder.nth(0).press('Enter')
+        warte_bis(erreicht.is_set, DECKEL, 'Speichern hat Antwortgrenze nicht erreicht')
+        felder.nth(1).press('Enter')
+        expect(p.locator('#ae-meldung')).to_contain_text('Deine neue Eingabe bleibt stehen')
+    finally:
+        frei_.set()
+    gespeichert(p)
+    expect(p.locator('#ae-meldung')).to_contain_text('Deine zweite Eingabe ist noch nicht gespeichert')
+    assert len(posts) == 1, posts
+
+
+@pytest.mark.parametrize('ausgang', ['fehler', 'hoch', 'doppelt'])
+def test_e8c9_warnung_bleibt_bei_abgelehnter_eingabe(welt, monkeypatch, ausgang):
+    # Nachbar: test_e8c9_gleicher_klick_laesst_vormerkung endet mit Erfolg; hier mit
+    # Feldfehler oder Rueckfrage. W13 Beispiel 61.
+    p = oeffne(welt)
+    abweisen, echt_ausfuehren, grenze = [False], rk.ausfuehren, ad.RUECKFRAGE_AB_EUR
+    if ausgang == 'doppelt':
+        aufladen(p, '29')
+        gespeichert(p)
+    elif ausgang == 'fehler':
+        abweisen[0] = True
+        monkeypatch.setattr(rk, 'ausfuehren', lambda *a, **kw: (rk.ABWEISUNG, [], ['Nicht geschrieben: Test'])
+                            if abweisen[0] else echt_ausfuehren(*a, **kw))
+    else:
+        monkeypatch.setattr(ad, 'RUECKFRAGE_AB_EUR', 17)
+    p.get_by_role('button', name='Claude C beenden', exact=True).click()
+    p.get_by_role('button', name='Command Code aufgeladen', exact=True).click()
+    f = p.get_by_label('Command Code aufgeladen mit', exact=True)
+    f.fill('29')
+    erreicht, frei_ = antwort_halten(monkeypatch)
+    meldung = p.locator('#ae-meldung')
+    try:
+        f.press('Enter')
+        warte_bis(erreicht.is_set, DECKEL, 'Speichern hat Antwortgrenze nicht erreicht')
+        p.get_by_role('button', name='Abo beenden', exact=True).click()
+        expect(meldung).to_contain_text('Deine neue Eingabe bleibt stehen')
+        f.press('Enter')
+        expect(meldung).to_contain_text('Deine neue Eingabe bleibt stehen')
+    finally:
+        frei_.set()
+    expect(p.locator('.ae[aria-busy]')).to_have_count(0)
+    if ausgang == 'fehler':
+        expect(p.get_by_role('alert')).to_contain_text('Nicht gespeichert')
+    else:
+        ja = 'Ja, zweite Aufladung' if ausgang == 'doppelt' else 'Ja, stimmt'
+        expect(p.get_by_role('button', name=ja, exact=True)).to_be_visible()
+    expect(meldung).to_contain_text('Deine zweite Eingabe ist noch nicht gespeichert')
+    # Die Vormerkung ist verbraucht: Die naechste, fremde Meldung traegt sie nicht.
+    abweisen[0] = False
+    monkeypatch.setattr(ad, 'RUECKFRAGE_AB_EUR', grenze)
+    preis(p, 'Claude A', '200')
+    expect(meldung).not_to_contain_text('zweite Eingabe')
+
+
 @pytest.mark.parametrize('bedienung', ['maus', 'leertaste'])
 @pytest.mark.parametrize('ziel', ['gestern', 'haken'])
 def test_w16_auswahl_ueberlebt_neuzeichnen(welt, ziel, bedienung):

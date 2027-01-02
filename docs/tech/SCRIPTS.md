@@ -156,9 +156,11 @@ HTTP-Grenze; kein Test legt Aufgaben an oder startet den Dienst dauerhaft.
   Nur eine ausdrückliche Merkmal-Abweisung darf die spätere Seite einmal
   wiederholen; andere Fehler niemals still wiederholen. Kommt „gespeichert“ ohne
   neuen Stand, liest die Seite nach wie bei „unklar“. Während des Speicherns
-  meldet derselbe Auftrag noch einmal (Doppelklick) nur „Speichern läuft noch.“,
-  die Meldung verschwindet mit dem Ende des Speicherns; jeder andere wird als
-  noch nicht gespeicherte zweite Eingabe gemeldet.
+  meldet derselbe Auftrag von derselben Stelle (Doppelklick) nur „Speichern läuft
+  noch.“, die Meldung verschwindet mit dem Ende des Speicherns; jeder andere, auch
+  gleicher Inhalt aus einem anderen Formular, wird als noch nicht gespeicherte
+  zweite Eingabe gemeldet. Ist eine solche vorgemerkt, ersetzt ein Doppelklick
+  deren Meldung nicht, und sie wird auch bei Feldfehler oder Rückfrage genannt.
   Trifft die Aktion `preis` einen Abschnitt ohne Preis, auf den ein schon
   begonnener mit eigenem Preis folgt, gilt der Preis ab dessen Beginn; der leere
   bleibt als Frage offen. Der Befehl `preis` und die Aktion `erstpreis` bleiben.

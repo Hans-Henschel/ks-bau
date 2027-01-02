@@ -6,9 +6,12 @@
   const d = document, wurzel = d.documentElement, FRIST_MS = 8000;
   let st = null, host = null, uhr = 0, altSumme = null, verlaufAuf = false, laeuft = false, folge = 0;
   let gebremst = null, letztesZiel = [];
-  // Der Auftrag, der gerade gespeichert wird: Derselbe noch einmal (Doppelklick) ist keine zweite Eingabe.
+  // Stelle und Auftrag, die gerade gespeichert werden: Beides noch einmal (Doppelklick) ist keine
+  // zweite Eingabe. Gleicher Auftrag aus einem anderen Formular ist eine.
   let unterwegs = null;
   const NOCH = 'Speichern läuft noch.';
+  const NEUE_BLEIBT = 'Speichern läuft noch. Deine neue Eingabe bleibt stehen; bitte danach nochmals speichern.';
+  const ZWEITE = 'Deine zweite Eingabe ist noch nicht gespeichert.';
   // Gezeigter Monat JJJJ-MM, null = laufender. `gesucht` ist nur waehrend eines
   // Wechsels gesetzt: erst die Antwort entscheidet, was gezeigt wird.
   let gezeigt = null, gesucht, rueckfall = '';
@@ -431,9 +434,10 @@
     return !ohneStand;
   }
   async function senden(koerper, k, ziel = [], nochmal = true, ruecktext = null) {
-    const auftrag = JSON.stringify(koerper);
-    if (laeuft && auftrag === unterwegs) { melde(NOCH); return; }
-    if (laeuft) { gebremst = k ?? ''; melde('Speichern läuft noch. Deine neue Eingabe bleibt stehen; bitte danach nochmals speichern.'); return; }
+    const auftrag = JSON.stringify([k, koerper]);
+    // Ist schon eine zweite Eingabe vorgemerkt, behaelt auch der Doppelklick deren Meldung.
+    if (laeuft && auftrag === unterwegs) { melde(gebremst === null ? NOCH : NEUE_BLEIBT); return; }
+    if (laeuft) { gebremst = k ?? ''; melde(NEUE_BLEIBT); return; }
     if (ohneStand) { melde(SPERRSATZ); return; }
     if (gesucht !== undefined) { melde(WECHSELT); return; }
     rueckfall = '';
@@ -451,11 +455,12 @@
     }
     const art = !da ? 'kein_dienst' : !r ? 'unklar' : r.daten.art;
     const fehlerfeld = k && JSON.parse(k)[0] === 'ende' ? 'tag' : 'betrag';
-    // Ein waehrend des Speicherns abgewiesenes Enter bleibt in der Ergebnis-Meldung sichtbar.
+    // Ein waehrend des Speicherns abgewiesenes Enter bleibt am Ende sichtbar: in der
+    // Ergebnis-Meldung, bei Feldfehler und Rueckfrage allein. Jeder Ausgang verbraucht die Vormerkung.
+    const vorgemerkt = () => { const liegt = gebremst !== null && (gebremst === '' || e.has(gebremst)); gebremst = null; return liegt; };
     const sag = (text, zeit) => {
-      const liegt = gebremst !== null && (gebremst === '' || e.has(gebremst)); gebremst = null;
       if (rueckfall) { text = text.replace(/\.$/, '') + '. ' + rueckfall; rueckfall = ''; }
-      melde(liegt ? text.replace(/\.$/, '') + '. Deine zweite Eingabe ist noch nicht gespeichert.' : text, zeit);
+      melde(vorgemerkt() ? text.replace(/\.$/, '') + '. ' + ZWEITE : text, zeit);
     };
     const feldfehler = text => { const y = k ? e.get(k) : null; if (y) { delete y.doppel; y.err = {feld: fehlerfeld, text}; } };
     if (art === 'kein_dienst') {
@@ -504,12 +509,12 @@
         x.doppel = geld(Number(koerper.betrag.replace(',', '.'))) + ' für ' + koerper.anbieter + ' ' + wann + ' stehen schon da. Noch einmal gezahlt?';
       }
       const frage = [a => a.dataset.act === 'zu' && a.dataset.k === k]; frage.von = ort.von;
-      male(frage); return;
+      male(frage); if (vorgemerkt()) melde(ZWEITE); return;
     }
     if (x && unveraendert) {
       delete x.doppel; x.err = {feld: fehlerfeld, text: r.daten.meldung};
       const stelle = [feld(k, fehlerfeld), knopf(k, 'sichern')]; stelle.von = ort.von;
-      male(stelle);
+      male(stelle); if (vorgemerkt()) melde(ZWEITE);
     } else sag(r.daten.meldung);
   }
   let begonnen = false;
