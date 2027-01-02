@@ -20,3 +20,7 @@
 01:08:55 4992 > tests/test_verteiler.py::test_genannte_ablage_und_git_reisen_nicht_mit[.git]
 01:08:58 4992 < tests/test_verteiler.py::test_genannte_ablage_und_git_reisen_nicht_mit[.git]
 01:08:58 4992 > tests/test_verteiler.py::test_genannte_ablage_und_git_reisen_nicht_mit[.git/config]
+01:09:01 4992 < tests/test_verteiler.py::test_genannte_ablage_und_git_reisen_nicht_mit[.git/config]
+01:09:01 4992 > tests/test_verteiler.py::test_genannte_ablage_und_git_reisen_nicht_mit[unter/.git/config]
+01:09:04 4992 < tests/test_verteiler.py::test_genannte_ablage_und_git_reisen_nicht_mit[unter/.git/config]
+01:09:04 4992 > tests/test_verteiler.py::test_ordner_am_loeschziel_ist_konflikt[False]
