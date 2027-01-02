@@ -1,1 +1,2 @@
 01:17:03 8896 start
+01:17:31 8896 > tests/test_verteiler.py::test_ordner_wird_zur_datei_und_umgekehrt[abbruch-ordner_datei]
