@@ -2225,6 +2225,8 @@ class FakeAuf(Fake):
         # kein Treffer. Die Suche liest nur und schreibt nichts ins `log` (nur wie bisher in `calls`).
         self.offene_liste = []
         self.github_parent = None
+        # #6593: Vorfahren-Lesung je Nummer; {"parent": Nummer|None, "labels": [...]} oder Fehler.
+        self.tickets = {}
         self.sub_issues = {"nodes": [], "totalCount": 0}
         self.sub_fehler = None
         self.parent_fehler = None
@@ -2312,6 +2314,17 @@ class FakeAuf(Fake):
             if self.sub_fehler is not None:
                 raise ot.Abbruch(self.sub_fehler)
             return json.dumps({"subIssues": self.sub_issues, "url": self.issue["url"]})
+        if args[:2] == ("issue", "view") and args[-1] == "number,parent,labels":
+            self.calls.append(("gh", *args))
+            stand = self.tickets.get(int(args[2]), {"parent": None, "labels": []})
+            if isinstance(stand, Exception):
+                raise stand
+            parent = stand["parent"]
+            if parent is not None:
+                parent = {"number": parent, "state": "OPEN",
+                          "url": f"https://github.com/{self.bau_repo()}/issues/{parent}"}
+            return json.dumps({"number": int(args[2]), "parent": parent,
+                               "labels": [{"name": name} for name in stand["labels"]]})
         if args[:2] == ("issue", "view") and args[-1] == "number,parent":
             self.calls.append(("gh", *args))
             if self.parent_fehler is not None:
@@ -16537,3 +16550,147 @@ def test_abp2_ende_ohne_eltern_folgt_der_tafel(tmp_path, monkeypatch, capsys, fa
     else:
         assert code == 1 and welt.unberuehrt(nr), (code, welt.schreibungen, fehler)
         assert "issues/7006/parent" in fehler and "nichts geschlossen" in fehler
+
+
+# --- #6593: Eltern-Ordner beim naechsten Vorfahren; nur GitHub/Orca sind Attrappen -------------------
+
+def kette_6593(w, *nummern, planer=()):
+    """GitHub-Eltern ueber #2700; nummern[0] ist das direkte Eltern-Ticket."""
+    w.github_parent = {"number": nummern[0]}
+    for kind, eltern in zip(nummern, [*nummern[1:], None]):
+        w.tickets[kind] = {"parent": eltern, "labels": ["rolle:planer"] if kind in planer else []}
+
+
+def gelesen_6593(w, nummer):
+    return [c for c in w.calls if c == ("gh", "issue", "view", str(nummer), "--json", "number,parent,labels")]
+
+
+# Fehler: Kind bleibt lose. Naechster: test_5165_3_kein_eltern_ordner endet genau beim direkten
+# Eltern-Ticket und prueft keinen Vorfahren.
+@pytest.mark.parametrize("mitte", [(), (3200,)])
+@pytest.mark.parametrize("weg", ["auf", "rechner", "einhaengen", "titel"])
+def test_6593_1_naechster_vorfahr_mit_ordner(welt_5327, welt_5443, capsys, weg, mitte):
+    w = welt_5327
+    kette_6593(w, 3330, *mitte, 3000, 2999)
+    eltern = w.eintrag(3000)
+    w.eintrag(2999)  # Ein hoeherer Ordner darf den naechsten nicht verdraengen.
+    if weg == "einhaengen":
+        w.eintrag(2700)
+    args = {"auf": ["auf", "2700"], "rechner": ["auf", "2700", "--rechner", "hans-mini"],
+            "einhaengen": ["einhaengen", "2700"],
+            "titel": ["auf", "--titel", "Neuer Bau", "--eltern", "3330"]}[weg]
+    assert ot.main(args, naht=w) == 0
+    if weg in ("auf", "titel"):
+        assert create_eltern_5165(w) == "id:" + eltern["id"]
+    else:
+        s = sets_5327(w)[0]
+        assert s[s.index("--parent-worktree") + 1] == "id:" + eltern["id"]
+    ausgabe = capsys.readouterr()
+    text = ausgabe.out + ausgabe.err
+    ohne = ", ".join(f"#{n}" for n in (3330, *mitte))
+    assert text.count(f"HINWEIS: ohne Ticket-Ordner: {ohne}; genommen wird der Ordner des Vorfahren #3000") == 1
+
+
+# Fehler: bei unklarer Lage wird trotzdem ein Vorfahr eingehaengt. Naechster:
+# test_5443_4_laute_ausgaenge_ohne_set prueft nur das direkte Eltern-Ticket.
+@pytest.mark.parametrize("fall", ["rechner", "sichtgrenze", "mehrere", "github"])
+def test_6593_2_unklar_wird_nicht_geraten(welt_5327, welt_5443, monkeypatch, capsys, fall):
+    w = welt_5327
+    kette_6593(w, 3330, 3200, 3000)
+    w.eintrag(2700)
+    if fall == "mehrere":
+        w.eintrag(3000, "hans-mini")
+        w.eintrag(3000, "razer")
+    else:
+        w.eintrag(3000)
+    if fall == "rechner":
+        w.hosts["razer"] = []
+        w.host_fehler["razer"] = "offline"
+    elif fall == "github":
+        w.tickets[3200] = ot.Abbruch("gh Testfehler")
+    elif fall == "sichtgrenze":
+        w.hosts["razer"] = []
+        original = w.orca
+
+        def orca(*args, **kw):
+            data = original(*args, **kw)
+            if args[:2] == ("worktree", "list") and "--environment" not in args:
+                data["hostScope"]["omittedHostSelectors"] = []
+            return data
+        monkeypatch.setattr(w, "orca", orca)
+    assert ot.main(["einhaengen", "2700"], naht=w) == 1
+    assert not sets_5327(w)
+    err = capsys.readouterr().err
+    assert "#3330" in err and "nichts gesetzt" in err
+    grund = {"rechner": "nicht einsehbar (razer:", "sichtgrenze": "feste Sichtgrenze",
+             "mehrere": "Vorfahr #3000: mehrere Eltern-Ordner",
+             "github": "Vorfahr #3200 auf GitHub nicht lesbar: gh Testfehler"}[fall]
+    assert grund in err
+
+
+# Fehler: Suche laeuft ueber den Planer oder die Repo-Grenze hinaus oder endlos. Naechster:
+# test_5443_4 (eltern-fehlt) hat keine Vorfahren-Kette.
+@pytest.mark.parametrize("fall", ["planer", "ohne-planer", "kreis"])
+def test_6593_3_planer_ist_die_grenze(welt_5327, welt_5443, capsys, fall):
+    w = welt_5327
+    w.eintrag(2700)
+    if fall == "planer":
+        kette_6593(w, 3330, 3200, 3000, planer=(3200,))
+        w.eintrag(3000)
+    else:
+        kette_6593(w, 3330, 3200)
+        if fall == "kreis":
+            w.tickets[3200]["parent"] = 3330
+    assert ot.main(["einhaengen", "2700"], naht=w) == 1
+    assert not sets_5327(w)
+    assert "Eltern-Ordner #3330 fehlt im einsehbaren Bestand" in capsys.readouterr().err
+    assert len(gelesen_6593(w, 3330)) == len(gelesen_6593(w, 3200)) == 1
+
+
+# Fehler: Kind bleibt nach dem Start seiner Initiative beim Planer. Naechster:
+# test_5327_3_fremde_verweise_bleiben kennt keinen erlaubten Vorfahren-Ordner.
+@pytest.mark.parametrize("mitte", [(), (3200,)])
+@pytest.mark.parametrize("fall", ["lokal", "kind-fern", "start-fern"])
+def test_6593_4_spaeter_start_holt_kinder(welt_5327, welt_5443, capsys, fall, mitte):
+    w = welt_5327
+    kette_6593(w, *mitte, 3000, planer=(3000,))
+    w.tickets[2700] = {"parent": w.github_parent["number"], "labels": []}
+    planer = w.eintrag(3000)
+    kinder_5327(w, 5188, 5189)
+    host = "hans-mini" if fall == "kind-fern" else None
+    kinder = [w.eintrag(n, host, **({"lineage": {"parent": {"workspaceKey": "worktree:" + planer["id"]}}}
+                                    if host else {"parent": planer["id"]})) for n in (5188, 5189)]
+    args = ["auf", "2700"] + (["--rechner", "hans-mini"] if fall == "start-fern" else [])
+    assert ot.main(args, naht=w) == 0
+    assert "Kinder eingehaengt: #5188, #5189" in capsys.readouterr().out
+    for kind in kinder:
+        stand = w.shows[(host, ot.norm(kind["path"]))]
+        assert planer["id"] not in json.dumps([stand["parentWorktreeId"], stand["crossStoreLineage"]])
+    assert len(gelesen_6593(w, 2700)) == 1  # Vorfahren-Wahl hoechstens einmal je Start.
+
+
+# Fehler: ein von Hand gesetzter Eintrag wird beim spaeten Start ueberschrieben. Naechster:
+# test_5327_3 hat keine Vorfahren-Kette, also keinen erlaubten Ordner neben dem fremden.
+@pytest.mark.parametrize("fall", ["parent", "lineage", "parent-planer", "lineage-planer",
+                                  "pid-anderer-rechner", "selbst-planer"])
+def test_6593_5_fremder_eintrag_bleibt_beim_spaeten_start(welt_5327, welt_5443, capsys, fall):
+    w = welt_5327
+    kette_6593(w, 3000, planer=(3000,))
+    w.tickets[2700] = {"parent": 3000, "labels": ["rolle:planer"] if fall == "selbst-planer" else []}
+    planer = w.eintrag(3000)
+    kinder_5327(w, 5188)
+
+    def verweis(ziel):
+        return {"parent": {"workspaceKey": "worktree:" + ziel}}
+
+    pid, lineage = {"parent": ("fremd::eins", None), "lineage": (None, verweis("fremd::eins")),
+                    "parent-planer": ("fremd::eins", verweis(planer["id"])),
+                    "lineage-planer": (planer["id"], verweis("fremd::eins")),
+                    "pid-anderer-rechner": (planer["id"], None),
+                    "selbst-planer": (planer["id"], None)}[fall]
+    host = "hans-mini" if fall == "pid-anderer-rechner" else None
+    kind = w.eintrag(5188, host, parent=pid, lineage=lineage)
+    vorher = dict(w.shows[(host, ot.norm(kind["path"]))])
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    assert not sets_5327(w) and w.shows[(host, ot.norm(kind["path"]))] == vorher
+    assert "anderer Verweis unveraendert: #5188" in capsys.readouterr().out

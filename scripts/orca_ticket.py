@@ -4249,13 +4249,70 @@ class ElternWahl:
                 f"python scripts/orca_ticket.py einhaengen {nr}")
 
 
+def _vorfahr_lesen(naht, nr):
+    """(traegt rolle:planer, Eltern-Nummer im eigenen Repo oder None) eines Tickets."""
+    from urllib.parse import urlsplit
+    daten = json.loads(naht.gh("issue", "view", str(nr), "--json", "number,parent,labels"))
+    if not isinstance(daten, dict) or daten["number"] != nr:
+        raise ValueError("Nummer unlesbar oder widerspruechlich")
+    planer, parent = "rolle:planer" in _github_labels(daten), daten["parent"]
+    if parent is None:
+        return planer, None
+    repo = "/".join(urlsplit(parent["url"]).path.strip("/").split("/")[:2]).casefold()
+    nummer = _github_verweis(parent, repo)
+    return planer, nummer if repo == naht.bau_repo().casefold() else None
+
+
+def eltern_ordner_waehlen(naht, nummer, suche, warnungen):
+    """#6593: Ordner des Eltern-Tickets, sonst des naechsten Vorfahren bis zum Planer.
+
+    Ohne Ordner bis zur Grenze (Planer, keine Eltern, anderes Repo, Kreis) oder bei
+    fester Sichtgrenze bleibt das `fehlt` des direkten Eltern-Tickets.
+    """
+    wahl = suche.eltern(nummer, warnungen)
+    if wahl.zustand != "fehlt" or suche.sichtgrenzen:
+        return wahl
+    ohne = [nummer]  # Tickets ohne Ordner, vom direkten Eltern-Ticket aufwaerts.
+    while True:
+        try:
+            planer, vorfahr = _vorfahr_lesen(naht, ohne[-1])
+        except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
+            return ElternWahl("unklar", nummer,
+                              grund=f"Vorfahr #{ohne[-1]} auf GitHub nicht lesbar: {ascii_grund(exc)}")
+        if planer or vorfahr is None or vorfahr in ohne:
+            return wahl
+        oben = suche.eltern(vorfahr, warnungen)
+        if oben.zustand == "belegt":
+            warnungen.append("HINWEIS: ohne Ticket-Ordner: " + ", ".join(f"#{n}" for n in ohne)
+                             + f"; genommen wird der Ordner des Vorfahren #{vorfahr}")
+            return oben
+        if oben.zustand != "fehlt":
+            return ElternWahl("unklar", nummer, grund=f"Vorfahr #{vorfahr}: {oben.grund}")
+        ohne.append(vorfahr)
+
+
+def vorige_eltern(naht, nr, suche, meldungen):
+    """#6593: Ordner, unter dem Kinder von #nr hingen, solange #nr keinen hatte; sonst None."""
+    try:
+        planer, eltern_nr = _vorfahr_lesen(naht, nr)
+        if planer or eltern_nr is None:
+            return None
+        wahl = eltern_ordner_waehlen(naht, eltern_nr, suche, [])
+    except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
+        wahl = ElternWahl("unklar", grund=f"#{nr} auf GitHub nicht lesbar: {ascii_grund(exc)}")
+    if wahl.zustand == "unklar":
+        meldungen.append(f"WARNUNG: Vorfahren-Ordner ueber #{nr} nicht bestimmt: {wahl.grund}")
+    return wahl.ziel if wahl.zustand == "belegt" else None
+
+
 def eltern_aufloesen(naht, nr, suche, warnungen):
     """GitHub-Fehler sind nicht parent:null; alle Ordnerwege teilen dieselbe Suche."""
     try:
         nummer, _ = github_eltern_nummer(naht, nr)
     except Abbruch as exc:
         return ElternWahl("unklar", grund=ascii_grund(exc))
-    return ElternWahl("kein") if nummer is None else suche.eltern(nummer, warnungen)
+    return (ElternWahl("kein") if nummer is None
+            else eltern_ordner_waehlen(naht, nummer, suche, warnungen))
 
 
 def starter_handgriff(umgebung, ordner, selektor):
@@ -11969,10 +12026,11 @@ def manager_widersprueche(naht, nr, *, eltern_ticket=None, github_lesen=True, um
 
 
 def kind_einhaengen(naht, umgebung, ordner, eltern, *, eltern_umgebung=None, klon=None,
-                    ergebnis=None, suche=None, angelegt=False, handgriff_freigabe=None):
+                    ergebnis=None, suche=None, angelegt=False, handgriff_freigabe=None, vorige=None):
     """Ein einziger Set-/Show-Weg fuer alle Rechnerpaare; bestehende Eltern bleiben.
 
-    Fern-Anlage --ohne-start darf nur ihren belegten Klon-Platzhalter ersetzen.
+    Ersetzt werden nur der belegte Klon-Platzhalter der Fern-Anlage --ohne-start und
+    ein Verweis auf den Ordner, den `vorige()` liefert (#6593, spaeter Start).
     Optionales ergebnis sammelt genau einen Status fuer die Kinder-Bilanz.
     handgriff_freigabe gibt die Sicherheitsentscheidung unabhaengig vom Text weiter.
     """
@@ -12034,13 +12092,19 @@ def kind_einhaengen(naht, umgebung, ordner, eltern, *, eltern_umgebung=None, klo
             return ende("kreis", "Kreis vermieden; Kind ist selbst Eltern; nichts gesetzt",
                         handgriff_erlaubt=False)
         # Jeder abweichende Eintrag hat Vorrang, auch neben einem passenden Verweis.
-        konflikt = key if key is not None and not passend(key, "worktree:" + eltern[3:]) else None
-        if pid and not passend(pid, eltern[3:]) and not klon_verweis(pid):
-            konflikt = pid
-        if konflikt is not None:
+        fremder_key = key if key is not None and not passend(key, "worktree:" + eltern[3:]) else None
+        fremde_pid = pid if pid and not passend(pid, eltern[3:]) and not klon_verweis(pid) else None
+        konflikt = fremde_pid if fremde_pid is not None else fremder_key
+        alt = vorige() if konflikt is not None and vorige is not None else None
+        # Beide Verweise muessen passen; parentWorktreeId gilt nur auf dem Rechner des Kindes.
+        umhaengen = (alt is not None
+                     and (fremder_key is None or passend(fremder_key, "worktree:" + alt[1]["id"]))
+                     and (fremde_pid is None
+                          or (alt[0] == umgebung and passend(fremde_pid, alt[1]["id"]))))
+        if konflikt is not None and not umhaengen:
             return ende("fremd", f"fremder Eltern-Verweis {konflikt!r}; nicht ueberschrieben; "
                         "vor dem Handgriff Bestand pruefen")
-        if richtig(pid, key):
+        if not umhaengen and richtig(pid, key):
             return ende("richtig")
         try:
             # Ein gerade angelegter Ordner hat keine Kinder: er kann nicht Vorfahr sein.
@@ -12098,7 +12162,7 @@ def einhaengen(naht, nr):
             + "; nichts gesetzt")
     kind_umgebung, kind = kinder[0]
     warnungen = []
-    wahl = suche.eltern(eltern_nr, warnungen)
+    wahl = eltern_ordner_waehlen(naht, eltern_nr, suche, warnungen)
     return eltern_einhaengen(naht, nr, kind_umgebung, kind["path"], suche, wahl, warnungen)
 
 
@@ -12204,6 +12268,13 @@ def kinder_nachhaengen(naht, nr, umgebung, ordner, suche):
             raise ValueError("GitHub-Eltern-URL unlesbar")
         github_repo = eltern_url.rsplit("/issues/", 1)[0].casefold()
         fehlt_offen = False
+        alt = []  # Erst beim ersten abweichenden Eintrag bestimmt, hoechstens einmal je Start.
+
+        def vorige():
+            if not alt:
+                alt.append(vorige_eltern(naht, int(nr), suche, meldungen))
+            return alt[0]
+
         for node in nodes:
             try:
                 url = node["url"]
@@ -12225,7 +12296,7 @@ def kinder_nachhaengen(naht, nr, umgebung, ordner, suche):
                     warnung = kind_einhaengen(
                         naht, kind_umgebung, e["path"], "id:" + eltern["id"],
                         eltern_umgebung=umgebung, klon=suche.klone.get(kind_umgebung), ergebnis=status,
-                        suche=suche)
+                        suche=suche, vorige=vorige)
                     if status[0] == "gesetzt":
                         gesetzt.append(f"#{kind_nr}")
                     elif status[0] == "richtig":
@@ -13263,7 +13334,7 @@ def starten(naht, args):
         nonlocal eltern_wahl
         if args.titel:
             eltern_wahl = (ElternWahl("kein") if eltern_ticket is None
-                           else suche.eltern(int(eltern_ticket), warnungen))
+                           else eltern_ordner_waehlen(naht, int(eltern_ticket), suche, warnungen))
         else:
             eltern_wahl = eltern_aufloesen(naht, nr, suche, warnungen)
         if eltern_wahl.zustand == "belegt":
