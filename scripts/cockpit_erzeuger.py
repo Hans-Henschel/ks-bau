@@ -28,7 +28,7 @@ ZEITGRENZE_S = 120
 # W9-A: zwei 8-s-gh-Lesungen + 4 s Startreserve (BAUCH). Haengender
 # Kindprozess blockiert sonst den Minutentakt; Fehler ersetzt alte Stellungen.
 TAFEL_ZEITGRENZE_S = 20
-# V3-E19, Plan §11.4 F7 (BAUCH): fünf Quellen zugleich; 17 Quellen, vier Wellen, maximal 480 s.
+# V3-E19, Plan §11.4 F7 (BAUCH): fünf Quellen zugleich; 21 Quellen, fünf Wellen, maximal 600 s.
 PARALLEL = 5
 # V9-R1 (Auftrag 3d, BAUCH): drei Wiederholungen, je 0,1 s nach
 # PermissionError beim atomaren Ersetzen (Windows-Lesegriff von Glance).
@@ -39,7 +39,7 @@ ERSETZEN_WIEDERHOLUNGEN, ERSETZEN_PAUSE_S = 3, 0.1
 PORT = 8080
 QUELLEN = ("wartende", "halte", "wiedervorlagen", "routinen", "tests_quarantaene",
            "tests_ci", "system", "leistung", "graph", "tickets", "vergessen", "modelle", "hooks_skripte", "herzschlag",
-           "mutation_trend", "langfuse", "modell_hinweise", "limits", "realkosten", "leitstand")
+           "mutation_trend", "langfuse", "modell_hinweise", "limits", "realkosten", "leitstand", "review_bot")
 # Folge-Quelle -> (Vorgänger, Schalter für dessen fertige Hülle). V2/V3 und W18: kein zweiter Abruf.
 ABHAENGIG = {"vergessen": ("wiedervorlagen", "--wiedervorlagen-datei"),
              "leitstand": ("wartende", "--wartende-datei")}
@@ -115,7 +115,23 @@ LS_INITIATIVE = {"nr": int, "titel": str, "text": str, "rolle": ("Planer", "Mana
     "fertig": int, "gesamt": int, "geschlossen7": int,
     "unter": [{"nr": int, "titel": str, "zu": bool, "zu_am": nullable(TAG), "geparkt": bool, "laeuft": bool}],
     "wf": nullable(int), "wm": nullable(int), "tage7": [LS_TAG], "wochen9": [LS_WOCHE]}
+RB_TEIL = {"lesbar": bool, "grund": str, "geprueft_um": ISO}
+RB_LAGEN = ("liegt_bei_dir", "wartet", "freigegeben", "abgenommen", "art_offen", "zurueckgewiesen", "lag_bei_dir")
 SCHEMATA = {
+    # SYS-REVIEWBOT-01 B6 E1: jeder Teil mit eigenem Zustand; null statt 0/"aus" bei Fehler.
+    "review_bot": {
+        "schalter": {**RB_TEIL, "stand": nullable(("an", "aus")), "seit": nullable(ISO)},
+        "zuletzt": {**RB_TEIL, "zeit": nullable(ISO), "schritt": nullable(str), "antrag_id": nullable(str)},
+        "github": {**RB_TEIL, "tickets": nullable(int)},
+        "entscheide": {
+            **RB_TEIL, "fenster_tage": int, "nicht_lesbar": nullable(int), "aeltere": nullable(int),
+            "zahlen": nullable({
+                "liegt_bei_dir": int, "freigegeben": int, "abgenommen": int, "art_offen": int,
+                "zurueckgewiesen": int, "lag_bei_dir": int, "wartet": nullable(int)}),
+            "eintraege": [{
+                "antrag_id": str, "ticket": int, "ticket_offen": nullable(bool),
+                "art": nullable(("zielkarte", "admin")), "gegenstand": nullable(str),
+                "lage": RB_LAGEN, "wort": str, "zeit": ISO, "url": str}]}},
     # W18 E1: `wartet` null = unbekannt (Grund in `wartet_grund`), nie 0.
     "leitstand": {"stand_tag": TAG, "offen_gesamt": int,
         "datei": {"fehler": nullable(str), "hinweise": [str]},
@@ -604,6 +620,65 @@ def schema_pruefen(quelle, daten):
             raise ValueError('leitstand: Wartet-Teilzahlen != anzahl')
         if daten['datei']['fehler'] is not None and daten['schwerpunkte']:
             raise ValueError('leitstand: Datei-Fehler mit Schwerpunkten')
+    if quelle == "review_bot":
+        for name in ("schalter", "zuletzt", "github", "entscheide"):
+            teil = daten[name]
+            if teil["lesbar"] and teil["grund"] != "":
+                raise ValueError(f"review_bot.{name}: lesbar mit Grund")
+            if not teil["lesbar"] and not teil["grund"].strip():
+                raise ValueError(f"review_bot.{name}: nicht lesbar ohne Grund")
+        s = daten["schalter"]
+        if s["lesbar"] and (s["stand"] is None or s["seit"] is None):
+            raise ValueError("review_bot.schalter: lesbar ohne Stand/Seit")
+        if not s["lesbar"] and (s["stand"] is not None or s["seit"] is not None):
+            raise ValueError("review_bot.schalter: nicht lesbar mit Wert")
+        z = daten["zuletzt"]
+        if z["lesbar"] and (z["zeit"] is None or z["schritt"] is None):
+            raise ValueError("review_bot.zuletzt: lesbar ohne Zeit/Schritt")
+        if not z["lesbar"] and any(z[k] is not None for k in ("zeit", "schritt", "antrag_id")):
+            raise ValueError("review_bot.zuletzt: nicht lesbar mit Wert")
+        g = daten["github"]
+        if g["lesbar"] and (g["tickets"] is None or g["tickets"] < 0):
+            raise ValueError("review_bot.github: lesbar ohne gültige Ticketzahl")
+        if not g["lesbar"] and g["tickets"] is not None:
+            raise ValueError("review_bot.github: nicht lesbar mit Ticketzahl")
+        ent = daten["entscheide"]
+        if ent["fenster_tage"] <= 0:
+            raise ValueError("review_bot.entscheide: fenster_tage muss > 0 sein")
+        if not ent["lesbar"]:
+            if any(ent[k] is not None for k in ("nicht_lesbar", "aeltere", "zahlen")) or ent["eintraege"]:
+                raise ValueError("review_bot.entscheide: nicht lesbar mit Werten/Einträgen")
+        else:
+            if ent["nicht_lesbar"] is None or ent["nicht_lesbar"] < 0 or ent["aeltere"] is None or ent["aeltere"] < 0:
+                raise ValueError("review_bot.entscheide: ungültige Zähler")
+            zahlen = ent["zahlen"]
+            if zahlen is None:
+                raise ValueError("review_bot.entscheide: lesbar ohne Zahlen")
+            if (zahlen["wartet"] is None) != (not g["lesbar"]):
+                raise ValueError("review_bot.entscheide: wartet widerspricht GitHub-Zustand")
+            if any(v is not None and v < 0 for v in zahlen.values()):
+                raise ValueError("review_bot.entscheide: negative Zahl")
+            eintraege = ent["eintraege"]
+            ids = [e["antrag_id"] for e in eintraege]
+            if len(set(ids)) != len(ids):
+                raise ValueError("review_bot.entscheide: doppelte Antrag-Id")
+            erwartet_zahlen = {k: 0 for k in RB_LAGEN}
+            for e in eintraege:
+                erwartet_zahlen[e["lage"]] += 1
+                if e["lage"] == "wartet" and e["ticket_offen"] is not True:
+                    raise ValueError("review_bot.entscheide: wartet nur bei offenem Ticket")
+                if e["lage"] == "lag_bei_dir" and e["ticket_offen"] is not False:
+                    raise ValueError("review_bot.entscheide: lag_bei_dir nur bei geschlossenem Ticket")
+                if e["lage"] == "liegt_bei_dir" and e["ticket_offen"] is False:
+                    raise ValueError("review_bot.entscheide: liegt_bei_dir nie bei geschlossenem Ticket")
+                if not g["lesbar"] and any(e[k] is not None for k in ("ticket_offen", "art", "gegenstand")):
+                    raise ValueError("review_bot.entscheide: ohne GitHub müssen Zusatzfelder null sein")
+            if not g["lesbar"]:
+                if erwartet_zahlen["wartet"] != 0:
+                    raise ValueError("review_bot.entscheide: wartet-Eintrag ohne GitHub")
+                erwartet_zahlen["wartet"] = None
+            if zahlen != erwartet_zahlen:
+                raise ValueError("review_bot.entscheide: Zahlen widersprechen den Einträgen")
     if quelle == "wartende" and daten["anzahl"] != len(daten["eintraege"]):
         raise ValueError("wartende: Teilzahl != anzahl")
     if quelle == "wiedervorlagen" and (daten["faellig"] != len(daten["eintraege"])
@@ -1166,7 +1241,7 @@ def sammeln(ziel, befehle, *, zeitgrenze=ZEITGRENZE_S, parallel=PARALLEL, uhr=je
     with ThreadPoolExecutor(max_workers=parallel) as pool:
         # V2/V3: Vorgänger zuerst einreihen, Folge-Quelle erst nach deren
         # fertiger Hülle starten (auch bei Timeout). Kein wartender Pool-Slot,
-        # kein verschachteltes Zeitbudget; 20 Quellen bleiben vier V2-Wellen.
+        # kein verschachteltes Zeitbudget; 21 Quellen ergeben fünf V2-Wellen.
         vorgaenger = {vorher for vorher, _ in folge.values()}
         reihenfolge = sorted(befehle, key=lambda q: q not in vorgaenger)
         jobs = [pool.submit(sammeln_quelle, q, befehle[q], ziel, zeitgrenze=zeitgrenze, uhr=uhr)

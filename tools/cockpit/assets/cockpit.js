@@ -26,7 +26,7 @@
   // Keine Ersatzwerte: fehlende Teile werden ausdrücklich als solche gezeigt.
   const TEILE = [
     'w_kpi h_kpi wv_kpi hp_kpi w_tab hg_tab hz_halt hz_alter hz_prot wv_tab wv_art',
-    'ht_tafel', 'ro_tab ro_faelle ro_meld ro_herz ro_alle ro_nachholen', 'mo_kenn mo_matrix mo_prog mo_konto mo_kz mo_hinweis',
+    'ht_tafel rb_bot', 'ro_tab ro_faelle ro_meld ro_herz ro_alle ro_nachholen', 'mo_kenn mo_matrix mo_prog mo_konto mo_kz mo_hinweis',
     'gl_tab gl_zahlen gl_aus', 'te_quar te_ci te_mut', 'rk_zahlt rk_voll rk_bringt ke_woche ke_modelle ke_nein ke_merge ke_runden',
     'sy_tacho sy_top5 sy_kenn sy_dienste', 'ho_kenn ho_tab ho_ev sk_tab',
     'ti_zahlen ti_zuletzt ti_marken ti_notw', 'vg_liste vg_ideen',
@@ -286,7 +286,8 @@
       // W9 G: ks-lf-werte ist bereits die typisierte Zahlen-/Balkenanzeige
       // (Plan G: anteil, SVG V1/CSS V2). Ein erneutes Tabellieren verliert
       // Balken und den Z2-Konsumentenvertrag .ks-lf-werte>li.
-      teil.querySelectorAll('.pb ul:not(.ks-lf-werte)').forEach(function (liste) {
+      // B6: .rb-liste trägt Uhrzeiten (HH:MM) am Zeilenende, keine 'Marke: Zahl'-Liste.
+      teil.querySelectorAll('.pb ul:not(.ks-lf-werte):not(.rb-liste)').forEach(function (liste) {
         if (liste.closest('.mdl')) return;
         const rows = Array.from(liste.children);
         if (!rows.length || !rows.every(li => /^.+:\s*\d+\s*$/.test(li.textContent))) return;
