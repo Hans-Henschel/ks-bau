@@ -39,3 +39,5 @@
    weg (2392, 7688, 'python.exe', 'running', 4, 0, 3)
 02:31:57 cpu=99.2 frei_mb=12666 swap%=0.0 n=154 runner={'Runner.Worker.exe': (3580, 'running', 5), 'Runner.Listener.exe': (7540, 'running', 1)}
    weg (5064, 1932, 'WMIADAP.exe', 'running', 13, 0, 5)
+02:32:04 cpu=99.2 frei_mb=12665 swap%=0.0 n=152 runner={'Runner.Worker.exe': (3580, 'running', 5), 'Runner.Listener.exe': (7540, 'running', 1)}
+   weg (7708, 956, 'svchost.exe', 'running', 35, 0, 8)
