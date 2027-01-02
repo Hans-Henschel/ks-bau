@@ -404,6 +404,8 @@
   }
 
   function bereichKoepfe() {
+    // W18 E2: die Abschnitte der Leitstand-Seite sind keine Startseiten-Bereiche (kein Bereichs-Kopf).
+    if (istLeitstand()) return;
     d.querySelectorAll('.ber').forEach(function (gruppe) {
       const teile = Array.from(gruppe.querySelectorAll('.teil'));
       const kopf = gruppe.querySelector('summary');
@@ -485,9 +487,10 @@
     // Verdeckte Detailseiten behalten ihr DOM: requestAnimationFrame kann dort
     // ruhen, sodass weitere Takte sonst die noch ausstehende Leseposition samt
     // Fokus/Cursor überschreiben würden. Die Rückkehr holt einen alten Stand nach.
-    if (location.pathname.replace(/\/$/, '').endsWith('-detail') && d.hidden) return;
-    if (location.pathname.replace(/\/$/, '').endsWith('-detail') &&
-        d.activeElement?.matches('.dl-bedienung input[type="search"], .dl-bedienung select') &&
+    // W18 E2: der Leitstand merkt seine Ansicht ebenso und verhält sich gleich.
+    if (merktAnsicht() && d.hidden) return;
+    if (merktAnsicht() &&
+        d.activeElement?.matches('.dl-bedienung input[type="search"], .dl-bedienung select, #ls-suchwort') &&
         Date.now() - letzteDetailEingabe < EINGABERUHE_MS) {
       if (nachholenOffen) nachholenPlanen();
       return;
@@ -500,10 +503,23 @@
     }
   }
 
+  function istLeitstand() {
+    return location.pathname.replace(/\/$/, '') === '/leitstand';
+  }
+
+  function merktAnsicht() {
+    return istLeitstand() || location.pathname.replace(/\/$/, '').endsWith('-detail');
+  }
+
+  // W18 E2: Tippen im Suchwort des Leitstands zählt wie Tippen auf den Detailseiten.
+  ['focusin', 'pointerdown', 'keydown', 'input'].forEach(ereignis => {
+    d.addEventListener(ereignis, e => { if (e.target.id === 'ls-suchwort') detailEingabe(); });
+  });
+
   // E3e: dieselbe Altersgrenze wie der bestehende Takt (NEULADEN_MS, 5 min).
-  // Nur Detailseiten holen beim Sichtbarwerden nach; Fenster/Eingaberuhe gelten weiter.
+  // Detailseiten und Leitstand holen beim Sichtbarwerden nach; Fenster/Eingaberuhe gelten weiter.
   d.addEventListener('visibilitychange', () => {
-    if (!d.hidden && location.pathname.replace(/\/$/, '').endsWith('-detail') &&
+    if (!d.hidden && merktAnsicht() &&
         Date.now() - GELADEN_UM > NEULADEN_MS) {
       nachholenOffen = true;
       erneuern();
@@ -967,6 +983,9 @@
       kopfPlatz.style.height = kommandoleiste.offsetHeight + 'px';
       d.documentElement.style.setProperty('--sm', (kommandoleiste.offsetHeight + 10) + 'px');
     }).observe(kommandoleiste);
+    // W18 E2: der Leitstand behält nur die feste Kopfleiste. Kacheln, Bereichs-Reiter und
+    // Kopfzahlen der Startseite entfallen; Zahlen und Inhalt liefert leitstand.js.
+    if (istLeitstand()) { uhr(); return; }
     const gastgeber = element('div', 'ks-inhalt');
     if (widgets.length) widgets[0].parentNode.insertBefore(gastgeber, widgets[0]);
     else host.after(gastgeber);
