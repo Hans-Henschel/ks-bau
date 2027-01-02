@@ -42,14 +42,22 @@
     {
       "id": "schluessel-orte",
       "category": "secret-location",
-      "_note": "W-SPERRABRISS-E1A (E2a): Schluessel-Orte nach PFAD, nicht nach Dateiname (CLI-Anmeldung, G:/config.txt). Eigene Kategorie, damit checks/secret.py (_load_secret_patterns liest nur secret-read) keinen basename_regex erwartet. G:/config.txt ist laut Hans (2026-12-18) laengst geloescht; der Eintrag bleibt als Schutz, falls sie wieder entsteht.",
+      "_note": "W-SPERRABRISS-E1A (E2a): Schluessel-Orte nach PFAD, nicht nach Dateiname (CLI-Anmeldung, G:/config.txt). Eigene Kategorie, damit checks/secret.py (_load_secret_patterns liest nur secret-read) keinen basename_regex erwartet. G:/config.txt ist laut Hans (2026-12-18) laengst geloescht; der Eintrag bleibt als Schutz, falls sie wieder entsteht. W12-D3: dazu die vorhandenen Anmeldungen von Codex, Claude und GitHub CLI; Orte ohne Datei auf dem Bau-Rechner bewusst nicht (Entscheid 2027-01-01).",
       "claude_deny": [
         "Read(//g/config.txt)",
-        "Read(~/.pi/agent/auth.json)"
+        "Read(~/.pi/agent/auth.json)",
+        "Read(~/.codex/auth.json)",
+        "Read(~/.claude/.credentials.json)",
+        "Read(~/AppData/Roaming/orca/claude-profiles/*/home/.credentials.json)",
+        "Read(~/AppData/Roaming/GitHub CLI/hosts.yml)"
       ],
       "opencode_read_deny": [
         "G:/config.txt",
-        "~/.pi/agent/auth.json"
+        "~/.pi/agent/auth.json",
+        "~/.codex/auth.json",
+        "~/.claude/.credentials.json",
+        "~/AppData/Roaming/orca/claude-profiles/*/home/.credentials.json",
+        "~/AppData/Roaming/GitHub CLI/hosts.yml"
       ]
     },
     {

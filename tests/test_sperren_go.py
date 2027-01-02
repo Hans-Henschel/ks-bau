@@ -387,7 +387,7 @@ def test_go_faelle(welt, capsys, fall):
         zeile = go(sha)
         if fall in {'form', 'datum', 'gross_hex', 'kurzes_wort', 'zitate', 'link_form', 'go_liste', 'go_text'}:
             erwartet = 2
-            # Hans' Wort 2027-01-02: auch ein Zeichen gilt; nur Leerraum bleibt ungueltig.
+            # Hans' Wort 2027-01-02: auch ein einzelner Buchstabe oder eine Ziffer gilt; Leerraum und einzelne Sonderzeichen bleiben ungueltig.
             # https://github.com/Hans-Henschel/kalter-stern/issues/4823#issuecomment-8305658765
             zeile = {'form': zeile + ' muell', 'datum': zeile.replace('2026-12-28', '2026-02-30'),
                      'gross_hex': go('ABCDEF012345'), 'kurzes_wort': go(sha, ' '),

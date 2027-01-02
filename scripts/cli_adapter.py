@@ -58,6 +58,7 @@ import atexit
 import base64
 import codecs
 from contextvars import ContextVar
+import glob
 import hashlib
 import json
 import os
@@ -2107,9 +2108,15 @@ def _agy_geheimnis_sperren(*ordner):
     policy = json.loads(secret._POLICY_PATH.read_text(encoding="utf-8"))
     feste = [p for res in policy["resources"] if res.get("category") == "secret-location"
              for p in res.get("opencode_read_deny", [])]
-    befehle = [_agy_sperre(_agy_pfad_muster(p.removeprefix("~/").split("/"))) for p in feste]
+    # Nur die Policy-Orte deuten `*` als ein Pfadsegment; andere Aufrufer des
+    # Pfad-Helfers behalten die woertliche Bedeutung aller Zeichen.
+    befehle = [_agy_sperre(_agy_pfad_muster(p.removeprefix("~/").split("/"))
+                           .replace(r"\*", r"[^\\/]*")) for p in feste]
     orte = [os.path.normpath(str(echtes_home()) + p[1:] if p.startswith("~/") else p)
             for p in feste]
+    orte = [fund for ort in orte
+            for fund in (glob.glob(glob.escape(ort.split("*", 1)[0]) + "*" + ort.split("*", 1)[1],
+                                   include_hidden=True) if "*" in ort else [ort])]
     funde = []
     for wurzel in (str(o) for o in ordner if o):
         funde += [os.path.normpath(os.path.join(wurzel, name)) for name in _agy_dateinamen(wurzel)
