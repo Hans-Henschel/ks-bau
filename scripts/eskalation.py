@@ -1141,10 +1141,7 @@ def kandidaten(rolle, ausschluss_familien=(), *, kandidaten_fn=None,
         geordnet = pruefer_rotation.sortiere(roh, rolle=rolle)
     # Derselbe Rang, aber je Modell/Konto: Agy-Zahlen gelten nur fuer Gemini.
     raenge = {(k["cli"], k["model"]): k["rang_sperre"] for k in roh}
-    for k in geordnet:
-        k["rang_sperre"] = raenge[(k["cli"], k["model"])]
-        k["rang_gesperrt"] = int(k["rang_sperre"] != 0)
-    geordnet.sort(key=lambda k: k["rang_sperre"])
+    _rang_anwenden(geordnet, raenge)
     import modell_hinweise                                    # noqa: PLC0415
     # Die Reserve wird von gegencheck.kandidaten_pruefer neu sortiert und dort angezeigt.
     if not zen_reserve:
@@ -1155,6 +1152,14 @@ def kandidaten(rolle, ausschluss_familien=(), *, kandidaten_fn=None,
 #: Die Filter-Schleife unter eigenem Namen: die Pruefer-Reihe ruft den Kern,
 #: nicht die Eskalations-Naht `kandidaten` (Zen-Reserve, Graph-Ersatz).
 _filter_kern = kandidaten
+
+
+def _rang_anwenden(liste, raenge):
+    """Wirksame Modell-/Konto-Raenge nach sortiere wieder einsetzen."""
+    for k in liste:
+        k["rang_sperre"] = raenge[(k["cli"], k["model"])]
+        k["rang_gesperrt"] = int(k["rang_sperre"] != 0)
+    liste.sort(key=lambda k: k["rang_sperre"])
 
 
 def _merker_rang(konto, sperren, messung):
@@ -1227,7 +1232,7 @@ def wahl_reihe(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
     nicht erlaubt, weil der lesende Kern keine externe Abfrage anstossen darf.
     Rueckkehr fuer alle Rollen gleich: nur der gemessene Reset. Aufruf-Gedaechtnis
     bleibt ausgeschlossen; ein leer gemeldetes oder vom Aufrufer ausgeschlossenes
-    Konto zaehlt bei leerem Stand oder Leer-Sperr-Merker mit; bei Bau-Rollen
+    Konto zaehlt nur bei gemessen leerem Stand fuer die Rueckkehr mit; bei Bau-Rollen
     auch dann, wenn sein Paar schon versucht wurde. `gebremste_konten` stellt
     nur zurueck (auch ohne schreibbaren Merker); Leer-Sperren haben Vorrang.
     Unlesbare Karte wirft ModellkarteError fuer alle Aufrufer; sie ist keine
@@ -1293,12 +1298,6 @@ def wahl_reihe(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
             sperren.setdefault(konto, {"grund": pr.GRUND_BREMSE})
     gebremst = pr.nur_gebremste_konten(sperren)
     leer_sperren = set(sperren) - gebremst
-    if sperren and e is None:
-        melder("[wahl] HINWEIS: %d Konto/Route(n) stehen HINTEN, nicht draussen: %s"
-               % (len(sperren), ", ".join(
-                    "%s (%s)" % (k, "gebremst" if k in gebremst else
-                                "Kontingent-Sperre")
-                   for k in sorted(sperren))))
     # Die Alias-Tabelle liest je Anfrage die Karte: je Name einmal pro Wahl.
     alias = functools.lru_cache(maxsize=None)(mk.agent_alias)
 
@@ -1343,10 +1342,14 @@ def wahl_reihe(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
             wert = ks.bewerte(stand, k["cli"], k["model"], k["konto"]) if stand and stand["lesbar"] else None
             raenge[(k["cli"], k["model"])] = _merker_rang(k["konto"], sperren, wert)
         liste = pr.sortiere(liste, rolle=slot, kategorie=karte)
-        for k in liste:
-            k["rang_sperre"] = raenge[(k["cli"], k["model"])]
-            k["rang_gesperrt"] = int(k["rang_sperre"] != 0)
-        liste.sort(key=lambda k: k["rang_sperre"])
+        _rang_anwenden(liste, raenge)
+        hinten = {k["konto"] for k in liste if k["rang_sperre"]}
+        if hinten:
+            melder("[wahl] HINWEIS: %d Konto/Route(n) stehen HINTEN, nicht draussen: %s"
+                   % (len(hinten), ", ".join(
+                        "%s (%s)" % (k, "gebremst" if k in gebremst else
+                                    "Kontingent-Sperre")
+                        for k in sorted(hinten))))
     versucht = {aufloesen(paar) for paar in benutzt}
     ausgeschlossene_startnamen = {aufloesen(e) for e in ausgeschlossene_modelle}
     # CLI-ungebundene Namen: derselbe Vergleich wie beim Test-Schreiber.

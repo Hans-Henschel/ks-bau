@@ -422,7 +422,7 @@ SPUR_CLIS = ("claude", "opencode", "agy")
 
 def _rotation_kandidaten(ausschluss_familie=None, nur_clis=None):
     """Freigegebene Kandidaten, H4b-gefiltert, je Abrufname einmal (Reihenfolge
-    der Auswahl-Engine bleibt; Konto-Sperren stehen als `rang_gesperrt` daran).
+    der Auswahl-Engine bleibt; Konto-Merker stehen als `rang_sperre` daran).
 
     `nur_clis` (None = alle ROTATION_CLIS): weitere Einschraenkung; jeder dadurch
     uebersprungene Kandidat wird laut gemeldet (`_rotation_melder`)."""
@@ -432,6 +432,7 @@ def _rotation_kandidaten(ausschluss_familie=None, nur_clis=None):
         modell = {"cli": k.get("cli"), "model": k.get("model"),
                   "familie": k.get("familie"), "konto": k.get("konto"),
                   "rang_gesperrt": int(k.get("rang_gesperrt") or 0),
+                  "rang_sperre": k["rang_sperre"],
                   "kontingent_hinten": bool(k.get("kontingent_hinten"))}
         if modell["cli"] not in ROTATION_CLIS or not modell["familie"]:
             continue
@@ -467,7 +468,7 @@ def modell_aus_rotation(native_key, ausschluss_familie=None, nur_clis=None):
     def waehle_fn(zuletzt):
         geordnet = pruefer_rotation.reihum(kandidaten, zuletzt)
         frei = geordnet
-        frei.sort(key=lambda k: (k["rang_gesperrt"], bool(k.get("kontingent_hinten"))))
+        frei.sort(key=lambda k: (k["rang_sperre"], bool(k.get("kontingent_hinten"))))
         if not frei:
             return None, []
         wahl = frei[0]
