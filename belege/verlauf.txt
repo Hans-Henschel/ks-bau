@@ -1,0 +1,3 @@
+01:07:01 cpu=27.6 frei_mb=13543 swap%=0.0 n=151 runner={'Runner.Listener.exe': (5656, 'running', 1), 'Runner.Worker.exe': (9080, 'running', 4)}
+   angehalten (92, 4, '', 'stopped', 0, 0, 0)
+   angehalten (5576, 732, 'backgroundTaskHost.exe', 'stopped', 16, 0, 7)
