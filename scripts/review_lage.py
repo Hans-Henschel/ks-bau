@@ -21,6 +21,11 @@ from pathlib import Path
 
 import review_antrag as ra
 
+# Abdruck der dauerhaften Claude-Pruefer-Wahl; Tabelle C und Gleichheits-Test.
+REVIEW_MODELL = "claude-sonnet-5-6"
+WAHL_GRUND = (f"Wahl pruefer: claude/{REVIEW_MODELL} · Konto claude:anthropic · "
+              "Denkstufe Vorgabe · weil Review-Bot, Platz 1 von 1, 0 übersprungen (keine)")
+
 # Wert 30 Minuten · Quelle: Messung 2027-01-01 (stempel\tor.log, 1622 Abstände zwischen zwei Protokoll-Zeilen bei
 # Fehlläufen: Median 6 s, 99 % unter 64 s, längster 274 s; der Wert ist das 6,5-fache des längsten; Probe (e) 4,5 s,
 # echter Lauf je Antrag 9 bis 18 s) · Folge: ein Arbeiter ohne Lebenszeichen länger als 30 Minuten wird beendet und
@@ -442,7 +447,7 @@ def claude_lauf(prompt, soul, schema):
     # Kein Timeout: ein Lauf mit Lebenszeichen endet über die Hänger-Erkennung des Tors, nicht über eine
     # Stoppuhr (Kern „Keine stillen Limits“, Bauplan E3; ein belegter Schaden für ein festes Limit fehlt).
     kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
-    p = subprocess.run([exe, "-p", "--tools", "", "--system-prompt", rolle, "--output-format", "json",
+    p = subprocess.run([exe, "-p", "--model", REVIEW_MODELL, "--tools", "", "--system-prompt", rolle, "--output-format", "json",
                         "--json-schema", schema, "--no-session-persistence"],
                        check=False, input=prompt.encode("utf-8"), capture_output=True, cwd=str(soul.parent), **kw)
     if p.returncode != 0:
@@ -516,6 +521,7 @@ def modell_urteil(w, prompt):
         konto_wechseln(w, "best")
 
     def fragen():
+        tor_log(w, "Modell-Aufruf", WAHL_GRUND)
         return urteil_pruefen(modell_antwort_parsen(claude_lauf(prompt, w / "bot" / SOUL_NAME, MODELL_SCHEMA)))
     try:
         return fragen()
@@ -1033,6 +1039,7 @@ def arbeiter(w, *, jetzt=None):
 
 def probe(w):
     """Erstprobe: festes Probe-Antrag-Format aus bot\\probe_antrag.json, ohne Tor, ohne gh, auch bei Schalter aus."""
+    print(WAHL_GRUND)
     start = _jetzt()
     try:
         p = json.loads((w / "bot" / "probe_antrag.json").read_text(encoding="utf-8"))

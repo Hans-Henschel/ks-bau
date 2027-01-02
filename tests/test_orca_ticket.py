@@ -3258,7 +3258,7 @@ def test_3202_close_fehler_nach_anlage_startet_chat(fern_3202, monkeypatch, caps
     assert "Anlage am razer erfolgt (Ordner C:\\ticket ordner\\2700), Terminal-Schließen fehlgeschlagen:" in capture.out
     assert "Schliessen kaputt" in capture.out and "Sitzung: fern-1" in capture.out
     # #6080: Alt-Code-Wahl meldet ihren Klon; keine weitere Warnung darf hinzukommen.
-    assert capture.err == f"HINWEIS: Ticket #2700 am Rechner razer: Code aus kalter-stern ({RAZER_KLON_DATEN})\n"
+    assert ohne_kontogrund(capture.err) == f"HINWEIS: Ticket #2700 am Rechner razer: Code aus kalter-stern ({RAZER_KLON_DATEN})\n"
     calls = [json.loads(z) for z in spur.read_text(encoding="utf-8").splitlines()]
     # E1 (#4029): show/set liegen zwischen close und Start; GL-31: Start ist agent launch, danach rename/list.
     # Audit Runde 3: Neuanlage ohne Vorfahren-Lesung; Kind-Belege umschliessen das Set.
@@ -3276,7 +3276,7 @@ def test_3202_razer_warnungen_erreichen_mini(fern_3202, monkeypatch, capsys):
     capture = capsys.readouterr()
     assert "Sitzung: fern-1" in capture.out
     # #6080: zusaetzlicher Alt-Code-Hinweis; beide Warnungen bleiben wortgleich geprueft.
-    assert capture.err.splitlines() == [
+    assert ohne_kontogrund(capture.err).splitlines() == [
         f"HINWEIS: Ticket #2700 am Rechner razer: Code aus kalter-stern ({RAZER_KLON_DATEN})",
         "Ordner angelegt · WARNUNG: Board-Abgleich kaputt", "WARNUNG M5: falscher Ort"]
 
@@ -3287,7 +3287,7 @@ def test_3202_stream_echo_gefiltert_warnung_einmal(fern_3202, monkeypatch, capsy
     assert ot.main(["auf", "2700", "--rechner", "razer"], naht=w) == 0
     capture = capsys.readouterr()
     # #6080: Alt-Code-Hinweis ist kein Stream-Echo; die lange Warnung bleibt genau einmal.
-    assert capture.err.splitlines() == [
+    assert ohne_kontogrund(capture.err).splitlines() == [
         f"HINWEIS: Ticket #2700 am Rechner razer: Code aus kalter-stern ({RAZER_KLON_DATEN})",
         "WARNUNG: " + "w" * 230 + " ENDEWARN"]
     assert "Sitzung: fern-1" in capture.out
@@ -3434,8 +3434,9 @@ def test_fern_start_agent_launch(fern_3202, monkeypatch, capsys, modus, state):
     out = capsys.readouterr()
     assert "Sitzung: fern-1 · Host: razer" in out.out and "Ticket-Ordner:" in out.out
     # V7 #6080: Alt-Code hat jetzt einen Pflicht-Hinweis; keine sonstigen stderr-Meldungen erlauben.
-    assert len(out.err.splitlines()) == 1
-    assert out.err.startswith("HINWEIS: ") and "Code aus kalter-stern" in out.err
+    warnungen = ohne_kontogrund(out.err)
+    assert len(warnungen.splitlines()) == 1
+    assert warnungen.startswith("HINWEIS: ") and "Code aus kalter-stern" in warnungen
     assert "Dispatch" not in out.out
     assert out.out.splitlines()[-1] == ('Folgeauftrag: orca agent send --environment razer '
                                         'orca_session_id:fern-1 "<Text>"')
@@ -4213,7 +4214,8 @@ def test_auf_reihenfolge_flags_starter_und_ergebniszeile(auf_welt, capsys):
     assert "\nStarter: orca_session_id:sess-mini-1\n" in text and "Ticket-Sitzung:" in text
     out = capsys.readouterr()
     assert len(out.out.splitlines()) == 1 and "Zweig ticket/2700-neuer-bau-test" in out.out
-    assert "Marke laeuft gesetzt · Sitzung gestartet (neu-1)" in out.out and not out.err
+    assert "Marke laeuft gesetzt · Sitzung gestartet (neu-1)" in out.out
+    assert ohne_kontogrund(out.err) == ""
 
 
 def test_auf_fasst_claude_json_und_vertrauen_nicht_an(auf_welt, monkeypatch, tmp_path):
@@ -4964,6 +4966,8 @@ def test_auf_falscher_ort_ausweg_erhaelt_aufruf(welt_5327, tmp_path, monkeypatch
     """
     import modellkarte
     monkeypatch.setattr(modellkarte, "routing_freigegebene", lambda: {("codex", "test-modell")})
+    monkeypatch.setattr(modellkarte, "kategorie_quelle", lambda: {
+        ("codex", "test-modell"): dict(freigabe={"routing"})})
     if fern:
         w = welt_5327
         original_orca = w.orca
@@ -5612,6 +5616,16 @@ def karte(monkeypatch):
     monkeypatch.setattr(modellkarte, "routing_freigegebene", lambda: list(KARTE_ROUTING))
 
 
+def ohne_kontogrund(text):
+    """4e: genau die neue Diagnose pruefen; alle alten Warnungs-Pruefungen bleiben."""
+    import modellkarte
+    grund = modellkarte.wahl_grund("hauptsitzung", "claude", "Vorgabe", "Vorgabe", None,
+                                  freigabe="Vorgabe des Kontos", platz=1, gesamt=1,
+                                  ausgeschlossen=())
+    assert text.splitlines().count(grund) == 1
+    return text.replace(grund + "\n", "", 1)
+
+
 def nichts_geaendert(w):
     assert w.log == [("orca", "agent", "installed")]
     assert w.effects == [] and not w.basis_dir.exists()
@@ -5650,10 +5664,20 @@ def test_2982_opencode_ohne_model_startet_mit_vorgabe(auf_welt, capsys, karte, o
     assert "Werkzeug opencode · Modell openai/gpt-6.1-terra · Oberfläche" in capsys.readouterr().out
 
 
-def test_2982_freigegebenes_model_wird_durchgereicht(auf_welt, capsys, karte, opencode_gate_in_fake_worktree):
+@pytest.mark.parametrize("werkzeug,eingabe,modell", [
+    ("opencode", "opencode-go/deepseek-v4.1-flash", "opencode-go/deepseek-v4.1-flash"),
+    ("claude", "haiku", "claude-haiku-5-5"),
+])
+def test_2982_freigegebenes_model_wird_durchgereicht(
+        auf_welt, capsys, karte, opencode_gate_in_fake_worktree, monkeypatch,
+        werkzeug, eingabe, modell):
     w = auf_welt
-    modell = "opencode-go/deepseek-v4.1-flash"
-    assert ot.main(["auf", "2700", "--agent", "opencode", "--model", modell], naht=w) == 0
+    if werkzeug == "claude":
+        # Karte ist die Systemgrenze; die echte Alias-Aufloesung bleibt aktiv.
+        import modellkarte
+        monkeypatch.setattr(modellkarte, "routing_freigegebene",
+                            lambda: [*KARTE_ROUTING, ("claude", modell)])
+    assert ot.main(["auf", "2700", "--agent", werkzeug, "--model", eingabe], naht=w) == 0
     launch = orca_calls(w, "agent", "launch")[0]
     assert launch.count("--model") == 1 and launch[launch.index("--model") + 1] == modell
     assert f"Modell {modell}" in capsys.readouterr().out
@@ -5703,7 +5727,8 @@ def test_2982_andere_werkzeuge_ohne_model_unveraendert_und_ohne_karte(auf_welt, 
     flags = [a for a in launch[:-1] if a.startswith("--")]
     erwartet = ["--agent"] + (["--surface"] if werkzeug == "claude" else []) + ["--worktree", "--prompt"]
     assert flags == erwartet
-    assert "Modell" not in capsys.readouterr().out
+    capture = capsys.readouterr()
+    assert "Vorgabe des Kontos" in capture.err and "Wahl hauptsitzung:" in capture.err
 
 
 @pytest.mark.parametrize("fehler", ["drift", "datei"])
@@ -7890,7 +7915,7 @@ def test_5329_t12_neustart_fern(fern_neustart_5329, capsys):
     assert caller.effects == []
     assert not [c for c in caller.calls if c[:2] == ("git", "fetch")]
     assert not orca_calls(target, "agent", "launch")
-    assert "fremde-host" not in capsys.readouterr().err
+    assert "fremde-host" not in ohne_kontogrund(capsys.readouterr().err)
     # V7: zweiter Terminal-Abschnitt schliesst erst nach bestaetigtem Launch die
     # Ziel-Reservierung ab (R2 Doppelstart-Luecke), nicht etwa ein zweiter Launch.
     assert [a[:2] for a in fern.calls].count(("terminal", "create")) == 2

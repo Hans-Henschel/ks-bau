@@ -955,7 +955,8 @@ def _override_wahl(pruefer_override, pruef_art, karte_fn):
         stufe = (eskalation.regel_denkstufe(cli, model)
                  if cli in eskalation.EFFORT_LEITER else None)
         gruende[(cli, model)] = modellkarte.wahl_grund(
-            rolle, cli, model, konto(model, cli=cli), stufe,
+            LAUF_ROLLE_JE_PRUEF_ART.get(pruef_art, LAUF_ROLLE_OHNE_PRUEF_ART),
+            cli, model, konto(model, cli=cli), stufe,
             freigabe="fester Wunsch", platz=1, gesamt=1, ausgeschlossen=())
         if pruef_art != "smoke" and familie(model) in PRUEFER_NUR_ERSATZ:
             gruende[(cli, model)] += "; nur als Ersatz"

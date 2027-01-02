@@ -4035,12 +4035,15 @@ def test_3473_pflichtpaare_werden_nicht_halb_uebernommen(monkeypatch, argv, fehl
 
 
 @pytest.mark.parametrize("station,auftrag,modell", [
-    ("plan", "plan.md", None), ("kontra", None, "autor"),
+    ("plan", "plan.md", None), ("plan", None, None), ("kontra", None, "autor"),
     ("gegencheck", None, "autor"), ("bau", None, None)])
 def test_3473_plan_angaben_folgen_den_stationen(monkeypatch, capsys, station, auftrag, modell):
     args = _3473_angaben(monkeypatch,
-                        ["--plan-auftrag", "plan.md", "--build-model", "autor"],
-                        ["--von", station, "--bis", station], [])
+                        (["--plan-auftrag", "plan.md"] if auftrag or modell else [])
+                        + ["--build-cli", "codex", "--build-model", "autor"],
+                        ["--von", station, "--bis", station]
+                        + (["--build-cli", "opencode"] if station == "plan" and not auftrag else []),
+                        ["--build-cli"] if station == "plan" and not auftrag else [])
     assert gs._angaben_aus_quittung(args) is None
     assert args.plan_auftrag == auftrag and args.plan_modell == modell
     if modell:
@@ -4083,7 +4086,11 @@ def test_3473_main_erkennt_ausdrueckliche_vorgabe_und_abkuerzung(monkeypatch, sc
 
 
 @pytest.mark.parametrize("startart", ["frisch", "teil", "pruefung", "fortsetzen", "fortsetzen_wechsel",
-                                        "fortsetzen_wechsel_audit_go"])
+                                        "fortsetzen_wechsel_audit_go", "fortsetzen_umbenannt",
+                                        "fortsetzen_wechsel_umbenannt", "fortsetzen_wechsel_unfrei",
+                                        "fortsetzen_wechsel_lesend", "fortsetzen_neuwahl_unfrei",
+                                        "fortsetzen_neuwahl_lesend", "fortsetzen_neuwahl_name",
+                                        "fortsetzen_leerer_wechsel_unfrei"])
 @pytest.mark.parametrize("quittung_art", ["voll", "halb_cli", "halb_modell", "leer"])
 @pytest.mark.parametrize("angabe", ["keine", "paar", "halb_cli", "halb_modell"])
 def test_3473_konsument_start_fortsetzen_neustart_mit_echten_quittungen(
@@ -4101,7 +4108,7 @@ def test_3473_konsument_start_fortsetzen_neustart_mit_echten_quittungen(
     monkeypatch.setattr(gs, "_lade_quittung", lambda *a: {
         "run_id": "quelle", "start_angaben": gespeichert})
     faden = {"build_cli": paar[0], "build_model": paar[1], "wahl_grund": "Fadengrund"}
-    if startart in {"fortsetzen_wechsel", "fortsetzen_wechsel_audit_go"}:
+    if startart.startswith("fortsetzen_wechsel"):
         # Start A behaelt seinen Grund; B hat ein eigenes Herkunfts-Trio.
         faden.update(bau_cli_override="claude", bau_modell_override="claude-sonnet-5-5",
                      bau_grund_override="Wechselgrund", plandoc_schreibmodell=paar[1])
@@ -4110,6 +4117,38 @@ def test_3473_konsument_start_fortsetzen_neustart_mit_echten_quittungen(
             faden.update(eskalation_aktiv=True, pruefen_report={"exit_code": 0},
                          letzte_quelle="pruefung", welle_id="TEST-5537")
             faden.update(gs._gp().eskalation_node(faden))
+    import model_registry
+    if startart.startswith("fortsetzen_neuwahl") or startart == "fortsetzen_leerer_wechsel_unfrei":
+        faden.update(bau_cli_override="claude", bau_modell_override="altes-modell",
+                     bau_grund_override="Altgrund", bau_wechsel_ausschluss=(
+                         {} if "leerer" in startart else dict(art="modell", cli="claude", model="altes-modell")))
+        if startart.endswith("lesend"):
+            faden["bau_cli_override"] = "nur-lesen"
+        if startart.endswith("name"):
+            echt_pruefen = model_registry.pruefe_modellname
+            monkeypatch.setattr(model_registry, "pruefe_modellname", lambda cli, modell:
+                                (False, "altes Modell unbekannt") if modell == "altes-modell"
+                                else echt_pruefen(cli, modell))
+    if startart == "fortsetzen_wechsel_lesend":
+        faden["bau_cli_override"] = "nur-lesen"
+    if startart in {"fortsetzen_umbenannt", "fortsetzen_wechsel_umbenannt"}:
+        alt = (faden["bau_modell_override"] if "wechsel" in startart else faden["build_model"])
+        neu_name = "heutiger-bauer"
+        echt_startname = model_registry.startname
+        monkeypatch.setattr(model_registry, "startname", lambda m, *a, **kw:
+                            neu_name if m == alt else echt_startname(m, *a, **kw))
+    if startart in {"fortsetzen_wechsel", "fortsetzen_wechsel_umbenannt", "fortsetzen_umbenannt",
+                    "fortsetzen_wechsel_unfrei", "fortsetzen_neuwahl_unfrei",
+                    "fortsetzen_leerer_wechsel_unfrei"}:
+        wirksam = gs._gp().wirksames_bau_paar(faden)
+        erwartet_name = model_registry.startname(wirksam[1])
+        echte_karte = gs._modellkarte()
+        class Karte:
+            def bau_freigegeben(self, cli, model):
+                return (cli, model) == (wirksam[0], erwartet_name) and not startart.endswith("unfrei")
+            def __getattr__(self, name):
+                return getattr(echte_karte, name)
+        monkeypatch.setattr(gs, "_modellkarte", lambda: Karte())
     monkeypatch.setattr(gs._gp(), "faden_steuere_stand", lambda *a: {
         "fehler": None, "vorhanden": True, "werte": faden,
         "wartender_halt_grund": None})
@@ -4150,7 +4189,8 @@ def test_3473_konsument_start_fortsetzen_neustart_mit_echten_quittungen(
         original_write(pfad, wert)
     monkeypatch.setattr(gs, "_schreibe_json_atomar", schreibe)
     rc, rec = _run(monkeypatch, argv)
-    abweisung = (angabe.startswith("halb_") if startart != "pruefung" else
+    abweisung = startart in {"fortsetzen_wechsel_unfrei", "fortsetzen_wechsel_lesend",
+                            "fortsetzen_leerer_wechsel_unfrei"} or (angabe.startswith("halb_") if startart != "pruefung" else
                  angabe == "halb_cli" or (angabe == "keine"
                      and quittung_art not in {"voll", "halb_modell"}))
     assert rc == (2 if abweisung else 0)
@@ -4181,6 +4221,9 @@ def test_3473_konsument_start_fortsetzen_neustart_mit_echten_quittungen(
     ausgabe = capsys.readouterr().out
     if startart == "pruefung":
         assert "einmalige Bau-Wahl" not in ausgabe
+    if startart.startswith("fortsetzen_neuwahl"):
+        assert "Graph waehlt neu" in ausgabe
+        assert "baut weiter mit" not in ausgabe
     if startart == "fortsetzen_wechsel_audit_go":
         assert f"{paar[0]}/{paar[1]}: Fadengrund" in ausgabe
         assert "Wechselgrund" not in ausgabe
@@ -4191,6 +4234,8 @@ def test_3473_konsument_start_fortsetzen_neustart_mit_echten_quittungen(
         angaben = geschrieben[-1]["start_angaben"]
         assert _wert(angaben, "--build-model") == paar[1]
         assert gs._plan_modell_aus_angaben(angaben) == paar[1]
+        # Neuer Start prueft wieder A; die Wechsel-Pruefkarte galt dem Fortsetzen.
+        monkeypatch.setattr(gs, "_modellkarte", lambda: echte_karte)
         # Dieselbe echte Quittung erbt A mit As eigenem Grund.
         monkeypatch.setattr(gs, "_lade_quittung", lade_echt)
         fortsetz_quittung = lade_echt("ticket-42", "ticket-42", None)

@@ -298,7 +298,7 @@ def test_spaet_geladene_module_stehen_in_der_liste():
     """Faengt: neue Nachlade-Stelle im Takt-Weg, die ein alter Prozess aus neuem Baum holte."""
     skripte = Path(hd.__file__).parent
     spaet, oben = set(), set()
-    for name in ("herzschlag_dauer", "herzschlag", "ablage_zustand"):
+    for name in ("herzschlag_dauer", "herzschlag", "ablage_zustand", "weck_weiche"):
         baum = ast.parse((skripte / (name + ".py")).read_text(encoding="utf-8"))
         for knoten in ast.walk(baum):
             if not isinstance(knoten, (ast.Import, ast.ImportFrom)):

@@ -15,7 +15,7 @@ Das Skript legt nie einen Bot an und loescht nie einen Wecker (`angleichen`: gep
 `umstellen --ausfuehren`: Auftragstext und Vorpruefung; mit `--zurueck` zusaetzlich Zeitgrenze und Ein/Aus.
 
 Abschnitt `wachen` im Zeitplan: je Eintrag ein Wecker `KS-Worker-<wache>` mit eigenem Auftrag als Prompt
-und dem Modell aus dem Eintrag.
+und in `new` optional dem freigegebenen Modell aus dem Eintrag, sonst der dauerhaften Wahl.
 
 Fester Chat (#5508 E2): `runs_in` `fest` + `chat_name`, nie eine Chat-ID im Zeitplan; die ID kommt je Befehl aus
 `orca bot chats --bot <bot> --all --json` (nur offene Chats, genau gleicher Titel).
@@ -248,19 +248,39 @@ def modell_pruefen(agent, modell):
                            "(Opus, groesser oder unbekannt); kein Ersatzmodell" % (agent, modell))
 
 
-def modell_waehlen(routing=None):
-    """(agent, modell): erster Eintrag der Freigabe `routing` mit gemessener Orca-Agent-ID (E1)."""
+def modell_waehlen(routing=None, *, wahl_info=None):
+    """Eine dauerhafte Worker-Wahl; `routing` ist die Kandidaten-Naht fuer Tests."""
+    from eskalation import waehle
+    from model_registry import startname
     try:
-        paare = list((routing or modellkarte.routing_freigegebene)())
-    except Exception as exc:  # ModellkarteError u. a.: Karte unlesbar -> laut, kein Ersatz
+        karte = modellkarte.kategorie_quelle()
+        ausgeschlossen = [(cli, model) for cli, model in karte
+                           if cli in GEMESSENE_AGENTEN
+                           and not GEMESSENE_AGENTEN[cli].fullmatch(startname(
+                               modellkarte.agent_alias(model) if cli == "claude" else model))]
+        kw = {}
+        if routing is not None:
+            paare = list(routing())
+            kw["kandidaten_fn"] = lambda: [dict(cli=c, model=m) for c, m in paare]
+        wahl = waehle("worker", dauerhaft=True, erlaubte_programme=tuple(GEMESSENE_AGENTEN),
+                      ausgeschlossene_modelle=ausgeschlossen, **kw)
+    except Exception as exc:  # Karten-/Registry-Systemgrenze: laut, kein Ersatz
         raise WorkerFehler("Modellkarte unlesbar: %s" % exc) from exc
-    for cli, modell in paare:
-        if cli not in GEMESSENE_AGENTEN:
-            continue
-        modell_pruefen(cli, modell)
-        return cli, modell
-    raise WorkerFehler("Freigabe 'routing' traegt kein Paar mit gemessener Orca-Agent-ID (gemessen: %s; "
-                       "weitere IDs erst nach Messung M1b)" % ", ".join(sorted(GEMESSENE_AGENTEN)))
+    if wahl.model is None:
+        raise WorkerFehler("Kein Bot-Wecker-Modell: %s" % wahl.grund)
+    if wahl.cli not in GEMESSENE_AGENTEN:
+        raise WorkerFehler("Nicht gemessene Orca-Agent-ID: %s" % wahl.cli)
+    modell_pruefen(wahl.cli, wahl.startname)
+    if wahl_info is not None:
+        wahl_info["wahl_grund"] = wahl.grund
+    return wahl.cli, wahl.startname
+
+
+def _fester_grund(agent, modell, zweck):
+    from gegencheck import konto
+    return modellkarte.wahl_grund("worker", agent, modell,
+                                  "Vorgabe" if agent == "bot" else konto(modell, cli=agent), None,
+                                  freigabe=zweck, platz=1, gesamt=1, ausgeschlossen=())
 
 
 def plan_lesen(pfad=None):
@@ -274,12 +294,12 @@ def plan_lesen(pfad=None):
     if not isinstance(wachen, list):
         raise WorkerFehler("Zeitplan · wachen muss eine Liste sein")
     namen = {r["routine"] for r in plan["routinen"]}
-    pflicht = {"wache", "bot", "cron", "modell", "auftrag"}
+    pflicht = {"wache", "bot", "cron", "auftrag"}
     jetzt = worker_tafel.lokale_zeit(None, plan["zeitzone"])
     for w in wachen:
         if not isinstance(w, dict) or not pflicht <= w.keys() or w.keys() - (
-                pflicht | {"aktiv", "runs_in", "chat_name", "precheck", "precheck_timeout_s"}):
-            raise WorkerFehler("Zeitplan · wachen: Objekt mit wache, bot, cron, modell, auftrag "
+                pflicht | {"modell", "aktiv", "runs_in", "chat_name", "precheck", "precheck_timeout_s"}):
+            raise WorkerFehler("Zeitplan · wachen: Objekt mit wache, bot, cron, auftrag "
                                "und optional aktiv erwartet")
         if not isinstance(w["wache"], str) or not re.fullmatch(r"[a-z0-9_-]+", w["wache"]):
             raise WorkerFehler("Zeitplan · wache ungueltig: %r" % w["wache"])
@@ -291,8 +311,9 @@ def plan_lesen(pfad=None):
         if not isinstance(w["cron"], str):
             raise WorkerFehler("Zeitplan · %s · Cron muss Text sein" % w["wache"])
         worker_tafel.soll_zeit(w["cron"], jetzt, w["wache"])
-        if not isinstance(w["modell"], str) or not any(
-                muster.fullmatch(w["modell"]) for muster in GEMESSENE_AGENTEN.values()):
+        if (w.get("runs_in", RUNS_IN) == "new" and "modell" in w and (
+                not isinstance(w["modell"], str) or not any(
+                    muster.fullmatch(w["modell"]) for muster in GEMESSENE_AGENTEN.values()))):
             raise WorkerFehler("Zeitplan · %s · modell liegt nicht in der Grenze 'hoechstens Sonnet'"
                                % w["wache"])
         if not isinstance(w["auftrag"], str) or not w["auftrag"].strip():
@@ -365,15 +386,28 @@ def wecker_hauptordner():
         lambda z: print(z, file=sys.stderr))  # Meldungen der Ort-Bestimmung auf stderr, nie in die Befehlsausgabe
 
 
-def soll_wecker(plan, r, agent, modell, main_root=None, *, chats=None, chat_fehler=None):
+def soll_wecker(plan, r, agent, modell, main_root=None, *, chats=None, chat_fehler=None,
+                wahl_grund=None):
     """`chats` (Liste aus `chats_lesen`) ist bei `runs_in` `fest` Pflicht.
     Ein Chat-Fehler bricht ab; nur mit Liste `chat_fehler` (`zeigen`) wird er dort gesammelt und
     das Soll ohne `chat_id` gebaut, damit die uebrigen Pruefungen laufen."""
     from absender_marke import mit_absender_marke
     bestand = ()
-    if "wache" in r:
+    runs_in = r.get("runs_in", RUNS_IN)
+    if runs_in in ("chat", "fest"):
+        wahl_grund = _fester_grund("bot", "Vorgabe", "Modell des Bots")
+    elif "wache" in r and "modell" in r:
         modell = r["modell"]
+        if agent not in GEMESSENE_AGENTEN:
+            raise WorkerFehler("Nicht gemessene Orca-Agent-ID: %s" % agent)
         modell_pruefen(agent, modell)
+        urteil = modellkarte.darf_starten("worker", agent, modell)
+        if not urteil.erlaubt:
+            raise WorkerFehler(urteil.meldung)
+        wahl_grund = _fester_grund(agent, modell, "fester Wunsch, Freigabe routing")
+    elif wahl_grund is None:
+        wahl_grund = _fester_grund(agent, modell, "Freigabe routing")
+    if "wache" in r:
         # Derselbe Pfadtausch wie `umstellen`; der unveraenderte Auftrag bleibt fuer `vergleichen` gueltig.
         prompt = _pfad_tauschen(r["auftrag"], wecker_hauptordner(), werkzeug_ort_text(main_root))
         bestand = (r["auftrag"], mit_absender_marke(r["auftrag"]))
@@ -390,7 +424,6 @@ def soll_wecker(plan, r, agent, modell, main_root=None, *, chats=None, chat_fehl
     if "wache" in r and r.get("precheck") == "chef-tor":
         wurzel = werkzeug_ort_text(main_root)
         precheck ="python %s precheck" % shlex.quote("%s/scripts/chef_lage.py" % wurzel)
-    runs_in = r.get("runs_in", RUNS_IN)
     chat_name = chat_id = None
     if runs_in == "fest":
         chat_name = r["chat_name"]
@@ -405,7 +438,7 @@ def soll_wecker(plan, r, agent, modell, main_root=None, *, chats=None, chat_fehl
         agent = modell = None
     return {"chat_name": chat_name, "chat_id": chat_id, "name": NAMENS_VORSATZ + wecker_name(r), "cron": r["cron"], "zeitzone": plan["zeitzone"],
             "bot": r["bot"], "agent": agent, "modell": modell, "prompt": mit_absender_marke(prompt),
-            "prompt_bestand": bestand,
+            "prompt_bestand": bestand, "wahl_grund": wahl_grund,
             "runs_in": runs_in, "precheck_timeout_s": r.get("precheck_timeout_s"),
             "precheck": precheck, "nachhol": NACHHOL_MINUTEN}
 
@@ -433,11 +466,16 @@ def befehlstext(argv):
 # --------------------------------------------------------------------------- #
 def erzeugen(plan, bot, routine=None, *, orca=orca_lauf, routing=None, ausgabe=print):
     """Orca wird nur gelesen (Chat-Liste), wenn eine gewaehlte Routine einen festen Chat nutzt."""
-    agent, modell = modell_waehlen(routing)
     gewaehlt, inaktiv = auswahl(plan, bot, routine)
+    wahl_info = {"wahl_grund": None}
+    agent = modell = None
+    if any(r.get("runs_in", RUNS_IN) == "new" for r in gewaehlt):
+        agent, modell = modell_waehlen(routing, wahl_info=wahl_info)
     chats = chats_lesen(orca, bot) if _braucht_chats(gewaehlt) else None
-    soll_liste = [soll_wecker(plan, r, agent, modell, chats=chats) for r in gewaehlt]
+    soll_liste = [soll_wecker(plan, r, agent, modell, chats=chats,
+                              wahl_grund=wahl_info["wahl_grund"]) for r in gewaehlt]
     for soll in soll_liste:
+        ausgabe("# " + soll["wahl_grund"])
         ausgabe(befehlstext(create_argv(soll)))
     for name in inaktiv:
         ausgabe("# übersprungen (aktiv: false): %s — nur mit --routine %s" % (name, name))
@@ -446,18 +484,23 @@ def erzeugen(plan, bot, routine=None, *, orca=orca_lauf, routing=None, ausgabe=p
 
 def anlegen(plan, bot, routine=None, *, ausfuehren=False, orca=orca_lauf, routing=None, ausgabe=print):
     """Alle Vorbedingungen fuer alle gewaehlten Routinen VOR dem ersten Anlegen (auch im Trockenlauf)."""
-    agent, modell = modell_waehlen(routing)
     gewaehlt, inaktiv = auswahl(plan, bot, routine)
+    wahl_info = {"wahl_grund": None}
+    agent = modell = None
+    if any(r.get("runs_in", RUNS_IN) == "new" for r in gewaehlt):
+        agent, modell = modell_waehlen(routing, wahl_info=wahl_info)
     if bot_id(bots_lesen(orca), bot) is None:
         raise WorkerFehler("Bot %r kennt `orca bot list` nicht; dieses Skript legt keinen Bot an" % bot)
     chats = chats_lesen(orca, bot) if _braucht_chats(gewaehlt) else None
-    soll_liste = [soll_wecker(plan, r, agent, modell, chats=chats) for r in gewaehlt]
+    soll_liste = [soll_wecker(plan, r, agent, modell, chats=chats,
+                              wahl_grund=wahl_info["wahl_grund"]) for r in gewaehlt]
     vorhanden = {w.get("name") for w in wecker_lesen(orca)}
     doppelt = [s["name"] for s in soll_liste if s["name"] in vorhanden]
     if doppelt:
         raise WorkerFehler("Wecker existiert schon: %s (nichts angelegt)" % ", ".join(doppelt))
     angelegt = []
     for soll in soll_liste:
+        ausgabe(soll["wahl_grund"])
         argv = create_argv(soll)
         if not ausfuehren:
             ausgabe("[trocken] " + befehlstext(argv))
@@ -562,8 +605,11 @@ def _zustand(wecker):
 def zeigen(plan, bot, *, orca=orca_lauf, routing=None, ausgabe=print):
     """Soll-Ist je Routine des Bots. Nicht angelegt und `aktiv: false` sind keine Abweichung;
     Ein/Aus ist bis T6 nur Info."""
-    agent, modell = modell_waehlen(routing)
     eigene = routinen_des_bots(plan, bot)
+    wahl_info = {"wahl_grund": None}
+    agent = modell = None
+    if any(r.get("runs_in", RUNS_IN) == "new" for r in eigene):
+        agent, modell = modell_waehlen(routing, wahl_info=wahl_info)
     kennung = bot_id(bots_lesen(orca), bot)
     wecker = wecker_lesen(orca)
     abweichungen = 0
@@ -576,7 +622,9 @@ def zeigen(plan, bot, *, orca=orca_lauf, routing=None, ausgabe=print):
         name = wecker_name(r)
         treffer = [w for w in wecker if w.get("name") == NAMENS_VORSATZ + name]
         chat_fehler = []
-        soll = soll_wecker(plan, r, agent, modell, chats=chats, chat_fehler=chat_fehler)
+        soll = soll_wecker(plan, r, agent, modell, chats=chats, chat_fehler=chat_fehler,
+                           wahl_grund=wahl_info["wahl_grund"])
+        ausgabe("%s · %s" % (name, soll["wahl_grund"]))
         if kennung is None:
             chat_fehler = []  # ohne Bot gibt es noch keinen Chat: nur "geplant"
         for exc in chat_fehler:
@@ -644,13 +692,13 @@ def zeigen(plan, bot, *, orca=orca_lauf, routing=None, ausgabe=print):
     for r in eigene:
         if r.get("runs_in", RUNS_IN) == "new":
             if "wache" in r:
-                ausgabe("%s · Modell laut Zeitplan: %s" % (r["wache"], r["modell"]))
+                if "modell" in r:
+                    ausgabe("%s · Modell laut Zeitplan: %s" % (r["wache"], r["modell"]))
             else:
                 routine_in_new = True
             continue
         # Chat-Wecker: Orca liefert kein Modell-Feld (gemessen 2026-12-28), darum weder Pruefung noch Abweichung.
-        zeitplan = " (Zeitplan nennt %s)" % r["modell"] if "wache" in r else ""
-        ausgabe("%s · Modell nicht geprüft: es gilt das Modell des Chats%s" % (wecker_name(r), zeitplan))
+        ausgabe("%s · Modell nicht geprüft: es gilt das Modell des Bots" % wecker_name(r))
     routing_text = "Modell der Routinen laut routing: %s/%s · " % (agent, modell) if routine_in_new else ""
     ausgabe("%sAbweichungen: %d" % (routing_text, abweichungen))
     return EXIT_ABWEICHUNG if abweichungen else EXIT_OK
