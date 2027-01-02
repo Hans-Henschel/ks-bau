@@ -1,2 +1,4 @@
 00:57:54 6104 start
 00:57:57 6104 > tests/test_verteiler.py::test_wiederfinden_bei_neuen_papierpfaden
+00:58:04 6104 < tests/test_verteiler.py::test_wiederfinden_bei_neuen_papierpfaden
+00:58:04 6104 > tests/test_verteiler.py::test_abgelehnter_lauf_raeumt_seine_kopie[False]
