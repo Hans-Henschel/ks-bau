@@ -32,6 +32,7 @@ gekuerzt/unvollstaendig (auch unlesbare scripts-Datei oder unlesbarer Kern-Byte-
 import argparse
 import json
 import math
+import os
 import re
 import statistics
 import subprocess
@@ -114,8 +115,9 @@ def montag(tag):
 def _pr_liste(gh, suche, limit, basis, repo, state="merged", felder=FELDER):
     """Genau ein `gh pr list`; Rueckgabe ist die unveraenderte Liste. Der Aufrufer fragt limit+1 ab
     und erkennt den Beleg fuer weitere Treffer an len(roh) > limit."""
-    # #6506: ohne `repo` gilt das Repo der Arbeitskopie, in der `_gh` laeuft.
-    repo = wurzeln.repo_name_aktuell(repo or None, gh, ordner=WURZEL, fehler=MessFehler)
+    # #6506: ohne `repo` gilt wie bei `gh pr list` ein gesetztes `GH_REPO`, sonst das Repo der Arbeitskopie.
+    repo = wurzeln.repo_name_aktuell(repo or os.environ.get("GH_REPO") or None, gh,
+                                     ordner=WURZEL, fehler=MessFehler)
     args = ["pr", "list", "--state", state, "--base", basis, "--limit", str(limit),
             "--search", suche, "--json", felder, "--repo", repo]
     try:
@@ -214,7 +216,8 @@ def offene_halte(limit, basis, repo, meldungen, gh=None):
             "--limit", str(limit + 1), "--json", "number,labels,createdAt"]
     try:
         # #6506: wie `_pr_liste` unter dem aktuellen Namen, sonst liefert gh still `[]`.
-        args += ["--repo", wurzeln.repo_name_aktuell(repo or None, gh, ordner=WURZEL, fehler=MessFehler)]
+        args += ["--repo", wurzeln.repo_name_aktuell(repo or os.environ.get("GH_REPO") or None, gh,
+                                                     ordner=WURZEL, fehler=MessFehler)]
         roh = json.loads(gh(args))
         if not isinstance(roh, list):
             raise ValueError("Liste erwartet")

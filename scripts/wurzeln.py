@@ -1163,11 +1163,12 @@ def worktree_prefix_re():
 
 # --- Repo-Namen des Code-Repos (#6506) ---------------------------------------
 def code_repo_varianten(repo: str) -> tuple:
-    """Alle gueltigen Schreibweisen von `<Eigentuemer>/<Repo>`: fuer das Code-Repo beide Namen, sonst nur `repo`."""
-    eigentuemer, trenner, name = repo.partition("/")
-    if not trenner or name.casefold() not in CODE_REPO_NAMEN:
+    """Alle gueltigen Schreibweisen von `[<Host>/]<Eigentuemer>/<Repo>`: fuer das Code-Repo beide Namen, sonst
+    nur `repo`. Host und Eigentuemer bleiben stehen; eine Angabe mit Host passt nie auf eine ohne."""
+    *vorn, name = repo.split("/")
+    if len(vorn) not in (1, 2) or not all(vorn) or name.casefold() not in CODE_REPO_NAMEN:
         return (repo,)
-    return tuple("%s/%s" % (eigentuemer, n) for n in CODE_REPO_NAMEN)
+    return tuple("/".join((*vorn, n)) for n in CODE_REPO_NAMEN)
 
 
 def repo_passt(gefunden: str, erwartet: str) -> bool:
@@ -1186,15 +1187,13 @@ def repo_name_aktuell(repo, gh, *, ordner=None, fehler=WurzelFehler) -> str:
     `gh pr list --search` liefert unter ihnen aber still `[]`.
 
     `gh(args)` ist die gh-Naht des Aufrufers (Antwort als Text oder gelesenes JSON); ihre Fehler gehen
-    unveraendert durch. Andere Repos als das Code-Repo kommen ohne Netz zurueck. Ohne `repo` gilt ein nicht
-    leeres `GH_REPO` wie eine Angabe (`gh pr list` folgt ihm, `gh repo view` ohne Angabe nicht, gemessen
-    2027-01-02), sonst das Repo des Ordners `ordner` (sonst Arbeitsordner). Eine unbrauchbare Antwort ist
-    `fehler`; ein Rueckfall auf den alten Namen findet nicht statt.
+    unveraendert durch. Andere Repos als das Code-Repo kommen ohne Netz zurueck. Ohne `repo` gilt das Repo
+    des Ordners `ordner` (sonst Arbeitsordner); `GH_REPO` liest diese Funktion nicht, wer ihm folgt, gibt es
+    als `repo` an. Ein Host in `repo` steht auch vor dem Ergebnis. Eine unbrauchbare Antwort ist `fehler`;
+    ein Rueckfall auf den alten Namen findet nicht statt.
     Wert 0,6 bis 1,1 s je Abfrage (Messung Bauplan, 2027-01-02): deshalb einmal je Prozess. Ein Dauerprozess
     leert den Merkspeicher je Takt (:func:`repo_namen_vergessen`), sonst suchte er nach einem Umbenennen
     still unter dem alten Namen weiter."""
-    if repo is None:
-        repo = os.environ.get("GH_REPO") or None
     if repo is not None and len(code_repo_varianten(repo)) == 1:
         return repo
     schluessel = (("repo", code_repo_varianten(repo)[0].casefold()) if repo is not None     # beide Namen: ein Repo
@@ -1211,6 +1210,8 @@ def repo_name_aktuell(repo, gh, *, ordner=None, fehler=WurzelFehler) -> str:
             except (ValueError, KeyError, TypeError) as exc:
                 raise fehler("Aktueller Repo-Name nicht abfragbar (gh %s): unbrauchbare Antwort %.200r (%s)"
                              % (" ".join(args), antwort, exc)) from exc
+            if repo is not None and repo.count("/") == 2:     # `nameWithOwner` nennt keinen Host
+                name = "%s/%s" % (repo.split("/")[0], name)
             _REPO_GEMERKT[schluessel] = name
         return _REPO_GEMERKT[schluessel]
 

@@ -206,20 +206,42 @@ def test_pr_suche_ohne_repo_angabe_und_fremdes_repo(monkeypatch):
     assert gh.suchen()[1][-2:] == ("--repo", "Hans-Henschel/kalter-stern")
 
 
-def test_gh_repo_umgebung_gilt_vor_dem_ordner(monkeypatch):
-    """Faengt: Suche im Repo des Ordners trotz gesetztem GH_REPO (`gh repo view` ohne Angabe uebergeht es)."""
+def test_gh_repo_umgebung_gilt_vor_dem_ordner(monkeypatch, tmp_path):
+    """Faengt: Quellenbild oder Messung suchen trotz gesetztem GH_REPO im Repo des Ordners."""
     gh = _Gh()                                           # ohne Angabe nennt `repo view` das Code-Repo des Ordners
+    ticket = "Hans-Henschel/kalter-stern"
+    laeufe = (_aufrufer(gh, monkeypatch, tmp_path)["code_bild"][0],
+              lambda: sm._pr_liste(lambda args: gh(*args), "merged:x", 5, "main", None),
+              lambda: sm.offene_halte(5, "main", None, [], gh=lambda args: gh(*args)))
+    for wert, erwartet in ((ticket, ticket), (ALT, NEU), ("", NEU)):
+        monkeypatch.setenv("GH_REPO", wert)
+        for lauf in laeufe:
+            _vergessen()
+            lauf()
+            assert gh.suchen()[-1][-2:] == ("--repo", erwartet), wert
+
+
+def test_ticket_ende_ignoriert_gh_repo(monkeypatch):
+    """Faengt: ein geerbtes GH_REPO lenkt das Abschluss-Tor ins falsche Repo (`gh_umgebung` entfernt es)."""
+    gh = _Gh()
     naht = ot.Naht()
     monkeypatch.setattr(naht, "gh", gh)
-    ticket = "Hans-Henschel/kalter-stern"
-    monkeypatch.setenv("GH_REPO", ticket)
+    monkeypatch.setenv("GH_REPO", "Hans-Henschel/kalter-stern")
     ot._gemergte_ticket_prs(naht, 6506)
-    assert not gh.ansichten()                            # anderes Repo: ohne Netz
-    assert "--repo" not in gh.suchen()[0]                # dann folgt `gh pr list` selbst `GH_REPO`
-    monkeypatch.setenv("GH_REPO", ALT)
-    ot._gemergte_ticket_prs(naht, 6506)
-    assert gh.ansichten() == [("repo", "view", ALT, "--json", "nameWithOwner")]
-    assert gh.suchen()[1][-2:] == ("--repo", NEU)
+    assert gh.ansichten() == [("repo", "view", "--json", "nameWithOwner")]
+    assert gh.suchen()[0][-2:] == ("--repo", NEU)
+
+
+def test_repo_angabe_mit_host_wird_erkannt():
+    """Faengt: `github.com/<Eigentuemer>/ks-bau` gilt als fremdes Repo, oder der Host geht verloren."""
+    gh = _Gh()
+    for host in ("github.com", "fremd.example"):
+        assert wurzeln.repo_name_aktuell("%s/%s" % (host, ALT), lambda args: gh(*args)) == "%s/%s" % (host, NEU)
+        assert gh.ansichten()[-1][2] == "%s/%s" % (host, ALT)
+    assert wurzeln.repo_passt("github.com/" + NEU, "github.com/" + ALT)
+    for fremd in ("github.com/" + ALT, "fremd.example/" + ALT):
+        assert not wurzeln.repo_passt(fremd, wurzeln.CODE_REPO)
+    assert not wurzeln.repo_passt("github.com/anderer/bothends", "github.com/" + ALT)
 
 
 @pytest.mark.parametrize("wer", ["orca", "annahme", "weck", "code_bild", "schlank"])
