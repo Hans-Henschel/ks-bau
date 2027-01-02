@@ -202,3 +202,5 @@
 01:20:34 4532 > tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[http503-True]
 01:20:46 4532 < tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[http503-True]
 01:20:46 4532 > tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[wert-False]
+01:20:55 4532 < tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[wert-False]
+01:20:56 4532 > tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[wert-True]
