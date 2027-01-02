@@ -74,3 +74,5 @@
 01:02:56 6060 > tests/test_verteiler.py::test_genannte_ablage_und_git_reisen_nicht_mit[unter/.git/config]
 01:03:00 6060 < tests/test_verteiler.py::test_genannte_ablage_und_git_reisen_nicht_mit[unter/.git/config]
 01:03:00 6060 > tests/test_verteiler.py::test_ordner_am_loeschziel_ist_konflikt[False]
+01:03:08 6060 < tests/test_verteiler.py::test_ordner_am_loeschziel_ist_konflikt[False]
+01:03:08 6060 > tests/test_verteiler.py::test_ordner_am_loeschziel_ist_konflikt[True]
