@@ -2619,7 +2619,7 @@ def test_ohne_ordner_beenden_schuetzt_den_klon_und_reicht_lesend_durch(tmp_path,
     assert aufrufe[-1] == (False, "9190")
 
 
-def test_ende_einzelticket_fragt_worktrees_mit_nr_und_lesend_nicht_als_sammellauf(monkeypatch):
+def test_ende_einzelticket_fragt_worktrees_mit_nr_und_lesend_nicht_als_sammellauf(monkeypatch, tmp_path):
     """T7-53 (gc-s1-v0-2): `ende --ticket <nr>` ruft `worktrees(nr=..., lesend=...)`, nie `sammel=True`.
 
     Gefangener Fehler: bei unlesbarem Klon galt ein ks-bau-Ticket als ordnerlos (Sammellauf nimmt die Klon-Ordner aus der Liste)."""
@@ -2629,7 +2629,9 @@ def test_ende_einzelticket_fragt_worktrees_mit_nr_und_lesend_nicht_als_sammellau
         aufrufe.append(dict(lesend=lesend, nr=nr, sammel=sammel))
         raise ot.Abbruch("Test-Ende")
     monkeypatch.setattr(ot, "worktrees", spaeh)
-    naht = SimpleNamespace(rolle=lambda p: next(iter(ot.ROLLEN_DELEGATOR)), rolle_veraltet=lambda p: "")
+    # V7 (#6466): ende fragt nach dem kalter-stern-Hauptordner; unter tmp_path gibt es keinen mit Git.
+    naht = SimpleNamespace(rolle=lambda p: next(iter(ot.ROLLEN_DELEGATOR)), rolle_veraltet=lambda p: "",
+                           grundkopie_pfad=lambda projekt: tmp_path / projekt / "_haupt")
     assert ot.main(["ende", "--ticket", "9601", "--pruefen"], naht=naht) != 0
     assert aufrufe == [dict(lesend=True, nr="9601", sammel=False)]
 
