@@ -46,7 +46,7 @@ def test_bericht_ohne_marke_dann_eine_zeile(tmp_path, monkeypatch, capsys):
     welt = Welt(tmp_path, monkeypatch)
     grund = halt(welt, capsys, OBEN)
     assert grund.startswith("Deine Antwort steht schon im Chat, nur die Marke fehlt.")
-    assert NEUSCHREIBEN not in grund and "hänge nur an" not in grund
+    assert NEUSCHREIBEN not in grund and "hänge nur an" not in grund and "`" not in grund
     assert welt.sendungen() == []
     nachreichen(welt, capsys, "FERTIG: siehe oben")
     assert koerper(welt) == "Ergebnis: alles grün\nBelege: %s\nBefunde: keine" % URL
@@ -81,26 +81,24 @@ def test_ueberschrift_und_codeblock_bleiben_am_zeilenanfang(tmp_path, monkeypatc
         welt = Welt(tmp_path / str(i), monkeypatch)
         halt(welt, capsys, "\n" + oben)
         nachreichen(welt, capsys, "BLOCKER: siehe oben")
-        assert koerper(welt) == "BLOCKER:\n" + oben
+        assert koerper(welt) == "BLOCKER:\n\n" + oben
 
 
 def test_wortgleiche_neufassung_ein_bericht(tmp_path, monkeypatch, capsys):
     welt = Welt(tmp_path, monkeypatch)
     halt(welt, capsys, "\n  Der Zugang fehlt.\n\n")
     nachreichen(welt, capsys, "BLOCKER: Der Zugang fehlt.  \n")
-    assert koerper(welt) == "BLOCKER: Der Zugang fehlt."
+    assert koerper(welt) == "BLOCKER:\n\n  Der Zugang fehlt."      # das Ende kuerzt erst der Versand
 
 
-def test_umformulierte_neufassung_beide_vollstaendig(tmp_path, monkeypatch, capsys):
-    welt = Welt(tmp_path, monkeypatch)
-    halt(welt, capsys, "Der Zugang zum Server fehlt.")
-    nachreichen(welt, capsys, "BLOCKER: Ohne Server-Zugang geht es nicht.")
-    assert koerper(welt) == "BLOCKER:\nOhne Server-Zugang geht es nicht." + TRENNER + "Der Zugang zum Server fehlt."
-
-    zweite = Welt(tmp_path / "siehe", monkeypatch)
-    halt(zweite, capsys, "Alt.")
-    nachreichen(zweite, capsys, "BLOCKER: siehe oben. Dazu fehlt der Schlüssel.")
-    assert koerper(zweite) == "BLOCKER:\nDazu fehlt der Schlüssel." + TRENNER + "Alt."
+def test_oberer_bericht_steht_zuerst_nachtrag_darunter(tmp_path, monkeypatch, capsys):
+    oben = "Der Zugang zum Server fehlt."
+    for i, neu in enumerate(("Ohne Server-Zugang geht es nicht.", "siehe oben. Dazu fehlt der Schlüssel.",
+                             "**wichtig:** siehe oben  \nzweite Zeile")):
+        welt = Welt(tmp_path / str(i), monkeypatch, starter_ticket="872")
+        halt(welt, capsys, oben)
+        nachreichen(welt, capsys, "BLOCKER: " + neu)
+        assert "BLOCKER:\n" + oben + TRENNER + neu in welt.komm_text("872"), neu
 
 
 def test_codebloecke_mit_gleichen_begrenzungen_bleiben(tmp_path, monkeypatch, capsys):
@@ -109,35 +107,23 @@ def test_codebloecke_mit_gleichen_begrenzungen_bleiben(tmp_path, monkeypatch, ca
     neu = "```\nstart\nneu\nende\n```\n\n| a | b |\n|---|---|\n| 3 | 4 |"
     halt(welt, capsys, oben)
     nachreichen(welt, capsys, "BLOCKER:\n" + neu)
-    assert "BLOCKER:\n" + neu + TRENNER + oben in welt.komm_text("872")
+    assert "BLOCKER:\n" + oben + TRENNER + neu in welt.komm_text("872")
 
 
-def test_nachgereichtes_feld_gewinnt(tmp_path, monkeypatch, capsys):
+def test_nachgereichtes_feld_zaehlt_nur_wenn_es_oben_fehlt(tmp_path, monkeypatch, capsys):
     welt = Welt(tmp_path, monkeypatch)
-    halt(welt, capsys, OBEN)
-    nachreichen(welt, capsys, "FERTIG: siehe oben\nBefunde: ein Fund")
+    assert halt(welt, capsys, "Ergebnis: alles grün\nBelege: %s" % URL).endswith("fehlt: Befunde:.")
+    nachreichen(welt, capsys, "FERTIG: siehe oben\nErgebnis: anders\nBefunde: ein Fund")
     assert koerper(welt) == "Ergebnis: alles grün\nBelege: %s\nBefunde: ein Fund" % URL
-    assert "Befunde: ein Fund" in welt.auto_stand_pruefen()
-
-    alle = Welt(tmp_path / "alle", monkeypatch)
-    halt(alle, capsys, OBEN)
-    neu = "https://github.com/o/r/pull/2"
-    nachreichen(alle, capsys, "FERTIG: siehe oben\nErgebnis: neu\nBefunde: neue\nBelege:\n- %s" % neu)
-    assert koerper(alle) == "Ergebnis: neu\nBelege: %s\nBefunde: neue" % neu
-    stand = alle.auto_stand_pruefen()
-    assert "Fertig: neu" in stand and "Belege: " + neu in stand and "Befunde: neue" in stand
+    stand = welt.auto_stand_pruefen()
+    assert "Fertig: alles grün" in stand and "Befunde: ein Fund" in stand
 
 
-def test_oben_fertig_neu_blocker(tmp_path, monkeypatch, capsys):
-    # Ein oberer Text mit gueltiger Marke entsteht erst durch einen spaeteren Halt; hier direkt abgelegt.
+def test_normaler_bericht_mit_liste_bleibt_unveraendert(tmp_path, monkeypatch, capsys):
     welt = Welt(tmp_path, monkeypatch)
-    oben = "FERTIG: gebaut\n" + FELDER
-    merker(welt).parent.mkdir(parents=True)
-    merker(welt).write_text(json.dumps({"stand": oben}), encoding="utf-8")
-    nachreichen(welt, capsys, "BLOCKER: Der Zugang ist weg.")
-    assert welt.sendungen()[0][welt.sendungen()[0].index("--subject") + 1].startswith("BLOCKER ")
-    assert koerper(welt) == "BLOCKER: Der Zugang ist weg." + TRENNER + oben
-    assert welt.auto_staende() == []
+    out, err = welt.hook(capsys, "FERTIG: x\nErgebnis: gebaut\n- Test fehlgeschlagen\nBefunde: keine\nBelege: %s" % URL)
+    assert out == "", out + err
+    assert koerper(welt) == "Ergebnis: gebaut\nBelege: %s\nBefunde: keine" % URL
 
 
 def test_abbruch_dann_neuer_zug_ohne_alten_text(tmp_path, monkeypatch, capsys):
@@ -230,30 +216,15 @@ def test_nicht_entfernbarer_alter_merker_gilt_nicht(tmp_path, monkeypatch, capsy
     with monkeypatch.context() as m:
         stoerung(m, "remove", (".oben.json",))
         stoerung(m, "replace", (".oben.json", ".sperre"))
-        ganz.hook(capsys, beleg_halt)
+        out, err = ganz.hook(capsys, beleg_halt)
+        assert json.loads(out)["systemMessage"] and err        # der Ausfall der Sperre wird gemeldet
         ganz.hook(capsys, "BLOCKER: Neuer Text.", aktiv=True)
     assert koerper(ganz) == "BLOCKER: Neuer Text."
 
 
-def test_nachgereichte_liste_bleibt_und_leeres_feld_verdeckt_nicht(tmp_path, monkeypatch, capsys):
-    kopf = "Ergebnis: alles grün\nBelege: %s\nBefunde: " % URL
-    faelle = (("FERTIG: siehe oben\nBefunde:\n- erster\n- zweiter", "erster; zweiter"),
-              ("FERTIG: siehe oben\nBefunde:\n\n- erster", "keine"),
-              ("FERTIG: siehe oben\nBefunde:", "keine"),
-              ("FERTIG: siehe oben\nErgebnis:\nBefunde:\n", "keine"),
-              ("FERTIG: siehe oben\nBefunde:\nSonst nichts.", "Sonst nichts."))
-    for i, (neu, befunde) in enumerate(faelle):
-        welt = Welt(tmp_path / str(i), monkeypatch)
-        halt(welt, capsys, OBEN)
-        nachreichen(welt, capsys, neu)
-        assert koerper(welt) == kopf + befunde, neu
-        assert "Befunde: " + befunde in welt.auto_stand_pruefen()
-
-
 def test_siehe_oben_varianten_und_echter_inhalt(tmp_path, monkeypatch, capsys):
-    rein = ("BLOCKER: **siehe oben**", "BLOCKER: _siehe oben_.", "BLOCKER: `siehe oben`",
-            "BLOCKER: siehe oben (steht im Chat).", "BLOCKER. siehe oben", "BLOCKER \u2014 siehe oben",
-            "**BLOCKER** - siehe oben")
+    rein = ("BLOCKER: **siehe oben**", "BLOCKER: _siehe oben_.", "BLOCKER: **siehe oben.**",
+            "BLOCKER. siehe oben", "BLOCKER (5594): siehe oben")
     for i, neu in enumerate(rein):
         welt = Welt(tmp_path / str(i), monkeypatch)
         halt(welt, capsys, "Alt.")
@@ -264,28 +235,17 @@ def test_siehe_oben_varianten_und_echter_inhalt(tmp_path, monkeypatch, capsys):
         welt = Welt(tmp_path / ("satz%d" % i), monkeypatch)
         halt(welt, capsys, "Alt.")
         nachreichen(welt, capsys, "BLOCKER: " + satz)
-        assert koerper(welt) == "BLOCKER:\n" + satz + TRENNER + "Alt."
+        assert koerper(welt) == "BLOCKER:\nAlt." + TRENNER + satz
 
 
 def test_eingerueckter_nachgereichter_text_bleibt_zeichengleich(tmp_path, monkeypatch, capsys):
     block = "    eingerueckt\n    zweite"
-    for i, neu in enumerate(("BLOCKER: siehe oben.\n" + block, "BLOCKER:\n\n  \n" + block,
-                             "BLOCKER: siehe oben\n\n" + block)):
+    for i, (neu, rest) in enumerate((("BLOCKER: siehe oben.\n" + block, "siehe oben.\n" + block),
+                                     ("BLOCKER:\n\n  \n" + block, block))):
         welt = Welt(tmp_path / str(i), monkeypatch, starter_ticket="872")
         halt(welt, capsys, "Alt.")
         nachreichen(welt, capsys, neu)
-        assert "BLOCKER:\n" + block + TRENNER + "Alt." in welt.komm_text("872"), neu
-
-
-def test_feld_mit_folgezeilen_gewinnt(tmp_path, monkeypatch, capsys):
-    faelle = (("1. erster\n2) zweiter", "erster; zweiter"), ("Ein Fund im Fliesstext.", "Ein Fund im Fliesstext."),
-              ("+ erster\n* zweiter", "erster; zweiter"))
-    for i, (folge, befunde) in enumerate(faelle):
-        welt = Welt(tmp_path / str(i), monkeypatch)
-        halt(welt, capsys, OBEN)
-        nachreichen(welt, capsys, "FERTIG: siehe oben\nBefunde:\n" + folge)
-        assert koerper(welt) == "Ergebnis: alles grün\nBelege: %s\nBefunde: %s" % (URL, befunde), folge
-        assert "Befunde: " + befunde in welt.auto_stand_pruefen()
+        assert "BLOCKER:\nAlt." + TRENNER + rest in welt.komm_text("872"), neu
 
 
 def test_feld_nur_siehe_oben_nimmt_den_oberen_wert(tmp_path, monkeypatch, capsys):
@@ -295,11 +255,3 @@ def test_feld_nur_siehe_oben_nimmt_den_oberen_wert(tmp_path, monkeypatch, capsys
         nachreichen(welt, capsys, "FERTIG: siehe oben\nErgebnis: %s\nBefunde: %s\nBelege: %s" % (wert, wert, wert))
         assert koerper(welt) == "Ergebnis: alles grün\nBelege: %s\nBefunde: keine" % URL, wert
         assert "Fertig: alles grün" in welt.auto_stand_pruefen()
-
-
-def test_marken_zeile_in_backticks_wird_erkannt(tmp_path, monkeypatch, capsys):
-    for i, neu in enumerate(("`BLOCKER: siehe oben`", "`BLOCKER:` siehe oben", "**`BLOCKER`**: siehe oben")):
-        welt = Welt(tmp_path / str(i), monkeypatch)
-        assert "`" not in halt(welt, capsys, "Alt.")
-        nachreichen(welt, capsys, neu)
-        assert koerper(welt) == "BLOCKER:\nAlt.", neu

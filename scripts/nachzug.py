@@ -992,22 +992,13 @@ HALT_MARKE = ("Deine Antwort steht schon im Chat, nur die Marke fehlt. Schreibe 
               "ZWISCHENSTAND:.")
 HALT_MARKE_FEHLT = " Meldest Du FERTIG, h\u00e4nge nur an, was oben fehlt: %s."
 TRENNER = "\n\n---\n\n"
-# Was nach dem Marken-Wort noch zur Marke gehoert: Auszeichnung, Ticket-Zusatz oder Klammer, Doppelpunkt, Punkt
-# oder ein Strich mit Leerraum dahinter.
-_MARKEN_REST = re.compile(
-    r"[*_]*[ \t]*(?:(?:#|ticket-)\d+|\([^\r\n)]*\))?[*_]*[ \t]*(?:[:.]|[\u2013\u2014-](?=[ \t]))?[*_]*")
-# Auch ausgezeichnet oder mit Klammerzusatz. Nur mit Satzzeichen oder Zeilenende dahinter: "siehe oben genannte
-# Datei" bleibt stehen.
-_SIEHE_OBEN = re.compile(r"[*_`]*siehe[ \t]+oben[*_`]*(?:[ \t]*\([^\r\n)]*\)[*_`]*)?"
-                         r"(?:[ \t]*[.!,;:\u2013\u2014-]+[*_`]*|(?=[ \t]*(?:\r?\n|$)))", re.I)
-# Marken-Zeile in Backticks; Trennraum hinter Marke oder "siehe oben" samt ganz leeren Zeilen (Einrueckung bleibt).
-_MARKE_IN_BACKTICKS = re.compile(r"\A([\s*_]*)(`+)([*_]*(?:%s)\b[^`\n]*)\2" % "|".join(ruhe.MARKEN))
+# Was nach dem Marken-Wort noch zur Marke gehoert: Auszeichnung, Ticket-Zusatz oder Klammer vor dem Doppelpunkt,
+# Doppelpunkt oder Punkt.
+_MARKEN_REST = re.compile(r"[*_]*(?:[ \t]*(?:(?:#|ticket-)\d+|\([^\r\n)]*\))(?=[*_]*[ \t]*:))?[*_]*"
+                          r"(?:[ \t]*[:.](?:[*_]+(?=\s|$))?)?")
+# Trennraum hinter der Marke samt ganz leeren Zeilen; die Einrueckung der ersten Inhaltszeile bleibt.
 _VORLAUF = re.compile(r"\A(?:\s*\Z|\s*\n|[ \t]+)")
-# Felder: wo ein Wert in den Folgezeilen endet, welche Zeilen als Liste zaehlen (`Belege:` wie bisher), kein Wert.
-_FELD_ZEILE = re.compile(r"(?:Ergebnis|Befunde|Belege|Geklärt|Erledigt|Offen|Als Nächstes):")
-_BELEG_PUNKT = re.compile(r"\s*[-*+][ \t]+(\S.*?)\s*$")
-_LISTEN_PUNKT = re.compile(r"\s*(?:[-*+]|\d+[.)])[ \t]+(\S.*?)\s*$")
-_NUR_OBEN = re.compile(r"(?:%s)[ *_`.]*" % _SIEHE_OBEN.pattern, re.I)
+_NUR_OBEN = re.compile(r"[*_]*siehe[ \t]+oben[*_]*\.?[*_]*", re.I)
 
 
 def _oben_pfad(session):
@@ -1104,36 +1095,23 @@ def _ohne_marke(text):
     return m and m.group("marke"), _VORLAUF.sub("", text)
 
 
-def _ohne_verweis(rest):
-    """`rest` ohne ein direkt am Anfang stehendes "siehe oben"."""
-    nackt = rest.lstrip(" \t")
-    siehe = _SIEHE_OBEN.match(nackt)
-    return _VORLAUF.sub("", nackt[siehe.end():]) if siehe else rest
-
-
 def _nur_verweis(neu):
     """Die Antwort traegt ausser Marke und "siehe oben" nichts."""
     marke, rest = _ohne_marke(neu)
-    ohne = _ohne_verweis(rest)
-    return not ohne and (marke is not None or ohne != rest)
+    rest = rest.strip()
+    return bool(_NUR_OBEN.fullmatch(rest)) or (marke is not None and not rest)
 
 
 def _zusammensetzen(oben, neu):
-    """Der Bericht aus dem gemerkten Text `oben` und der nachgereichten Antwort `neu`. Im Inhalt wird nie
-    geschnitten; welches Feld gilt, entscheidet allein `_bericht_feld()`."""
+    """Der Bericht aus dem gemerkten Text `oben` (ohne Marke) und der nachgereichten Antwort `neu`, die die Marke
+    liefert. `oben` steht zuerst, darum gewinnen in `_bericht_feld()` seine Felder."""
     marke, rest = _ohne_marke(neu)
-    oben_marke, oben_rest = _ohne_marke(oben)
-    if rest.strip() == oben_rest.strip():                      # wortgleiche Neufassung: ein Bericht
-        return neu
-    oberer = oben.strip("\r\n")                                # Einrueckung der ersten Zeile bleibt
-    rest = _ohne_verweis(rest).rstrip()
-    if oben_marke is not None:
-        if marke in ("BLOCKER", "ENTSCHEIDUNG") and marke != oben_marke:
-            return neu.strip() + TRENNER + oberer             # kein ueberholtes FERTIG hinausgeben
-        return oberer + TRENNER + rest if rest else oberer
     if marke is None:                                          # keiner traegt eine Marke: nichts geht hinaus
-        return oberer
-    return marke + ":\n" + (rest + TRENNER if rest else "") + oberer
+        return oben
+    bericht = marke + ":\n" + oben
+    if _nur_verweis(neu) or rest.strip() == oben.strip():      # nichts Neues: nur die Marke davor
+        return bericht
+    return bericht + TRENNER + rest
 
 
 @_hook_frist
@@ -1178,8 +1156,6 @@ def _bericht(daten, *, start=None):
         if not _oben_verwerfen(daten):                         # neue Kette: ein alter Merker gilt nie
             _bericht_warnen("Merker der vorigen Antwort nicht verworfen und nicht gesperrt.")
     text = daten.get("last_assistant_message")
-    if daten.get("stop_hook_active") is True and isinstance(text, str):
-        text = _MARKE_IN_BACKTICKS.sub(r"\1\3", text)
     if warnung and isinstance(text, str) and _nur_verweis(text):
         _bericht_warnen("Die Antwort verweist nur nach oben: nichts gesendet.")
         return
@@ -1667,34 +1643,21 @@ def _meldung_teile(ordner, cwd, marke, text, voll=False, ohne_vorzeile=False):
 
 
 def _bericht_feld(text, name):
-    """Pflichtfeld, kein Rueckfall auf den alten Fliesstext. Es gilt die erste Fundstelle mit echtem Wert (nicht
-    leer, nicht nur "siehe oben"); gibt es keine, der Wert der ersten. Steht in der Feldzeile nichts, gehoeren die
-    Folgezeilen bis zur Leerzeile oder Feldzeile dazu (`Belege:` nur Listenzeilen), sonst nur Listenzeilen."""
+    """Pflichtfeld, kein Rueckfall auf den alten Fliesstext."""
     zeilen = text.splitlines()
-    punkt_muster = _BELEG_PUNKT if name == "Belege" else _LISTEN_PUNKT
-    erster = None
     for i, zeile in enumerate(zeilen):
         m = re.match(r"%s:[ \t]*(.*)$" % name, zeile)
-        if not m:
-            continue
-        kopf = m.group(1).strip()
-        teile = [kopf] if kopf else []
-        for folge in zeilen[i + 1:]:
-            punkt = punkt_muster.match(folge)
-            if punkt:
-                teile.append(punkt.group(1))
-            elif kopf or name == "Belege" or not folge.strip() or _FELD_ZEILE.match(folge):
-                break
-            else:
-                teile.append(folge.strip())
-        echt = [t for t in teile if not _NUR_OBEN.fullmatch(t)]
-        if echt:
-            return "; ".join(echt)
-        if erster is None:
-            erster = "; ".join(teile)
-    if erster is None:
+        if m:
+            break
+    else:
         raise ValueError("FERTIG: Pflichtzeile %s: fehlt" % name)
-    return erster
+    teile = [m.group(1).strip()] if m.group(1).strip() else []
+    for folge in (zeilen[i + 1:] if name == "Belege" else []):           # Liste in Folgezeilen; Ende: Leerzeile, Nicht-Listenzeile, naechstes Feld
+        punkt = re.match(r"\s*[-*+][ \t]+(\S.*?)\s*$", folge)
+        if punkt is None:
+            break
+        teile.append(punkt.group(1))
+    return "; ".join(teile)
 
 
 def _beleg_eintraege(text):

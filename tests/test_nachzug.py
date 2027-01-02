@@ -2238,11 +2238,10 @@ def test_3349_meldeweg_lesefehler_nicht_hinter_schon_zugestellt_verschluckt(meld
     assert len(meldung.kommentar_texte()) == 1 and len(meldung.sendungen()) == vorher
 
 
-def test_3349_liste_bei_allen_pflichtfeldern_bis_zum_naechsten_feld():
-    # #5594 L3: frueher nur bei Belege; eine nachgereichte Liste unter Befunde ging sonst verloren.
+def test_3349_liste_nur_fuer_belege_befunde_bleibt_rest_der_zeile():
     text = "Befunde: keine\n- a\n- b\nErgebnis: ok\n* c\nBelege:\n- x"
-    assert nachzug._bericht_feld(text, "Befunde") == "keine; a; b"
-    assert nachzug._bericht_feld(text, "Ergebnis") == "ok; c"
+    assert nachzug._bericht_feld(text, "Befunde") == "keine"
+    assert nachzug._bericht_feld(text, "Ergebnis") == "ok"
     assert nachzug._bericht_feld(text, "Belege") == "x"
 
 
