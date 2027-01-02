@@ -22,3 +22,5 @@
 00:58:54 2808 > tests/test_verteiler.py::test_aussetzer_nach_fertig_verliert_ergebnis_nicht
 00:59:02 2808 < tests/test_verteiler.py::test_aussetzer_nach_fertig_verliert_ergebnis_nicht
 00:59:02 2808 > tests/test_verteiler.py::test_verlorene_einreich_antwort_erzeugt_keinen_zweiten_auftrag[True]
+00:59:12 2808 < tests/test_verteiler.py::test_verlorene_einreich_antwort_erzeugt_keinen_zweiten_auftrag[True]
+00:59:12 2808 > tests/test_verteiler.py::test_verlorene_einreich_antwort_erzeugt_keinen_zweiten_auftrag[False]
