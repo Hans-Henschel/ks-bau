@@ -778,3 +778,5 @@
 01:10:49 1340 > tests/test_verteiler.py::test_beendeter_auftrag_blockiert_keinen_neuen[fertig]
 01:11:00 1340 < tests/test_verteiler.py::test_beendeter_auftrag_blockiert_keinen_neuen[fertig]
 01:11:00 1340 > tests/test_verteiler.py::test_beendeter_auftrag_blockiert_keinen_neuen[abgebrochen]
+01:11:10 1340 < tests/test_verteiler.py::test_beendeter_auftrag_blockiert_keinen_neuen[abgebrochen]
+01:11:10 1340 > tests/test_verteiler.py::test_statusfehler_nach_dem_schieben_beendet_den_lauf[status]
