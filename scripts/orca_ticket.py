@@ -831,6 +831,12 @@ class Naht:
 
     # --- nur fuer `auf` (E7.10d): duenne Huellen um Legacy-Bibliotheksfunktionen ---
 
+    def treue_abgleich(self, nr, body):
+        """KO-4b: (Warnungen, Stand-Zusatz). Liest die Vorfahren selbst; ohne Eltern kein Modell."""
+        import ereignis
+        from ticket_sitzung import GH_ZEITLIMIT
+        return ereignis.treue_abgleich_kind_start(nr, body, zeitlimit=GH_ZEITLIMIT)
+
     def marke_setzen(self, nr):
         from ticket_sitzung import LaeuftNachleseFehler, laeuft_setzen_geprueft
         try:
@@ -10343,6 +10349,21 @@ def sitzung_vorbereiten(naht, *, sitzung, nr, titel, ordner, zweig, issue, proje
             warnungen.append('Etikett-Prüfung nicht gelaufen: ' + ' '.join(grund.splitlines()))
         if hinweise:
             stand += f', Etiketten ohne Beleg: {len(hinweise)}'
+        # KO-4b: Treue-Abgleich beim Kind-Start, Hinweis-Betrieb, nie eine Start-Sperre.
+        try:
+            # GitHub-/Modell-Grenze der Naht (wie marke_setzen/board): Naht-Attrappen ohne sie
+            # gleichen nicht ab.
+            abgleich = getattr(naht, 'treue_abgleich', None)
+            if abgleich is not None:
+                meldungen, zusatz = abgleich(nr, issue['body'])
+                warnungen.extend(meldungen)
+                stand += zusatz
+        except (Exception, SystemExit) as exc:
+            try:
+                grund = str(exc)
+            except Exception:
+                grund = type(exc).__name__
+            warnungen.append('Treue-Abgleich nicht gelaufen: ' + ' '.join(grund.splitlines()))
         meldung = naht.marke_setzen(nr)                                                    # (5) Einwand 1
         if meldung:
             raise Abbruch(f"Marke laeuft nicht gesetzt: {meldung}")

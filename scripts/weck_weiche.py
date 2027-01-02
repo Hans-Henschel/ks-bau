@@ -168,8 +168,9 @@ class _ModellFehler(Exception):
     """`str(exc)` ist die Art fuer das Protokoll."""
 
 
-def _programm():
-    roh = (os.environ.get(MODELL_BIN_ENV) or "").strip()
+def _programm(bin_env=MODELL_BIN_ENV):
+    """`bin_env`: Test-Naht des Aufrufers (ereignis.py nutzt eine eigene)."""
+    roh = (os.environ.get(bin_env) or "").strip()
     if roh:
         return json.loads(roh) if roh.startswith("[") else [roh]
     if os.environ.get("PYTEST_CURRENT_TEST"):

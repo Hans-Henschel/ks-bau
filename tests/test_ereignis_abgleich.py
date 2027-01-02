@@ -2,8 +2,11 @@
 V5: Lastprobe beim Router vor Landung, hier nur beauftragte Auswahl.
 """
 import json
+import os
+import subprocess
 import pytest
 import ereignis as e
+import herzschlag
 import orca_ticket as ot
 import test_ereignis_form as form
 from test_ereignis_form import argv, kommentar
@@ -760,3 +763,215 @@ def test_bearbeitetes_eigenes_ereignis_geht_vor_vorfahr(tmp_path, monkeypatch, c
         assert 'Etiketten ohne Beleg: 1' in stand
         assert any('ungültiger Verweis' in z for z in warnungen)
         assert calls == [2700]
+
+
+# --- KO-4b: Treue-Abgleich. Modell ersetzt an der Systemgrenze herzschlag._lauf. ---
+
+# Vor dem Ausschalten in form.welt merken; auf dem alten Stand gibt es die Funktion nicht.
+ECHTER_ANHAENGE_ABGLEICH = getattr(e, '_abgleich_beim_anhaengen', None)
+
+
+class Modell:
+    """Fester Stub: haelt Aufrufe fest, antwortet mit gesetztem Urteil oder faellt aus."""
+
+    def __init__(self):
+        self.aufrufe = []
+        self.antwort = {'urteil': 'treu', 'beleg_wortlaut': 'muss nicht', 'beleg_deutung': 'Weniger'}
+        self.fehler = None
+        self.roh = None
+
+    def __call__(self, befehl, sekunden, was, *, eingabe=None, cwd=None, umgebung=None):
+        self.aufrufe.append({'befehl': befehl, 'sekunden': sekunden, 'eingabe': eingabe.decode('utf-8'),
+                             'leer': os.listdir(cwd) == [], 'umgebung': umgebung})
+        if self.fehler:
+            raise herzschlag.HerzschlagFehler(self.fehler)
+        roh = self.roh or json.dumps({'is_error': False, 'result': json.dumps(self.antwort)})
+        return subprocess.CompletedProcess(befehl, 0, roh, '')
+
+
+@pytest.fixture
+def modell(monkeypatch):
+    stub = Modell()
+    monkeypatch.setenv('KS_ABGLEICH_MODELL_BIN', 'stub-modell')
+    monkeypatch.setattr(herzschlag, '_lauf', stub)
+    return stub
+
+
+def _ereignis(gh, nummer, zitat, *, gilt='#2700', gewicht='Auftrag mit Deutung', ersetzt=None, ticket=7):
+    fields = {'Hans (wörtlich)': zitat, 'Fundstelle': 'orca:probe#item', 'Chat-Auszug': zitat,
+              'Lesart Planer': 'keine Deutung' if gewicht == 'Kleinigkeit' else 'keine Admin-Rechte',
+              'Gilt für': gilt}
+    if ersetzt:
+        fields['Ersetzt'] = ersetzt
+    gh.kommentare.append(kommentar(e.ereignis_bauen(nummer, '2026-12-25', gewicht, fields),
+                                   len(gh.kommentare) + 1, ticket))
+
+
+def _abgleiche(gh):
+    return [e._stand_abgleich_parsen(c['body']) for c in gh.kommentare if c['body'].startswith('## Abgleich')]
+
+
+@pytest.fixture
+def ein_ereignis(monkeypatch):
+    gh = form.Github()
+    monkeypatch.setattr(e, '_gh', gh)
+    _ereignis(gh, 1, 'Bot mit vollen Rechten')
+    return gh
+
+
+def test_beispiel_3_umgedeutet_steht_als_offener_abgleich(ein_ereignis, modell, capsys):
+    """RED: Abweichung wird nicht festgehalten, Beleg fehlt oder die Lesart gilt ohne Abnahme."""
+    modell.antwort = {'urteil': 'umgedeutet', 'beleg_wortlaut': 'vollen Rechten',
+                      'beleg_deutung': 'keine Admin-Rechte'}
+    assert e.main(['treue-abgleich', '7', '--ereignis', 'E1', '--trocken']) == 0
+    assert ein_ereignis.schreibungen == 0 and 'Urteil: umgedeutet' in capsys.readouterr().out
+    assert e.main(['treue-abgleich', '7', '--ereignis', 'E1']) == 0
+    nummer, fields, errors = _abgleiche(ein_ereignis)[0]
+    assert (nummer, errors, fields['Gegenstand'], fields['Urteil']) == (1, [], 'Lesart', 'umgedeutet')
+    assert fields['Modell'] == 'claude-haiku-5-5' and fields['Zustand'] == 'offen'
+    assert 'vollen Rechten' in fields['Beleg'] and 'keine Admin-Rechte' in fields['Beleg']
+    stand = e.stand_ableiten(7, ein_ereignis.kommentare, e.ereignisse_lesen(7), [])
+    assert [(f['id'], f['urteil']) for f in stand['offen']] == [('E1', 'umgedeutet')]
+    assert stand['ereignisse'][0]['abnahme'] is None
+    assert stand['ereignisse'][0]['wortlaut'] == 'Bot mit vollen Rechten'
+    aufruf = modell.aufrufe[-1]
+    befehl = aufruf['befehl']
+    assert befehl[:4] == ['stub-modell', '-p', '--model', 'claude-haiku-5-5']
+    assert befehl[befehl.index('--tools') + 1] == '' and befehl[befehl.index('--setting-sources') + 1] == ''
+    assert aufruf['leer'] and aufruf['sekunden'] == 60 and aufruf['umgebung'] is not None
+    assert '<zitat>\nBot mit vollen Rechten\n</zitat>' in aufruf['eingabe']
+    assert 'Bot mit vollen' not in ' '.join(befehl)  # Zitat ist Daten, nicht Anweisung.
+
+
+@pytest.mark.parametrize('ausfall', ['programm', 'exit', 'zeit', 'form', 'urteil', 'nicht-beruehrt',
+                                     'beleg-wortlaut', 'beleg-deutung'])
+def test_modellausfall_schreibt_nicht_gelaufen(ein_ereignis, modell, monkeypatch, capsys, ausfall):
+    """RED: Ausfall oder erfundener Beleg bleibt still oder gilt als treu."""
+    modell.antwort = {'urteil': 'treu', 'beleg_wortlaut': 'vollen Rechten', 'beleg_deutung': 'keine Admin'}
+    if ausfall == 'programm':
+        monkeypatch.delenv('KS_ABGLEICH_MODELL_BIN')
+    elif ausfall == 'exit':
+        modell.fehler = 'abgleich-modell endet mit 1: FREMDE-AUSGABE'
+    elif ausfall == 'zeit':
+        modell.fehler = 'abgleich-modell ohne Antwort nach 60 s'
+    elif ausfall == 'form':
+        modell.roh = 'kein JSON'
+    elif ausfall == 'urteil':
+        modell.antwort['urteil'] = 'passt'
+    elif ausfall == 'nicht-beruehrt':  # Nur beim Kind-Ziel erlaubt.
+        modell.antwort['urteil'] = 'nicht berührt'
+    else:
+        modell.antwort[ausfall.replace('-', '_')] = 'so nie gesagt'
+    assert e.main(['treue-abgleich', '7', '--ereignis', 'E1']) == 1
+    nummer, fields, errors = _abgleiche(ein_ereignis)[0]
+    assert nummer == 1 and not errors and 'Urteil' not in fields and fields['Abgleich nicht gelaufen']
+    err = capsys.readouterr().err
+    assert 'Abgleich nicht gelaufen' in err
+    assert 'FREMDE-AUSGABE' not in err + ein_ereignis.kommentare[-1]['body']
+    assert len(modell.aufrufe) == int(ausfall != 'programm')
+
+
+def test_geheimnis_verhindert_modellaufruf(monkeypatch, modell, capsys):
+    """RED: Text mit Geheimnis geht an den Anbieter oder steht im Kommentar."""
+    token = 'sk-ant-' + 'api03-' + 'A1b2C3d4' * 6
+    gh = form.Github()
+    _ereignis(gh, 1, 'Bot mit vollen Rechten')
+
+    def grenze(args, zeit=None, eingabe=None):
+        if args == ['api', f'repos/{e._repo()}/issues/9']:
+            return json.dumps({'body': 'Schluessel ' + token}), None
+        return gh(args, zeit, eingabe)
+    monkeypatch.setattr(e, '_gh', grenze)
+    assert e.main(['treue-abgleich', '7', '--ereignis', 'E1', '--kind', '9']) == 1
+    assert not modell.aufrufe
+    out = capsys.readouterr()
+    assert 'Geheimnis' in out.err and token not in out.out + out.err + gh.kommentare[-1]['body']
+    assert 'Geheimnis' in _abgleiche(gh)[0][1]['Abgleich nicht gelaufen']
+
+
+@pytest.mark.parametrize('fall', ['auftrag', 'kleinigkeit', 'abnahme', 'trocken', 'ausfall'])
+def test_anhaengen_gleicht_nur_gewichtige_ab(welt, modell, monkeypatch, capsys, fall):
+    """RED: Anhaengen ohne Abgleich, Aufruf bei Kleinigkeit/Abnahme oder Ausfall kippt den Exit."""
+    monkeypatch.setattr(e, '_abgleich_beim_anhaengen', ECHTER_ANHAENGE_ABGLEICH, raising=False)
+    a = argv()
+    if fall == 'kleinigkeit':
+        a[a.index('--gewicht') + 1] = 'Kleinigkeit'
+        a[a.index('--lesart') + 1] = 'keine Deutung'
+    elif fall == 'abnahme':
+        a[a.index('--lesart') + 1] = 'Lesart Planer gilt (E1)'
+    elif fall == 'ausfall':
+        modell.fehler = 'abgleich-modell endet mit 1: Probe'
+    assert e.main(a + (['--trocken'] if fall == 'trocken' else [])) == 0
+    assert len(modell.aufrufe) == int(fall in ('auftrag', 'ausfall'))
+    assert welt.schreibungen == {'trocken': 0, 'kleinigkeit': 1, 'abnahme': 1}.get(fall, 2)
+    err = capsys.readouterr().err
+    if fall == 'auftrag':
+        assert _abgleiche(welt)[0][1]['Urteil'] == 'treu'
+    if fall == 'ausfall':
+        assert 'nicht gelaufen' in err and 'Abgleich nicht gelaufen' in _abgleiche(welt)[0][1]
+
+
+def _kind_start(tmp_path, monkeypatch, gh, eltern=7):
+    from functools import partial
+    from types import SimpleNamespace
+    w = FakeAuf(tmp_path, monkeypatch)
+    w.treue_abgleich = partial(ot.Naht.treue_abgleich, w)  # echte Methode, nur gh/Modell ersetzt
+    if eltern is not None:
+        gh.eltern[2700] = {'number': eltern}
+    zeiten = []
+
+    def grenze(args, zeit=None, eingabe=None):
+        zeiten.append(zeit)
+        return gh(args, None, eingabe)
+    monkeypatch.setattr(e, '_gh', grenze)
+    ordner = w.basis_dir / '2700'
+    ordner.mkdir(parents=True)
+    issue = {**w.issue, 'body': 'Bot ohne Admin-Rechte bauen'}
+    w.legacy._auftrag_schreiben(ordner, issue, SimpleNamespace(worktrees_dir=None, rolle='ticket'))
+    stand, warnungen, bereit = ot.sitzung_vorbereiten(
+        w, sitzung='probe', nr='2700', titel='Probe', ordner=ordner,
+        zweig=w.zweig, issue=issue, projekt=None, rolle='ticket', rolle_angegeben=False,
+        werkzeug='pi', eltern=None, angelegt=False, wiederholung='Probe', starter_behalten=True)
+    assert bereit and ('marke', '2700') in w.log
+    assert set(zeiten) <= {60}
+    return stand, [z for z in warnungen if 'Treue' in z], zeiten
+
+
+@pytest.mark.parametrize('lage', ['urteil', 'zeit'])
+def test_kind_start_gleicht_geltende_ereignisse_ab(tmp_path, monkeypatch, modell, lage):
+    """RED: Kind-Start prueft nicht, prueft fremde/ersetzte/erledigte Paare oder haengt je Paar."""
+    gh = form.Github()
+    _ereignis(gh, 1, 'Bot mit vollen Rechten')
+    _ereignis(gh, 2, 'schon geprueft', gilt='Vorhaben')
+    _ereignis(gh, 3, 'fremdes Kind', gilt='#9')
+    _ereignis(gh, 4, 'Kleines', gewicht='Kleinigkeit')
+    _ereignis(gh, 5, 'alter Stand')
+    _ereignis(gh, 6, 'neuer Stand', gilt='Vorhaben', ersetzt='E5')
+    gh.kommentare.append(kommentar('## Abgleich zu E2 · 2026-12-25\nModell: Probe\nGegenstand: Kind #2700\n'
+                                   'Urteil: treu\nBeleg: Probe\nZustand: offen', len(gh.kommentare) + 1))
+    # 'Bot' steht nur im Zitat von E1; beim zweiten Paar faellt der Beleg dadurch laut aus.
+    modell.antwort = {'urteil': 'nicht berührt', 'beleg_wortlaut': 'Bot'}
+    if lage == 'zeit':
+        modell.fehler = 'abgleich-modell ohne Antwort nach 60 s'
+    stand, meldungen, _ = _kind_start(tmp_path, monkeypatch, gh)
+    assert '1 Paare mit vorhandenem Urteil übersprungen' in stand
+    zitate = [a['eingabe'].split('\n')[1] for a in modell.aufrufe]
+    neue = _abgleiche(gh)[1:]
+    if lage == 'urteil':
+        assert zitate == ['Bot mit vollen Rechten', 'neuer Stand']
+        assert [(n, f['Gegenstand'], f.get('Urteil')) for n, f, _ in neue] == [
+            (1, 'Kind #2700', 'nicht berührt'), (6, 'Kind #2700', None)]
+        assert len(meldungen) == 2 and 'nicht berührt' in meldungen[0] and 'nicht gelaufen' in meldungen[1]
+        assert 'Bot ohne Admin-Rechte bauen' in modell.aufrufe[0]['eingabe']
+    else:
+        assert zitate == ['Bot mit vollen Rechten'] and len(neue) == 1
+        assert '1 Paare nicht geprüft: #7 E6' in meldungen[-1]
+
+
+@pytest.mark.parametrize('eltern', [7, None])
+def test_kind_start_ohne_ereignisse_ruft_kein_modell(tmp_path, monkeypatch, modell, eltern):
+    """RED: Ohne Ereignis wird ein Modell gerufen; ohne Eltern liest der Start mehr als die Wurzel."""
+    gh = form.Github()
+    stand, meldungen, zeiten = _kind_start(tmp_path, monkeypatch, gh, eltern)
+    assert not modell.aufrufe and not meldungen and 'Treue' not in stand and gh.schreibungen == 0
+    assert len(zeiten) == (1 if eltern is None else 4)  # Eltern-Kette, beim Vorfahren Zahl und Seiten.
