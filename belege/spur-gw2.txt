@@ -90,3 +90,6 @@
 01:13:05 4944 > tests/test_verteiler.py::test_ps1_behaelt_crlf_in_der_kopie
 01:13:13 4944 < tests/test_verteiler.py::test_ps1_behaelt_crlf_in_der_kopie
 01:13:13 4944 > tests/test_verteiler.py::test_zwei_gleichzeitige_packvorgaenge
+01:13:20 4944 < tests/test_verteiler.py::test_zwei_gleichzeitige_packvorgaenge
+01:13:20 4944 > tests/test_verteiler.py::test_packen_frischt_den_echten_index_nicht_auf[True]
+01:13:23 4944 < tests/test_verteiler.py::test_packen_frischt_den_echten_index_nicht_auf[True]
