@@ -234,3 +234,5 @@
 02:35:24 3132 > tests/test_verteiler.py::test_holen_wird_bei_netzfehler_wiederholt
 02:35:33 3132 < tests/test_verteiler.py::test_holen_wird_bei_netzfehler_wiederholt
 02:35:33 3132 > tests/test_verteiler.py::test_unterordner_als_arbeitsort_packt_keinen_bestand
+02:35:44 3132 < tests/test_verteiler.py::test_unterordner_als_arbeitsort_packt_keinen_bestand
+02:35:44 3132 > tests/test_verteiler.py::test_vorgemerkt_und_zurueckgesetzt_laesst_sich_packen[False]

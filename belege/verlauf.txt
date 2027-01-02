@@ -125,3 +125,12 @@
    weg (1408, 3400, 'python.exe', 'running', 4, 0, 3)
 02:35:38 cpu=99.8 frei_mb=13100 swap%=21.3 n=171 runner={'Runner.Worker.exe': (3580, 'running', 5), 'Runner.Listener.exe': (7540, 'running', 2)}
    weg (1536, 8076, 'python.exe', 'running', 12, 0, 1)
+02:35:45 cpu=95.0 frei_mb=13226 swap%=15.1 n=163 runner={'Runner.Worker.exe': (3580, 'running', 5), 'Runner.Listener.exe': (7540, 'running', 2)}
+   weg (1160, 3724, 'python.exe', 'running', 4, 0, 3)
+   weg (3916, 956, 'MsMpEng.exe', 'running', 95, 15, 17)
+   weg (5936, 6676, 'sh.exe', 'running', 11, 0, 7)
+   weg (3176, 3916, 'DefenderSessionHelper.exe', 'running', 6, 0, 2)
+   weg (4160, 1160, 'python.exe', 'running', 14, 0, 3)
+   weg (1660, 8212, 'python.exe', 'running', 31, 0, 5)
+   weg (8212, 4160, 'python.exe', 'running', 4, 0, 3)
+   weg (7928, 2560, 'provtool.exe', 'running', 21, 0, 6)
