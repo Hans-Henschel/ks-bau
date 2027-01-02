@@ -94,8 +94,8 @@ def test_hooks_json_struktur_und_pfade():
         [agy_gate_adapter.SHELL_WERKZEUG, *agy_gate_adapter.EDIT_WERKZEUGE,
          *agy_gate_adapter.LESE_WERKZEUGE]), "Matcher und Adapter fuehren dieselben Werkzeuge"
     eintraege += [h for g in gruppe["PreToolUse"] for h in g["hooks"]]
-    # #6530: Waechter 15 -> 45 s, gemessener Rechner-Haenger 28,0 s (Memo), keine Gruen-Reparatur.
-    assert [h["timeout"] for h in eintraege] == [15, 20, 30, 45, 600]
+    # #6530: die Waechter-Zeitgrenze prueft nur test_6530_* (Untergrenze statt Festwert, Z5: nicht doppelt).
+    assert [h["timeout"] for h in eintraege if "agy_gate_adapter.py" not in h["command"]] == [15, 20, 30, 600]
     assert agy_lifecycle_adapter.NACHZUG_SEKUNDEN == 16
     for h in eintraege:
         assert h["type"] == "command"
