@@ -24,6 +24,7 @@ import sqlite3
 import sys
 import tempfile
 from time import monotonic, sleep
+import unicodedata
 
 import absender_marke
 
@@ -1062,7 +1063,7 @@ def stand_ableiten(nr, kommentare, ereignisse, kinder, erstfassungen=None, *, la
     laeufe/ausfaelle (KO-4b): optionale dicts, erhalten je (Nummer, Gegenstand) den zaehlenden
     Abgleich (Kommentar, Felder) und den juengsten Ausfallgrund danach; am Stand aendert das nichts.
     entwertet: optionales set der (Nummer, Gegenstand), deren juengstes "treu" nicht zaehlt.
-    trotz_formfehler (`wieder`): die drei auch bei Formfehlern fuellen; der Stand selbst bleibt leer.
+    trotz_formfehler (`wieder`, Abgleich): die drei auch bei Formfehlern fuellen; der Stand selbst bleibt leer.
     """
     listen = ('ereignisse', 'offen', 'abgenommen', 'ungeprueft', 'nicht_beruehrt', 'kinder_ungeprueft',
               'nicht_pruefbar', 'ungueltig', 'formfehler')
@@ -1188,9 +1189,11 @@ def stand_ableiten(nr, kommentare, ereignisse, kinder, erstfassungen=None, *, la
         geltung = fields.get('Gilt für')  # Altform: optional und vom Parser nicht validiert.
         if geltung is not None and re.fullmatch(r'(?:#[1-9]\d*(?:, #[1-9]\d*)*|Vorhaben)', geltung):
             gilt = 'Vorhaben' if geltung == 'Vorhaben' else [int(n[1:]) for n in geltung.split(', ')]
-        pflicht = quelle['gewicht'] != 'Kleinigkeit'
+        # Abnahmen werden nie abgeglichen, „keine Deutung“ nur gegen Kind-Ziele.
+        pflicht = quelle['gewicht'] != 'Kleinigkeit' and not _ist_abnahme(fields)
+        lesart_pflicht = pflicht and lesart != 'keine Deutung'
         lauf = letzte.get((nummer, 'Lesart'))
-        urteil = 'ungeprüft' if pflicht else 'entfällt'
+        urteil = 'ungeprüft' if lesart_pflicht else 'entfällt'
         abnahme = None
         if lauf is not None:
             urteil = lauf[1]['Urteil']
@@ -1217,7 +1220,7 @@ def stand_ableiten(nr, kommentare, ereignisse, kinder, erstfassungen=None, *, la
         if nummer in ersetzt:
             continue
         ref = {'id': ev['id'], 'kommentar': cid}
-        if pflicht and lauf is None:
+        if lesart_pflicht and lauf is None:
             stand['ungeprueft'].append({**ref,
                 'grund': gruende.get((nummer, 'Lesart'))})
         for (en, gegenstand), (ac, daten) in letzte.items():
@@ -1237,8 +1240,7 @@ def stand_ableiten(nr, kommentare, ereignisse, kinder, erstfassungen=None, *, la
                     stand['abgenommen'].append({**fund, 'abnahme': ev['abnahme'],
                         'abnahme_wortlaut': abnahme['felder']['Hans (wörtlich)'],
                         'abnahme_fundstelle': abnahme['felder']['Fundstelle'],
-                        'abnahme_abgleich': eigener_lauf[1]['Urteil'] if eigener_lauf else
-                            ('entfällt' if abnahme['gewicht'] == 'Kleinigkeit' else 'ungeprüft')})
+                        'abnahme_abgleich': eigener_lauf[1]['Urteil'] if eigener_lauf else 'entfällt'})
         if pflicht and gilt is not None:
             for kind in kinder:
                 if (kind['state'] == 'open' and (gilt == 'Vorhaben' or kind['number'] in gilt)
@@ -1315,6 +1317,11 @@ ABWEICHUNGEN = ('erweitert', 'verkleinert', 'umgedeutet')
 # Wuerde die Daten-Huelle des Modell-Aufrufs aufbrechen.
 _ABGLEICH_HUELLE = re.compile(r'<\s*/?\s*(?:zitat|deutung)\b', re.IGNORECASE)
 _ANTWORT_ZAUN = re.compile(r'\A```(?:json)?[ \t]*\n(.*)\n```\Z', re.DOTALL)
+# Blosse Zustimmung: Messung 2027-01-02, Haiku meldete dazu immer eine Abweichung, weil die Frage fehlt.
+_ZUSTIMMUNG = frozenset(('ja ok okay passt go genau gerne mach machen so bitte zu allen allem '
+                         'alles beides beiden').split())
+# Bei der Anmeldung aufgeloester Programmpfad (`neustart --selbst`: kein PATH im Warte-Prozess).
+_PROGRAMM_PFAD = ContextVar('ereignis_abgleich_programm', default=None)
 
 # BAU-REGEL und MUSTER: Wortlaut aus KO-1 Lauf 3 (bau_regel.txt).
 _BAU_REGEL = """BAU-REGEL (Definition)
@@ -1389,11 +1396,17 @@ class AbgleichAusfall(Exception):
         self.alle = alle  # Trifft jedes weitere Paar ebenso: die Reihe endet.
 
 
+def _nur_zustimmung(zitat):
+    """Ohne Satzzeichen nur Woerter der Liste oder blosse Zahlen."""
+    woerter = ''.join(' ' if unicodedata.category(z).startswith('P') else z for z in zitat).casefold().split()
+    return bool(woerter) and all(w in _ZUSTIMMUNG or w.isdecimal() for w in woerter)
+
+
 def _abgleich_befehl(prompt):
     from weck_weiche import _ModellFehler, _programm
     try:
         # Unter pytest ohne eigene Naht wirft _programm() selbst: kein echter Aufruf.
-        programm = _programm(ABGLEICH_BIN_ENV)
+        programm = _programm(ABGLEICH_BIN_ENV, pfad=_PROGRAMM_PFAD.get())
     except (_ModellFehler, ValueError, OSError):
         raise AbgleichAusfall('Modell-Programm nicht gefunden', alle=True) from None
     return [*programm, '-p', '--model', ABGLEICH_MODELL, '--tools', '', '--setting-sources', '',
@@ -1416,6 +1429,8 @@ def abgleich_urteil(zitat, deutung, *, kind=False):
     ziel_huelle = _ABGLEICH_HUELLE.search(deutung) is not None
     if _ABGLEICH_HUELLE.search(zitat) or ziel_huelle:
         raise AbgleichAusfall('Text enthält die Trennzeichen der Daten-Hülle', alle=kind and ziel_huelle)
+    if _nur_zustimmung(zitat):
+        raise AbgleichAusfall('Zitat ist nur eine Zustimmung, die Frage dazu fehlt')
     befehl = _abgleich_befehl(ABGLEICH_PROMPT_KIND if kind else ABGLEICH_PROMPT_LESART)
     eingabe = f'<zitat>\n{zitat}\n</zitat>\n<deutung>\n{deutung}\n</deutung>\n'.encode('utf-8', 'replace')
     try:
@@ -1596,7 +1611,9 @@ def _abgleich_bestand(ticket):
 def _abgleich_ableiten(ticket, kommentare, events, erstfassungen):
     """(Formfehler?, zaehlende Abgleiche, juengste Ausfallgruende) wie `stand`."""
     laeufe, ausfaelle = {}, {}
-    stand = stand_ableiten(ticket, kommentare, events, [], erstfassungen, laeufe=laeufe, ausfaelle=ausfaelle)
+    # Ein Formfehler nimmt nur den betroffenen Kommentar aus, wie bei `wieder`.
+    stand = stand_ableiten(ticket, kommentare, events, [], erstfassungen, laeufe=laeufe, ausfaelle=ausfaelle,
+                           trotz_formfehler=True)
     return bool(stand['formfehler']), laeufe, ausfaelle
 
 
@@ -1621,14 +1638,13 @@ def _abgleich_kind_paare(ticket, kind, warnungen):
         return []
     formfehler, laeufe, ausfaelle = _abgleich_ableiten(ticket, kommentare, events, erstfassungen)
     if formfehler:
-        warnungen.append(f'Treue-Abgleich #{ticket}: Formfehler im Stand, vorhandene Urteile nicht erkennbar; '
-                         f'siehe `stand {ticket}`')
+        warnungen.append(f'Treue-Abgleich #{ticket}: Formfehler im Stand; siehe `stand {ticket}`')
     gegenstand = f'Kind #{kind}'
     return [(n, zitat, laeufe[n, gegenstand][1] if (n, gegenstand) in laeufe else None,
              ausfaelle.get((n, gegenstand))) for n, zitat in paare]
 
 
-def treue_abgleich_kind_start(nr, body, *, zeitlimit=None):
+def treue_abgleich_kind_start(nr, body, *, zeitlimit=None, programm=None):
     """Kind-Ziel gegen die geltenden Ereignisse der Vorfahren: (Warnungen, Zusatz fuer den Stand).
 
     Wirft nicht fuer Modell- oder GitHub-Ausfaelle; jeder steht in den Warnungen.
@@ -1637,6 +1653,7 @@ def treue_abgleich_kind_start(nr, body, *, zeitlimit=None):
     lesefehler, ungelesen = False, []
     beginn = monotonic()
     token = _API_ZEIT.set(zeitlimit)
+    programm_token = _PROGRAMM_PFAD.set(programm)
     try:
         from ticket_sitzung import _ziel_text
         ziel = _ziel_text(body or '')
@@ -1695,6 +1712,7 @@ def treue_abgleich_kind_start(nr, body, *, zeitlimit=None):
         warnungen.append('Treue-Abgleich nicht vollständig gelaufen: ' + ' '.join(str(exc).splitlines()))
     finally:
         _API_ZEIT.reset(token)
+        _PROGRAMM_PFAD.reset(programm_token)
     if ungelesen:
         warnungen.append(f'Treue-Abgleich beendet (nach {ABGLEICH_BUDGET_SEKUNDEN} s und GitHub-Ausfall): '
                          'Vorfahren nicht gelesen: ' + ', '.join(ungelesen))

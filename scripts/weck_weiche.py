@@ -170,13 +170,16 @@ class _ModellFehler(Exception):
     """`str(exc)` ist die Art fuer das Protokoll."""
 
 
-def _programm(bin_env=MODELL_BIN_ENV):
-    """`bin_env`: Test-Naht des Aufrufers (ereignis.py nutzt eine eigene)."""
+def _programm(bin_env=MODELL_BIN_ENV, pfad=None):
+    """`bin_env`: Test-Naht des Aufrufers (ereignis.py nutzt eine eigene). `pfad`: vorab aufgeloestes
+    Programm statt PATH-Suche."""
     roh = (os.environ.get(bin_env) or "").strip()
     if roh:
         return json.loads(roh) if roh.startswith("[") else [roh]
     if os.environ.get("PYTEST_CURRENT_TEST"):
         raise _ModellFehler("programm")
+    if pfad:
+        return [pfad]
     gefunden = shutil.which(MODELL_PROGRAMM)
     if gefunden and os.name == "nt" and gefunden.lower().endswith((".cmd", ".bat")):
         # Wie cli_adapter._resolve_bin: die EXE neben dem npm-Starter. Ueber cmd selbst
@@ -234,7 +237,7 @@ def entscheiden(kommentar_id, text, marke, *, lauf):
     erste = zeilen[0] if zeilen else ""
     if EREIGNIS_RE.match(erste):
         return _ergebnis("ereignis")
-    if marke and ABGLEICH_RE.match(erste):
+    if ABGLEICH_RE.match(erste):  # auch ohne Sitzungsmarke
         from ereignis import _stand_abgleich_parsen  # spaet: nur Abgleich-Kommentare brauchen den Leser
         _, felder, maengel = _stand_abgleich_parsen(text)
         if not maengel:  # "treu" und "nicht gelaufen" (ohne Urteil) wecken niemanden

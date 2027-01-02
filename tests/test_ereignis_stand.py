@@ -330,7 +330,8 @@ def test_abnahme_zeigt_hans_wortlaut(gh, capsys, art):
         assert fund['id'] == 'E1' and fund['abnahme'] == 'E2'
         assert fund['abnahme_wortlaut'] == 'Erfundener Wortlaut'
         assert fund['abnahme_fundstelle'] == 'orca:probe#i1'
-        assert fund['abnahme_abgleich'] == 'ungeprüft'
+        # V7 (Nachbesserung Runde 4, Punkt 2): eine Abnahme wird nie abgeglichen, also „entfällt“.
+        assert fund['abnahme_abgleich'] == 'entfällt'
         assert not stand['offen']
     else:
         assert not stand['abgenommen']
@@ -527,3 +528,22 @@ def test_grund_und_altform_felder_bleiben_sichtbar(gh, capsys, art):
         else:
             assert 'Offen (Lesart Planer):' not in text
     assert gh.schreibungen == 0
+
+
+def test_abnahme_und_keine_deutung_sind_nicht_ungeprueft(gh, capsys):
+    """RED: Nie Abgeglichenes (Abnahme, „keine Deutung“) steht dauerhaft als ungeprueft im Stand."""
+    gh.kinder = [[{'number': 8, 'state': 'open', 'title': 'Probekind',
+                   'repository_url': 'https://api.github.com/repos/' + e._repo()}]]
+    gh.kommentare = [kommentar(ereignis()), kommentar(ereignis(2, lesart='Lesart Planer gilt (E1)'), 2),
+                     kommentar(ereignis(3, lesart='keine Deutung'), 3)]
+    code, stand, err = lauf(capsys)
+    assert code == 0 and not err
+    assert [x['abgleich'] for x in stand['ereignisse']] == ['ungeprüft', 'entfällt', 'entfällt']
+    assert [x['id'] for x in stand['ungeprueft']] == ['E1']
+    # „keine Deutung“ hat keine Lesart, der Wortlaut wird aber gegen das Kind-Ziel geprueft.
+    assert [x['id'] for x in stand['kinder_ungeprueft']] == ['E1', 'E3']
+    # Ein vorhandenes Urteil bleibt sichtbar.
+    gh.kommentare += [kommentar(abgleich(2), 4), kommentar(abgleich(3), 5)]
+    code, stand, err = lauf(capsys)
+    assert code == 0 and [x['abgleich'] for x in stand['ereignisse']] == ['ungeprüft', 'umgedeutet', 'umgedeutet']
+    assert [x['id'] for x in stand['offen']] == ['E2', 'E3']

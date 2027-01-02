@@ -683,6 +683,16 @@ class Naht:
             raise Abbruch("orca im Sitzungs-PATH nicht auffindbar; kein Warte-Prozess gestartet")
         return pfad
 
+    def claude_pfad(self):
+        """Modell-Programm des Treue-Abgleichs; anders als orca_pfad nie ein Abbruch. None: der
+        Warte-Prozess sucht selbst und meldet sonst "nicht gelaufen"."""
+        try:
+            from ereignis import ABGLEICH_BIN_ENV
+            from weck_weiche import _programm
+            return _programm(ABGLEICH_BIN_ENV)[0]
+        except Exception:  # Systemgrenze Programmsuche: die Anmeldung haengt nicht daran.
+            return None
+
     def abgekoppelt_starten(self, argv, cwd):
         """WMI F33 (M55 Zug-Ende bestanden). Unbestimmte Antwort ist niemals ein Fehlstart."""
         # graph_starter setzt beim Import stdout/sys.path um. Seine Vorlage daher
@@ -835,7 +845,8 @@ class Naht:
         """KO-4b: (Warnungen, Stand-Zusatz). Liest die Vorfahren selbst; ohne Eltern kein Modell."""
         import ereignis
         from ticket_sitzung import GH_ZEITLIMIT
-        return ereignis.treue_abgleich_kind_start(nr, body, zeitlimit=GH_ZEITLIMIT)
+        return ereignis.treue_abgleich_kind_start(nr, body, zeitlimit=GH_ZEITLIMIT,
+                                                  programm=getattr(self, "claude_programm", None))
 
     def marke_setzen(self, nr):
         from ticket_sitzung import LaeuftNachleseFehler, laeuft_setzen_geprueft
@@ -13828,7 +13839,8 @@ def selbst_anmelden_kern(naht, args, pfad, sitzung):
         daten = selbst_wechsel(pfad, zeichen, {"anmeldung"}, "anmeldung", nr=str(args.nr),
                                ordner=str(ordner), alt=sitzung, starter=starter[0] if starter else None,
                                rolle=rolle,
-                               agent=args.agent, model=args.model, orca_pfad=naht.orca_pfad())
+                               agent=args.agent, model=args.model, orca_pfad=naht.orca_pfad(),
+                               claude_pfad=naht.claude_pfad())
         if daten is None:
             raise Abbruch("Anmeldung zurueckgezogen; kein Warte-Prozess gestartet", code="anmeldung-zurueckgezogen")
     except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit):
@@ -14022,6 +14034,7 @@ def selbst_warten(naht, pfad, zeichen):
     # M53: im WMI-Kind fehlt orca im PATH. Nur dieser aufgeloeste Pfad,
     # keine Abhaengigkeit von ORCA_*/CLAUDE* oder dem Benutzer-PATH des Kindes.
     naht.orca_befehl = (daten["orca_pfad"],)
+    naht.claude_programm = daten.get("claude_pfad")  # fehlt bei alten Anmeldungen
     ruhig, vorher, ausfaelle = 0, None, 0
     while True:
         try:

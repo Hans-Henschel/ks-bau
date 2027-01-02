@@ -1153,3 +1153,40 @@ def test_befehl_weist_abnahme_ab(monkeypatch, modell, capsys):
     assert e.main(['treue-abgleich', '7', '--ereignis', 'E2']) == 2
     assert not modell.aufrufe and gh.schreibungen == 0
     assert 'Abnahme' in capsys.readouterr().err
+
+
+# --- KO-4b Nachbesserung (Runde 4). ---
+
+def test_blosse_zustimmung_ruft_kein_modell(kind_gh, modell):
+    """RED: Ein Zitat, das nur zustimmt, geht ohne die Frage dazu ans Modell."""
+    grund = 'Zitat ist nur eine Zustimmung, die Frage dazu fehlt'
+    for zitat in ('ja', 'Ja zu allen', 'OK, passt!', '„Ja.“', '1, 2', 'Mach beides - gerne.'):
+        for kind in (False, True):
+            with pytest.raises(e.AbgleichAusfall) as fehler:
+                e.abgleich_urteil(zitat, ZIEL, kind=kind)
+            assert (str(fehler.value), fehler.value.alle) == (grund, False)
+    assert not modell.aufrufe
+    modell.antwort = lambda eingabe: {'urteil': 'treu', 'beleg_wortlaut': eingabe.split('\n')[1],
+                                      'beleg_deutung': 'Bot'}
+    weiter = ('nein', '1 - als billiges modell dann haiku', 'ja, aber ohne server', '👍')
+    for zitat in weiter:
+        assert e.abgleich_urteil(zitat, ZIEL)[0] == 'treu'
+    assert len(modell.aufrufe) == len(weiter)
+    # Der Grund gilt nur fuer dieses Paar: die Reihe laeuft weiter.
+    _ereignis(kind_gh, 1, 'Ja zu allen')
+    _ereignis(kind_gh, 2, 'Bot zwei')
+    warnungen, _ = e.treue_abgleich_kind_start(2700, ZIEL)
+    assert len(modell.aufrufe) == len(weiter) + 1 and 'Bot zwei' in modell.aufrufe[-1]['eingabe']
+    assert len(warnungen) == 1 and grund in warnungen[0]
+    assert _abgleiche(kind_gh)[0][1]['Abgleich nicht gelaufen'] == grund
+
+
+def test_formfehler_am_vorfahren_wiederholt_keinen_abgleich(kind_gh, modell):
+    """RED: Ein Formfehler an einem fremden Kommentar verdeckt vorhandene Urteile."""
+    _ereignis(kind_gh, 1, 'Bot eins')
+    kind_gh.kommentare.append(kommentar('## Abgleich zu E1 · 2026-99-99\nModell: Probe', 2))
+    modell.antwort = _nach_zitat({'Bot eins': 'treu'})
+    for _ in (1, 2):
+        warnungen, _zusatz = e.treue_abgleich_kind_start(2700, ZIEL)
+        assert len(warnungen) == 1 and 'Formfehler' in warnungen[0]
+    assert len(modell.aufrufe) == 1 and kind_gh.schreibungen == 1

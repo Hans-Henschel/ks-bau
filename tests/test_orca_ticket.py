@@ -9526,6 +9526,9 @@ class FakeSelbst(FakeNeustart):
     def orca_pfad(self):
         return "C:/Test Orca/orca.exe"
 
+    def claude_pfad(self):
+        return "C:/Test Claude/claude.exe"
+
     def git(self, *args, **kw):
         if args == ("rev-parse", "--show-toplevel"):
             return SimpleNamespace(stdout=str(self.ordner))
@@ -10228,6 +10231,44 @@ def test_selbst_m53_voller_orca_pfad_am_echten_aufrufweg(selbst_welt, monkeypatc
     assert selbst_lauf(w) == 0
     assert programme and set(programme) == {w.orca_pfad()}
     assert len(orca_calls(w, "agent", "launch")) == 1
+
+
+def test_selbst_neustart_reicht_claude_pfad_weiter(selbst_welt, monkeypatch):
+    """RED: Der Warte-Prozess sucht das Modell-Programm in seinem PATH statt am angemeldeten Pfad."""
+    import shutil
+    from functools import partial
+    import ereignis
+    import herzschlag
+    w = selbst_welt
+    monkeypatch.delenv("KS_ABGLEICH_MODELL_BIN", raising=False)
+
+    def ohne_testriegel(aufruf, fund):
+        # Nur fuer die Programmsuche: Pytest-Riegel weg, PATH-Suche ersetzt; nichts wird gestartet.
+        with monkeypatch.context() as m:
+            m.delenv("PYTEST_CURRENT_TEST")
+            m.setattr(shutil, "which", lambda name: fund)
+            return aufruf()
+
+    # Anmeldung: echte Suche; nicht auffindbar ist kein Fehler.
+    assert ohne_testriegel(lambda: ot.Naht.claude_pfad(w), "C:/Test Claude/claude") == "C:/Test Claude/claude"
+    assert ohne_testriegel(lambda: ot.Naht.claude_pfad(w), None) is None
+    assert ot.main(["neustart", w.nr, "--selbst"], naht=w) == 0
+    daten = ot.selbst_lesen(w.merker)
+    assert daten["claude_pfad"] == w.claude_pfad()
+
+    # Warte-Prozess: ohne claude im PATH bis zum Modell-Aufruf; Modell an herzschlag._lauf ersetzt.
+    befehle = []
+    echt = ereignis._abgleich_befehl
+    monkeypatch.setattr(ereignis, "_abgleich_befehl", lambda prompt: ohne_testriegel(lambda: echt(prompt), None))
+    monkeypatch.setattr(ereignis, "vorfahren_lesen", lambda nr: [7])
+    monkeypatch.setattr(ereignis, "_abgleich_kind_paare", lambda *args: [(1, "Bot eins", None, None)])
+    monkeypatch.setattr(ereignis, "_abgleich_senden", lambda *args: 1)
+    monkeypatch.setattr(herzschlag, "_lauf", lambda befehl, *args, **kw: befehle.append(befehl))
+    w.treue_abgleich = partial(ot.Naht.treue_abgleich, w)
+    ot.selbst_wechsel(w.merker, daten["zeichen"], {"wartet"}, "anmeldung")
+    w.pid, w.folge = 202, [("done", "a")] * 6
+    assert ot.main(["neustart", w.nr, "--selbst-lauf", str(w.merker), "--zeichen", daten["zeichen"]], naht=w) == 0
+    assert [b[0] for b in befehle] == [w.claude_pfad()]
 
 
 @pytest.mark.parametrize("lebt,start,erwartet", [

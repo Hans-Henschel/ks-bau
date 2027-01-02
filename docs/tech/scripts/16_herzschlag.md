@@ -10,7 +10,7 @@
 |---|---|---|
 | Schalter aus / Schalter-Datei unlesbar oder falsch geformt | wecken | `weiche_aus` / `schalter_defekt` |
 | erste inhaltliche Zeile ist `## Ereignis E<n>` oder `## Entscheidung E<n>` / sonst `BLOCKER` oder `ENTSCHEIDUNG` irgendwo (Großschreibung) | wecken | `ereignis` / `pflicht_marke` |
-| formgerechter Abgleich-Kommentar (`## Abgleich zu E<n>`) mit Sitzungsmarke: „treu“ oder „nicht gelaufen“ / Abweichung oder „nicht berührt“ (vor der Pflicht-Marke) | ablegen / wecken, beides ohne Modell | `abgleich` / `abgleich_abweichung` |
+| formgerechter Abgleich-Kommentar (`## Abgleich zu E<n>`), mit oder ohne Sitzungsmarke: „treu“ oder „nicht gelaufen“ / Abweichung oder „nicht berührt“ (vor der Pflicht-Marke) | ablegen / wecken, beides ohne Modell | `abgleich` / `abgleich_abweichung` |
 | Text enthält `<kommentar>` oder `</kommentar>`, auch mit Leerraum oder Zusätzen (ohne Groß-/Kleinschreibung) | wecken, ohne Modell | `trennzeichen` |
 | keine Sitzungsmarke (ein Mensch schreibt), auch mit Regel-Satz | wecken, ohne Modell | `ohne_marke` |
 | `FERTIG` am Anfang der ersten inhaltlichen Zeile | wecken, ohne Modell | `fertig` |
