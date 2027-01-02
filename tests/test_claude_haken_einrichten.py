@@ -5,6 +5,9 @@ Alle Benutzer-Ordner liegen unter `tmp_path` (Vorrichtung `_konto`); die Projekt
 """
 import importlib
 import json
+import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -27,6 +30,8 @@ def _konto(tmp_path, monkeypatch):
     monkeypatch.setenv("KS_CODEX_HAUPTORDNER", str(klon))
     monkeypatch.setenv("KS_FREMD_ABLAGE", str(tmp_path / "fremd"))
     monkeypatch.setenv("KS_SYSTEM_ORT", str(tmp_path))
+    # Auch der eigene Ordner des Einrichters ist die Attrappe: sonst sperrt ihn der Ticket-Ordner des Testlaufs.
+    monkeypatch.setattr(_modul(), "PROJEKT", klon)
 
 
 def _modul():
@@ -160,7 +165,6 @@ def test_claude_einrichter_fremder_befehl_mit_aehnlichem_pfad_bleibt(tmp_path):
 
 def test_claude_einrichter_schreibt_nur_aus_werkzeug_klon(tmp_path, monkeypatch, capsys):
     # Faengt: --schreiben laeuft aus einem Ticket-Ordner oder ohne KS_SYSTEM_ORT; der Trockenlauf wird mitgesperrt.
-    klon = tmp_path / "fremd" / "ks-bau" / "_haupt"
     for name, wert in (("KS_CODEX_HAUPTORDNER", str(tmp_path / "ticket")), ("KS_SYSTEM_ORT", "")):
         with monkeypatch.context() as fall:
             fall.setenv(name, wert)
@@ -171,5 +175,65 @@ def test_claude_einrichter_schreibt_nur_aus_werkzeug_klon(tmp_path, monkeypatch,
         aus = capsys.readouterr()
         assert "nichts geschrieben" in aus.err, name
         if name == "KS_CODEX_HAUPTORDNER":
-            assert klon.resolve().as_posix() + "/scripts/claude_haken_einrichten.py" in aus.err.replace("\\", "/")
+            assert '"<Fremd-Ablage>/ks-bau/_haupt/scripts/claude_haken_einrichten.py" --schreiben' in aus.err
+            assert str(tmp_path) not in aus.err and tmp_path.as_posix() not in aus.err
     assert _modul().main(["--schreiben"]) == 0 and _benutzer(tmp_path).exists()
+
+
+def test_schreiben_aus_ticket_ordner_des_klons_gesperrt(tmp_path, monkeypatch):
+    # Faengt: ein Ticket-Ordner (git worktree) des Werkzeug-Klons zaehlt als Klon, weil sein gemeinsames
+    # Git-Verzeichnis dort liegt; --schreiben truege dann die Zeile des Ticket-Zweigs ein.
+    klon = tmp_path / "fremd" / "ks-bau" / "_haupt"   # legt `_konto` leer an
+    ticket = tmp_path / "fremd" / "ks-bau" / "4711"
+    for teil in ("scripts/claude_haken_einrichten.py", "scripts/codex_haken_einrichten.py", "scripts/wurzeln.py",
+                 "scripts/code_root.py", "utils.py", ".claude/settings.json",
+                 "agents/_overview.md"):   # `scripts/` + `agents/` sind die Wurzel-Marke
+        (klon / teil).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(REPO / teil, klon / teil)
+    monkeypatch.delenv("KS_CODEX_HAUPTORDNER")   # den Ort bestimmt hier allein git
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+
+    def lauf(*befehl):
+        return subprocess.run(befehl, cwd=str(klon), env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                              timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
+
+    git = ("git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.autocrlf=false")
+    for teil in (("init", "-q"), ("add", "-A"), ("commit", "-q", "-m", "x"),
+                 ("worktree", "add", "-q", "--detach", str(ticket))):
+        p = lauf(*git, *teil)
+        assert p.returncode == 0, p.stderr
+    p = lauf(sys.executable, str(ticket / "scripts" / "claude_haken_einrichten.py"), "--schreiben")
+    assert p.returncode == 2, p.stdout
+    assert b"nicht aus dem Werkzeug-Klon" in p.stderr and not _benutzer(tmp_path).exists()
+    p = lauf(sys.executable, str(klon / "scripts" / "claude_haken_einrichten.py"), "--schreiben")
+    assert p.returncode == 0, p.stderr
+    assert _lies(_benutzer(tmp_path))["hooks"]["UserPromptSubmit"] == [{"hooks": [_projekt_eintrag()]}]
+
+
+def test_fehlschlag_legt_sicherung_zurueck(tmp_path, monkeypatch, capsys):
+    # Faengt: nach fehlgeschlagenem Gegenlesen fehlt die persoenliche Datei; oder die neue Fassung eines anderen
+    # Programms wird mit der Sicherung ueberschrieben.
+    modul = _modul()
+    datei = _benutzer(tmp_path)
+    datei.parent.mkdir()
+    datei.write_text('{"model": "GEHEIM"}', encoding="utf-8")
+
+    def beiseite(pfad, text, **kw):   # wie `atomic_write_text` nach Groessen-Abweichung: Datei wird .broken_
+        os.replace(pfad, pfad.with_name("settings.broken_1.json"))
+        raise OSError("GEHEIM " + str(pfad))
+
+    def fremd(pfad, text, **kw):
+        pfad.write_text('{"model": "neu"}', encoding="utf-8")
+        raise OSError("GEHEIM " + str(pfad))
+
+    for schreibe, inhalt, zurueck in ((beiseite, '{"model": "GEHEIM"}', True), (fremd, '{"model": "neu"}', False)):
+        monkeypatch.setattr(modul, "atomic_write_text", schreibe)
+        assert modul.main(["--schreiben"]) == 2
+        assert datei.read_text(encoding="utf-8") == inhalt
+        aus = capsys.readouterr()
+        text = aus.out + aus.err
+        assert "Schreiben fehlgeschlagen" in text and "settings.json.ks-sicherung-" in text
+        assert ("zurueckgelegt" in text) is zurueck
+        for verboten in ("GEHEIM", str(tmp_path), tmp_path.as_posix(), "Traceback"):
+            assert verboten not in text, verboten
