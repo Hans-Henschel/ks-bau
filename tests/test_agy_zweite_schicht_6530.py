@@ -88,7 +88,7 @@ def test_schluessel_ort_mit_platzhalter(monkeypatch, tmp_path):
     heim = _heim(monkeypatch, tmp_path)
     ws = tmp_path / "werk"
     ws.mkdir()
-    relativ = "AppData/Roaming/orca/claude-profiles"
+    relativ = "AppData/Roaming/orca/claude-profiles"  # benutzerpfad-ok: erfundener Pfad im Test-Heim
     profile = heim / relativ
     ohne = _bau_satz(ws)
     assert not any(str(profile) in p for p in _regeln(ohne, "deny", "read_file"))
@@ -100,11 +100,11 @@ def test_schluessel_ort_mit_platzhalter(monkeypatch, tmp_path):
     satz = _bau_satz(ws)
     for regeln in (ohne, satz):  # Shell-Sperre gilt auch vor dem Entstehen eines Profils.
         for name in ("abc", "xyz", ".test"):
-            pfad = "~/%s/%s/home/.credentials.json" % (relativ, name)
+            pfad = "~/%s/%s/home/.credentials.json" % (relativ, name)  # benutzerpfad-ok: erfundener Pfad, nur Regel-Text
             assert _gesperrt(regeln, "cat " + pfad)
             assert _gesperrt(regeln, "cat " + pfad.replace("/", "\\"))
         for ende in ("abc/home/settings.json", "abc/def/home/.credentials.json"):
-            pfad = "~/%s/%s" % (relativ, ende)
+            pfad = "~/%s/%s" % (relativ, ende)  # benutzerpfad-ok: erfundener Pfad, nur Regel-Text
             assert not _gesperrt(regeln, "cat " + pfad)
             assert not _gesperrt(regeln, "cat " + pfad.replace("/", "\\"))
     gelesen = _regeln(satz, "deny", "read_file")
