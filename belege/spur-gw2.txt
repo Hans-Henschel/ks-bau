@@ -232,3 +232,7 @@
 02:32:22 10044 > tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[Text]
 02:32:25 10044 < tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[Text]
 02:32:25 10044 > tests/test_verteiler.py::test_holen_wird_bei_netzfehler_wiederholt
+02:32:29 10044 < tests/test_verteiler.py::test_holen_wird_bei_netzfehler_wiederholt
+02:32:29 10044 > tests/test_verteiler.py::test_unterordner_als_arbeitsort_packt_keinen_bestand
+02:32:33 10044 < tests/test_verteiler.py::test_unterordner_als_arbeitsort_packt_keinen_bestand
+02:32:33 10044 > tests/test_verteiler.py::test_vorgemerkt_und_zurueckgesetzt_laesst_sich_packen[False]
