@@ -161,3 +161,9 @@
    weg (4048, 1768, 'sh.exe', 'running', 11, 0, 7)
 02:36:38 cpu=99.9 frei_mb=13245 swap%=27.9 n=155 runner={'Runner.Worker.exe': (3580, 'running', 5), 'Runner.Listener.exe': (7540, 'running', 2)}
 02:36:46 cpu=100.0 frei_mb=13150 swap%=27.9 n=162 runner={'Runner.Worker.exe': (3580, 'running', 5), 'Runner.Listener.exe': (7540, 'running', 2)}
+02:36:53 cpu=100.0 frei_mb=13134 swap%=27.9 n=158 runner={'Runner.Worker.exe': (3580, 'running', 5), 'Runner.Listener.exe': (7540, 'running', 2)}
+   weg (5172, 3724, 'python.exe', 'running', 4, 0, 3)
+   weg (8952, 2120, 'git-receive-pack.exe', 'running', 10, 0, 2)
+   weg (2120, 5704, 'sh.exe', 'running', 11, 0, 7)
+   weg (4216, 5172, 'python.exe', 'running', 13, 0, 5)
+   weg (3120, 4216, 'python.exe', 'running', 4, 0, 3)
