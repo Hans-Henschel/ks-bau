@@ -106,3 +106,5 @@
 01:01:51 9412 > tests/test_verteiler.py::test_aenderung_in_derselben_sekunde_reist_mit[worker]
 01:01:57 9412 < tests/test_verteiler.py::test_aenderung_in_derselben_sekunde_reist_mit[worker]
 01:01:57 9412 > tests/test_verteiler.py::test_unveraenderte_dateien_werden_nicht_gelesen
+01:02:03 9412 < tests/test_verteiler.py::test_unveraenderte_dateien_werden_nicht_gelesen
+01:02:03 9412 > tests/test_verteiler.py::test_aenderung_am_unveraenderten_bestand_ist_konflikt
