@@ -451,7 +451,10 @@ def test_kontingent_ohne_konto_meldet_laut(monkeypatch, capsys):
     monkeypatch.setattr(gegencheck, "konto", lambda *_a, **_k: None)
     meldung = P.sperre_konto_bei_kontingent(
         {"model": "claude-opus-5-5-medium", "cli": "agy"},
+        # #6084 W-MW-12c: die Attrappe braucht denselben Anbieter-Beleg wie der Adapter.
         {"abbruch_grund": "kontingent_erschoepft",
+         "strukturierter_fehler_art": "provider",
+         "strukturierter_fehler_text": "Individual quota reached. Resets in 158h32m55s.",
          "stderr_tail": "Individual quota reached. Resets in 158h32m55s."})
     assert meldung and "kein Konto ableitbar" in meldung
     assert "kein Konto ableitbar" in capsys.readouterr().err
@@ -1025,9 +1028,10 @@ def test_rotation_bestaetiger_nur_mit_lesbarer_spur(monkeypatch, capsys):
     laut gemeldet; ohne `nur_clis` (Gen 2/3) bleibt pi Kandidat."""
     import types
     fake = types.SimpleNamespace(kandidaten=lambda rolle, melder=None: [
-        {"cli": "pi", "model": "openai/gpt-6-luna", "familie": "openai"},
-        {"cli": "opencode", "model": "openai/gpt-6-luna", "familie": "openai"},
-        {"cli": "claude", "model": "claude-sonnet-5-5", "familie": "anthropic"}])
+        # #6084 W-MW-12c: die Auswahl-Engine liefert den dreistufigen Merker-Rang.
+        {"cli": "pi", "model": "openai/gpt-6-luna", "familie": "openai", "rang_sperre": 0},
+        {"cli": "opencode", "model": "openai/gpt-6-luna", "familie": "openai", "rang_sperre": 0},
+        {"cli": "claude", "model": "claude-sonnet-5-5", "familie": "anthropic", "rang_sperre": 0}])
     monkeypatch.setitem(sys.modules, "eskalation", fake)
     alle = [m["cli"] for m in P._rotation_kandidaten()]
     assert alle == ["pi", "opencode", "claude"]

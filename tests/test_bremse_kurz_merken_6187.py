@@ -102,12 +102,18 @@ def test_bremse_zwischen_zwei_leer_meldungen_behaelt_melde_und_aktenfelder(tmp_p
                           "akte_unterdrueckt", "akte_zaehler", "akte_zeit"}
     assert vorher["akte_unterdrueckt"] == 1
 
-    nach_ablauf = start + pr.SPERRE_STD_S + 300
+    # #6084 W-MW-12c: Erfolg beendet den dauerlosen Nachrang, nicht eine Uhr.
+    nach_ablauf = start + 300
+    assert pr.merke_erfolg("commandcode", pfad=pfad, jetzt=nach_ablauf)
     assert pr.lies_sperren(pfad, jetzt=nach_ablauf) == {}
     assert pr.merke_sperre("commandcode", grund=pr.GRUND_BREMSE,
         beleg="kurze Bremse", dauer_s=pr.BREMSE_S, jetzt=nach_ablauf, pfad=pfad)[0]
     bremse = pr.lies_sperren(pfad, jetzt=nach_ablauf)["commandcode"]
-    assert all(bremse[k] == v for k, v in felder.items())
+    # #6084 W-MW-12c Runde 4: Erfolg entfernt das alte Absagefenster,
+    # nur Meldeschluessel und Aktenfelder ueberdauern die anschliessende Bremse.
+    assert "fenster_ende" not in bremse
+    assert {k: bremse[k] for k in felder if k != "fenster_ende"} == {
+        k: v for k, v in felder.items() if k != "fenster_ende"}
 
     erneut = nach_ablauf + 600
     info = {}
@@ -116,7 +122,7 @@ def test_bremse_zwischen_zwei_leer_meldungen_behaelt_melde_und_aktenfelder(tmp_p
     assert ok
     eintrag = pr.lies_sperren(pfad, jetzt=erneut)["commandcode"]
     assert eintrag["grund"] == "kontingent_erschoepft"
-    assert bis == eintrag["bis"] == erneut + pr.SPERRE_STD_S
+    assert bis is eintrag["bis"] is None
     assert eintrag["beleg"] == "erneutes Limit"
     assert info["neu"] is False
     assert {k: eintrag[k] for k in felder} == felder
@@ -581,13 +587,13 @@ def test_bremse_stellt_konto_30_minuten_zurueck(tmp_path, monkeypatch):
 
 
 def test_leeres_konto_und_laengere_sperre_gehen_vor(tmp_path):
-    # #6084: Hans laedt nicht nach; belegtes Guthaben 24 h statt 3 h.
+    # #6084 W-MW-12c: normale Limit-Merker ohne Ersatzzeit, Bremse verliert.
     for i, umgekehrt in enumerate((False, True)):
         leer = finding("429: insufficient credits")
         befunde = [leer, finding()] if umgekehrt else [finding(), leer]
         sperren, _, retour = merke(tmp_path / (str(i) + ".json"), *befunde)
-        assert sperren["commandcode"]["bis"] == 87400
-        assert sperren["commandcode"]["grund"] == pr.GRUND_GUTHABEN
+        assert sperren["commandcode"]["bis"] is None
+        assert sperren["commandcode"]["grund"] == "kontingent_erschoepft"
         assert len(retour) == 1 and leer["ausfall_art"] == "Limit"
     pfad = str(tmp_path / "lang.json")
     assert pr.merke_sperre("commandcode", grund="kontingent_erschoepft",
@@ -598,8 +604,8 @@ def test_leeres_konto_und_laengere_sperre_gehen_vor(tmp_path):
     pfad = tmp_path / "spaeter.json"
     merke(pfad, finding())
     sperren, _, _ = merke(pfad, finding("429: insufficient credits"), jetzt=1100)
-    assert sperren["commandcode"]["bis"] == 87500
-    assert sperren["commandcode"]["grund"] == pr.GRUND_GUTHABEN
+    assert sperren["commandcode"]["bis"] is None
+    assert sperren["commandcode"]["grund"] == "kontingent_erschoepft"
     # Beide Quellen zaehlen: Endbefund und abgeloester Fehlversuch.
     for i, (ende, alt) in enumerate((
             ([finding()], [finding("429: insufficient credits")]),
@@ -607,8 +613,8 @@ def test_leeres_konto_und_laengere_sperre_gehen_vor(tmp_path):
         pfad = str(tmp_path / ("verworfen%d.json" % i))
         gc._merke_kontingent_sperren(ende, verworfen=alt, pfad=pfad,
                                     jetzt=1000, melder=lambda t: None)
-        assert pr.lies_sperren(pfad, jetzt=1000)["commandcode"]["grund"] == pr.GRUND_GUTHABEN
-        assert pr.lies_sperren(pfad, jetzt=1000)["commandcode"]["bis"] == 87400
+        assert pr.lies_sperren(pfad, jetzt=1000)["commandcode"]["grund"] == "kontingent_erschoepft"
+        assert pr.lies_sperren(pfad, jetzt=1000)["commandcode"]["bis"] is None
 
 
 
@@ -660,7 +666,8 @@ def test_smoke_schliesst_gebremstes_konto_nicht_aus(welt):
     pool = gc.kandidaten_pruefer("claude", kandidaten_fn=lambda: [dict(cli=A[0], model=A[1])],
         pruef_art="smoke", kontingent=False, statistik=statistik, melder=lambda t: None)
     assert [p["model"] for p in pool] == [A[1]]
-    assert statistik["kontingent_ausgeschlossen"] == []
+    # #6084 W-MW-12c: Merker erzeugen keinen gemessenen Ausschluss.
+    assert statistik["kontingent_leer"] == []
     assert gc._nicht_pruefbar_nach_lauf([finding()]) is None
     assert gc.exit_verdict([finding()], []) == gc.EX_RUN_ERROR
 
@@ -686,9 +693,9 @@ def test_bau_und_erstwahl_nehmen_gebremstes_konto_als_letzten_ausweg(welt, monke
     assert gp.erstwahl("bauer", profil) == B
     pool.pop()
     pr.merke_sperre("commandcode", grund="kontingent_erschoepft", dauer_s=10800)
-    assert build._waehle_bau_modell(melder=lambda t: None) is None
-    with pytest.raises(gp.ErstwahlKontingentLeer):
-        gp.erstwahl("bauer", profil)
+    # #6084 W-MW-12c: auch ein Leer-Merker ist nur letzter Ausweg.
+    assert build._waehle_bau_modell(melder=lambda t: None) == A2
+    assert gp.erstwahl("bauer", profil) == A2
 
 
 def test_zitat_im_modelltext_bremst_nicht(tmp_path):
@@ -830,4 +837,5 @@ def test_gebremstes_konto_steht_zwischen_frei_und_leer(welt, monkeypatch, capsys
     assert pb.modell_aus_rotation("test-6187")["model"] == C[1]
     monkeypatch.setattr(es, "kandidaten", lambda *a, **kw: [
         k for k in geordnet if k["model"] == B[1]])
-    assert pb.modell_aus_rotation("test-6187") is None
+    # #6084 W-MW-12c: kein Ausschluss allein wegen eines Merkers.
+    assert pb.modell_aus_rotation("test-6187")["model"] == B[1]

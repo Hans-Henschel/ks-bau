@@ -93,33 +93,20 @@ SCHEMA_LESBAR = (1, 2)
 #: dieses Feld — nur `lies_sperren`/`_ablegen`.
 ACHSE_KONTO = "konto"
 
-#: Vorgabe-Dauer einer Kontingent-Sperre, wenn der Anbieter keinen Zeitpunkt
-#: nennt. WERT: 3 h Â· QUELLE: **Hans-Entscheid 2026-08-13, ausdruecklich ohne
-#: Messung** (⚠ BAUCH, so auch im Konzept markiert) Â· KONSEQUENZ: zu kurz =
-#: ein weiterer Fehlgriff, zu lang = ein erholter Anbieter steht unnoetig hinten.
-#: Weil die Sperre nur SORTIERT und nicht ausschliesst, kostet ein zu langer
-#: Wert Reihenfolge, nie eine Pruefung.
-SPERRE_STD_S = 3 * 3600.0
 #: Wert 30 min · Quelle: groesster Abstand zwischen zwei Absagen 29 min,
 #: Akten vom 17.12. und 29.12., #6187 · Konsequenz: kurz hinten anstellen,
 #: als letzter Ausweg weiter waehlbar; kein Kontingent-Fenster.
 BREMSE_S = 30 * 60.0
 GRUND_BREMSE = "gleichzeitig_gebremst"
-GRUND_GUTHABEN = "guthaben_leer"
-#: Harte Obergrenze JEDER Sperre. WERT: 24 h Â· QUELLE: Hans-Entscheid 2026-08-13
-#: (*"da zb Codex oft schon frueher wieder freigibt, gegen die eigene Ansage"*) Â·
-#: KONSEQUENZ: eine vom Anbieter genannte laengere Frist wird gekappt â€” lieber
-#: einmal zu frueh anfragen als einen Anbieter einen Tag laenger meiden.
-SPERRE_MAX_S = 24 * 3600.0
 
 # E6: Wert 1 h bzw. 24 h; Quelle: Aufloesung der belegten Anbieter-Angabe.
 # ⚠ BAUCH: kleiner meldet dasselbe Fenster doppelt, groesser verdeckt eine
 # Verkuerzung. Deckelt NICHT das Fenster, nur dessen Vergleichs-Genauigkeit.
 FENSTER_TOLERANZ_MIN_S = 3600.0
 FENSTER_TOLERANZ_TAG_S = 24 * 3600.0
-# Wert 24 h; Quelle SPERRE_MAX_S/Hans-Wort 01.12.; unbekannte Fenster werden
-# unabhaengig von 3-h-Wiederversuchen hoechstens einmal pro Tag gemeldet.
-MELDE_ZEITRAUM_S = SPERRE_MAX_S
+# Wert 24 h; Quelle Hans-Wort 01.12.; nur Meldedoppel unbekannter Fenster,
+# keine Wiederwahl-Frist (#6084 W-MW-12c).
+MELDE_ZEITRAUM_S = 24 * 3600.0
 
 #: Wartezeit auf das Schreib-Schloss. 5 s ist grosszuegig fuer einen Schreibvorgang
 #: von wenigen hundert Byte; laeuft sie ab, wird NICHT geschrieben und NICHT
@@ -386,7 +373,7 @@ def _lies_roh(pfad=None):
 
 
 def lies_sperren(pfad=None, jetzt=None, auch_abgelaufene=False):
-    """{konto: {"bis": float, "grund": str, "beleg": str}} â€” nur GUELTIGE.
+    """Aktive Nachraenge: Anbieterzeit oder bis=None ohne bekannte Rueckkehr.
 
     SYS-KONTINGENT-ROUTE-01: Der Key ist das **Konto** (die Route/Wallet =
     `model_registry.konto`), NICHT mehr die Hersteller-Familie. Die Datei-STRUKTUR
@@ -395,7 +382,7 @@ def lies_sperren(pfad=None, jetzt=None, auch_abgelaufene=False):
 
     Abgelaufene Zurueckstellungen werden fuer die Auswahl uebersprungen.
     `auch_abgelaufene=True` ist nur fuer Schreiber: Fenster/Meldeschluessel
-    muessen ueberleben, auch wenn die 24-h-Zurueckstellung abgelaufen ist.
+    muessen auch nach Ablauf oder Erfolg ueberleben.
 
     Fail-soft wie `lies`: unlesbar, fremdes Schema oder kaputte Werte ->
     `{}` = "keine Sperre bekannt". Die Folge ist das heutige Verhalten
@@ -423,7 +410,7 @@ def lies_sperren(pfad=None, jetzt=None, auch_abgelaufene=False):
 def sperren_auswerten(roh, jetzt=None, auch_abgelaufene=False):
     """Sperren aus einem gelesenen Stand, ohne Datei-Zugriff oder Migration.
 
-    Alte Familien-Achsen gelten wie bei lies_sperren als leer. Deckel,
+    Alte Familien-Achsen gelten wie bei lies_sperren als leer.
     Ablauf und optionale Schreiber-Felder haben dieselbe Auswertung.
     """
     jetzt = time.time() if jetzt is None else float(jetzt)
@@ -434,28 +421,25 @@ def sperren_auswerten(roh, jetzt=None, auch_abgelaufene=False):
     for key, wert in gesperrt.items():
         if not isinstance(wert, dict):
             continue
-        try:
-            bis = float(wert.get("bis"))
-        except (TypeError, ValueError):
+        if "bis" not in wert:
             continue
-        # Nicht-endliche Werte (inf/nan) wuerden eine EWIGE Sperre bedeuten und
-        # damit den Deckel aushebeln â€” dieselbe Sorgfalt wie beim Rohdaten-
-        # Waechter der frueheren Wertung (`isinstance(True, int)`-Falle).
-        if bis != bis or bis in (float("inf"), float("-inf")):
-            continue
-        if bis <= jetzt and not (auch_abgelaufene and (
+        bis = wert["bis"]
+        if bis is not None:
+            try:
+                bis = float(bis)
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(bis):
+                continue
+        if bis is not None and bis <= jetzt and not (auch_abgelaufene and (
                 "gemeldet" in wert or "akte_gemeldet" in wert)):
             continue
-        # Auch ein GESCHRIEBENER Wert wird beim Lesen gedeckelt: eine von Hand
-        # oder von einer aelteren Fassung gesetzte Ueberlaenge laeuft trotzdem
-        # nach spaetestens SPERRE_MAX_S aus.
-        bis = min(bis, jetzt + SPERRE_MAX_S)
         out[str(key)] = {
             "bis": bis,
             "grund": str(wert.get("grund") or ""),
             "beleg": str(wert.get("beleg") or ""),
         }
-        for feld in ("fenster_ende", "gemeldet", "akte_gemeldet", "akte_unterdrueckt",
+        for feld in ("seit", "fenster_ende", "gemeldet", "akte_gemeldet", "akte_unterdrueckt",
                      "akte_zaehler", "akte_zeit"):
             if feld in wert:
                 out[str(key)][feld] = wert[feld]
@@ -625,7 +609,7 @@ def melde_schluessel(konto, ende, vorher, jetzt):
         except ValueError:
             start = None
         if start is None or jetzt >= start + MELDE_ZEITRAUM_S:
-            start = jetzt
+            start = float(jetzt)
         return prefix + str(start)
     return key + "|" + str(ende)
 
@@ -721,29 +705,23 @@ def akte_schreibe(konto, ende, schreibe, pfad=None, melder=None, jetzt=None):
 def merke_sperre(konto, grund="", beleg="", dauer_s=None, pfad=None,
                  melder=None, jetzt=None, limit_info=None,
                  fenster_toleranz_s=FENSTER_TOLERANZ_MIN_S):
-    """Ein Anbieter-Konto (Route/Wallet) fuer begrenzte Zeit zurueckstellen.
+    """Ein Anbieter-Konto nachrangig merken, ohne eigene Wiederwahl-Frist.
     -> (ok, bis).
 
     SYS-KONTINGENT-ROUTE-01: Der Key ist das **Konto** (`model_registry.konto`),
     NICHT die Hersteller-Familie — ein leeres Konto darf kein volles Geschwister-
     Konto derselben Marke mitreissen. Die Datei-Struktur bleibt unveraendert.
 
-    Ausser GRUND_GUTHABEN nur ein Rang-Merkmal (`sortiere(..., gesperrt=...)`): der
+    Nur ein Rang-Merkmal (`sortiere(..., gesperrt=...)`): der
     Eintrag schiebt das Konto ans Ende der Kandidatenliste. Damit kann die
     fail-closed-Paarbildung (`gegencheck._fuelle_paar`) im Notfall weiterhin auf
     sie zurueckgreifen, statt die Pflichtpruefung mangels zweiter Familie
     abzubrechen (S5.4).
 
-    `dauer_s` fehlt -> `SPERRE_STD_S`. Jede Dauer wird auf `SPERRE_MAX_S`
-    gedeckelt (Hans-Entscheid 2026-08-13). Eine bestehende laengere Sperre wird
-    nicht verkuerzt; eine aktive Bremse wird durch einen anderen Grund jedoch
-    vollstaendig mit dessen eigener Zeit ersetzt. `limit_info={}` aktiviert das davon getrennte, UNGEDECKELTE
+    `dauer_s` fehlt -> `bis=None`. Anbieterzeiten bleiben ungekappt.
+    Eine Bremse ersetzt keinen aktiven Leer-Merker. `limit_info={}` aktiviert das
     Anbieter-Fenster und erhaelt nach erfolgreichem Schreiben `fenster_ende`,
     `gemeldet`, `neu`. Pruefung und Markierung passieren unter demselben Schloss.
-
-    #6084: GRUND_GUTHABEN schliesst in der automatischen Wahl ganz aus.
-    Eine neue Guthaben-Absage setzt genau SPERRE_MAX_S; andere Gruende
-    erhalten ihre aktive Zeit, ihren Grund und ihren Beleg unveraendert.
 
     `(False, None)`, wenn das Schloss nicht zu bekommen war oder die Datei nicht
     schreibbar ist — dann verhaelt sich das System wie bisher. Fail-soft mit
@@ -757,15 +735,12 @@ def merke_sperre(konto, grund="", beleg="", dauer_s=None, pfad=None,
     jetzt = time.time() if jetzt is None else float(jetzt)
     fenster_dauer = None
     try:
-        dauer = SPERRE_STD_S if dauer_s is None else float(dauer_s)
-        if dauer_s is not None and math.isfinite(dauer) and dauer > 0:
+        dauer = None if dauer_s is None else float(dauer_s)
+        if dauer is not None and math.isfinite(dauer) and dauer > 0:
             fenster_dauer = dauer
     except (TypeError, ValueError):
-        dauer = SPERRE_STD_S
-    if dauer != dauer or dauer <= 0:          # nan oder unsinnig
-        dauer = SPERRE_STD_S
-    dauer = min(dauer, SPERRE_MAX_S)
-    bis = jetzt + dauer
+        pass
+    bis = jetzt + fenster_dauer if fenster_dauer is not None else None
 
     pfad = pfad or speicher_pfad()
     ordner, ok = _ordner_bereit(pfad, melder)
@@ -787,30 +762,21 @@ def merke_sperre(konto, grund="", beleg="", dauer_s=None, pfad=None,
         # Eine Bremse darf eine noch gueltige Sperre anderer Art nicht aufweichen,
         # auch wenn deren Rest kuerzer als BREMSE_S ist. Abgelaufen gilt sie nicht.
         if (alt and grund == GRUND_BREMSE and alt.get("grund") != GRUND_BREMSE
-                and float(alt.get("bis") or 0) > jetzt):
-            return True, float(alt["bis"])
-        guthaben_aktiv = (alt and alt.get("grund") == GRUND_GUTHABEN
-                          and float(alt["bis"]) > jetzt)
-        if (alt and float(alt.get("bis") or 0) >= bis and limit_info is None
-                and grund != GRUND_GUTHABEN and not guthaben_aktiv):
-            return True, float(alt["bis"])     # laengere Sperre bleibt stehen
+                and (alt.get("bis") is None or float(alt["bis"]) > jetzt)):
+            return True, alt["bis"]
+        if (alt and alt.get("bis") is not None and float(alt["bis"]) > jetzt
+                and (bis is None or (limit_info is None and float(alt["bis"]) >= bis))):
+            if grund == GRUND_BREMSE:
+                return True, alt["bis"]
+            bis = alt["bis"]
         from ausfall_beleg import schwaerze
-        if grund == GRUND_GUTHABEN:
-            bis = jetzt + SPERRE_MAX_S
-        elif guthaben_aktiv:
-            bis = float(alt["bis"])
-        else:
-            bis = max(bis, float((alt or {}).get("bis") or 0))
         eintrag = dict(alt or {})
-        if not guthaben_aktiv or grund == GRUND_GUTHABEN:
-            eintrag.update({"bis": bis, "grund": str(grund or ""),
-                            "beleg": schwaerze(beleg)[:400]})
+        eintrag.update(bis=bis, grund=str(grund or ""), beleg=schwaerze(beleg)[:400])
+        if grund != GRUND_BREMSE:
+            eintrag["seit"] = jetzt
         info = {}
         if limit_info is not None:
             ende = (alt or {}).get("fenster_ende", "unbekannt")
-            if grund == GRUND_GUTHABEN:
-                # Eigene Wiederwahlzeit, kein belegtes Anbieterfenster (#6084).
-                ende = "unbekannt"
             neu = jetzt + fenster_dauer if fenster_dauer is not None else None
             if (isinstance(ende, (int, float)) and ende > jetzt):
                 if neu is not None and neu < ende - fenster_toleranz_s:
@@ -827,6 +793,28 @@ def merke_sperre(konto, grund="", beleg="", dauer_s=None, pfad=None,
         if geschrieben and limit_info is not None:
             limit_info.update(info)
     return (True, bis) if geschrieben else (False, None)
+
+
+def merke_erfolg(konto, pfad=None, melder=None, jetzt=None):
+    """Nur den Leer-Nachrang entfernen; Melde-/Aktenfelder bleiben im Buch."""
+    melder = melder or (lambda text: sys.stderr.write(text + "\n"))
+    pfad = pfad or speicher_pfad()
+    jetzt = time.time() if jetzt is None else float(jetzt)
+    if not os.path.exists(pfad):
+        return True
+    with _Schloss(pfad) as schloss:
+        if not schloss.hat:
+            melder("[pruefer-rotation] WARNUNG: Erfolg nicht merkbar: Schloss belegt.")
+            return False
+        sperren = lies_sperren(pfad, jetzt=jetzt, auch_abgelaufene=True)
+        alt = sperren.get(konto)
+        if alt is None or alt.get("grund") == GRUND_BREMSE:
+            return True
+        # Endliche, abgelaufene Huelle wird nur vom Schreiber gelesen.
+        alt.update(bis=jetzt, grund="", beleg="")
+        alt.pop("seit", None)
+        alt.pop("fenster_ende", None)
+        return _ablegen(pfad, os.path.dirname(pfad), lies(pfad), sperren, melder)
 
 
 def merke(native_key, gezogen, pfad=None, melder=None, anhaengen=False):
@@ -992,8 +980,8 @@ def sortiere(kandidaten, rolle="pruefer", gesperrt=None, kategorie=None):
     laeuft auf `eintrag["konto"]` (die Route/Wallet), NICHT mehr auf `familie` —
     ein leeres Konto zieht nur SEINE Route nach hinten, nicht die ganze Marke. Wer
     im Merker steht, rutscht ans ENDE — **der Merker schliesst niemanden aus**
-    (ausser `smoke` in `gegencheck.kandidaten_pruefer`; die Stand-Bewertung
-    `kontingent_stand` filtert leere Konten bereits VOR `sortiere`). (Traegt ein
+    (die Stand-Bewertung `kontingent_stand` filtert leere Konten bereits
+    VOR `sortiere`, auch bei `smoke`). (Traegt ein
     Kandidat kein `konto`-Feld, matcht er nie eine Sperre; der Aufrufer reichert
     es an — `gegencheck.py:529`, im Graph `eskalation.py` (Welle B-a).)
 
@@ -1006,9 +994,8 @@ def sortiere(kandidaten, rolle="pruefer", gesperrt=None, kategorie=None):
     lazy geladen; faellt sie aus, hat niemand einen Kategorie-Rang und die
     Sortierung faellt fail-soft auf die Namens-Ordnung zurueck. `abgestellt` und
     `gesperrt`/`kontingent_hinten` sind reine 'nach-hinten'-Flags; der
-    Sortierer selbst schliesst nicht aus. Ausnahme im Wahl-Weg: ein aktiver
-    Guthaben-Grund wird vor der Sortierung ausgeschlossen (wie Stand-Filter
-    und smoke in gegencheck).
+    Sortierer selbst schliesst nicht aus. Im Wahl-Weg entscheidet die Messung;
+    ein Merker allein begruendet auch dort keinen Ausschluss.
     """
     if kategorie is None:
         kategorie = _kategorie_quelle()

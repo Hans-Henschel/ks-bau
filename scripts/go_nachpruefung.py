@@ -410,6 +410,8 @@ def fall_pruefen(fall, register, pool_hole=None, konten=None, repos=None):
                 pruefung_id=lauf_id, pruef_runde=1, pruef_platz=0, pruef_versuch=nr,
                 popen_fn=register.popen_fn_fuer(slot), pid_melder=register.pid_melder_fuer(slot))
             dauer = time.monotonic() - start
+            if res.get("adapter_exit") == 0 and res.get("returncode") == 0:
+                gc._merke_kontingent_sperren([res], melder=melden)
             from verteiler import ist_transportstoerung
             if ist_transportstoerung(res.get("abbruch_grund")):
                 # Verteiler-Stoerung: kein Modell-Ausfall, kein Modellwechsel.

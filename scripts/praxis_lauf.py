@@ -437,30 +437,11 @@ def _ausfall_text(leer, gestoert) -> str:
     return text
 
 
-def _guthaben_leer(befund) -> bool:
-    text = str(befund.get("strukturierter_fehler_text") or "").lower()
-    return (befund.get("strukturierter_fehler_art") == "provider"
-            and ("insufficient credits" in text or "balance is empty" in text)
-            and "while your other requests are still running" not in text)
-
-
-def _nicht_pruefbar_text(art, leer, gestoert, befunde=()) -> str:
+def _nicht_pruefbar_text(art, leer, gestoert) -> str:
     zeiten = [zeit for zeit in leer.values() if zeit]
     datiert = [zeit for zeit in zeiten if zeit[:4].isdigit()]
     zeit = min(datiert) if datiert else (zeiten[0] if zeiten else "")
     rat = f"ab {zeit}" if zeit else "Freigabezeit unbekannt"
-    if any(_guthaben_leer(f) for f in befunde):
-        guthaben = [f for f in befunde if _guthaben_leer(f)
-                    and "insufficient credits" in str(
-                        f.get("strukturierter_fehler_text") or "").lower()]
-        if guthaben:
-            wiederwahl = [str(f["guthaben_wiederwahl"]) for f in guthaben
-                          if f.get("guthaben_wiederwahl")]
-            if wiederwahl:
-                rat += ", automatische Wiederwahl ab " + min(wiederwahl)
-        else:
-            rat += ", Wiederwahl nach Anbieterzeit"
-        rat += " oder anderen freigegebenen Weg nutzen"
     return f"{art}{_ausfall_text(leer, gestoert)} · neuer Versuch: {rat}"
 
 
@@ -468,7 +449,7 @@ def _alle_belegt_text(ausfaelle) -> str:
     """Zeile, wenn kein Weg durchkam und jeder Ausfall belegt ist."""
     leer, gestoert = _konten(ausfaelle)
     art = _NICHT_PRUEFBAR_GRUND["anbieter_stoerung" if gestoert else "kontingent"]
-    return _nicht_pruefbar_text(art, leer, gestoert, ausfaelle)
+    return _nicht_pruefbar_text(art, leer, gestoert)
 
 
 def _ersetztes_nein(stdout: str) -> str:
@@ -528,7 +509,7 @@ def _gegencheck_urteil(stdout: str) -> tuple[bool, str] | None:
             if isinstance(e, dict) and str(e.get("grund")).startswith("Kontingent bis "):
                 cli, _, model = str(e.get("modell")).partition("/")
                 leer.setdefault(_konto_name(cli, model), "")
-        return False, _nicht_pruefbar_text(art, leer, gestoert, verworfen)
+        return False, _nicht_pruefbar_text(art, leer, gestoert)
     if not all(_befund_lesbar(f) for f in findings):
         return None
     ausfaelle, gute = [], 0

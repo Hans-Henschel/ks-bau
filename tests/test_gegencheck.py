@@ -1779,8 +1779,8 @@ def test_4034_rotation_freies_konto_vor_gesperrtem_unbenutztem(tmp_path, pruef_a
         "claude", kandidaten_fn=lambda: roh,
         zuletzt=[pruefer_rotation.schluessel("opencode", _GLM)],
         rotation_pfad=pfad, melder=lambda _text: None, pruef_art=pruef_art)
-    assert [k["model"] for k in kandidaten] == (
-        [_GLM] if pruef_art == "smoke" else [_GLM, _GPT])
+    # #6084 W-MW-12c: auch Smoke behaelt Merker-Konten als letzten Ausweg.
+    assert [k["model"] for k in kandidaten] == [_GLM, _GPT]
 
 
 def test_d2_lokaler_fehler_mit_limit_wort_ist_kein_wechsel_fall():
