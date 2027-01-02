@@ -1,2 +1,8 @@
 00:45:54 cpu=78.2 frei_mb=13743 swap%=0.0 n=145 runner={'Runner.Listener.exe': (5784, 'running', 1), 'Runner.Worker.exe': (9972, 'running', 4)}
    angehalten (92, 4, '', 'stopped', 0, 0, 0)
+00:46:12 cpu=62.7 frei_mb=13205 swap%=0.0 n=162 runner={'Runner.Listener.exe': (5784, 'running', 1), 'Runner.Worker.exe': (9972, 'running', 4)}
+   weg (7004, 2580, 'default-browser-agent.exe', 'running', 7, 0, 4)
+   weg (8088, 9972, 'powershell.exe', 'running', 104, 1, 20)
+   weg (4904, 2580, 'updater.exe', 'running', 15, 0, 13)
+   weg (9016, 956, 'svchost.exe', 'running', 27, 1, 11)
+   weg (8056, 816, 'dllhost.exe', 'running', 14, 0, 10)
