@@ -26,3 +26,5 @@
 00:59:12 2808 > tests/test_verteiler.py::test_verlorene_einreich_antwort_erzeugt_keinen_zweiten_auftrag[False]
 00:59:23 2808 < tests/test_verteiler.py::test_verlorene_einreich_antwort_erzeugt_keinen_zweiten_auftrag[False]
 00:59:23 2808 > tests/test_verteiler.py::test_gewoehnliches_wort_ist_kein_ziel
+00:59:28 2808 < tests/test_verteiler.py::test_gewoehnliches_wort_ist_kein_ziel
+00:59:28 2808 > tests/test_verteiler.py::test_langes_wort_im_auftrag_stoert_packen_nicht
