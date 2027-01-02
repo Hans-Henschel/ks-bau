@@ -62,7 +62,8 @@ from start_hilfe import verborgen_kwargs  # noqa: E402  (einzige Bindung; der Fe
 # T6109: Haken-Liste, Marken und Benutzer-Dateien kommen aus dem Einrichter (keine zweite Liste).
 from codex_haken_einrichten import (KS_MARKE, MARKEN_ADAPTER, VORGABE_DATEI, _vorhanden,  # noqa: E402
                                     codex_dateien, ks_gruppen)
-from claude_haken_einrichten import ziele  # noqa: E402  (Ordnerliste der persoenlichen Claude-Dateien)
+from claude_haken_einrichten import (_BEKANNTE_ZEILE, _WORT, SKRIPT_MARKE,  # noqa: E402
+                                     _ist_melder, ziele)  # persoenliche Claude-Dateien, Melder-Erkennung
 from wurzeln import KLON_PAAR  # noqa: E402
 SOLL_DATEI = WURZEL / "config" / "rechner_soll.json"
 ABW_DATEI = WURZEL / "config" / "rechner_abweichungen.json"
@@ -690,11 +691,13 @@ def _kind(argv, mit_ausgabe, umgebung=None, mit_fehlerstrom=False):
 # "anders: Haken abgeschaltet" dazu (je Gattung einmal); eine unlesbare `config.toml` dort ist nicht messbar.
 # Lesefehler, fremde Form (auch `command` ohne Text; Codex: nicht zerlegbarer KS-Befehl), gesperrter Ordner und
 # unbestimmbarer Ort (auch: Hauptordner waere der Werkzeug-Klon) sind nicht messbar, nie "fehlt".
-# Klon-Orte (T6109 E6; ohne `ticket_sitzung`, das `psutil` verlangt): KS_FREMD_ABLAGE gilt zuerst, sonst der Klon am
-# neuen Ort `<KS_SYSTEM_ORT>/ks-bau/_haupt`, sonst in der abgeleiteten Ablage; Hauptordner ebenso
-# `<KS_SYSTEM_ORT>/kalter-stern/_haupt`, sonst wurzeln.systemorte() (KS_MAIN_ROOT/MAIN_ROOT gehen vor).
+# Klon-Orte (T6109 E6; ohne `ticket_sitzung`, das `psutil` verlangt): KS_FREMD_ABLAGE gilt zuerst, sonst Vorrang wie
+# wurzeln.grundkopie_ort (der Einrichter): der Klon in der abgeleiteten Ablage; `<KS_SYSTEM_ORT>/ks-bau/_haupt` nur,
+# wenn allein er ein Klon ist. Hauptordner ebenso: `<KS_SYSTEM_ORT>/kalter-stern/_haupt` nur ohne Klon in
+# `<KS_SYSTEM_ORT>/Bau_System`, sonst wurzeln.systemorte() (KS_MAIN_ROOT/MAIN_ROOT gehen vor).
 # Persoenliche Claude-Dateien (`basis` persoenlich): je Datei aus ziele() wie Claude, ohne Skript-Pruefung; Ist
-# "vorhanden" oder je Datei "<Gattung>[ <Zahl>]: fehlt: ...[ (Datei fehlt)]" bzw. "...: anders: ... (Grund)".
+# "vorhanden" oder je Datei "<Gattung>[ <Zahl>]: fehlt: ...[ (Datei fehlt)]" bzw. "...: anders: ... (Grund)". Als
+# Eintrag zaehlt nur, was _ist_melder() des Einrichters als Melder erkennt.
 def sammle(fragen, wurzel=None):
     import json
     import os
@@ -1144,11 +1147,15 @@ def sammle(fragen, wurzel=None):
                                      "roh": roh})
         return gefunden
 
-    def neuer_klon(ordner):
-        """`<KS_SYSTEM_ORT>/<ordner>/_haupt`, wenn dort ein Klon steht, sonst None."""
+    def neuer_klon(ordner, alt):
+        """`<KS_SYSTEM_ORT>/<ordner>/_haupt`, wenn nur dort ein Klon steht und nicht in `alt`, sonst None
+        (Regel wie wurzeln.grundkopie_ort, das im Klon des Zielgeraets fehlen kann)."""
         ort = os.environ.get("KS_SYSTEM_ORT", "").strip().replace("\\", "/").rstrip("/")
         pfad = "%s/%s/_haupt" % (ort, ordner)
-        return pfad if ort and os.path.exists(pfad + "/.git") else None
+        try:
+            return pfad if ort and not _vorhanden(alt + "/.git") and _vorhanden(pfad + "/.git") else None
+        except OSError:  # unlesbares `.git`: es bleibt beim alten Ort
+            return None
 
     def persoenlich(f):
         """(Ist, None) oder (None, Hinweis) ueber alle persoenlichen Claude-Dateien."""
@@ -1164,6 +1171,8 @@ def sammle(fragen, wurzel=None):
                 gattung = "%s %d" % (gattung, nummer)
             try:
                 funde = haken_lesen(pfad, f["marken"], wortlaut=True)
+                if funde is not None:  # ein fremder Befehl, der den Pfad nur nennt, ist kein Melder
+                    funde = [g for g in funde if _ist_melder({"command": g["roh"]})]
             except (OSError, ValueError, RuntimeError):  # nie Parser-Text, Inhalt oder Pfad
                 return None, "Haken-Datei nicht lesbar"
             for e in f["erwartet"]:
@@ -1196,15 +1205,17 @@ def sammle(fragen, wurzel=None):
             import wurzeln
             if f["basis"] == "papier":  # ausdruecklich der Hauptordner, nicht `wurzel` (lokal ist das der Code-Klon)
                 vorrang = any(os.environ.get(n, "").strip() for n in ("KS_MAIN_ROOT", "MAIN_ROOT"))
-                neu = None if vorrang else neuer_klon("kalter-stern")
+                system = os.environ.get("KS_SYSTEM_ORT", "").strip()
+                neu = None if vorrang else neuer_klon("kalter-stern", system + "/Bau_System")
                 haupt = basis = neu or str(wurzeln.systemorte().hauptordner)
             else:
                 ablage = os.environ.get("KS_FREMD_ABLAGE")
                 if ablage:  # Werkzeug-Kopie zur genannten Ablage; Regel allein in wurzeln
                     basis = wurzeln.code_grundkopie(str(Path(ablage).resolve()))
-                else:  # ohne ticket_sitzung: der vorhandene Klon am neuen Ort, sonst am alten
-                    basis = neuer_klon("ks-bau") or (str(Path(wurzeln.systemorte().fremd_ordner).resolve())
-                                                     + "/ks-bau/_haupt").replace("\\", "/")
+                else:  # ohne ticket_sitzung: der Klon am alten Ort, der neue nur, wenn allein er steht
+                    alt = str(Path(wurzeln.systemorte().fremd_ordner)) + "/ks-bau/_haupt"
+                    basis = neuer_klon("ks-bau", alt) or alt.replace("\\", "/")
+                basis = str(Path(basis).resolve()).replace("\\", "/")  # wie der Einrichter (Verknuepfungen)
                 haupt = None  # mit KS_FREMD_ABLAGE wird nichts aus dem Hauptordner abgeleitet
                 if not os.environ.get("KS_FREMD_ABLAGE"):
                     env = {k: v for k, v in os.environ.items() if k in wurzeln.ENV_SYSTEM_ORT}
@@ -1307,14 +1318,18 @@ def sammler_quelltext(fragen):
     """Fertiger Text fuer `python -c` im Klon: Quelltext von sammle() plus Aufruf; schreibt genau eine Zeile
     `KS_ABGLEICH_IST {json}` auf stdout. Verpacken (base64) und Senden macht ist_fern() (W2-3).
     sammle() laeuft fern allein aus diesem Text: die HINWEIS-Konstanten, die es braucht, stehen hier vorweg."""
-    kopf = ("import os, sys\nfrom pathlib import Path\nsys.path.insert(0, os.path.join(os.getcwd(), 'scripts'))\n"
+    kopf = ("import os, re, sys\nfrom pathlib import Path\nsys.path.insert(0, os.path.join(os.getcwd(), 'scripts'))\n"
             "from start_hilfe import verborgen_kwargs\n")
     for name in ("HINWEIS_GH_OFFEN", "HINWEIS_PROGRAMM_FEHLT", "HINWEIS_NICHT_STARTBAR",
                  "HINWEIS_ANTWORT_UNPASSEND", "HINWEIS_PROGRAMM_UNBEKANNT"):
         kopf += "%s = %r\n" % (name, globals()[name])
-    kopf += "VORGABE_DATEI = %r\n\n" % VORGABE_DATEI
+    kopf += "VORGABE_DATEI = %r\n" % VORGABE_DATEI
+    kopf += "SKRIPT_MARKE = %r\n" % SKRIPT_MARKE
+    for name, muster in (("_BEKANNTE_ZEILE", _BEKANNTE_ZEILE), ("_WORT", _WORT)):
+        kopf += "%s = re.compile(%r)\n" % (name, muster.pattern)
+    kopf += "\n"
     helfer = "\n\n".join(inspect.getsource(f) for f in (_kind, _haken_teile, _vorhanden, codex_dateien, ziele,
-                                                          sammle))
+                                                          _ist_melder, sammle))
     return (kopf + helfer + "\nimport json as _json\nprint(" + repr(IST_MARKE + " ")
             + " + _json.dumps(sammle(" + repr(fragen) + "), ensure_ascii=True))\n")
 

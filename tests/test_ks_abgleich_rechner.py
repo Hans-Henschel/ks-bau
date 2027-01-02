@@ -2678,7 +2678,10 @@ def test_klon_ort_ohne_ticket_sitzung_beide_orte(tmp_path, monkeypatch, capsys):
     assert ist() == ["vorhanden"] * 3
     neu = klon(ort / "ks-bau" / "_haupt", einstellungen=False)
     klon(ort / "kalter-stern" / "_haupt", einstellungen=False)
-    codex, papier, code = ist()                                       # neuer Ort gewinnt
+    assert ist() == ["vorhanden"] * 3                                 # stehen beide, gilt der alte
+    for ordner in (alt, ort / "Bau_System"):
+        (ordner / ".git").rmdir()
+    codex, papier, code = ist()                                       # steht nur der neue, dieser
     assert codex.startswith("anders: ") and "gate (Ort)" in codex
     assert papier == code == "fehlt: disziplin_melder (Datei fehlt)"
     haken_auf(neu)
@@ -2687,11 +2690,40 @@ def test_klon_ort_ohne_ticket_sitzung_beide_orte(tmp_path, monkeypatch, capsys):
     assert ist()[0] == "anders: marke (Skript fehlt)"
 
 
-def test_zeile_nicht_gemessen_unterordner():
-    # Faengt: der Schlusssatz sagt weiter nur, dass im Unterordner Haken fehlen, und verschweigt den Regel-Weg.
-    assert kar.ZEILE_NICHT_GEMESSEN.endswith(
-        "Claude-Start im Unterordner: die anderen Projekt-Haken laufen dort nicht, "
-        "die Regeln kommen über die persönliche Datei")
+def test_klon_ort_gleiche_regel_wie_einrichter(tmp_path, monkeypatch, capsys):
+    # Faengt: stehen beide Klone, erwartet der Abgleich die Haken am neuen Ort, der Einrichter schreibt den alten;
+    # oder ein verknuepfter KS_SYSTEM_ORT ergibt "(Ort)", weil nur der Einrichter den Pfad aufloest.
+    import wurzeln
+    welt = _HakenWelt(tmp_path, monkeypatch)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    for name in ("KS_FREMD_ABLAGE", "KS_WORKTREES_ROOT", "KS_TICKET_WORKTREES"):
+        monkeypatch.delenv(name, raising=False)
+    ort, link = tmp_path.resolve() / "ort", tmp_path.resolve() / "link"
+    ort.mkdir()
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(ort), str(link))                   # ohne Administrator
+    else:
+        link.symlink_to(ort, target_is_directory=True)
+    monkeypatch.setenv("KS_SYSTEM_ORT", str(link))
+    alt, neu = ort / "Bau_System.fremd" / "ks-bau" / "_haupt", ort / "ks-bau" / "_haupt"
+    for ordner in (alt, neu, ort / "Bau_System"):
+        (ordner / ".git").mkdir(parents=True)
+        for name in ("codex_user_einstieg.py", "absender_marke_adapter.py"):
+            _schreibe_json(ordner / "scripts" / "hooks" / name, "Attrappe")
+    fragen, vorab = kar.fragen_aus_soll(_haken_soll(welt.zeile), "x")
+    assert vorab == {}
+
+    def pruefe(erwartet):
+        einrichter = Path(wurzeln.code_grundkopie(wurzeln.systemorte().fremd_ordner)).resolve()
+        assert einrichter == erwartet
+        _schreibe_json(welt.system, {"hooks": kar.ks_gruppen(
+            (einrichter / "scripts" / "hooks" / "codex_user_einstieg.py").as_posix())})
+        assert [e["ist"] for e in _mitgesendet(fragen, capsys)] == ["vorhanden"]
+
+    pruefe(alt)                                                       # beide stehen
+    (alt / ".git").rmdir()
+    pruefe(neu)                                                       # nur der neue
 
 
 def _persoenlich_welt(tmp_path, monkeypatch):
@@ -2764,11 +2796,27 @@ def test_persoenliche_zeile_fehlt_oder_anders(tmp_path, monkeypatch, capsys):
     assert (e["ist"], e["lage"]) == (None, "nicht_messbar")
 
 
+def test_persoenliche_zeile_fremder_befehl_zaehlt_nicht(tmp_path, monkeypatch, capsys):
+    # Faengt: ein fremder Befehl, der den Melder-Pfad nur nennt, macht eine richtig eingerichtete Datei "anders"
+    # oder gilt selbst als (abweichender) Melder.
+    _, fragen, benutzer, _profil = _persoenlich_welt(tmp_path, monkeypatch)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    zeile = _melder_eintrag()["command"]
+    fremd = "echo scripts/hooks/disziplin_melder.sh geprueft"
+    for befehle, soll in (((zeile, fremd), "vorhanden"), ((fremd,), "Claude-Benutzer: fehlt: disziplin_melder")):
+        _schreibe_json(benutzer, _einstellungen(*befehle))
+        (e,) = kar.sammle(fragen, wurzel=WURZEL)
+        assert e["ist"] == soll
+        assert _mitgesendet(fragen, capsys) == [e]
+
+
 def test_persoenliche_zeile_ohne_inhalt_und_kennung(tmp_path, monkeypatch, capsys):
     # Faengt: Befehlstext, Datei-Inhalt, Profil-Kennung oder Pfad in Ergebnis oder Ausgabe; fern kommt Fremdtext durch.
     _, fragen, benutzer, profil = _persoenlich_welt(tmp_path, monkeypatch)
-    zeile = _melder_eintrag()["command"]
-    _schreibe_json(benutzer, dict(_einstellungen(zeile + " --token GEHEIM-HAKEN"), env={"A": "GEHEIM-HAKEN"}))
+    # Eingabe geaendert: eine Zeile mit Zusatz-Argumenten ist fuer den Einrichter kein Melder (dann "fehlt"); das
+    # Geheimnis steht deshalb in einem abweichenden echten Melder.
+    _schreibe_json(benutzer, dict(_einstellungen("bash GEHEIM-HAKEN/scripts/hooks/disziplin_melder.sh"),
+                                   env={"A": "GEHEIM-HAKEN"}))
     _schreibe_json(profil("kennung-7f3a9"), _einstellungen("bash GEHEIM-HAKEN/scripts/hooks/disziplin_melder.sh"))
     ergebnis = kar.sammle(fragen, wurzel=WURZEL)
     aus = capsys.readouterr()
