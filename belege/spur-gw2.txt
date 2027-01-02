@@ -8,3 +8,5 @@
 00:58:46 8308 > tests/test_verteiler.py::test_ignorierte_ergebnisse_gehen_nicht_verloren[neu]
 00:58:55 8308 < tests/test_verteiler.py::test_ignorierte_ergebnisse_gehen_nicht_verloren[neu]
 00:58:55 8308 > tests/test_verteiler.py::test_ignorierte_ergebnisse_gehen_nicht_verloren[geaendert]
+00:59:05 8308 < tests/test_verteiler.py::test_ignorierte_ergebnisse_gehen_nicht_verloren[geaendert]
+00:59:05 8308 > tests/test_verteiler.py::test_ignorierte_ergebnisse_gehen_nicht_verloren[geloescht]
