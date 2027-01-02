@@ -82,3 +82,5 @@
 01:03:24 6060 > tests/test_verteiler.py::test_unlesbare_datei_gilt_nicht_als_geloescht[nicht_datei]
 01:03:32 6060 < tests/test_verteiler.py::test_unlesbare_datei_gilt_nicht_als_geloescht[nicht_datei]
 01:03:32 6060 > tests/test_verteiler.py::test_unlesbare_datei_gilt_nicht_als_geloescht[lesen]
+01:03:40 6060 < tests/test_verteiler.py::test_unlesbare_datei_gilt_nicht_als_geloescht[lesen]
+01:03:40 6060 > tests/test_verteiler.py::test_rundlauf_neu_geloescht_umlaut
