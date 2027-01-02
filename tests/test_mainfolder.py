@@ -130,6 +130,19 @@ def test_grundkopie_sperren_in_policy_settings_und_opencode():
         assert opencode["permission"]["edit"].get(muster) == "deny", muster
 
 
+def test_werkzeug_kopie_sperren_in_policy_settings_und_opencode():
+    """P-B′8-5: Quelle und beide erzeugten Dateien sperren auch die Werkzeug-Kopie ks-bau/_haupt."""
+    policy = json.loads((ROOT / "scripts" / "hooks" / "deny_policy.json").read_text(encoding="utf-8"))
+    res = next(r for r in policy["resources"] if r["id"] == "mainfolder-write")
+    claude = json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    opencode = json.loads((ROOT / "opencode.json").read_text(encoding="utf-8"))
+    regel, muster = "Edit(//**/ks-bau/_haupt/**)", "*/ks-bau/_haupt/*"
+    assert regel in res["claude_deny"]
+    assert regel in claude["permissions"]["deny"]
+    assert muster in res["opencode_edit_deny"]
+    assert opencode["permission"]["edit"].get(muster) == "deny"
+
+
 def test_bau_system_main_traversal_roh():
     """R1-c: is_main_path verarbeitet rohe Pfade ohne resolve; das Segment 'bau_system'
     steht trotz `..` in segs -> True (der Shell-Riegel reicht rohe Tokens herein)."""
