@@ -1494,6 +1494,73 @@ def test_verweis_landet_nicht_am_eintrag_eines_anderen_repos(umgebung, monkeypat
     assert kind.as_posix() in text(capsys) and eltern(code) is None
 
 
+def test_gemerkt_wird_die_gepruefte_orca_liste(umgebung, monkeypatch, capsys):
+    welt = umgebung
+    r = Rechner(welt)
+    uhr, spaet = orca_liest_spaet(monkeypatch, r)
+    neu, acht = r.neu["ks-bau"], r.baeume["ks-bau"][1]
+    r.setze_angaben(r.alt["ks-bau"], acht, linkedIssue=8)
+    echt = sm.lies_orca_angaben
+
+    def geschrumpft(*args):          # der Eintrag faellt erst zwischen Pruefung und Merken aus der Liste
+        spaet[("id-ks-bau", sm.ot.norm(acht))] = float("inf")
+        return echt(*args)
+
+    monkeypatch.setattr(sm, "lies_orca_angaben", geschrumpft)
+    vorher = stand(welt)
+    capsys.readouterr()
+    assert zieh(r, "ks-bau") == 2
+    assert acht.as_posix() in text(capsys)
+    assert stand(welt) == vorher and uhr[0] == 0              # nichts geschrieben, nicht gewartet
+
+    monkeypatch.setattr(sm, "lies_orca_angaben", echt)
+    spaet.clear()
+    assert zieh(r, "ks-bau") == 0
+    assert r.eintrag(neu, acht)["linkedIssue"] == 8
+
+
+def test_verweis_geht_an_den_sichtbaren_eintrag_desselben_git(umgebung, monkeypatch, capsys):
+    welt = umgebung
+    r = Rechner(welt)
+    orca_liest_spaet(monkeypatch, r)
+    code, neu, papier = r.alt["ks-bau"], r.neu["ks-bau"], r.alt["kalter-stern"]
+    sieben, kind = r.baeume["ks-bau"][0], r.baeume["kalter-stern"][0]
+    gemerkt = r.eintrag(papier, kind)
+    r.setze_angaben(code, sieben, parentWorktreeId=gemerkt["id"])
+    r.orca_aus = ("repo", "add")
+    assert zieh(r, "ks-bau") == 1
+    r.orca_aus = None
+
+    def eltern():
+        return r.eintrag(neu, sieben)["parentWorktreeId"]
+
+    # Am Ordner bleibt nur der Eintrag eines Repos mit anderem Git: offen, nichts umgehaengt.
+    fremd = welt.ort / "fremd"
+    repo(fremd)
+    r.repos = [x for x in r.repos if x["id"] != "id-kalter-stern"]
+    r.repos.append({"id": "id-fremd", "path": str(fremd), "externalWorktreeVisibility": "show"})
+    ohne_fremd = r.orca
+
+    def mit_fremd(*args):
+        ergebnis = ohne_fremd(*args)
+        if args[:2] == ("worktree", "list"):
+            ergebnis["worktrees"].append({**gemerkt, "id": "id-fremd::%s" % kind})
+        return ergebnis
+
+    monkeypatch.setattr(r, "orca", mit_fremd)
+    capsys.readouterr()
+    assert zieh(r, "ks-bau") == 1
+    assert kind.as_posix() in text(capsys) and eltern() is None
+    assert journal(welt)["schritte"]["orca"] == "begonnen"
+
+    # Das gemerkte Repo steht ausgeblendet weiter da, dasselbe Git ist neu angemeldet: dorthin.
+    r.repos += [{"id": k, "path": str(papier), "externalWorktreeVisibility": "show"}
+                for k in ("id-kalter-stern", "id-neu")]
+    r.versteckt.add("id-kalter-stern")
+    assert zieh(r, "ks-bau") == 0
+    assert eltern() == "id-neu::%s" % kind
+
+
 def test_ausgegebene_befehle_tragen_die_bestaetigung(umgebung, monkeypatch, capsys):
     welt = umgebung
     r = Rechner(welt, neue_baeume=False)

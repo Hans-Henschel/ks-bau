@@ -2099,18 +2099,28 @@ class Bestand:
         except MESSFEHLER:
             return True
 
+    def gleiches_git(self, repo_id, ordner):
+        """True: das Repo `repo_id` gehoert zum Git-Verzeichnis des Ordners. Nicht messbar zaehlt als False."""
+        try:
+            repo, gemeinsam = self.repos().get(repo_id), ot.git_common_dir(self.naht, ordner)
+            return bool(repo and gemeinsam and gleicher_pfad(os.path.join(repo["path"], ".git"), gemeinsam))
+        except MESSFEHLER:
+            return False
 
-def lies_orca_angaben(naht, u):
+
+def lies_orca_angaben(naht, u, bekannt):
     """Vor der ersten Wirkung: Ticket-Nummer, Anzeigename und Eltern (als Pfad) jedes Eintrags des bewegten
     Repos, dazu die Eltern der Kinder aus anderen Repos. Die Neuanmeldung vergibt eine neue Repo-Id und damit
     neue, leere Eintraege. `repo`/`eltern_repo` None: das bewegte Repo. Nennt die Eltern-Id eine weggefallene
     alte Id, gilt der bleibende Eintrag mit demselben Pfad; fuehrt die Liste auch den nicht, wird der Verweis
-    nicht uebernommen."""
+    nicht uebernommen. Genau diese Liste muss vollstaendig sein (`orca_unvollstaendig`)."""
     repo = lies_repos(naht, (u.quelle,)).get(ot.norm(u.quelle))
     if repo is None:
         return []
     erg = []
     liste = lies_orca(naht, (u.quelle, u.ziel))
+    for grund in orca_unvollstaendig(naht, u, liste, bekannt, []):   # Hinweise stehen schon aus der Messung da
+        raise Vorbedingung(grund, ORCA_LISTE)
     gefuehrt = {(repo_teil(e["id"]), ot.norm(e["path"])) for e in liste}
     for e in liste:
         eigen = repo_teil(e["id"]) == repo["id"]
@@ -2165,7 +2175,8 @@ def orca_angaben(eintraege, u, vorher, neues_repo, nur_luecken=False, quell_repo
     als (Pfad, Angaben)). Verglichen wird am Eintrag des Repos (Id-Anfang), nicht nur am Pfad. Ohne
     `eintraege` und `bestand` sind es die Ersatz-Befehle. Was Orca noch einliest (`Bestand.kommt`), bleibt ein
     Aufruf, ausser der Pfad ist mit `bekannt` aufgegeben. Ist das gemerkte andere Repo nicht mehr angemeldet
-    oder ausgeblendet, gilt der eine sichtbare Eintrag am selben Pfad; mehrere bleiben offen.
+    oder ausgeblendet, gilt der eine sichtbare Eintrag am selben Pfad, dessen Repo zum Git-Verzeichnis des
+    Ordners gehoert; mehrere oder nur unpassende bleiben offen.
 
     `nur_luecken`: Orcas heutige Werte sind neuer als `vorher` und bleiben stehen. Eine Luecke ist: kein
     Wert, automatischer Name, Eltern im Quell-Repo `quell_repo` oder nicht mehr gefuehrt."""
@@ -2175,14 +2186,18 @@ def orca_angaben(eintraege, u, vorher, neues_repo, nur_luecken=False, quell_repo
     aufgegeben = {ot.norm(umgesetzt(p, u, u.ziel)) for p in bekannt}
 
     def finde(repo_id, pfad, gemerkt):
-        """(Eintrag oder None, mehrdeutig). `gemerkt`: die Id stammt aus dem Journal, nicht vom bewegten Repo."""
+        """(Eintrag oder None, offen lassen). `gemerkt`: die Id stammt aus dem Journal, nicht vom bewegten Repo."""
         eintrag = da.get((repo_id, ot.norm(pfad)))
-        if (eintrag is not None or bestand is None or not gemerkt
-                or (repo_id in bestand.repos() and not bestand.versteckt(repo_id))):
+        if bestand is None or not gemerkt or (repo_id in bestand.repos() and not bestand.versteckt(repo_id)):
             return eintrag, False
-        andere = [e for (r, p), e in da.items()
+        andere = [(r, e) for (r, p), e in da.items()
                   if p == ot.norm(pfad) and r != quell_repo and not bestand.versteckt(r)]
-        return (andere[0], False) if len(andere) == 1 else (None, len(andere) > 1)
+        passend = [e for r, e in andere if bestand.gleiches_git(r, pfad)]
+        if len(passend) == 1:
+            return passend[0], False
+        if eintrag is not None and not passend:
+            return eintrag, False
+        return None, bool(andere)
 
     def erwartet(repo_id, pfad):
         return bestand is not None and bestand.kommt(repo_id, pfad)
@@ -2414,7 +2429,7 @@ def ziehe_grundkopie(naht, u, trees, bekannt, schliessen=False, bestaetigt=()):
     try:
         if u.steht == u.quelle:
             sag("Notfall-Befehl, falls die Verweise nach dem Umbenennen kaputt bleiben: %s" % j["notfall"])
-            j["orca_vorher"] = angaben_zusammen(j["orca_vorher"], lies_orca_angaben(naht, u), u)
+            j["orca_vorher"] = angaben_zusammen(j["orca_vorher"], lies_orca_angaben(naht, u, bekannt), u)
         if _PROTOKOLL is not None:
             _PROTOKOLL.beginne()        # ab hier wird geschrieben
         if u.steht == u.quelle:
