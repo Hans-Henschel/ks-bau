@@ -44,10 +44,18 @@ def rest_antwort(args, daten, *, kommentar_api=False):
     return aus[(nummer - 1) * 100:nummer * 100]
 
 
+def kein_eltern():
+    """Grund von `halte_tafel._gh` fuer GitHubs 404 an `/parent` bei einem Ticket ohne Eltern."""
+    from halte_tafel import GhGrund
+    return GhGrund("gh endete mit Exit 1: gh: No parent issue found (HTTP 404)", "404")
+
+
 def seiten_gh(alt, *, kommentar_api=False):
     """Alte Test-Naht weiterverwenden; kein Netz, keine Aenderung an Erwartungen."""
     @wraps(alt)
     def gh(args, zeit, eingabe=None):
+        if args[0] == "api" and re.fullmatch(r"repos/[^/]+/[^/]+/issues/\d+/parent", args[1]):
+            return None, kein_eltern()  # #6418: die alten Testdaten kennen keine Eltern-Tickets
         if args[0] != "api" or not re.fullmatch(r"repos/[^/]+/[^/]+/issues/[^/?]+(?:/comments\?per_page=100&page=\d+)?", args[1]):
             return alt(args, zeit, eingabe)
         nr = args[1].split("/issues/")[1].split("/")[0]
@@ -63,8 +71,5 @@ def seiten_gh(alt, *, kommentar_api=False):
             daten = json.loads(roh)
         except ValueError:
             return roh, grund
-        antwort = rest_antwort(args, daten, kommentar_api=kommentar_api)
-        if "/comments?" not in args[1] and isinstance(antwort, dict):
-            antwort.setdefault("parent_issue_url", None)  # #6418: GitHub liefert das Feld immer
-        return json.dumps(antwort), grund
+        return json.dumps(rest_antwort(args, daten, kommentar_api=kommentar_api)), grund
     return gh
