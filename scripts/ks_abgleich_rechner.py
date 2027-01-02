@@ -695,7 +695,7 @@ def _kind(argv, mit_ausgabe, umgebung=None, mit_fehlerstrom=False):
 # wurzeln.grundkopie_ort (der Einrichter): der Klon in der abgeleiteten Ablage; `<KS_SYSTEM_ORT>/ks-bau/_haupt` nur,
 # wenn allein er ein Klon ist. Hauptordner ebenso: `<KS_SYSTEM_ORT>/kalter-stern/_haupt` nur ohne Klon in
 # `<KS_SYSTEM_ORT>/Bau_System`, sonst wurzeln.systemorte() (KS_MAIN_ROOT/MAIN_ROOT gehen vor).
-# Persoenliche Claude-Dateien (`basis` persoenlich): je Datei aus ziele() wie Claude, ohne Skript-Pruefung; Ist
+# Persoenliche Claude-Dateien (`basis` persoenlich): je Datei aus ziele() wie Claude, Skript im Werkzeug-Klon; Ist
 # "vorhanden" oder je Datei "<Gattung>[ <Zahl>]: fehlt: ...[ (Datei fehlt)]" bzw. "...: anders: ... (Grund)". Als
 # Eintrag zaehlt nur, was _ist_melder() des Einrichters als Melder erkennt.
 def sammle(fragen, wurzel=None):
@@ -1157,8 +1157,8 @@ def sammle(fragen, wurzel=None):
         except OSError:  # unlesbares `.git`: es bleibt beim alten Ort
             return None
 
-    def persoenlich(f):
-        """(Ist, None) oder (None, Hinweis) ueber alle persoenlichen Claude-Dateien."""
+    def persoenlich(f, basis):
+        """(Ist, None) oder (None, Hinweis) ueber alle persoenlichen Claude-Dateien; `basis` ist der Werkzeug-Klon."""
         gesperrt = []
         dateien = ziele(os.environ, gesperrt)
         if gesperrt:
@@ -1190,6 +1190,8 @@ def sammle(fragen, wurzel=None):
                         gruende.append("Zeitgrenze")
                     if g["roh"] not in e["wortlaut"]:
                         gruende.append("Wortlaut")
+                if not gruende and not os.path.isfile(os.path.join(basis, "scripts", "hooks", e["skript"])):
+                    gruende.append("Skript fehlt")
                 if gruende:
                     teile.append(gattung + ": anders: "
                                  + ", ".join("%s (%s)" % (e["name"], grund) for grund in dict.fromkeys(gruende)))
@@ -1198,9 +1200,6 @@ def sammle(fragen, wurzel=None):
     for f in fragen.get("haken", []):
         zid = f["id"]
         schritt("Haken " + zid)
-        if f["basis"] == "persoenlich":
-            zeile(zid, *persoenlich(f))
-            continue
         try:
             import wurzeln
             if f["basis"] == "papier":  # ausdruecklich der Hauptordner, nicht `wurzel` (lokal ist das der Code-Klon)
@@ -1210,8 +1209,13 @@ def sammle(fragen, wurzel=None):
                 haupt = basis = neu or str(wurzeln.systemorte().hauptordner)
             else:
                 ablage = os.environ.get("KS_FREMD_ABLAGE")
-                if ablage:  # Werkzeug-Kopie zur genannten Ablage; Regel allein in wurzeln
-                    basis = wurzeln.code_grundkopie(str(Path(ablage).resolve()))
+                if ablage:  # Regel wie wurzeln.code_grundkopie, das im Klon des Zielgeraets fehlen kann
+                    ablage = str(Path(ablage).resolve())
+                    alt = ablage + "/ks-bau/_haupt"
+                    system = os.environ.get("KS_SYSTEM_ORT", "").strip()
+                    form = [os.path.normcase(os.path.normpath(p)) for p in (ablage, system + "/Bau_System.fremd")]
+                    # der neue Ort gilt nur zur abgeleiteten Ablage
+                    basis = (neuer_klon("ks-bau", alt) if system and form[0] == form[1] else None) or alt
                 else:  # ohne ticket_sitzung: der Klon am alten Ort, der neue nur, wenn allein er steht
                     alt = str(Path(wurzeln.systemorte().fremd_ordner)) + "/ks-bau/_haupt"
                     basis = neuer_klon("ks-bau", alt) or alt.replace("\\", "/")
@@ -1227,6 +1231,9 @@ def sammle(fragen, wurzel=None):
         ende = str(haupt).replace("\\", "/").rstrip("/").casefold().split("/")[-len(f["klon"]):]
         if ende == [teil.casefold() for teil in f["klon"]]:
             zeile(zid, None, "Haken-Ort nicht bestimmbar")
+            continue
+        if f["basis"] == "persoenlich":
+            zeile(zid, *persoenlich(f, basis))
             continue
         if f["ort"] is None:
             ort = os.path.join(basis, ".claude", "settings.json")

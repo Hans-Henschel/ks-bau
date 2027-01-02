@@ -2732,6 +2732,7 @@ def _persoenlich_welt(tmp_path, monkeypatch):
     fragen, vorab = kar.fragen_aus_soll(_haken_soll(_claude_zeile("haken:claude-persoenlich", "claude_dateien")), "x")
     assert vorab == {}
     benutzer = basis / "heim" / ".claude" / "settings.json"
+    _schreibe_json(welt.klon / "scripts" / "hooks" / "disziplin_melder.sh", "Attrappe")
 
     def profil(name):
         return basis / "appdata" / "orca" / "claude-profiles" / name / "home" / "settings.json"
@@ -2833,3 +2834,65 @@ def test_persoenliche_zeile_ohne_inhalt_und_kennung(tmp_path, monkeypatch, capsy
     # Die neuen Formen gelten nur fuer die persoenliche Zeile.
     assert kar._fern_ist_form([{"id": "haken:codex", "ist": "Orca-Profil: fehlt: gate", "lage": "gemessen",
                                 "hinweis": None}], {"haken:codex": HAKEN_NAMEN}) is None
+
+
+def test_persoenliche_zeile_skript_fehlt(tmp_path, monkeypatch, capsys):
+    # Faengt: der persoenliche Eintrag ist wortgleich, im Klon fehlt aber das Melder-Skript, und der Abgleich meldet
+    # "vorhanden"; oder bei unbestimmbarem Klon-Ort wird geurteilt.
+    import wurzeln
+    welt, fragen, benutzer, profil = _persoenlich_welt(tmp_path, monkeypatch)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    zeile = _melder_eintrag()["command"]
+    _schreibe_json(benutzer, _einstellungen(zeile))
+    _schreibe_json(profil("b"), _einstellungen(zeile))
+    (welt.klon / "scripts" / "hooks" / "disziplin_melder.sh").unlink()
+    (e,) = kar.sammle(fragen, wurzel=WURZEL)
+    assert e["ist"] == ("Claude-Benutzer: anders: disziplin_melder (Skript fehlt); "
+                        "Orca-Profil: anders: disziplin_melder (Skript fehlt)")
+    assert _mitgesendet(fragen, capsys) == [e]
+    assert _fern_persoenlich(e["ist"]) is not None
+    monkeypatch.delenv("KS_FREMD_ABLAGE")                   # Hauptordner = Werkzeug-Klon: Ort unbestimmbar
+    ort = str(welt.klon)
+    monkeypatch.setattr(wurzeln, "systemorte",
+                        lambda **_: types.SimpleNamespace(hauptordner=ort, fremd_ordner=str(tmp_path / "fremd")))
+    (e,) = kar.sammle(fragen, wurzel=WURZEL)
+    assert (e["ist"], e["lage"]) == (None, "nicht_messbar")
+
+
+def test_klon_ort_mit_ablage_und_alter_wurzeln(tmp_path, monkeypatch, capsys):
+    # Faengt: mit KS_FREMD_ABLAGE ruft der mitgesendete Sammler eine Funktion, die der wurzeln.py eines aelteren
+    # Papier-Klons fehlt ("nicht bestimmbar"); oder er waehlt dabei einen anderen Klon als mit der neuen.
+    import wurzeln
+    welt = _HakenWelt(tmp_path, monkeypatch)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    ort = tmp_path.resolve() / "ort"
+    monkeypatch.setenv("KS_SYSTEM_ORT", str(ort))
+    monkeypatch.setenv("KS_FREMD_ABLAGE", str(ort / "Bau_System.fremd"))
+    # Attrappe der aelteren wurzeln.py: ohne code_grundkopie() und grundkopie_ort().
+    alte = types.SimpleNamespace(ENV_SYSTEM_ORT=wurzeln.ENV_SYSTEM_ORT, systemorte=wurzeln.systemorte)
+    fragen, vorab = kar.fragen_aus_soll(_haken_soll(welt.zeile), "x")
+    assert vorab == {}
+
+    def klon(ordner):
+        (ordner / ".git").mkdir(parents=True)
+        for name in ("codex_user_einstieg.py", "absender_marke_adapter.py"):
+            _schreibe_json(ordner / "scripts" / "hooks" / name, "Attrappe")
+        return ordner
+
+    def pruefe(haken_in):
+        _schreibe_json(welt.system, {"hooks": kar.ks_gruppen(
+            (haken_in / "scripts" / "hooks" / "codex_user_einstieg.py").as_posix())})
+        for modul in (alte, wurzeln):
+            monkeypatch.setitem(sys.modules, "wurzeln", modul)
+            assert [e["ist"] for e in _mitgesendet(fragen, capsys)] == ["vorhanden"]
+
+    alt = klon(ort / "Bau_System.fremd" / "ks-bau" / "_haupt")
+    neu = klon(ort / "ks-bau" / "_haupt")
+    pruefe(alt)                                             # beide stehen: der alte
+    (alt / ".git").rmdir()
+    pruefe(neu)                                             # nur der neue, abgeleitete Ablage
+    eigene = tmp_path.resolve() / "eigen" / "ks-bau" / "_haupt"
+    for name in ("codex_user_einstieg.py", "absender_marke_adapter.py"):
+        _schreibe_json(eigene / "scripts" / "hooks" / name, "Attrappe")
+    monkeypatch.setenv("KS_FREMD_ABLAGE", str(tmp_path / "eigen"))
+    pruefe(eigene)                                          # eigene Ablage: nie der neue Ort
