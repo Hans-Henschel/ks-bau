@@ -1324,7 +1324,12 @@ def test_settings_genau_zwei_neue_wege_deny_unveraendert():
             command='bash "$CLAUDE_PROJECT_DIR/scripts/hooks/nachzug_melder.sh" ' + schalter)]
     assert settings["permissions"]["deny"] == [
         "Read(.env)", "Read(**/.env)", "Read(.env.*)", "Read(**/.env.*)", "Read(*.key)", "Read(**/*.key)",
-        "Read(//g/config.txt)", "Read(~/.pi/agent/auth.json)", "Edit(//**/01_Bau_System/Bau_System/**)",
+        "Read(//g/config.txt)", "Read(~/.pi/agent/auth.json)",
+        # W12-D3 (#6038): feste Anmelde-Orte je Programm aus deny_policy.json, Eintrag `schluessel-orte`
+        "Read(~/.codex/auth.json)", "Read(~/.claude/.credentials.json)",
+        "Read(~/AppData/Roaming/orca/claude-profiles/*/home/.credentials.json)",
+        "Read(~/AppData/Roaming/GitHub CLI/hosts.yml)",
+        "Edit(//**/01_Bau_System/Bau_System/**)",
         "Edit(//**/kalter-stern/_haupt/**)",  # B′8.1
         "Edit(//**/ks-bau/_haupt/**)",  # P-B′8-5
         # SYS-REVIEWBOT-01 B2 (#4979): Deny-Zusatz vertretung_schalter (Bauplan E1, Zusatz nicht tragend)

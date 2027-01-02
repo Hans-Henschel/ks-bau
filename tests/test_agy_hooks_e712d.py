@@ -187,9 +187,41 @@ def test_gate_blockt_schluessel_lesen(pfad):
 
 @pytest.mark.xfail(strict=True, reason="Luecke im Kern: deny_policy.json fuehrt SSH-Schluessel nicht "
                                        "(AGENTS.md: 'sperrt davon nur einen Teil'); Brief E7.12d Test 2 "
-                                       "erwartet deny - Aenderung der Sperrliste ist nicht Teil des Baus")
+                                       "erwartet deny - SSH bewusst nicht gesperrt, Entscheid 2027-01-01")
 def test_gate_blockt_ssh_schluessel():
     assert _gate("read_file", {"Path": "~/.ssh/id_rsa"})  # benutzerpfad-ok: synthetischer Sperrpfad ohne Dateizugriff
+
+
+# W12-D3 (#6038): feste Anmelde-Orte, woertlich im Test (nicht aus deny_policy.json gelesen);
+# `*` der Policy steht hier als Beispielname.
+ANMELDE_ORTE = [
+    "~/.codex/auth.json",  # benutzerpfad-ok: synthetischer Sperrpfad ohne Dateizugriff
+    "~/.claude/.credentials.json",  # benutzerpfad-ok: synthetischer Sperrpfad ohne Dateizugriff
+    "~/AppData/Roaming/orca/claude-profiles/beispiel/home/.credentials.json",  # benutzerpfad-ok: synthetischer Sperrpfad ohne Dateizugriff
+    "~/AppData/Roaming/GitHub CLI/hosts.yml",  # benutzerpfad-ok: synthetischer Sperrpfad ohne Dateizugriff
+]
+
+
+@pytest.mark.parametrize("ort", ANMELDE_ORTE)
+def test_gate_blockt_anmelde_orte(ort):
+    grund = _gate("read_file", {"Path": ort})
+    assert grund and "Geheimnisschutz" in grund, "Anmelde-Ort %s ist lesbar (Urteil: %r)" % (ort, grund)
+    # aufgeloester Benutzerordner und Backslash-Schreibweise sind dasselbe Ziel (E2b).
+    heim = os.path.expanduser("~").replace("\\", "/")  # benutzerpfad-ok: nur Vergleichswert, kein Dateizugriff
+    for form in (heim + ort[1:], (heim + ort[1:]).replace("/", chr(92))):  # benutzerpfad-ok: synthetischer Sperrpfad ohne Dateizugriff
+        urteil = _gate("read_file", {"Path": form})
+        assert urteil and "Geheimnisschutz" in urteil, "Anmelde-Ort %s ist lesbar (Urteil: %r)" % (form, urteil)
+
+
+@pytest.mark.parametrize("pfad", [
+    "~/.codex/config.toml",  # benutzerpfad-ok: synthetischer Nachbarpfad ohne Dateizugriff
+    "~/.claude/settings.json",  # benutzerpfad-ok: synthetischer Nachbarpfad ohne Dateizugriff
+    "~/AppData/Roaming/GitHub CLI/config.yml",  # benutzerpfad-ok: synthetischer Nachbarpfad ohne Dateizugriff
+    "~/.local/share/opencode/opencode.db",  # benutzerpfad-ok: synthetischer Nachbarpfad ohne Dateizugriff
+    "~/.ssh/config",  # benutzerpfad-ok: synthetischer Nachbarpfad ohne Dateizugriff
+])
+def test_gate_laesst_nachbarn_der_anmelde_orte_frei(pfad):
+    assert _gate("read_file", {"Path": pfad}) is None
 
 
 def test_gate_erlaubt_projektdatei_und_unbekanntes_werkzeug():
