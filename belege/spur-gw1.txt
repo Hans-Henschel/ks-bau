@@ -804,3 +804,5 @@
 01:22:34 8536 > tests/test_verteiler.py::test_ignorierte_ergebnisse_gehen_nicht_verloren[neu]
 01:22:42 8536 < tests/test_verteiler.py::test_ignorierte_ergebnisse_gehen_nicht_verloren[neu]
 01:22:42 8536 > tests/test_verteiler.py::test_ignorierte_ergebnisse_gehen_nicht_verloren[geaendert]
+01:22:52 8536 < tests/test_verteiler.py::test_ignorierte_ergebnisse_gehen_nicht_verloren[geaendert]
+01:22:52 8536 > tests/test_verteiler.py::test_ignorierte_ergebnisse_gehen_nicht_verloren[geloescht]
