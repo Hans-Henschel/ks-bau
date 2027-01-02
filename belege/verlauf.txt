@@ -18,3 +18,5 @@
    weg (1732, 792, 'RuntimeBroker.exe', 'running', 11, 0, 9)
    weg (6956, 944, 'sppsvc.exe', 'running', 17, 0, 10)
 00:47:50 cpu=98.8 frei_mb=12621 swap%=0.0 n=154 runner={'Runner.Listener.exe': (1708, 'running', 1), 'Runner.Worker.exe': (1796, 'running', 4)}
+00:48:07 cpu=99.0 frei_mb=12627 swap%=0.0 n=153 runner={'Runner.Listener.exe': (1708, 'running', 1), 'Runner.Worker.exe': (1796, 'running', 4)}
+   weg (4852, 792, 'WmiPrvSE.exe', 'running', 17, 0, 5)
