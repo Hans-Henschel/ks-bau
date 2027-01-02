@@ -57,3 +57,5 @@
    weg (4236, 7688, 'python.exe', 'running', 4, 0, 3)
    weg (2308, 4236, 'python.exe', 'running', 14, 0, 3)
    weg (2440, 2308, 'python.exe', 'running', 4, 0, 3)
+02:32:35 cpu=99.4 frei_mb=12679 swap%=0.0 n=151 runner={'Runner.Worker.exe': (3580, 'running', 5), 'Runner.Listener.exe': (7540, 'running', 1)}
+   weg (816, 4300, 'git-receive-pack.exe', 'running', 10, 0, 4)

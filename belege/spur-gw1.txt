@@ -756,3 +756,5 @@
 02:32:17 7696 > tests/test_verteiler.py::test_pfade_in_verschachteltem_json_werden_uebersetzt[1]
 02:32:25 7696 < tests/test_verteiler.py::test_pfade_in_verschachteltem_json_werden_uebersetzt[1]
 02:32:25 7696 > tests/test_verteiler.py::test_pfade_in_verschachteltem_json_werden_uebersetzt[2]
+02:32:33 7696 < tests/test_verteiler.py::test_pfade_in_verschachteltem_json_werden_uebersetzt[2]
+02:32:33 7696 > tests/test_verteiler.py::test_pfade_in_verschachteltem_json_werden_uebersetzt[5]
