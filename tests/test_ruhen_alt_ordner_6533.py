@@ -212,3 +212,60 @@ def test_zweig_arbeit_uebersteht_den_wechsel(welt, capsys):
     papier = w.papier_soll(w.nr)
     assert git(papier, "rev-parse", "HEAD").strip() == sha
     assert (papier / "arbeit.txt").is_file()
+
+
+def vermerke(w):
+    return [k["body"] for k in w.kommentare if k["body"].startswith("<!-- ks-ruht")]
+
+
+def test_ohne_zweige_meldet_ruht_schon(welt, capsys):
+    w = welt
+    w.anlegen()
+    rc, text = ruhen(w, capsys)
+    assert rc == 0, text
+    assert not w.target.exists() and not lokaler_zweig(w)
+    assert not git(w.origin, "branch", "--list", w.zweig).strip()
+    rc, text = ruhen(w, capsys)
+    assert rc == 0 and "ruht schon" in text, text
+
+
+@pytest.mark.parametrize("stand", ["gelandet", "ungelandet"])
+def test_gelandeter_ks_bau_zweig_setzt_fort(welt, capsys, stand):
+    w = welt
+    w.anlegen()
+    sha = commit(w.target, "arbeit.txt")
+    if stand == "gelandet":
+        git(w.klon, "branch", "ticket/6466-code-rest")
+    w.liste_gekuerzt_nach_rm = True
+    rc, text = ruhen(w, capsys)
+    assert rc != 0 and not w.target.exists() and lokaler_zweig(w), text
+    w.liste_gekuerzt_nach_rm = w.gekuerzt = False
+    if stand == "ungelandet":
+        git(w.klon, "checkout", "-b", "ticket/6466-code-rest")
+        commit(w.klon, "rest.txt")
+        git(w.klon, "checkout", "main")
+        rc, text = ruhen(w, capsys)
+        assert rc != 0 and "nicht eindeutig" in text, text
+        assert lokaler_zweig(w)
+        return
+    rc, text = ruhen(w, capsys)
+    assert rc == 0, text
+    geraeumt(w, sha)
+    rc, text = ruhen(w, capsys)
+    assert rc == 0 and "ruht schon" in text, text
+
+
+def test_alter_vermerk_ohne_weg_wird_ergaenzt(welt, capsys):
+    w = welt
+    w.anlegen()
+    sha = commit(w.target, "arbeit.txt")
+    alt = f"<!-- ks-ruht #{w.nr} {w.zweig}@{sha} -->\nRuhen"
+    w.kommentare.append({"body": alt, "createdAt": NOTIZ})
+    w.liste_gekuerzt_nach_rm = True
+    rc, text = ruhen(w, capsys)
+    assert rc != 0, text
+    w.liste_gekuerzt_nach_rm = w.gekuerzt = False
+    rc, text = ruhen(w, capsys)
+    assert rc == 0, text
+    neue = [v for v in vermerke(w) if v != alt]
+    assert len(neue) == 1 and f"auf {w.nr} --weg ks-bau\n" in neue[0], vermerke(w)

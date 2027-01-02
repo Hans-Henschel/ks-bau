@@ -2718,30 +2718,9 @@ def worktrees(naht, zeit=None, lesend=False, nr=None, sammel=False):
     return list(ziele.values())
 
 
-def ende_naht(naht, nr, *, lesend=False):
-    """#6466: alte Ordner sichtbar machen (ende, #6533 ruhen); Abschluss-Entscheide bleiben im Kern."""
-    from ticket_sitzung import PAPIER_PROJEKT, WERKZEUG_PROJEKT
-    from welle_merge import TICKET_REPO
-    haupt = Path(naht.grundkopie_pfad(PAPIER_PROJEKT))
-    if not _pfad_steht(haupt / ".git"):
-        return naht            # ohne kalter-stern-Hauptordner kein zusaetzlicher Git-Aufruf
-    if _skript_weg(naht) != "ks-bau":
-        return naht
-    umleitung = _AltEndeNaht(naht)
-    ziele = [z for z in worktrees(umleitung, lesend=lesend, nr=str(nr)) if z.nr == str(nr)
-             # ks-bau-Ordner <nr> ohne Ticket-Zweig (HEAD los, fremder Zweig) zaehlt mit
-             or (z.repo is not None and z.pfad.name == str(nr) and _pfad_steht(z.pfad))]
-    alte = [z for z in ziele if z.repo is None]
-    if not alte:
-        return naht
-    if not any(_pfad_steht(z.pfad) for z in alte):
-        print(f"HINWEIS: Ticket #{nr}: alte Registrierung ohne Ordner; ks-bau-Weg unveraendert",
-              file=sys.stderr)
-        return naht
-    if any(z.repo is not None for z in ziele):
-        raise Abbruch(f"Ticket #{nr}: {len(ziele)} passende Worktrees; Ziel nicht eindeutig: "
-                      + ", ".join(str(z.pfad) for z in ziele))
-    _herkunft_pruefen(naht, haupt, TICKET_REPO)
+def _ks_bau_zweige_gelandet(naht, nr):
+    """Vertrag 8 (#6466): ungelandete oder unlesbare ks-bau-Zweige der Nummer sind ein `Abbruch`."""
+    from ticket_sitzung import WERKZEUG_PROJEKT
     klon = Path(naht.grundkopie_pfad(WERKZEUG_PROJEKT))
     ort = f"lokal/origin ticket/{nr}-*"
     try:
@@ -2765,6 +2744,33 @@ def ende_naht(naht, nr, *, lesend=False):
         raise Abbruch(f"ks-bau-Klon {klon}: {ort} nicht als gelandet lesbar: {exc}; "
                       f"origin/main kann veraltet sein: {nachlesen} (git fetch), dann wiederholen; "
                       "nichts geaendert") from exc
+
+
+def ende_naht(naht, nr, *, lesend=False):
+    """#6466: alte Ordner sichtbar machen (ende, #6533 ruhen); Abschluss-Entscheide bleiben im Kern."""
+    from ticket_sitzung import PAPIER_PROJEKT
+    from welle_merge import TICKET_REPO
+    haupt = Path(naht.grundkopie_pfad(PAPIER_PROJEKT))
+    if not _pfad_steht(haupt / ".git"):
+        return naht            # ohne kalter-stern-Hauptordner kein zusaetzlicher Git-Aufruf
+    if _skript_weg(naht) != "ks-bau":
+        return naht
+    umleitung = _AltEndeNaht(naht)
+    ziele = [z for z in worktrees(umleitung, lesend=lesend, nr=str(nr)) if z.nr == str(nr)
+             # ks-bau-Ordner <nr> ohne Ticket-Zweig (HEAD los, fremder Zweig) zaehlt mit
+             or (z.repo is not None and z.pfad.name == str(nr) and _pfad_steht(z.pfad))]
+    alte = [z for z in ziele if z.repo is None]
+    if not alte:
+        return naht
+    if not any(_pfad_steht(z.pfad) for z in alte):
+        print(f"HINWEIS: Ticket #{nr}: alte Registrierung ohne Ordner; ks-bau-Weg unveraendert",
+              file=sys.stderr)
+        return naht
+    if any(z.repo is not None for z in ziele):
+        raise Abbruch(f"Ticket #{nr}: {len(ziele)} passende Worktrees; Ziel nicht eindeutig: "
+                      + ", ".join(str(z.pfad) for z in ziele))
+    _herkunft_pruefen(naht, haupt, TICKET_REPO)
+    _ks_bau_zweige_gelandet(naht, nr)
     return umleitung
 
 
@@ -5851,7 +5857,9 @@ def _ruhe_vermerk(naht, nr, lage, sicherungen, wort):
     # `sha is None`: reine Marke ohne Kopf (B'7.3b (e): `ks-bau:kein-zweig` haelt den Weg `ks-bau` lesbar, auch wenn die
     # Code-Seite nichts Ungelandetes trug)
     paare = {name if sha is None else f"{name}@{sha}" for _, name, sha in sicherungen} or {RUHE_KEIN_ZWEIG}
-    if any(paare <= m for m in _ruht_marken(lage.kommentare, nr)):
+    alt = isinstance(naht, _AltEndeNaht)        # #6533: dann zaehlt nur ein Vermerk mit `--weg ks-bau`
+    passend = [k for k in lage.kommentare if not alt or "--weg ks-bau" in k["body"]]
+    if any(paare <= m for m in _ruht_marken(passend, nr)):
         return True
     try:
         text = f"<!-- ks-ruht #{nr} {' '.join(sorted(paare))} -->\n"
@@ -5862,7 +5870,7 @@ def _ruhe_vermerk(naht, nr, lage, sicherungen, wort):
                 text += f"Gesichert: {name}@{sha}\n"
         if not sicherungen:
             text += "Kein ungelandeter Zweig, nichts zu sichern.\n"
-        weg = " --weg ks-bau" if isinstance(naht, _AltEndeNaht) else ""
+        weg = " --weg ks-bau" if alt else ""
         text += f"Wiederaufnahme: python scripts/orca_ticket.py auf {nr}{weg}\n"
         import absender_vormerkung
         naht.gh("issue", "comment", nr, "--body", absender_vormerkung.mit_sitzungsmarke(text))
@@ -6209,7 +6217,9 @@ def fern_ruhen(naht, args):
         return lauf(False)
     except _FernOrdnerFehlt as exc:
         ordnerlos_pruefen(naht, nr, "ruhen", rest_rechner=exc.umgebung, abwesend=exc.abwesend)
-        _, hinweis = _ruhe_ordnerlos_weg(naht, nr)      # unklarer Weg bricht hier ab, vor dem zweiten Terminal
+        weg, hinweis = _ruhe_ordnerlos_weg(naht, nr)    # unklarer Weg bricht hier ab, vor dem zweiten Terminal
+        if weg is None:
+            raise Abbruch(_alt_aufruf(naht, "ruhen", nr))
         if hinweis is not None:
             print(hinweis, file=sys.stderr)
         return lauf(True)
@@ -6551,6 +6561,15 @@ def _ruhe_ordnerlos_weg(naht, nr):
     try:
         weg = _ordnerlos_weg(naht, nr)
     except Abbruch as exc:
+        from ticket_sitzung import WegGemischt
+        # #6533: gelandeter ks-bau-Zweig neben den kalter-stern-Resten; ungelandet oder unlesbar bleibt beim Abbruch unten
+        if (isinstance(exc.__cause__, WegGemischt) and _skript_weg(naht) == "ks-bau"
+                and _weg_schon_alt(naht, nr, [])):
+            try:
+                _ks_bau_zweige_gelandet(naht, nr)
+            except Abbruch:
+                raise exc
+            return "alt", None
         # Sammel-Nachbesserung 2 (cr-3): ein unlesbarer Klon sperrt kein eindeutig altes Ticket (Alt-Vermerk ohne `ks-bau:`-Paar);
         # ein Widerspruch ("nicht eindeutig") und jedes andere Ticket bleiben Abbruch.
         if "nicht bestimmbar" in str(exc) and _weg_schon_alt(naht, nr, []):
@@ -6559,6 +6578,9 @@ def _ruhe_ordnerlos_weg(naht, nr):
             weg = "alt"
         else:
             raise
+    # #6533: fertig geruht ohne jeden Zweig, dann belegt allein der Ruhe-Vermerk den Alt-Weg
+    if weg is None and _skript_weg(naht) == "ks-bau" and _weg_schon_alt(naht, nr, []):
+        weg = "alt"
     return weg, hinweis
 
 

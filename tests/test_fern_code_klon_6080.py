@@ -137,15 +137,22 @@ def test_6080_ruhen_ordnerlos_waehlt_nach_weg(fern, ordnerlos, monkeypatch, caps
         return weg
 
     monkeypatch.setattr(ot, "_ordnerlos_weg", erkenne)
+    # Wie die echte Naht: ohne Weg fragt ruhen den Papier-Ort ab (#6533).
+    monkeypatch.setattr(fern, "papier_soll", lambda nr: Path("D:/test/papier") / nr, raising=False)
     if weg == "unklar":
         with pytest.raises(ot.Abbruch) as exc:
             lauf(fern, "ruhen")
         assert exc.value is fehler
         assert sum(c[:2] == ("terminal", "create") for c in fern.calls) == 1
+    elif weg is None:
+        # V7 (#6533): ohne erkannten Weg Abbruch am Aufrufer statt zweitem Terminal.
+        with pytest.raises(ot.Abbruch, match="kalter-stern-Hauptordner"):
+            lauf(fern, "ruhen")
+        assert sum(c[:2] == ("terminal", "create") for c in fern.calls) == 1
     else:
         with pytest.raises(GrenzeErreicht):
             lauf(fern, "ruhen")
-        # V7 (#6533): ruhen nimmt in beiden Laeufen den ks-bau-Code, auch bei Weg alt/None.
+        # V7 (#6533): ruhen nimmt in beiden Laeufen den ks-bau-Code, auch bei Weg alt.
         erwartet = "bau"
         t = terminal(fern, 1)
         assert t[t.index("--worktree") + 1] == "path:D:/test/" + erwartet
