@@ -162,3 +162,5 @@
 01:08:23 4232 > tests/test_verteiler.py::test_verlorene_einreich_antwort_erzeugt_keinen_zweiten_auftrag[True]
 01:08:33 4232 < tests/test_verteiler.py::test_verlorene_einreich_antwort_erzeugt_keinen_zweiten_auftrag[True]
 01:08:33 4232 > tests/test_verteiler.py::test_verlorene_einreich_antwort_erzeugt_keinen_zweiten_auftrag[False]
+01:08:43 4232 < tests/test_verteiler.py::test_verlorene_einreich_antwort_erzeugt_keinen_zweiten_auftrag[False]
+01:08:43 4232 > tests/test_verteiler.py::test_gewoehnliches_wort_ist_kein_ziel
