@@ -1550,6 +1550,10 @@ class TestB2AgyRolleLabel(unittest.TestCase):
 
         def fake_spawn(argv, stdin, timeout, **kw):
             captured["argv"] = list(argv)
+            # #6530: ohne Ladebeleg im Protokoll zaehlt ein agy-Pruefer-Lauf nicht.
+            if "--log-file" in argv:
+                Path(argv[argv.index("--log-file") + 1]).write_text(
+                    "loaded 1 named hooks\n")
             return "VERDIKT GO\n", "", 0
 
         cli_adapter._spawn = fake_spawn
@@ -1561,8 +1565,13 @@ class TestB2AgyRolleLabel(unittest.TestCase):
         args = Namespace(cli=cli, model=model, prompt_file=tf.name,
                          effort=None, timeout=0, rolle=rolle)
         try:
-            with contextlib.redirect_stdout(io.StringIO()), \
+            # #6530: Protokoll-Ort und Home-Haken des Rechners gehoeren nicht zum Test.
+            with tempfile.TemporaryDirectory() as ort, \
+                    pytest.MonkeyPatch.context() as mp, \
+                    contextlib.redirect_stdout(io.StringIO()), \
                     contextlib.redirect_stderr(io.StringIO()):
+                mp.setattr(cli_adapter, "AGY_PROMPT_DIR", Path(ort) / "agy")
+                mp.setattr(cli_adapter, "echtes_home", lambda: Path(ort) / "heim")
                 code = cli_adapter.cmd_run(args)
         finally:
             cli_adapter._spawn = orig_spawn

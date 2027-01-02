@@ -20,7 +20,10 @@ import cli_adapter as ca  # noqa: E402
 
 def _erlaubt(argv):
     i = argv.index("--settings")
-    return json.loads(argv[i + 1])["permissions"]["allow"]
+    # #6530: jede command-Erlaubnis (heute eine Regex) zaehlt als `command(*)`, damit die
+    # "keine Befehle"-Pruefungen nicht leer gruen werden.
+    return ["command(*)" if r.startswith("command(") else r
+            for r in json.loads(argv[i + 1])["permissions"]["allow"]]
 
 
 def _haken_datei(ordner, befehl):

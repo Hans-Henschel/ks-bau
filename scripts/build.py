@@ -669,6 +669,12 @@ def run_adapter(cli, model, prompt_file, timeout, effort=None,
         ausfall = meta.get("werkzeug_ausfall")
         if isinstance(ausfall, str) and ausfall.startswith("KS-GATE-AUSFALL"):
             res["werkzeug_ausfall"] = ausfall
+        waechter = meta.get("agy_waechter")
+        if isinstance(waechter, dict) and waechter.get("ausfaelle"):
+            res["agy_waechter"] = waechter
+            sys.stderr.write("WAECHTER-AUSFALL: agy-Haken im Bau %s-mal ausgefallen - diese "
+                             "Aufrufe liefen nur mit den --settings-Regeln (%s).\n"
+                             % (waechter["ausfaelle"], waechter.get("protokoll")))
         # Adapter-owned metadata, never parsed from the model's raw_output.
         res["adapter_dateien"] = meta.get("adapter_dateien", {})
         # W-KONT-4-INTEG B1: die strukturierten Fehlerfelder des Adapters
@@ -1792,6 +1798,7 @@ def cmd_build(args):
     args._bericht_pfade = []
     args._bericht_quittung = False
     args._bericht_ausgabe = None
+    args._agy_waechter = None
     # W-TESTGATE-LASTSICHT-1 / GL-18: Set-Zuordnung VOR jedem Vorlauf/git-Start (die
     # Messung laeuft seit main()-Beginn; spaeter gesetzt, stuende CPU unter dem
     # abgeleiteten Set und wird nicht umgebucht). Vorrang: --set-id > KS_SET_ID >
@@ -1850,6 +1857,8 @@ def _schreibe_bau_bericht(args, exit_code):
                   "quittung": receipt, "gemeldet": paths,
                   "erfolg": receipt and bool(paths),
                   "ausgabe": str(Path(ausgabe).resolve()) if ausgabe is not None else None}
+        if getattr(args, "_agy_waechter", None):  # #6530: Haken-Ausfall im Bau
+            record["agy_waechter"] = args._agy_waechter
         directory = wurzeln.runtime_pfad(root, "bau_berichte")
         directory.mkdir(parents=True, exist_ok=True)
         from bau_umfang import bericht_sperre
@@ -2215,7 +2224,8 @@ def _weiterzieh_zuege(args, ausschluss, wahl_bericht, leere_konten, benutzt,
                 vorgaenger=copy.copy(vorgaenger), kontext=kontext)
         finally:
             if bericht_args is not None:
-                for name in ("_bericht_pfade", "_bericht_quittung", "_bericht_ausgabe"):
+                for name in ("_bericht_pfade", "_bericht_quittung", "_bericht_ausgabe",
+                             "_agy_waechter"):
                     if hasattr(args, name):
                         setattr(bericht_args, name, getattr(args, name))
         if ergebnis != EX_KONTINGENT:
@@ -2497,6 +2507,7 @@ def _cmd_build_inner_lauf(args, task_text, out_dir, welle_id, set_id, main_root,
         stand_vorher = _git_stand(out_dir)
         res = run_adapter(args.cli, args.model, tmp, args.timeout, args.effort,
                           **marker_kwargs)
+        args._agy_waechter = res.get("agy_waechter")
     finally:
         if tmp and os.path.exists(tmp):
             try:
@@ -2844,7 +2855,8 @@ def _cmd_build_inner_lauf(args, task_text, out_dir, welle_id, set_id, main_root,
         "run_status": res.get("run_status"),
         "abbruch_grund": res.get("abbruch_grund"),
     }
-    for key in ("thinking_verlangt", "thinking_gemessen", "thinking_abweichung"):
+    for key in ("thinking_verlangt", "thinking_gemessen", "thinking_abweichung",
+                "agy_waechter"):
         if key in res:
             report[key] = res[key]
     sys.stdout.write(json.dumps(report, ensure_ascii=False) + "\n")

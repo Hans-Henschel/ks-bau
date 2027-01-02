@@ -7,6 +7,7 @@ dokumentiert den Beleg in der Welle-Bilanz. Hier werden argv und Hinweis geprüf
 """
 
 import json
+import os
 import subprocess
 
 import pytest
@@ -124,8 +125,11 @@ def test_beispiel_2_adapter_riegel_grund_laut_abschluss_unveraendert(
 def test_beispiel_3_agy_zeitgrenze_explizit_null():
     """Der >5-Minuten-Messteil gehört zu E1, nicht zum Unit-Test."""
     argv = ca._agy_argv("agy", "gemini-fake", prompt_text="Prüfe.", timeout=0)
+    # #6530: Profil `lese` samt den Geheimnis-Sperren des Arbeitsordners.
+    satz = ca._agy_inline_settings("lese")
+    satz["permissions"]["deny"] += ca._agy_ort_sperren("lese", os.getcwd(), ca._REPO_ROOT)
     assert argv == ["agy", "--model", "gemini-fake", "--output-format",
-                    "stream-json", "--settings", json.dumps(ca._agy_inline_settings("lese")),
+                    "stream-json", "--settings", json.dumps(satz),
                     "--print-timeout", "0s", "-p", "Prüfe."]
 
 
