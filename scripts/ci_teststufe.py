@@ -41,8 +41,6 @@ Exit 1 (fail-closed), `KS_TEIL` ausserhalb 1..N: Exit 1.
 `KS_TEILE_SCHWER` (leer = 0, unveraendert) trennt bei > 0 nach Klasse:
 >= 60 Worker-s (E-D) auf die letzten schweren Teile, Rest einschliesslich
 unbekannter Dauern auf die ersten Teile. Weniger Dateien als Teile: Exit 1.
-Uebergang #6512: Ohne Klassentrennung bekommt `tests/test_verteiler.py` ab 20
-Teilen Teil 1 allein (unbekannte Dauer: 0); Rueckbau, sobald die Ursache behoben ist.
 """
 from __future__ import annotations
 
@@ -61,11 +59,6 @@ DAUER_DATEI = ROOT / "scripts" / "testdauer_je_datei.json"
 # GitHub-Weg gibt KS_TEILE selbst (Werkstatt 5; ks-bau-pruefung 20 bzw. 5 auf dem Mini).
 TEILE_VORGABE = 2
 SCHWER_DATEI_S = 60  # E-D, W3-E2: bekannte Dauer >= 60 Worker-s laeuft hosted.
-# Übergang #6512 (Wert | Quelle | Folge): tests/test_verteiler.py, 20 Teile |
-# Auftrag #6512, allein gruen statt Haenger in Mischung | Teil 1 allein, Rest auf N-1;
-# Rückbau, sobald die Ursache behoben ist.
-VERTEILER_DATEI = "tests/test_verteiler.py"
-VERTEILER_ALLEIN_AB_TEILE = 20
 if str(ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(ROOT / "scripts"))
 
@@ -213,18 +206,8 @@ def haelften_schreiben(auswahl: list[str], art: str, dauern: dict[str, float],
         hosted, hosted_s = teile_nach_dauer(schwer, dauern, teile_schwer)
         haelften, summen = lokale + hosted, lokal_s + hosted_s
     else:
-        if VERTEILER_DATEI in auswahl and teile >= VERTEILER_ALLEIN_AB_TEILE:
-            if len(set(auswahl)) != len(auswahl):
-                raise StufenFehler("Auswahl enthaelt doppelte Testdateien")
-            rest = [d for d in auswahl if d != VERTEILER_DATEI]
-            rest_teile, rest_summen = teile_nach_dauer(rest, dauern, teile - 1)
-            haelften = [[VERTEILER_DATEI]] + rest_teile
-            summen = [round(dauern.get(VERTEILER_DATEI, 0) * 10)] + rest_summen
-        else:
-            haelften, summen = teile_nach_dauer(auswahl, dauern, teile)
-    ohne = sorted(d for d in set(auswahl) - set(dauern)
-                  if not (d == VERTEILER_DATEI and not teile_schwer
-                          and teile >= VERTEILER_ALLEIN_AB_TEILE))
+        haelften, summen = teile_nach_dauer(auswahl, dauern, teile)
+    ohne = sorted(set(auswahl) - set(dauern))
     if ohne:
         _log(f"Teile: {len(ohne)} Dateien ohne Dauer (zaehlen mit dem Mittelwert): " + ", ".join(ohne))
     pfade = []
