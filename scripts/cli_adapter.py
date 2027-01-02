@@ -2193,8 +2193,9 @@ def _agy_treue_haken_anlegen(jobordner):
     skript = AGY_HAKEN_SKRIPT.as_posix()
     if " " in skript:
         skript = '"%s"' % skript
-    # Zeitgrenze 15 s wie die .agents/hooks.json des Repos.
-    haken = {"type": "command", "command": "python " + skript, "timeout": 15}
+    # E11: 45 s, weil der Rechner bis 28 s keine Programme startete (#6530) und agy
+    # ab 1.6 bei Zeitueberschreitung durchlaesst; ein haengender Haken kostet bis 45 s.
+    haken = {"type": "command", "command": "python " + skript, "timeout": 45}
     (ordner / "hooks.json").write_text(json.dumps(
         {"ks-treue": {"PreToolUse": [{"matcher": "*", "hooks": [haken]}]}}), encoding="utf-8")
     ok, grund = _agy_haken_aktiv(jobordner)
@@ -2394,7 +2395,10 @@ def _agy_argv(exe, model, effort=None, rolle=None, prompt_text=None,
             % (abs_pfad, "" if befehle else " KEIN Terminal, KEIN run_command."))
 
     argv = [exe, "--model", model_name, "--output-format", "stream-json"]
-    argv += _add_dir_argv("agy", control_root)
+    # #6477 E9: Treue ohne Steuerbaum - dessen Haken wuerde mitgeladen und belegte
+    # den fehlenden eigenen Haken ("loaded <n>" zaehlt nur).
+    if treue_papiere is None:
+        argv += _add_dir_argv("agy", control_root)
     # #3126 E3a: Traegt der Modellname die Stufe (`gemini-4-neon-medium`), gilt sie;
     # agy lehnt `--model …-low --effort high` ab (Beleg 3126_pruefer_messung,
     # e3a_ergebnis.md). Dann kein `--effort`, laut vermerkt statt still verworfen.
@@ -7361,7 +7365,11 @@ def cmd_run(args):
                         "protokoll": agy_protokoll if behalten else None}
         # Ein Ausfall zaehlt immer; fehlender Ladebeleg nur bei sonst gruenem Lauf mit
         # Befehlen oder begrenztem Lesen (#6477 E4).
-        if (abbruch_grund is None and not getattr(args, "erlaube_datei_schreiben", False)
+        # E8: bei begrenztem Lesen verdeckt "unbekanntes Ereignis" den Ausfall nicht,
+        # denn kontra.py zaehlt diesen Grund als Antwort.
+        if ((abbruch_grund is None
+             or (begrenztes_lesen and abbruch_grund == "agy_unbekanntes_ereignis"))
+                and not getattr(args, "erlaube_datei_schreiben", False)
                 and (ausfaelle or (not geladen
                                    and (begrenztes_lesen or _agy_befehl_erlaubt(argv))
                                    and returncode == 0 and stdout.strip()))):

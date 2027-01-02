@@ -278,9 +278,9 @@ def pruef_verhalten(pruef_art):
 def _erlaubte_lese_clis(pruef_art, cli_filter=None, wahl=False):
     """Strukturell erlaubte CLIs fuer Pruef-Arten mit begrenztem Lesen (oder None).
 
-    Trennt das feste Leseprofil (CLIs ausserhalb `TREUE_CLIS`, z. B. `agy` mit
-    `pruefung` fuer plan und audit, Ticket #3126) von der Laufzeit-Diagnose innerhalb
-    `TREUE_CLIS` (W-PRF-Z1 E2: `cli_filter` bleibt dort Diagnose).
+    Trennt die strukturelle Sperre (CLIs ausserhalb `TREUE_CLIS`) von der
+    Laufzeit-Diagnose innerhalb `TREUE_CLIS` (W-PRF-Z1 E2: `cli_filter` bleibt dort
+    Diagnose).
     `wahl=True` (Prueferwahl/Paarung): nur die CLIs ausserhalb `TREUE_CLIS` sind
     strukturell gesperrt; die engere opencode/pi-Grenze fuer `papiere_und_stand`
     bleibt Laufzeit-Diagnose in `cmd_check`.
@@ -5834,6 +5834,9 @@ def cmd_check(args, register=None):
             # benannter Vor-Start-Fehler, kein Anlass für Volltexttransport.
             raise PapierFassungFehler("Papier-Auftrag nicht anlegbar: %s" % exc) from exc
 
+    # #6477 E10: Wiederholungen je Platz; sie verschieben die Nummern der Ersatz-Runden.
+    wiederholt = {}
+
     def _lauf(schluessel, cli, model, effort, platz, versuch):
         """Ein Pruefer-Slot: laufen lassen, danach IMMER aus dem Register raus.
 
@@ -5871,7 +5874,7 @@ def cmd_check(args, register=None):
             "pruefung_id": pruefung_id,
             "pruef_runde": pruef_runde,
             "pruef_platz": str(platz),
-            "pruef_versuch": str(versuch),
+            "pruef_versuch": str(versuch + wiederholt.get(platz, 0)),
         }
         if gruende.get((cli, model)):
             pruef_kennung["wahl_grund"] = gruende[(cli, model)]
@@ -5923,6 +5926,9 @@ def cmd_check(args, register=None):
                                  % (cli, model, grund))
                 register.austragen(schluessel)
                 _papier_fassungen_pruefen(papier_fassungen)
+                wiederholt[platz] = wiederholt.get(platz, 0) + 1
+                if "pruef_versuch" in kennung:
+                    kennung["pruef_versuch"] = str(versuch + wiederholt[platz])
                 result = starten()
                 if isinstance(result, dict):
                     result["waechter_wiederholt"] = True
@@ -5981,7 +5987,9 @@ def cmd_check(args, register=None):
                     # Identitaet aus Slot/Versuch, nicht aus Fertig-Reihenfolge.
                     audit_lauf.sichern(
                         _judge(result, rohtext_ungekuerzt=True),
-                        nummer="r%s-s%s-v%s" % (runde_nr, plaetze[idx], versuche[idx]))
+                        nummer="r%s-s%s-v%s" % (
+                            runde_nr, plaetze[idx],
+                            versuche[idx] + wiederholt.get(plaetze[idx], 0)))
                 ergebnisse[f] = result
 
             while offen:

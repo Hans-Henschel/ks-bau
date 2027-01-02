@@ -70,7 +70,8 @@ def test_waechter_ohne_schalter_unveraendert(monkeypatch, tmp_path):
     assert _urteil(job, "read_file", {"Path": str(job / ".env")})
 
 
-def _treue_lauf(monkeypatch, tmp_path, capsys, protokoll=schicht.GELADEN, prompt="Pruefe.\n"):
+def _treue_lauf(monkeypatch, tmp_path, capsys, protokoll=schicht.GELADEN, prompt="Pruefe.\n",
+                unbekanntes_ereignis=False):
     """Echter cmd_run mit pruef_art=treue bis _spawn; liefert (rc, Ausgabe, Aufrufe)."""
     job, papiere = _papiere(tmp_path)
     monkeypatch.chdir(tmp_path)
@@ -84,6 +85,8 @@ def _treue_lauf(monkeypatch, tmp_path, capsys, protokoll=schicht.GELADEN, prompt
         aufrufe.append((argv, kw))
         with open(argv[argv.index("--log-file") + 1], "w", encoding="utf-8") as fh:
             fh.write(protokoll)
+        if unbekanntes_ereignis:  # Merker, den der echte Zeilen-Leser in _spawn setzt
+            kw["puls"].lauf_unauswertbar = True
         return "GO\n", "", 0
 
     monkeypatch.setattr(ca, "_spawn", fake_spawn)
@@ -107,7 +110,8 @@ def test_adapter_startet_treue_nur_mit_haken(monkeypatch, tmp_path, capsys):
     argv, kw = aufrufe[0]
     haken = json.loads((job / ".agents" / "hooks.json").read_text(encoding="utf-8"))
     (gruppe,) = haken["ks-treue"]["PreToolUse"]
-    assert gruppe["matcher"] == "*" and gruppe["hooks"][0]["timeout"] == 15
+    # 45 s ist eine fachliche Vorgabe (E11, Messung #6530: bis 28 s), keine Gruen-Reparatur.
+    assert gruppe["matcher"] == "*" and gruppe["hooks"][0]["timeout"] == 45
     assert "\\" not in gruppe["hooks"][0]["command"]
     assert ca._agy_haken_aktiv(job) == (True, None)
     assert json.loads(kw["extra_env"][gate.TREUE_ENV]) == [str(p.resolve()) for p in papiere]
@@ -143,6 +147,29 @@ def test_fehlender_ladebeleg_zaehlt_als_ausfall(monkeypatch, tmp_path, capsys):
     assert meta["abbruch_grund"] == "agy_waechter_nicht_messbar"
 
 
+def test_unbekanntes_ereignis_verdeckt_keinen_ausfall(monkeypatch, tmp_path, capsys):
+    for name, protokoll, grund in (
+            ("heil", schicht.GELADEN, "agy_unbekanntes_ereignis"),
+            ("ausfall", schicht.GELADEN + schicht.AUSFALL, "agy_waechter_ausfall"),
+            ("ungeladen", "", "agy_waechter_nicht_messbar")):
+        (tmp_path / name).mkdir()
+        _, aus, _, _, _ = _treue_lauf(monkeypatch, tmp_path / name, capsys,
+                                      protokoll=protokoll, unbekanntes_ereignis=True)
+        meta = json.loads(aus.out[aus.out.index("{"):])["meta"]
+        assert meta["abbruch_grund"] == grund, name
+        assert meta["run_status"] == "run_error", name
+
+
+def test_ladebeleg_gilt_nur_fuer_eigenen_haken(monkeypatch, tmp_path, capsys):
+    # Ein zweiter Arbeitsordner laedt dessen Haken mit und taeuscht den Ladebeleg vor.
+    _, _, aufrufe, job, _ = _treue_lauf(monkeypatch, tmp_path, capsys)
+    assert "--add-dir" not in aufrufe[0][0]
+    schicht._heim(monkeypatch, tmp_path)
+    argv = ca._agy_argv("agy", "m", prompt_text="x", timeout=0, workspace_root=str(job),
+                        control_root=str(job))
+    assert argv[argv.index("--add-dir") + 1] == str(job)  # plan/audit unveraendert
+
+
 def _befund(cli, model, grund):
     return {"cli": cli, "model": model, "adapter_exit": 1 if grund else 0,
             "returncode": 0, "raw_output": "" if grund else "VERDIKT: GO",
@@ -150,9 +177,10 @@ def _befund(cli, model, grund):
             "run_status": "run_error" if grund else "ok"}
 
 
-@pytest.mark.parametrize("ausfaelle", [1, 2])
-def test_waechter_ausfall_einmal_wiederholt_dann_naechster(monkeypatch, welt, capsys,
-                                                           ausfaelle):
+def _treue_check(monkeypatch, welt, capsys, ausfaelle):
+    """Echter cmd_check mit treue; `agy` faellt `ausfaelle`-mal aus.
+
+    Liefert (Starts als (cli, (Platz, Versuch)), Ausgabe, Bericht)."""
     _leser(monkeypatch, _stand(_zeile(prozent=10)))  # alle Konten frei
     # H5: Laufprotokoll und Befund-Akten des echten Rechners bleiben unberuehrt.
     monkeypatch.setattr(gc.lauf_log, "_RUNTIME_DIR", welt / "runtime")
@@ -166,9 +194,12 @@ def test_waechter_ausfall_einmal_wiederholt_dann_naechster(monkeypatch, welt, ca
     starts = []
 
     def adapter(cli, model, *a, **kw):
-        starts.append(cli)
-        aus = cli == "agy" and starts.count("agy") <= ausfaelle
-        return _befund(cli, model, "agy_waechter_ausfall" if aus else None)
+        kennung = (kw["pruef_platz"], kw["pruef_versuch"])
+        starts.append((cli, kennung))
+        aus = cli == "agy" and [c for c, _ in starts].count("agy") <= ausfaelle
+        befund = _befund(cli, model, "agy_waechter_ausfall" if aus else None)
+        befund["pruef_platz"], befund["pruef_versuch"] = kennung  # wie run_adapter
+        return befund
 
     monkeypatch.setattr(gc, "run_adapter", adapter)
     prompt, konzept, plan = (welt / n for n in ("prompt.md", "k.md", "p.md"))
@@ -182,8 +213,26 @@ def test_waechter_ausfall_einmal_wiederholt_dann_naechster(monkeypatch, welt, ca
         _rotation_pfad=str(welt / "rotation.json"))
     gc.cmd_check(args)
     aus = capsys.readouterr()
-    bericht = json.loads(aus.out[aus.out.index("{"):])
-    assert starts.count("agy") == 2, starts
+    return starts, aus, json.loads(aus.out[aus.out.index("{"):])
+
+
+@pytest.mark.parametrize("ausfaelle", [1, 2])
+def test_wiederholung_hat_eigene_versuchs_kennung(monkeypatch, welt, capsys, ausfaelle):
+    starts, _, bericht = _treue_check(monkeypatch, welt, capsys, ausfaelle)
+    kennungen = [k for _, k in starts]
+    assert len(set(kennungen)) == len(kennungen), starts
+    erster, zweiter = [k for c, k in starts if c == "agy"]
+    assert erster[0] == zweiter[0] and int(zweiter[1]) > int(erster[1])
+    # Das Urteil haengt am gueltigen Lauf: zweiter Lauf, sonst der spaetere Ersatz.
+    (platz,) = [f for f in bericht["findings"] if f["pruef_platz"] == erster[0]]
+    assert int(platz["pruef_versuch"]) == int(zweiter[1]) + (ausfaelle - 1), starts
+
+
+@pytest.mark.parametrize("ausfaelle", [1, 2])
+def test_waechter_ausfall_einmal_wiederholt_dann_naechster(monkeypatch, welt, capsys,
+                                                           ausfaelle):
+    starts, aus, bericht = _treue_check(monkeypatch, welt, capsys, ausfaelle)
+    assert [c for c, _ in starts].count("agy") == 2, starts
     assert aus.err.count("laeuft genau einmal erneut") == 1
     endpaar = [f["cli"] for f in bericht["findings"]]
     if ausfaelle == 1:
