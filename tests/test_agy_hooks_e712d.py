@@ -473,7 +473,7 @@ def stop(tmp_path):
 
 def test_stop_fehlende_marke_haelt_offen(stop):
     aus = stop.zug("Alles gebaut.")
-    assert aus["decision"] == "continue" and "FERTIG:" in aus["reason"]
+    assert aus["decision"] == "continue" and "nur die Marke fehlt" in aus["reason"]     # #5594 L3
     assert stop.sendungen() == []
     # zweiter Durchlauf: der Bericht-Waechter blockt nicht noch einmal
     assert stop.zug("Alles gebaut.", continuationActive=True) == {"decision": ""}

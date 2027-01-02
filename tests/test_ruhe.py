@@ -87,8 +87,12 @@ def bericht(ordner, capsys, text, **extra):
 def test_b4_ohne_marke_einmal_zurueck(ordner, capsys):
     ordner.rolle("ticket")
     aus = json.loads(bericht(ordner, capsys, "Ich habe etwas getan."))
+    # Ohne Sitzungs-Kennung gibt es keinen Merker: der Halt verlangt die Neufassung.
     assert aus["decision"] == "block" and "Marke zuerst" in aus["reason"]
     assert bericht(ordner, capsys, "Ich habe etwas getan.", stop_hook_active=True) == ""
+    # #5594 L3: mit Sitzungs-Kennung verlangt er nur die Marke.
+    aus = json.loads(bericht(ordner, capsys, "Ich habe etwas getan.", session_id="b4"))
+    assert "nur die Marke fehlt" in aus["reason"] and "neu, die Marke" not in aus["reason"]
 
 
 @pytest.mark.parametrize("text", ["ZWISCHENSTAND: x", "BLOCKER: y", "ENTSCHEIDUNG: z",
@@ -132,6 +136,8 @@ def test_bericht_ueber_main_exit_0(ordner, capsys, monkeypatch):
 def test_b6_b7_rollen_datei_und_texte():
     rolle = (REPO / ".opencode" / "agent" / "ks-ticket.md").read_text(encoding="utf-8")
     assert "öffnest keine anderen Tickets" in rolle and "`ENTSCHEIDUNG:`" in rolle
+    assert "steht nach der Marke nichts" not in rolle and "Eine Marke steht nie ohne Inhalt." in rolle
+    assert "Antworte nur mit der verlangten Zeile, schreibe den Bericht nicht neu." in rolle
     assert "nennst weder ein Ticket noch einen Titel noch ein Ziel" in rolle
     kern = (REPO / "AGENTS.md").read_text(encoding="utf-8")
     assert "nennen die Folge-Optionen keine anderen Tickets und keinen Weiterweg mit ihnen" in kern
