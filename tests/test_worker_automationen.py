@@ -220,7 +220,7 @@ def test_zeigen_neuerungen_bericht_ausserhalb_zeitplan(plan):
 def test_karte_unlesbar_ist_laut():
     def kaputt():
         raise RuntimeError("weg")
-    with pytest.raises(WorkerFehler, match="Modellkarte unlesbar"):
+    with pytest.raises(WorkerFehler, match="Bot-Wecker-Wahl fehlgeschlagen: weg"):
         wau.modell_waehlen(kaputt)
 
 

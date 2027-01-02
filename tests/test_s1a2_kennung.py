@@ -149,7 +149,7 @@ class TestAbnahmeReichtDurch(unittest.TestCase):
     def _argv(self, **kw):
         fang = _ArgvFang()
         with mock.patch.object(abnahme_router_matrix, "_run", fang.als_run):
-            abnahme_router_matrix.ask("claude", "m", "frage", 0, **kw)
+            abnahme_router_matrix.ask("claude", "claude-haiku-5-5", "frage", 0, **kw)
         return fang.argv
 
     def test_ohne_kennung_unveraendert(self):
@@ -276,13 +276,14 @@ class TestAutoSetIdMerkerInvariante(unittest.TestCase):
         self.prompt.write_text("hi", encoding="utf-8")
 
     def _sperrtafel_aufrufe(self, **extra):
-        basis = dict(cmd="run", cli="claude", model="m",
+        basis = dict(cmd="run", cli="claude", model="claude-haiku-5-5", lauf_rolle="helfer",
                      prompt_file=str(self.prompt), timeout=0, effort=None,
                      rolle=None, welle_id=None, set_id=None, main_root=None,
                      puls_datei=None)
         basis.update(extra)
         args = argparse.Namespace(**basis)
         aufrufe = []
+        starts = []
         echtes_run = cli_adapter.lastsicht.run
 
         def _fang_run(fabrik, argv, *a, **kw):
@@ -291,13 +292,20 @@ class TestAutoSetIdMerkerInvariante(unittest.TestCase):
             return echtes_run(fabrik, argv, *a, **kw)
 
         def _fake_spawn(argv, prompt_text, timeout, **kw):
+            starts.append(argv)
             self.assertNotIn("on_start", kw)
             return ("{}", "", 0)
 
-        with mock.patch.object(cli_adapter, "_spawn", _fake_spawn), \
+        # Dateigrenze: unabhaengig von KS_-Variablen und Papier-Worktrees des Rechners.
+        wurzel = self._tmp.name
+        w = wurzeln.Wurzeln(wurzel, wurzel, wurzel, wurzel,
+                           {n: wurzeln.QUELLE_PARAMETER for n in wurzeln.WURZEL_NAMEN}, (), wurzel)
+        with mock.patch.object(cli_adapter.wurzeln, "aufloesen", lambda *a, **k: w), \
+             mock.patch.object(cli_adapter, "_spawn", _fake_spawn), \
              mock.patch.object(cli_adapter, "_resolve_bin", lambda cli: "bin"), \
              mock.patch.object(cli_adapter.lastsicht, "run", _fang_run):
-            cli_adapter.cmd_run(args)
+            self.assertEqual(cli_adapter.cmd_run(args), cli_adapter.EX_OK)
+            self.assertEqual(len(starts), 1, "Sperrtafel-Zusage erreicht den Start")
         return aufrufe
 
     def test_auto_set_id_ohne_welle_id_armiert_nicht(self):

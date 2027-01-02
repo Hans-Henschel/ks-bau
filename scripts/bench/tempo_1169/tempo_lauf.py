@@ -236,11 +236,13 @@ def baue_arbeitsordner(aufgabe, harness, lauf_id, wurzel, fenster, endpunkt, mod
 
 def adapter_argv(harness, modell, prompt, ws):
     """Festgelegter Aufruf (Plan 4 Schritt 4): kein --rolle, kein --effort, kein --timeout."""
+    from modellkarte import ausnahme_argumente
     return [sys.executable, str(ADAPTER), "run", "--cli", harness, "--model", modell,
             "--prompt-file", str(prompt), "--workspace-root", str(ws),
             "--erlaube-datei-schreiben",
             # W1c-E1 (#1502): reines Mitschrift-Etikett, aendert den Lauf nicht.
-            "--lauf-rolle", "messung"]
+            "--lauf-rolle", "messung"] + ausnahme_argumente(
+                "messung", harness, modell, "Tempo-Bench: lokale Modellgeschwindigkeit messen")
 
 
 # ------------------------------------------------------------------ Brauchbarkeit

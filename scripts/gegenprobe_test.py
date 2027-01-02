@@ -63,7 +63,7 @@ ALTERNATIVEN_ANZAHL = 3
 # Erzeuger-Voreinstellung claude/haiku: das Modell der einen blinden Probe-Alternative
 # (`alt_llm_haiku`, 2 von 3 gefunden). Folge: ein anderes Modell ueber --erzeuger-* waehlbar.
 ERZEUGER_CLI = "claude"
-ERZEUGER_MODELL = "haiku"
+ERZEUGER_MODELL = "claude-haiku-5-5"
 # Kein Zeitlimit fuer Modell- und Testlaeufe: Ende ueber die Lebenszeichen (`adapter_puls.py`,
 # Stille-Erkennung, siehe `_standard_stille_s`; feedback_lebenszeichen_vor_stoppuhr).
 
@@ -662,7 +662,7 @@ def _befehl_ok(befehl, baum):
 
 
 def _erzeuge(repo, head, quellen, saetze, anzahl, cli, modell, wurzel, meldungen, roh_ordner=None,
-             stand=None):
+             stand=None, freigabe_ausnahme=None):
     """Modell schreibt blind bis zu `anzahl` Alternativen der geaenderten Quelldateien.
 
     Nicht parsbare Dateien (kein gueltiges Python) werden verworfen; liefert ein Lauf keine
@@ -694,6 +694,8 @@ def _erzeuge(repo, head, quellen, saetze, anzahl, cli, modell, wurzel, meldungen
         argv = [sys.executable, str(SCRIPTS / "cli_adapter.py"), "run", "--cli", cli,
                 "--model", modell, "--prompt-file", str(prompt_datei), "--helfer-lauf",
                 "--lauf-rolle", "worker"]
+        if freigabe_ausnahme is not None:
+            argv += ["--freigabe-ausnahme", freigabe_ausnahme]
         if cli == "claude":
             argv.append("--ohne-werkzeuge")
         start = time.monotonic()
@@ -812,7 +814,8 @@ def _auswerten(args, wurzel, meldungen, verdachte):
         stand = {}
         alternativen = _erzeuge(repo, head, quellen, [s for _, s in saetze.values()],
                                 args.anzahl, args.erzeuger_cli, args.erzeuger_modell, wurzel,
-                                meldungen, roh_ordner=args.roh_ordner, stand=stand)
+                                meldungen, roh_ordner=args.roh_ordner, stand=stand,
+                                freigabe_ausnahme=getattr(args, "erzeuger_grund", None))
         if not alternativen:
             ursachen = []
             if stand["aufruf_fehler"]:
@@ -992,6 +995,8 @@ def main(argv=None):
                         % ALTERNATIVEN_ANZAHL)
     parser.add_argument("--erzeuger-cli", default=ERZEUGER_CLI)
     parser.add_argument("--erzeuger-modell", default=ERZEUGER_MODELL)
+    parser.add_argument("--erzeuger-grund", default=None,
+                        help="Pflicht-Grund fuer ein Modell ohne routing-Freigabe (Adapter-Ausnahme).")
     parser.add_argument("--roh-ordner", dest="roh_ordner", default=str(ROH_ORDNER),
                         help="Ordner fuer die Rohausgabe unerkannter Modell-Erzeugung "
                              "(Standard _runtime/gegenprobe_roh)")

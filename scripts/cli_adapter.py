@@ -440,7 +440,7 @@ Ziel um einen fehlenden Spuren-Pfad ergaenzt; abschliessende Schraegstriche
 im Pfad werden entfernt, Abfrage und Fragment bleiben erhalten."""
 
 TRACE_METADATA_FELDER = (
-    "cli", "model", "rolle", "wahl_grund",
+    "cli", "model", "rolle", "wahl_grund", "freigabe_ausnahme",
     "set_id", "welle_id", "anlass", "pruef_art",
     "pruefung_id", "pruef_runde", "pruef_platz", "pruef_versuch",
     "prompt_fassung",
@@ -804,7 +804,7 @@ def _trace_felder(args, *, mit_kontingent=True):
     if rolle:
         felder["rolle"] = rolle
     for name in (
-        "effort", "wahl_grund", "pruefung_id", "pruef_runde", "pruef_platz",
+        "effort", "wahl_grund", "freigabe_ausnahme", "pruefung_id", "pruef_runde", "pruef_platz",
         "pruef_versuch", "prompt_fassung",
         "verbrauch_von", "verbrauch_bis", "verbrauch_nachrichten", "verbrauch_unlesbar",
     ):
@@ -6254,7 +6254,7 @@ def _verteiler_befehl(args, ticket):
     if getattr(args, "workspace_root", None) is None and "REPO_ROOT" in os.environ:
         argv.extend(["--workspace-root", os.environ["REPO_ROOT"]])
     for name, wert in vars(args).items():
-        if name == "cmd" or wert is None or wert is False:
+        if name == "cmd" or name.startswith("_") or wert is None or wert is False:
             continue
         schalter = "--" + name.replace("_", "-")
         if wert is True:
@@ -6284,9 +6284,12 @@ def _verteiler_abbruch(args, code, stderr):
 
 
 def _papier_nur_lesen(args, w):
-    """Ticket-Papier nur fuer Bau-/Pruef-Helfer, nie deren Arbeitsordner."""
+    """Ticket-Papier fuer Bau/Pruefung schuetzen, auch Pruef-Messungen; nie den Arbeitsordner."""
     rolle = getattr(args, "lauf_rolle", None) or ""
+    pruef_messung = (rolle in ("messung", "smoke")
+                     and getattr(args, "pruef_art", None) in TRACE_PRUEF_ARTEN)
     if (rolle not in ("bauer", "test-schreiber", "kontra") and not rolle.startswith("pruefer")
+            and not pruef_messung
             or w.herkunft.get("papier_root") not in (
                 wurzeln.QUELLE_TICKET_PAPIER, wurzeln.QUELLE_UMGEBUNG)):
         return None
@@ -6295,6 +6298,31 @@ def _papier_nur_lesen(args, w):
 
 
 def cmd_run(args):
+    # W-MW-4f: vor Transport und jedem Modellstart, lokal wie auf dem Worker.
+    _LETZTER_LAUF.clear()
+    if not os.environ.get("KS_FAKE_CLI"):
+        import modellkarte
+        rolle = getattr(args, "lauf_rolle", None)
+        if rolle is None:
+            rolle = "helfer" if getattr(args, "helfer_lauf", False) else "bauer"
+        ausnahme = getattr(args, "freigabe_ausnahme", None)
+        try:
+            urteil = modellkarte.darf_starten(
+                rolle, args.cli, args.model,
+                claude_code_review=getattr(args, "claude_code_review", False),
+                freigabe_ausnahme=ausnahme)
+        except (modellkarte.ModellkarteError, OSError, UnicodeError) as exc:
+            sys.stderr.write(f"FEHLER (Freigabe-Riegel): Rolle {rolle}, Modell "
+                             f"{args.cli}/{args.model}: Modellkarte unlesbar: {exc}; "
+                             "freigegebene Modelle nicht bestimmbar; kein Start.\n")
+            return EX_USAGE
+        if not urteil.erlaubt:
+            sys.stderr.write("FEHLER (Freigabe-Riegel): " + urteil.meldung
+                             + "; Aufgabe mit --lauf-rolle angeben; kein Start.\n")
+            return EX_USAGE
+        args.model = urteil.model
+        if ausnahme is not None:
+            sys.stderr.write("FREIGABE-AUSNAHME: " + urteil.meldung + "\n")
     import verteiler
     verteiler_an = verteiler.aktiv()
     pruef_art = getattr(args, "pruef_art", None)
@@ -7548,6 +7576,14 @@ def _startname_setzen(args):
     bei Aenderung laut; so nennen Start, Bericht und Mitschrift denselben Namen.
     Eine genannte Denkstufe folgt dem Startnamen (bei agy laeuft die aus dem Namen),
     auch wenn der Name selbst schon der Startname ist."""
+    if (args.cli == "claude" and args.model in model_registry.CLAUDE_ALIASE
+            and not os.environ.get("KS_FAKE_CLI")):
+        import modellkarte
+        try:
+            args.model = modellkarte.agent_alias(args.model)
+        except (modellkarte.ModellkarteError, OSError, UnicodeError):
+            # Name bleibt stehen; der Riegel liest selbst und lehnt benannt ab.
+            return
     aufgabe = getattr(args, "aufgabe", None)
     grund: str | None = model_registry.startgrund(args.model, aufgabe=aufgabe)
     if grund is None:
@@ -7583,14 +7619,16 @@ def main(argv=None):
                           "--cli opencode/pi; unbekannter Name = Exit 2 (fail-closed, "
                          "kein stiller Rueckfall auf die Standard-Rolle). Bei "
                          "--cli agy/claude nur Mitschrift-Feld (kein Start-Schalter).")
+    pr.add_argument("--freigabe-ausnahme", default=None, metavar="GRUND",
+                    help="Nicht-leerer Pflicht-Grund fuer eine laute Freigabe-Ausnahme; nie in Pruef-Rollen.")
     pr.add_argument("--wahl-grund", default=None,
                     help="Freiwilliger Grund der Modellwahl fuer die Lauf-Spur.")
     pr.add_argument("--lauf-rolle", default=None, choices=TRACE_LAUF_ROLLEN,
-                    help="W1c-E1: In welcher Rolle das Modell arbeitet — %s. "
-                         "NUR fuer die Mitschrift (Merkmal rolle), geht an kein "
-                         "CLI. Unbekannter Wert = Exit 2. Fehlt sie (und "
-                         "--rolle, und kein opencode-Maschinen-Schild), warnt "
-                         "der Lauf laut auf stderr und laeuft weiter."
+                    help="Aufgabe und Freigabe-Pruefung vor dem Start — %s. "
+                         "Ohne Angabe gilt bauer, mit --helfer-lauf helfer. "
+                         "Fehlende Freigabe oder unbekannter Wert = Exit 2, kein Start. "
+                         "Zugleich Mitschrift (Merkmal rolle), kein CLI-Schalter; "
+                         "die Warnung bei fehlendem Rollen-Etikett bleibt."
                          % "|".join(TRACE_LAUF_ROLLEN))
     pr.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT,
                     help="Aeusserste Zeit-NOTBREMSE in s. Standard %s = AUS "

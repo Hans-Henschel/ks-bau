@@ -176,7 +176,10 @@ def _konstanten(datei):
     return {n.targets[0].id: ast.literal_eval(n.value) for n in baum.body
             if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)
             and n.targets[0].id in {"REVIEW_MODELL", "MODELL", "STANDARD_MODELL", "OPENCODE_VORGABE_MODELL", "PRAXIS_PI_PRUEFER", "PONG_WAHL",
-                                     "ROUTERS", "SUBS"}}
+                                     "ROUTERS", "SUBS", "ERZEUGER_MODELL", "MODELL_STANDARD",
+                                     "DEFAULT_OPENCODE_MODEL", "DEFAULT_CLAUDE_MODEL", "DEFAULT_AGY_MODEL",
+                                     "DEFAULT_ZWEIT_MODEL", "DEFAULT_PI_MODEL", "DEFAULT_NATIVE",
+                                     "ABGLEICH_MODELL"}}
 
 
 def _mit_tabelle_e(text, zeilen, kopf="| basismodell | aufgabe | startet_als | beleg |"):
@@ -461,6 +464,14 @@ def test_feste_einzweck_modelle_stehen_in_der_karte(monkeypatch, tmp_path):
         ("langstack_probe.py", "STANDARD_MODELL", None),
         ("orca_ticket.py", "OPENCODE_VORGABE_MODELL", "opencode"),
         ("praxis_lauf.py", "PRAXIS_PI_PRUEFER", None),
+        ("gegenprobe_test.py", "ERZEUGER_MODELL", "claude"),
+        ("ereignis.py", "ABGLEICH_MODELL", "claude"),
+        ("adapter_smoke.py", "DEFAULT_OPENCODE_MODEL", "opencode"),
+        ("adapter_smoke.py", "DEFAULT_CLAUDE_MODEL", "claude"),
+        ("adapter_smoke.py", "DEFAULT_AGY_MODEL", "agy"),
+        ("adapter_smoke.py", "DEFAULT_ZWEIT_MODEL", "opencode"),
+        ("adapter_smoke.py", "DEFAULT_PI_MODEL", "pi"),
+        ("adapter_smoke.py", "DEFAULT_NATIVE", None),
     ]:
         model = _konstanten(datei)[name]
         if cli is None:
@@ -480,6 +491,37 @@ def test_feste_einzweck_modelle_stehen_in_der_karte(monkeypatch, tmp_path):
     for name in ("ROUTERS", "SUBS"):
         for kuerzel, cli, model, _ in _konstanten("abnahme_router_matrix.py")[name]:
             erwartet.append((f"scripts/abnahme_router_matrix.py:{name}/{kuerzel}", cli, model))
+    for cli, model in _konstanten("bench/tempo_1169/tempo_lauf.py")["MODELL_STANDARD"].items():
+        erwartet.append((f"scripts/bench/tempo_1169/tempo_lauf.py:MODELL_STANDARD/{cli}", cli, model))
+    # Alte Direkt-Benchmarks enthalten ebenfalls feste Starts, nicht bloss Beispiele.
+    # AST statt Import: diese Module bauen beim Import ihre Mess-Umgebung.
+    for datei in ("bench/review/review_bench.py", "bench/review/review_bench2.py",
+                  "bench/build/build_bench.py"):
+        baum = ast.parse((ROOT / "scripts" / datei).read_text(encoding="utf-8"))
+        voll = next(n.value for n in ast.walk(baum) if isinstance(n, ast.Assign)
+                    and any(isinstance(t, ast.Name) and t.id == "FULL" for t in n.targets))
+        for zeile in voll.elts:
+            cli, label = [ast.literal_eval(n) for n in zeile.elts[:2]]
+            spec = zeile.elts[2]
+            if isinstance(spec, ast.Call):
+                spec = spec.args[0]
+            model = ast.literal_eval(spec)
+            if isinstance(model, tuple):
+                namen = [(f"/{label}/T{i + 1}", m) for i, m in enumerate(model)]
+            else:
+                namen = [(f"/{label}", model)]
+                if cli == "opencode" and not datei.endswith("/review_bench.py"):
+                    namen.append((f"/{label}/T2", model + "#high"))
+            erwartet.extend((f"scripts/{datei}:FULL{suffix}", cli, m) for suffix, m in namen)
+    einstellung = json.loads((ROOT / "tools/ideen_eingang/einstellung.json").read_text(encoding="utf-8"))
+    erwartet.append(("tools/ideen_eingang/einstellung.json:auswertung_modell",
+                     "claude", einstellung["auswertung_modell"]))
+    import yaml
+    config = yaml.safe_load((ROOT / "scripts/bench/regelwirkung/promptfooconfig.yaml").read_text(encoding="utf-8"))
+    # Alle Provider teilen heute ein Modell; die eine Karten-Zeile deckt jeden ab.
+    for model in {p["config"]["modell"] for p in config["providers"]}:
+        erwartet.append(("scripts/bench/regelwirkung/promptfooconfig.yaml:providers/config.modell",
+                         "claude", model))
     saetze = mk.einzweck_modelle()
     assert all(s["zweck"] for s in saetze)
     assert {(s["fundstelle"], s["cli"], s["model"]) for s in saetze} == set(erwartet)

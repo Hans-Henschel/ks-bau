@@ -34,19 +34,26 @@ def welt(monkeypatch, tmp_path):
     return plan, karte
 
 
-def test_zeigen_unabhaengig_vom_kontostand(welt, monkeypatch):
+@pytest.mark.parametrize("befehl", [wa.zeigen, wa.erzeugen, wa.anlegen])
+@pytest.mark.parametrize("altes_modell", [None, "ignorierter-Routinenwert"])
+def test_zeigen_unabhaengig_vom_kontostand(welt, monkeypatch, befehl, altes_modell):
     plan, _ = welt
+    if altes_modell is not None:
+        plan["routinen"][0]["modell"] = altes_modell
     soll = wa.soll_wecker(plan, plan["routinen"][0], "claude", SONNET)
     ist = dict(name=soll["name"], rrule=soll["cron"], timezone=soll["zeitzone"], prompt=soll["prompt"],
                enabled=False, precheck=dict(command=soll["precheck"]), missedRunGraceMinutes=soll["nachhol"],
                bot=dict(botId="bot-1", runsIn="new", agentSetup=dict(agent="claude", launch=dict(model=SONNET))))
     def orca(argv):
-        data = dict(bots=[dict(name="probe-bot", id="bot-1")]) if argv[:2] == ["bot", "list"] else dict(automations=[ist])
+        data = dict(bots=[dict(name="probe-bot", id="bot-1")]) if argv[:2] == ["bot", "list"] else dict(automations=[] if befehl == wa.anlegen else [ist])
         return 0, json.dumps(dict(ok=True, result=data)), ""
     monkeypatch.setattr(ks, "lies", lambda **kw: pytest.fail("dauerhafte Wahl liest keinen Kontostand"))
     zeilen = []
-    assert wa.zeigen(plan, "probe-bot", orca=orca, ausgabe=zeilen.append) == 0
+    assert befehl(plan, "probe-bot", orca=orca, ausgabe=zeilen.append) == 0
     assert any("Wahl worker: claude/" + SONNET in z for z in zeilen)
+    assert not any("ABWEICHUNG" in z for z in zeilen)
+    if befehl != wa.zeigen:
+        assert any("--model " + SONNET in z for z in zeilen)
 
 
 def test_wecker_nie_groesser_als_sonnet(welt, monkeypatch):
@@ -123,12 +130,58 @@ def test_zeitplan_ohne_modell_lesbar(tmp_path, welt):
             assert "Modell des Bots" in zeilen[0]
 
 
-def test_wache_new_nur_mit_freigabe(welt):
+def test_wache_new_nur_mit_freigabe(welt, monkeypatch):
     plan, karte = welt
     wache = dict(wache="probe", bot="probe-bot", cron="0 8 * * *", auftrag="Lies.", modell=SONNET)
     karte[("claude", SONNET)]["freigabe"] = {"pruefung"}
     with pytest.raises(wa.WorkerFehler, match="routing"):
         wa.soll_wecker(plan, wache, "claude", HAIKU)
+    # Festes Modell: keine allgemeine Wahl, auch wenn die Registry ausfaellt.
+    monkeypatch.setattr(wa, "modell_waehlen", lambda *a, **kw: pytest.fail("keine allgemeine Wahl"))
+    plan["routinen"][0]["runs_in"] = "chat"
+    plan["wachen"] = [wache]
+    def orca(argv):
+        data = dict(bots=[dict(name="probe-bot", id="bot-1")]) if argv[:2] == ["bot", "list"] else dict(automations=[])
+        return 0, json.dumps(dict(ok=True, result=data)), ""
+    zeilen = []
+    assert wa.zeigen(plan, "probe-bot", orca=orca, ausgabe=zeilen.append) != 0
+    assert any("probe · ABWEICHUNG" in z and "routing" in z for z in zeilen)
+    assert any("Modell des Bots" in z for z in zeilen), "andere Eintraege bleiben sichtbar"
+    # Inaktive unfreigegebene Wache: Info statt Abweichung, auch mit Bestand.
+    wache.update(aktiv=False, wache="inaktive-probe")
+    for vorhanden in ([], [dict(name=wa.NAMENS_VORSATZ + "inaktive-probe", enabled=False)]):
+        def orca_inaktiv(argv):
+            if argv[:2] == ["bot", "list"]:
+                return orca(argv)
+            return 0, json.dumps(dict(ok=True, result=dict(automations=vorhanden))), ""
+        zeilen = []
+        assert wa.zeigen(plan, "probe-bot", orca=orca_inaktiv, ausgabe=zeilen.append) == 0
+        assert any("probe · Info" in z and "routing" in z for z in zeilen)
+        assert any("nicht geplant (aktiv: false)" in z for z in zeilen)
+        assert any("Wecker vorhanden" in z for z in zeilen) == bool(vorhanden)
+        assert not any("ABWEICHUNG" in z for z in zeilen)
+    del wache["aktiv"]
+    wache["wache"] = "probe"
+    for befehl in (wa.erzeugen, wa.anlegen):
+        with pytest.raises(wa.WorkerFehler, match="routing"):
+            befehl(plan, "probe-bot", orca=orca, ausgabe=lambda z: None)
+    karte[("claude", SONNET)]["freigabe"] = {"routing"}
+    for befehl in (wa.erzeugen, wa.anlegen):
+        assert befehl(plan, "probe-bot", orca=orca, ausgabe=lambda z: None) == 0
+    # Feste Modelle umgehen die allgemeine Wahl, nicht deren benannten Kartenfehler.
+    for fehler in (mk.ModellkarteError("Karte kaputt"), OSError("Karte kaputt"),
+                   UnicodeError("Karte kaputt")):
+        with monkeypatch.context() as mp:
+            def unlesbar():
+                raise fehler
+            mp.setattr(mk, "kategorie_quelle", unlesbar)
+            for befehl in (wa.erzeugen, wa.anlegen):
+                with pytest.raises(wa.WorkerFehler, match="Modellkarte unlesbar.*Karte kaputt"):
+                    befehl(plan, "probe-bot", orca=orca, ausgabe=lambda z: None)
+            zeilen = []
+            assert wa.zeigen(plan, "probe-bot", orca=orca, ausgabe=zeilen.append) != 0
+            assert any("ABWEICHUNG" in z and "Modellkarte unlesbar" in z for z in zeilen)
+            assert any("Modell des Bots" in z for z in zeilen)
     # In festen Chats wird selbst ein beliebiger alter Modellwert nicht ausgewertet.
     for runs_in in ("chat", "fest"):
         wache.update(runs_in=runs_in, modell={"alt": "wird ignoriert"})

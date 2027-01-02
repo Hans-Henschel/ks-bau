@@ -99,7 +99,10 @@ def lauf(monkeypatch, tmp_path):
                 # cmd_run is the requested adapter entry; main's unrelated Git
                 # kernel watcher is outside this offline integration boundary.
                 code = ca.cmd_run(SimpleNamespace(
-                    cli="claude", model="sonnet", prompt_file=str(prompt),
+                    cli=argv[argv.index("--cli") + 1],
+                    model=argv[argv.index("--model") + 1],
+                    lauf_rolle=argv[argv.index("--lauf-rolle") + 1],
+                    prompt_file=str(prompt),
                     effort=None, timeout=1 if zeitgrenze else 0,
                     workspace_root=str(tmp_path), control_root=str(REPO),
                     set_id="ticket-2657", welle_id="W-MW-9"))

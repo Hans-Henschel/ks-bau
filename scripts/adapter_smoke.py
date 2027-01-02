@@ -358,6 +358,8 @@ def _step_cli_run(step_id, title, cli, model, prompt_file, timeout):
             "--anlass", "smoke",
             # W1c-E1 (#1502): Rollen-Etikett, nur Mitschrift.
             "--lauf-rolle", "smoke"]
+    from modellkarte import ausnahme_argumente
+    argv += ausnahme_argumente("smoke", cli, model, "Adapter-Smoke: Startfaehigkeit messen")
     try:
         rc, out, err, dur = _run(argv, timeout + 30)
     except subprocess.TimeoutExpired:

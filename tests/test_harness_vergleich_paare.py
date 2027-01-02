@@ -381,7 +381,8 @@ def test_journalsperre_verhindert_zweiten_koordinator(tmp_path):
     assert len(result['slots']) == 60
 
 
-def test_adapter_transport_traegt_identitaet_und_unveraenderte_bytes(tmp_path, monkeypatch):
+@pytest.mark.parametrize('freigabe', [set(), {'routing'}, {'pruefung'}])
+def test_adapter_transport_traegt_identitaet_und_unveraenderte_bytes(tmp_path, monkeypatch, freigabe):
     """E7b Paar-/Zeitvertrag: fängt falsches argv/CRLF/Timeout; nicht echten Harnessstart.
 
     Nächster: test_argv_aufruf_vorlage in test_pr2_r1_start.py (nur Gruppenstarter).
@@ -390,6 +391,10 @@ def test_adapter_transport_traegt_identitaet_und_unveraenderte_bytes(tmp_path, m
     """
     from pathlib import Path
     from types import SimpleNamespace
+    import modellkarte
+    monkeypatch.setattr(modellkarte, 'kategorie_quelle', lambda: {
+        ('pi', 'test-model'): {'freigabe': freigabe}})
+    lauf_rolle = 'pruefer-audit' if 'pruefung' in freigabe else 'messung'
     prompt = b'eingefroren\r\nSECRET-ONLY-IN-FIXTURE'
     slot = {'anlass': 'pruefung', 'lauf_rolle': 'pruefer-audit', 'rolle': 'audit',
             'pruefung_id': 'eigene-pruefung', 'welle_id': 'eigene-welle',
@@ -404,9 +409,12 @@ def test_adapter_transport_traegt_identitaet_und_unveraenderte_bytes(tmp_path, m
         assert Path(argv[argv.index('--prompt-file') + 1]).read_bytes() == prompt
         expected = {'--timeout': '0', '--pruefung-id': slot['pruefung_id'],
                     '--welle-id': slot['welle_id'], '--anlass': 'pruefung',
-                    '--pruef-art': 'audit', '--lauf-rolle': 'pruefer-audit',
+                    '--pruef-art': 'audit', '--lauf-rolle': lauf_rolle,
                     '--pruef-versuch': '2', '--rolle': 'ks-pruefer', '--effort': 'high'}
         assert all(argv[argv.index(flag) + 1] == value for flag, value in expected.items())
+        assert ('--freigabe-ausnahme' in argv) == (lauf_rolle == 'messung')
+        if lauf_rolle == 'messung':
+            assert argv[argv.index('--freigabe-ausnahme') + 1] == 'Harness-Vergleich: audit'
         return SimpleNamespace(stdout=b'{"raw_output":"GO","meta":{}}\n', stderr=b'roh', returncode=0)
 
     monkeypatch.setattr(hv.subprocess, 'run', prozess)

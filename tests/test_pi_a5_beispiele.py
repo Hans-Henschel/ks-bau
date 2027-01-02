@@ -159,6 +159,9 @@ def test_pi_a5_bsp1_adapter_kindargv_lesen_plus_shell_ohne_write_edit_und_nur_ks
         [sys.executable, str(_ADAPTER), "run", "--cli", "pi",
          "--model", _PI_MODELL, "--prompt-file", str(prompt),
          "--timeout", "0", "--pruef-art", "plan",
+         # Synthetischer Provider im lokalen Shim: keine Freigabe als Pruefer.
+         "--lauf-rolle", "messung", "--freigabe-ausnahme",
+         "Offline-Pi-Shim: Lese-/Shell-Werkzeuge und Waechter-argv messen",
          "--rolle", gc.PRUEFER_ROLLE, "--effort", "medium"],
         capture_output=True, text=True, encoding="utf-8", errors="replace",
         env=env, cwd=str(_REPO), timeout=120)

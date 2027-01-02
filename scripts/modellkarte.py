@@ -202,7 +202,7 @@ def routing_freigegebene() -> list:
             if "routing" in urteil["freigabe"]]
 
 
-def agent_alias(name: str) -> str:
+def agent_alias(name: str, *, karte=None) -> str:
     """Claude-Kurzname -> erster voller Claude-Abrufname derselben Tabellen-B-Basis.
 
     Nur `model_registry.CLAUDE_ALIASE` werden aufgeloest. Andere Namen und
@@ -213,7 +213,7 @@ def agent_alias(name: str) -> str:
     if name not in model_registry.CLAUDE_ALIASE:
         return name
     try:
-        quelle = kategorie_quelle()
+        quelle = kategorie_quelle() if karte is None else karte
     except (OSError, UnicodeError) as exc:
         raise ModellkarteError(f"Alias-Karte unlesbar: {exc}") from exc
     alias = quelle.get(("claude", name))
@@ -260,7 +260,7 @@ def darf_starten(lauf_rolle, cli, model, *, claude_code_review=False,
     if karte is None:
         karte = kategorie_quelle()
     if cli == "claude":
-        model = agent_alias(model)
+        model = agent_alias(model, karte=karte)
     if lauf_rolle not in LAUF_ROLLEN_FREIGABEN:
         return StartFreigabe(False, f"Rolle {lauf_rolle}: {cli}/{model} abgelehnt; "
                              "unbekannte Rolle; freigegebene Modelle: keine", model, ())
@@ -289,6 +289,16 @@ def darf_starten(lauf_rolle, cli, model, *, claude_code_review=False,
                f"{'erlaubt' if erlaubt else 'abgelehnt'} ({grund}); "
                f"freigegebene Modelle: {liste}")
     return StartFreigabe(erlaubt, meldung, model, frei)
+
+
+def ausnahme_argumente(lauf_rolle, cli, model, grund):
+    """Fester Zweck eines Mess-/Sonder-Aufrufers, nur bei fehlender Freigabe.
+
+    Keine zweite Erlaubnis-Regel: das Urteil bleibt allein bei darf_starten().
+    Auch die Ausnahme wird dort erst am Adapter-Eingang geprueft.
+    """
+    urteil = darf_starten(lauf_rolle, cli, model)
+    return [] if urteil.erlaubt else ["--freigabe-ausnahme", grund]
 
 
 def wahl_grund(lauf_rolle, cli, model, konto, denkstufe, *, freigabe,

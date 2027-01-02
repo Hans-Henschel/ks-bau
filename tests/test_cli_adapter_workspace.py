@@ -36,6 +36,14 @@ def _heim_ohne_opencode_einstellung(tmp_path_factory, monkeypatch):
     heim = tmp_path_factory.mktemp("heim_ohne_opencode")
     monkeypatch.setattr(ca, "_opencode_global_dir",
                         lambda: heim / ".config" / "opencode", raising=False)
+    # W-MW-4f: explizite Testnamen an der Karten-Systemgrenze; die echten
+    # Workspace-/Rechte-/Haken-Pruefungen werden weiter voll durchlaufen.
+    import modellkarte
+    karte = modellkarte.kategorie_quelle()
+    for cli, model in (("agy", "agy/probe"), ("opencode", "probe/modell"),
+                       ("pi", "probe/modell"), ("claude", "opencode-go/glm-5.3-flash")):
+        karte[(cli, model)] = dict(freigabe={"bau", "pruefung"}, basismodell=model)
+    monkeypatch.setattr(modellkarte, "kategorie_quelle", lambda: karte)
 
 
 @pytest.fixture

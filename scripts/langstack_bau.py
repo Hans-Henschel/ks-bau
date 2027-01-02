@@ -277,6 +277,7 @@ def hole_client():
 
 def adapter_argv(cli, modell, prompt_datei):
     """Das argv fuer cli_adapter.py -- eine Stelle, nicht verstreut."""
+    from modellkarte import ausnahme_argumente
     return [
         sys.executable, str(_CLI_ADAPTER), "run",
         "--cli", cli,
@@ -288,7 +289,7 @@ def adapter_argv(cli, modell, prompt_datei):
         "--welle-id", TRACE_WELLE_ID,
         # W1c-E1 (#1502): Rollen-Etikett, nur Mitschrift.
         "--lauf-rolle", "messung",
-    ]
+    ] + ausnahme_argumente("messung", cli, modell, "Langstack-Bau")
 
 
 def rufe_modell(cli, modell, prompt_text):

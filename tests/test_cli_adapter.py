@@ -47,6 +47,24 @@ def _gate_loader_boundary(monkeypatch):
     # hit those unrelated fakes. Real loader/registration failures are covered
     # by test_oc_gate_v2.py and live_oc_gate_v2.py, not stubbed there.
     monkeypatch.setattr(ca, "_opencode_v2_gate", lambda: (_REPO / ".opencode/plugins/ks_gate_hook").resolve())
+    # W-MW-4f: Nur diese expliziten Namen an ersetzten Prozessgrenzen sind
+    # Testmodelle. Die echten nachgelagerten Konto-/Werkzeug-/Lese-Riegel
+    # bleiben erreichbar; darf_starten selbst wird nicht ersetzt.
+    import modellkarte
+    karte = modellkarte.kategorie_quelle()
+    testpaare = (
+        ("pi", "fixture/model"), ("opencode", "fixture/unbekannt"),
+        ("claude", "m"), ("claude", "opencode-go/glm-5.3-flash"),
+        ("agy", "opencode-go/glm-5.3-flash"), ("agy", "agy/gemini-3.6-flash-low"),
+        ("gibtsnicht", "opencode-go/glm-5.3-flash"),
+        ("pi", "commandcode/google/gemini-4-neon"),
+        ("opencode", "commandcode/google/gemini-3.8-flash"),
+        ("opencode", "deepseek/deepseek-flash"), ("pi", "zai/glm-5.2"),
+        *((cli, "prov/m") for cli in ("opencode", "claude", "pi")),
+    )
+    for cli, model in testpaare:
+        karte[(cli, model)] = dict(freigabe={"bau", "routing", "recon", "pruefung"}, basismodell=model)
+    monkeypatch.setattr(modellkarte, "kategorie_quelle", lambda: karte)
 
 
 def test_3297_pruefer_pi_rollenprofil_und_kommandozeile():
@@ -464,7 +482,9 @@ def test_3452_konto_sperre_echter_subprozess(monkeypatch, tmp_path):
                PYTHONIOENCODING="utf-8")
     lauf = subprocess.run(
         [sys.executable, "scripts/cli_adapter.py", "run", "--cli", "pi",
-         "--model", "commandcode/google/gemini-4-neon", "--prompt-file", str(prompt)],
+         "--model", "commandcode/google/gemini-4-neon", "--prompt-file", str(prompt),
+         "--lauf-rolle", "messung", "--freigabe-ausnahme",
+         "Offline-Negativprobe: Konto-Allowlist blockiert vor jedem Modellstart"],
         cwd=_REPO, env=env, stdin=subprocess.DEVNULL, capture_output=True,
         text=True, encoding="utf-8", timeout=180, **verborgen_kwargs())
     assert lauf.returncode == 2, lauf.stderr
@@ -3534,7 +3554,7 @@ def test_e9_review_stdin_bleibt_slash_und_stream_im_envelope(monkeypatch, tmp_pa
     monkeypatch.setattr(ca, "_spawn", spawn)
     monkeypatch.setattr(ca, "_resolve_bin", lambda cli: "fake-bin")
     code, stdout = _run_capture(_args(
-        str(pfad), cli="claude", model="claude-opus-5-5", lauf_rolle="pruefer-audit",
+        str(pfad), cli="claude", model="claude-opus-5-6", lauf_rolle="pruefer-audit",
         claude_code_review=True, claude_setting_sources="user"))
     assert code == 0
     assert gesehen[0][1] == prompt
@@ -3556,7 +3576,7 @@ def test_cmd_run_claude_ohne_werkzeug_satz_unveraendert(monkeypatch, tmp_path):
     Werkzeug-Satz-Zusatz im argv, aber MIT dem Dienst-Liste-Paar auf die echte
     .mcp.json des Baums (nicht mehr der alte argv ohne das Paar)."""
     code, argv, _ = _werkzeug_lauf("claude", monkeypatch, tmp_path, model="sonnet")
-    assert argv == ["fake-bin", "-p", "--model", "sonnet",
+    assert argv == ["fake-bin", "-p", "--model", "claude-sonnet-5-6",
                     "--output-format", "stream-json", "--verbose",
                     "--strict-mcp-config", "--mcp-config",
                     str(ca._REPO_ROOT / ".mcp.json")]

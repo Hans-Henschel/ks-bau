@@ -4045,7 +4045,12 @@ def test_handname_direktkonto_erreicht_zentralen_adapter(tmp_path, monkeypatch, 
     def adapter(argv, **kwargs):
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
-            rc = cli_adapter.cmd_run(types.SimpleNamespace(cli=cli, model=modell))
+            # Die Transport-Attrappe muss die echten Mess-Argumente weitergeben;
+            # der Konto-Riegel selbst bleibt unveraendert scharf.
+            rc = cli_adapter.cmd_run(types.SimpleNamespace(
+                cli=cli, model=modell,
+                lauf_rolle=argv[argv.index("--lauf-rolle") + 1],
+                freigabe_ausnahme=argv[argv.index("--freigabe-ausnahme") + 1]))
         assert argv[argv.index("--model") + 1] == modell
         return types.SimpleNamespace(returncode=rc, stdout="", stderr=err.getvalue())
 

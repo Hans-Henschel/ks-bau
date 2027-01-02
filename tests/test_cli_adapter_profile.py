@@ -241,7 +241,10 @@ def _echte_argv(tmp_path, extra):
     env["PATH"] = str(shim) + os.pathsep + env.get("PATH", "")
     proc = subprocess.run(
         [sys.executable, str(_ADAPTER), "run", "--cli", "claude", "--model",
-         _MODELL, "--prompt-file", str(prompt), "--lauf-rolle", "worker"] + extra,
+         _MODELL, "--prompt-file", str(prompt), "--lauf-rolle", "worker",
+         # Lokaler Offline-Shim, absichtlich kein echtes Modell: der Pflicht-
+         # Grund oeffnet nur diesen Mess-Aufruf, nicht den geprueften Profil-Riegel.
+         "--freigabe-ausnahme", "Offline-Shim: Werkzeugprofil-argv vergleichen"] + extra,
         capture_output=True, text=True, env=env, cwd=str(_REPO), timeout=120,
         encoding="utf-8", errors="replace")
     assert proc.returncode == 0, (proc.returncode, (proc.stderr or "")[-400:])

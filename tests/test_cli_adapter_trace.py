@@ -732,6 +732,7 @@ class TestErgebnisFelder(TraceHuelleBasis):
             "returncode": 0, "abbruch_grund": None})
         args = self.args()
         args.prompt_file = str(Path(__file__).parent / "gibt-es-nicht-4711.md")
+        args.model = "opencode-go/glm-5.3-flash"  # Freigabe vor dem geprueften Prompt-Rueckweg.
         rc = cli_adapter.cmd_run(args)
         self.assertEqual(rc, cli_adapter.EX_RUN_ERROR)
         self.assertEqual(cli_adapter._LETZTER_LAUF, {},
@@ -1496,11 +1497,13 @@ class TestB1MerkerReissleine(unittest.TestCase):
 
     def _lauf(self, welle_id, set_id):
         sperrtafel_calls = []
+        starts = []
         orig_spawn = cli_adapter._spawn
         orig_bin = cli_adapter._resolve_bin
         orig_run = cli_adapter.lastsicht.run
 
         def fake_spawn(argv, stdin, timeout, **kw):
+            starts.append(argv)
             assert "on_start" not in kw
             return "VERDIKT GO\n", "", 0
 
@@ -1516,12 +1519,13 @@ class TestB1MerkerReissleine(unittest.TestCase):
                                          delete=False, encoding="utf-8")
         tf.write("Harmloser Prompt.\n")
         tf.close()
-        args = Namespace(cli="opencode", model="glm-5.2", prompt_file=tf.name,
-                         effort=None, timeout=0, set_id=set_id, welle_id=welle_id)
+        args = Namespace(cli="opencode", model="opencode-go/glm-5.3-flash", prompt_file=tf.name,
+                         lauf_rolle="bauer", effort=None, timeout=0, set_id=set_id, welle_id=welle_id)
         try:
             with contextlib.redirect_stdout(io.StringIO()), \
                     contextlib.redirect_stderr(io.StringIO()):
-                cli_adapter.cmd_run(args)
+                self.assertEqual(cli_adapter.cmd_run(args), cli_adapter.EX_OK)
+                self.assertEqual(len(starts), 1, "Sperrtafel-Zusage erreicht den Start")
         finally:
             cli_adapter._spawn = orig_spawn
             cli_adapter._resolve_bin = orig_bin
@@ -1580,7 +1584,7 @@ class TestB2AgyRolleLabel(unittest.TestCase):
         return code, captured.get("argv", [])
 
     def test_agy_startet_und_argv_traegt_keine_rolle(self):
-        code, argv = self._argv_und_exit("agy", "gemini-3.6-flash-low", "ks-pruefer")
+        code, argv = self._argv_und_exit("agy", "agy/gemini-4-neon-medium", "ks-pruefer")
         self.assertEqual(code, cli_adapter.EX_OK,
                          "agy mit --rolle darf NICHT als EX_USAGE abprallen")
         self.assertNotIn("--rolle", argv,

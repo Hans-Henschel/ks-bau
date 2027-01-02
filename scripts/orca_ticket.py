@@ -4036,8 +4036,11 @@ def modell_aufloesen(werkzeug, modell, *, melde_grund=True):
             raise Abbruch(urteil.meldung + "; nichts geaendert")
         zweck = "fester Wunsch, Freigabe routing"
         if werkzeug == "opencode" and ziel == OPENCODE_VORGABE_MODELL:
-            zweck = next(e["zweck"] for e in modellkarte.einzweck_modelle()
-                         if e["fundstelle"] == "scripts/orca_ticket.py:OPENCODE_VORGABE_MODELL")
+            zwecke = [e["zweck"] for e in modellkarte.einzweck_modelle()
+                       if e["fundstelle"] == "scripts/orca_ticket.py:OPENCODE_VORGABE_MODELL"]
+            if not zwecke:
+                raise Abbruch("Tabelle C: Zweck der OpenCode-Vorgabe fehlt; nichts geaendert")
+            zweck = zwecke[0]
         import model_registry
         if melde_grund:
             print(modellkarte.wahl_grund("hauptsitzung", werkzeug, ziel,

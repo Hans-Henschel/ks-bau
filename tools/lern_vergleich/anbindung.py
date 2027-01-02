@@ -326,6 +326,8 @@ class Pruefling:
                    "--prompt-file", pfad, "--timeout", str(self.timeout),
                    # W1c-E1 (#1502): Rollen-Etikett, nur Mitschrift.
                    "--lauf-rolle", "messung"]
+            from modellkarte import ausnahme_argumente
+            cmd += ausnahme_argumente("messung", self.cli, self.model, "Lern-Vergleich: Modellmessung")
             cmd += self.raum_argumente(raum)
             cp = (self.runner or subprocess.run)(cmd, cwd=str(REPO), capture_output=True, text=True,
                              encoding="utf-8", errors="replace",
