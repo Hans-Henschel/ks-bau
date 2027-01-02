@@ -20,3 +20,7 @@
 00:46:45 1584 > tests/test_verteiler.py::test_paket_enthaelt_nur_geaenderte_dateien[waehrend_packen]
 00:46:46 1584 < tests/test_verteiler.py::test_paket_enthaelt_nur_geaenderte_dateien[waehrend_packen]
 00:46:46 1584 > tests/test_verteiler.py::test_halbes_uebernehmen_wird_wiedergefunden[nutzdatei]
+00:46:55 1584 < tests/test_verteiler.py::test_halbes_uebernehmen_wird_wiedergefunden[nutzdatei]
+00:46:55 1584 > tests/test_verteiler.py::test_halbes_uebernehmen_wird_wiedergefunden[auftragstext]
+00:47:03 1584 < tests/test_verteiler.py::test_halbes_uebernehmen_wird_wiedergefunden[auftragstext]
+00:47:03 1584 > tests/test_verteiler.py::test_halbes_uebernehmen_ohne_auftrag_in_der_liste[vorhanden-vertreten]
