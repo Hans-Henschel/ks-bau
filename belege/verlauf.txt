@@ -67,3 +67,5 @@
    weg (8404, 3872, 'MpCmdRun.exe', 'running', 17, 0, 10)
    weg (6748, 4556, 'UpdatePlatform.amd64fre.exe', 'running', 10, 1, 6)
    weg (4556, 6208, 'wuaucltcore.exe', 'running', 14, 0, 8)
+02:31:33 cpu=99.7 frei_mb=12665 swap%=0.0 n=160 runner={'Runner.Worker.exe': (1768, 'running', 3), 'Runner.Listener.exe': (2664, 'running', 1)}
+   weg (400, 2616, 'provtool.exe', 'running', 14, 0, 4)

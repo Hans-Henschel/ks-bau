@@ -762,3 +762,5 @@
 02:31:09 9084 > tests/test_verteiler.py::test_gleichzeitiges_uebernehmen_verwechselt_nichts
 02:31:22 9084 < tests/test_verteiler.py::test_gleichzeitiges_uebernehmen_verwechselt_nichts
 02:31:22 9084 > tests/test_verteiler.py::test_blinder_ordner_liegt_ausserhalb_von_git
+02:31:29 9084 < tests/test_verteiler.py::test_blinder_ordner_liegt_ausserhalb_von_git
+02:31:29 9084 > tests/test_verteiler.py::test_unveraenderte_eingabe_kommt_nicht_zurueck[False]
