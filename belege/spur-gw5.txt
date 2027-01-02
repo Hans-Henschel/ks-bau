@@ -1,2 +1,8 @@
 00:59:59 17596 start
 01:00:07 17596 > tests/test_verteiler.py::test_gleichnamige_runtime_datei_zweier_auftraege
+01:00:15 17596 < tests/test_verteiler.py::test_gleichnamige_runtime_datei_zweier_auftraege
+01:00:15 17596 > tests/test_verteiler.py::test_geheimnis_in_eingabe_und_beigabe_wird_nicht_geschoben
+01:00:16 17596 < tests/test_verteiler.py::test_geheimnis_in_eingabe_und_beigabe_wird_nicht_geschoben
+01:00:16 17596 > tests/test_verteiler.py::test_geheimnis_beim_worker_laesst_kopie_liegen
+01:00:21 17596 < tests/test_verteiler.py::test_geheimnis_beim_worker_laesst_kopie_liegen
+01:00:21 17596 > tests/test_verteiler.py::test_kopie_nach_schieben_weg_sonst_noch_da

@@ -157,3 +157,6 @@
 01:00:13 cpu=99.0 frei_mb=12995 swap%=0.0 n=162 runner={'Runner.Worker.exe': (1484, 'running', 3), 'Runner.Listener.exe': (6260, 'running', 1)}
    weg (17936, 4068, 'python.exe', 'running', 4, 0, 3)
    weg (9784, 712, 'RuntimeBroker.exe', 'running', 11, 0, 7)
+01:00:21 cpu=98.8 frei_mb=13008 swap%=0.0 n=161 runner={'Runner.Worker.exe': (1484, 'running', 3), 'Runner.Listener.exe': (6260, 'running', 1)}
+   weg (832, 940, 'svchost.exe', 'running', 10, 0, 2)
+   weg (8828, 940, 'sppsvc.exe', 'running', 17, 1, 10)

@@ -2,3 +2,7 @@
 01:00:07 18228 > tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[http503-True]
 01:00:11 18228 < tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[http503-True]
 01:00:11 18228 > tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[wert-False]
+01:00:16 18228 < tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[wert-False]
+01:00:16 18228 > tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[wert-True]
+01:00:20 18228 < tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[wert-True]
+01:00:20 18228 > tests/test_verteiler.py::test_neustart_nach_abgeliefertem_ergebnis_baut_nicht_neu
