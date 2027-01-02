@@ -822,3 +822,6 @@
 01:24:24 9148 > tests/test_verteiler.py::test_git_ordner_in_den_ergebnissen[fremd-False]
 01:24:32 9148 < tests/test_verteiler.py::test_git_ordner_in_den_ergebnissen[fremd-False]
 01:24:32 9148 > tests/test_verteiler.py::test_git_ordner_in_den_ergebnissen[fremd-True]
+01:24:41 9148 < tests/test_verteiler.py::test_git_ordner_in_den_ergebnissen[fremd-True]
+01:24:41 9148 > tests/test_verteiler.py::test_veroeffentlichte_geschichte_wird_nicht_geprueft
+01:24:44 9148 < tests/test_verteiler.py::test_veroeffentlichte_geschichte_wird_nicht_geprueft
