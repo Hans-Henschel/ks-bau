@@ -66,3 +66,5 @@
 01:01:58 5548 > tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[wert-False]
 01:02:06 5548 < tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[wert-False]
 01:02:06 5548 > tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[wert-True]
+01:02:14 5548 < tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[wert-True]
+01:02:14 5548 > tests/test_verteiler.py::test_neustart_nach_abgeliefertem_ergebnis_baut_nicht_neu
