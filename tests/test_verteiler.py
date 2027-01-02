@@ -123,6 +123,7 @@ def welt(tmp_path, monkeypatch):
     monkeypatch.setenv('KS_VERTEILER_CONFIG', str(config))
     monkeypatch.setenv('KS_VERTEILER_LISTE', str(ATTRAPPE))
     monkeypatch.setenv('KS_VERTEILER_ATTRAPPE_DIR', str(tmp_path / 'liste'))
+    v._liste()  # #6512: echtes atomar binden, bevor ein Test die Worker-Funktion stoert.
     monkeypatch.setenv('KS_START_DIR', str(tmp_path / 'queue'))
     monkeypatch.setenv('KS_TOR_TEXTFILE_DIR', str(tmp_path / 'export'))
     monkeypatch.setenv('KS_FAKE_CLI', str(ticket / 'fake.py'))
