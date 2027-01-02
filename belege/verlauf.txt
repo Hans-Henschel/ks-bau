@@ -116,3 +116,5 @@
    weg (8088, 6608, 'python.exe', 'running', 4, 0, 3)
    weg (6316, 5060, 'python.exe', 'running', 4, 0, 3)
 02:33:13 cpu=99.8 frei_mb=12581 swap%=0.0 n=159 runner={'Runner.Listener.exe': (4592, 'running', 1), 'Runner.Worker.exe': (9212, 'running', 4)}
+02:33:20 cpu=99.4 frei_mb=12545 swap%=0.0 n=163 runner={'Runner.Listener.exe': (4592, 'running', 1), 'Runner.Worker.exe': (9212, 'running', 4)}
+   weg (2384, 3876, 'MpCmdRun.exe', 'running', 12, 0, 5)
