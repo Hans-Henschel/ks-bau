@@ -1112,12 +1112,15 @@ def _p20_docwacht(entry: dict | None, repo_root: str | None, main_root: str,
         return _SC_BLOCK, " | ".join(zeilen)
     if ergebnis == "notausgang":
         grund = (notausgang or "").strip()
-        return _SC_BEDINGT, f"Notausgang: {grund} · Notiz auf dem Board"
+        return _SC_BEDINGT, " | ".join(zeilen + [f"Notausgang: {grund} · Notiz auf dem Board"])
     if ergebnis == "notiz_fehlt":
-        return _SC_IO, "Notausgang-Notiz nicht geschrieben — Halt bleibt (override nie still)"
+        return _SC_IO, " | ".join(zeilen + [
+            "Notausgang-Notiz nicht geschrieben — Halt bleibt (override nie still)"])
     if ergebnis == "nicht_geprueft":
         return _SC_BEDINGT, (" | ".join(zeilen) if zeilen
                              else "Wächter nicht geprüft — kein Halt")
+    if zeilen and zeilen[-1].startswith(_docwacht_kern_lokal().MELDE_PRAEFIX):
+        return _SC_BEDINGT, " | ".join(zeilen)
     return _SC_GREEN, " | ".join([z for z in zeilen[:-1] if " R17 " in z] + [zeilen[-1]])
 
 
