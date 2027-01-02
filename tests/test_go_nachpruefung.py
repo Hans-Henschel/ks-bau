@@ -239,14 +239,16 @@ def test_zweiter_versuch_erfolgreich(fall, lauf, monkeypatch):
 # fest und wuerde den Wechsel selbst verhindern.
 
 def _auswahl_setzen(monkeypatch, familien, modelle, ohne_freigabe=()):
-    """Familien, Registry und Karten sind lokale Grenzen; Filter und Rotation bleiben echt."""
+    """Familien, Registry und Karten sind Grenzen; die 6a-Ordnung bleibt echt."""
     import pruefer_rotation
     monkeypatch.setattr(gn.gc, "familie", familien.get)
     monkeypatch.setattr(gn.gc, "konto", lambda *a, **kw: "fake-konto")
     monkeypatch.setattr(gn.eskalation, "_rufbare_modelle", lambda *a: modelle)
     monkeypatch.setattr(pruefer_rotation, "lies_sperren", lambda *a: {})
-    monkeypatch.setattr(pruefer_rotation, "sortiere", lambda roh, **kw: roh)
-    karte = {paar: {"freigabe": ["pruefung"]} for paar in modelle}
+    # 6a hat keine spaetere Nachsortierung: der echte Sortierer muss Sperren
+    # und gemiedenes Programm pruefen; Hand-Raenge fixieren nur die Testdaten.
+    karte = {paar: {"freigabe": ["pruefung"], "rang": len(modelle) - i}
+             for i, paar in enumerate(modelle)}
     for paar in ohne_freigabe:
         karte[paar] = {"freigabe": ["bau"]}
     import modellkarte
@@ -353,7 +355,7 @@ def test_zweiter_versuch_achtet_familie_karte_und_cli_erneut(fall, monkeypatch, 
     # Auch mit defekter Kandidatenliste (Familie-Gleicher und Karte-Loser darin)
     # prueft der zweite Aufruf Fremdheit, CLI und Freigabe selbst nach.
     monkeypatch.setattr(gn.eskalation, "kandidaten", lambda *a, **kw: [
-        dict(k, konto="fake-konto") for k in [
+        dict(k, konto="fake-konto", rang_sperre=0) for k in [  # 6a-Kandidatenvertrag
         {"cli": "opencode", "model": "gleich", "familie": "B"},
         {"cli": "claude", "model": "andere-cli", "familie": "C"},
         {"cli": "opencode", "model": "ohne-karte", "familie": "B"},
@@ -1102,7 +1104,7 @@ def test_ausfall_grund_formatfehler_nach_rueckgabe(
         # kann A schon vor Bs Rueckkehr wieder versuchen.
         import kontingent_stand as ks
         monkeypatch.setattr(ks, "lies", lambda **kw: {"lesbar": True})
-        monkeypatch.setattr(ks, "bewerte", lambda stand, cli, model, konto: dict(
+        monkeypatch.setattr(ks, "bewerte", lambda stand, cli, model, konto, **kw: dict(
             status="frei" if model == modelle[0][1] else "leer",
             bis="2099-01-01T00:00:00+00:00", konto=konto, quelle="Test",
             stand="2099-01-01T00:00:00+00:00", hinten=False))

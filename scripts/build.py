@@ -2888,7 +2888,7 @@ def main(argv=None):
     modell_gruppe.add_argument("--modellwahl", choices=("bauer",), default=None,
                                help="OPTIONAL (SYS-BAUMODELLWAHL-01): Bau-Modell "
                                     "ueber die Rotation der Engine ziehen "
-                                    "(bauer-Filter, freies Konto reihum) statt fest "
+                                    "(bauer-Filter, Hand-Einstufung vor freiem Rest je Stunde) statt fest "
                                     "--model. Schliesst --model aus. Bei leerem "
                                     "Konto wird im selben Aufruf immer das "
                                     "naechste freie Konto gezogen "

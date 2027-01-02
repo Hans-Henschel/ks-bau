@@ -171,6 +171,29 @@ def test_rundung_gilt_ab_99_5_als_voll(rpc, prozent, erwartet):
     assert cc.lesen(jetzt=JETZT)['anbieter'][0]['prozent'] == erwartet
 
 
+@pytest.mark.parametrize('prozent', ['-1', '101'])
+@pytest.mark.parametrize('fenster', ['Monat', 'Woche', '5 Stunden'])
+def test_ungueltige_prozente_werden_nicht_voll_gerundet(rpc, prozent, fenster):
+    """Audit d0a267c1: 101 bleibt voll; nur negative Parserwerte fehlen.
+
+    Fachkorrektur statt Abschwaechung: Ueberzug darf die Leer-Sperre nicht
+    aufheben; Rundung ab 99,5 bleibt unveraendert (Stand a3da51f5).
+    """
+    if fenster == 'Monat':
+        rpc['text'] = TEXT.replace('  100% used', '  ' + prozent + '% used')
+    elif fenster == 'Woche':
+        rpc['text'] = TEXT.replace('35.00 credits (0% used)', '35.00 credits (' + prozent + '% used)')
+    else:
+        rpc['text'] = TEXT.replace('14.00 credits (0% used)', '14.00 credits (' + prozent + '% used)')
+    wert = cc.lesen(jetzt=JETZT)
+    zeilen = wert['anbieter'] if fenster != '5 Stunden' else wert['kurze_fenster']
+    ziel = [z for z in zeilen if z['fenster'] == fenster]
+    if prozent == '101':
+        assert len(ziel) == 1 and ziel[0]['prozent'] == 100
+    else:
+        assert all(z['prozent'] is None for z in ziel)
+
+
 @pytest.mark.parametrize('datum,jetzt,reset', [
     ('Dec 31 (today)', JETZT, None),
     ('Jan 1 (1d)', JETZT, '2027-01-01T23:59:59.999999+00:00'),

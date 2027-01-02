@@ -173,7 +173,9 @@ def _lauf(monkeypatch, tmp_path, pool, karte, ergebnisse, *,
 
     def fake_kandidaten(rolle, *a, **kw):
         assert rolle == "bauer", rolle
-        return [dict(k) for k in pool]
+        # 6a/#6084: Kandidaten tragen den wirksamen Rang, auch bei Testordnung.
+        return [dict(k, rang_sperre=pruefer_rotation.sperr_rang(k["konto"], kw["_sperren"]))
+                for k in pool]
 
     zustand = {"idx": 0}
 
@@ -963,7 +965,7 @@ def test_waehle_filter_wirken_vor_dedupe(tmp_path, monkeypatch):
         _k("claude", "konto-b/zugang2", konto="konto-b", basis="basis-x"),
     )
     monkeypatch.setattr(eskalation, "kandidaten",
-                        lambda rolle, *a, **kw: [dict(k) for k in pool])
+                        lambda rolle, *a, **kw: [dict(k, rang_sperre=0) for k in pool])  # 6a-Vertrag
     import modellkarte
     monkeypatch.setattr(modellkarte, "kategorie_quelle", lambda: karte)
     monkeypatch.setattr(pruefer_rotation, "sortiere", lambda roh, **kw: roh)

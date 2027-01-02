@@ -1254,8 +1254,9 @@ def test_hinten_bleibt_waehlbar(monkeypatch, welt):
     # Kontingent-Nachrang pruefen, nicht den temporaeren Familiennachrang (#6468).
     monkeypatch.setattr(gc, "PRUEFER_NUR_ERSATZ", frozenset())
     _leser(monkeypatch, _stand(
-        _zeile(anbieter="ChatGPT/Codex", prozent=100,
-               stand_alter_h=25, reset_in_h=20),
+        # V7: hinten bedeutet voll mit unbekanntem Reset; bekannt bleibt leer.
+        dict(_zeile(anbieter="ChatGPT/Codex", prozent=100,
+                    stand_alter_h=25), reset=None),
         _zeile(anbieter="opencode-go", fenster="Monat", prozent=20)))
     meldungen, statistik = [], {}
     kand = gc.kandidaten_pruefer(
@@ -1269,7 +1270,7 @@ def test_hinten_bleibt_waehlbar(monkeypatch, welt):
     assert [(k["cli"], k["model"]) for k in kand] == [B, A]
     assert statistik["kontingent_leer"] == []
 
-    # Allein gelassen ist das volle, alte Konto trotzdem waehlbar.
+    # Allein gelassen bleibt voll mit unbekanntem Reset trotzdem waehlbar.
     nur = gc.kandidaten_pruefer(
         "claude", kandidaten_fn=lambda: _paare([A]),
         karte_fn=lambda: KARTE, rotation_pfad=str(welt / "rot2.json"),
@@ -1567,7 +1568,7 @@ def test_frueheste_rueckkehr_in_doppelter_stunde(monkeypatch, welt, aufrufer, me
     jetzt = datetime.fromisoformat("2026-10-25T01:00:00+02:00")
     original_bewerte = ks.bewerte
     monkeypatch.setattr(ks, "bewerte", lambda *a, **kw:
-                        original_bewerte(*a, **kw, jetzt=jetzt))
+                        original_bewerte(*a, **dict(kw, jetzt=jetzt)))
     stand = _stand(*[dict(anbieter=anbieter, fenster="Woche", prozent=100,
                          stand=jetzt.isoformat(), reset=reset)
                     for anbieter, reset in [("ChatGPT/Codex", frueh),
@@ -2139,14 +2140,16 @@ def test_pruefgut_rotation_stellt_hinten_nach_reihum(monkeypatch, welt):
     monkeypatch.syspath_prepend(str(_SCRIPTS / "bench" / "pruefreihe2"))
     pb = importlib.import_module("pruefgut_bau")
     orig = es.kandidaten
-    _leser(monkeypatch, _stand(_zeile(stand_alter_h=25)))
+    # V7: Benchmark-Nachrang bleibt fuer unbekannten Reset getestet;
+    # ein alter Stand mit bekanntem Reset ist jetzt zu Recht ausgeschlossen.
+    _leser(monkeypatch, _stand(dict(_zeile(stand_alter_h=25), reset=None)))
 
     def kandidaten_mit_pool(rolle, *args, **kwargs):
         kwargs.setdefault("kandidaten_fn", lambda: _paare([A, A2, B, C]))
         return orig(rolle, *args, **kwargs)
 
     monkeypatch.setattr(es, "kandidaten", kandidaten_mit_pool)
-    # Echter Vermerk: freie Modelle zuletzt gezogen, alte volle Modelle unbenutzt.
+    # Echter Vermerk: freie Modelle zuletzt gezogen, volle ohne Reset unbenutzt.
     pfad = str(welt / "pruefgut-rotation.json")
     zuletzt = [B, C]
     pr.zieh("test-pruefgut", lambda _: (None, zuletzt), pfad=pfad)
@@ -2159,7 +2162,7 @@ def test_pruefgut_rotation_stellt_hinten_nach_reihum(monkeypatch, welt):
                 if not k.get("kontingent_hinten")][0]
     wahl = pb.modell_aus_rotation("test-pruefgut")
     assert wahl["model"] == erwartet["model"]
-    # Das alte volle Konto bleibt als letzte Moeglichkeit waehlbar.
+    # Das volle Konto ohne Reset bleibt als letzte Moeglichkeit waehlbar.
     monkeypatch.setattr(es, "kandidaten", lambda *a, **kw: [
         k for k in kandidaten if k["model"] == A[1]])
     assert pb.modell_aus_rotation("test-pruefgut")["model"] == A[1]
@@ -2230,8 +2233,11 @@ def test_alter_ueber_zeitumstellung(lage):
     wert = ks.bewerte(_stand(dict(anbieter="ChatGPT/Codex", fenster="Woche",
                                   prozent=100, stand=stand, reset=reset)),
                       *A, gc.konto(A[1], cli=A[0]), jetzt=jetzt)
-    assert wert["status"] == ("leer" if lage == "reset_vorn" else "ungewiss")
-    assert wert["hinten"] is (lage == "alter")
+    # V7: 25 reale Stunden ueber die Herbstumstellung loesen keine Sperre;
+    # allein das erreichte Reset tut dies, weiterhin nach UTC verglichen.
+    assert wert["status"] == ("ungewiss" if lage == "reset_erreicht" else "leer")
+    assert wert["hinten"] is False
+    assert wert["bis"] == (None if lage == "reset_erreicht" else ks._iso(ks._zeit(reset)))
     assert wert["stand"] == ks._iso(ks._zeit(stand))
 
 

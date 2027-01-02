@@ -199,7 +199,8 @@ def welt(monkeypatch, tmp_path):
     monkeypatch.setattr(gc, "familien_drift_melder", lambda **kw: None)
     monkeypatch.setattr(gc, "_zen_reserve_default", lambda: [])
     monkeypatch.setattr(gc, "_ausfall_akten", lambda *a, **k: None)  # Akten-Grenze
-    monkeypatch.setattr(pr, "sortiere", lambda roh, **kw: roh)
+    # 6a: Kontoschutz ist Teil der einen Ordnung, keine nachgelagerte Sortierung.
+    # Deshalb echten Sortierer benutzen; die Hersteller-/Karten-Grenzen sind ersetzt.
     monkeypatch.setattr(pr, "reihum", lambda roh, zuletzt: roh)
     return tmp_path
 

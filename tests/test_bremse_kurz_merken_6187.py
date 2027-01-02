@@ -331,7 +331,7 @@ def test_nachpruefung_meidet_bremse_auch_ohne_schreibbaren_merker(
 
     def kandidaten(*a, **kw):
         return pr.sortiere([dict(cli=c, model=m, konto=gc.konto(m, cli=c), familie=gc.familie(m))
-                            for c, m in (A, A2, B)], gesperrt=pr.lies_sperren())
+                            for c, m in (A, A2, B)], gesperrt=kw["_sperren"])  # 6a: derselbe Snapshot
 
     def unbeschreibbar(konto, **kw):
         kw["melder"]("WARNUNG: Test-Merker nicht schreibbar")
@@ -396,8 +396,10 @@ def test_ersatzkette_kennt_ausfaelle_beider_plaetze_vor_der_wahl(
     befunde = [finding(TEXT if erste_bremse else "429: insufficient credits"),
                finding(TEXT if zweite_bremse else "429: insufficient credits",
                        cli=zweiter[0], model=zweiter[1])]
-    reserve = [dict(cli=c, model=m, familie=gc.familie(m), konto=gc.konto(m, cli=c),
-                    rang_sperre=0) for c, m in (ersatz, frei)]
+    # Echte 6a-Reserve traegt den gemeinsamen Schluessel, dessen Konto-Glied
+    # die Ersatzkette bei einer neuen Bremse aktualisiert.
+    reserve = pr.sortiere([dict(cli=c, model=m, familie=gc.familie(m), konto=gc.konto(m, cli=c))
+                           for c, m in (ersatz, frei)], kategorie={})
     neu, _, _ = gc._ersatz_kette("claude", [A, zweiter], [None, None],
         befunde, reserve, runde, SimpleNamespace(pruef_art="smoke"), melder=lambda t: None)
     assert aufrufe[0] == frei
@@ -433,7 +435,8 @@ def test_bau_rechnet_bremse_nicht_als_leeres_kontingent(welt, monkeypatch, lage)
         kw["statistik"]["kontingent_leer"] = [
             (c, m, gc.familie(m), reset) for c, m in paare]
         return [] if lage == "stand_und_bremse" else [
-            dict(cli=A[0], model=A[1], konto="commandcode", familie=gc.familie(A[1]), rang_gesperrt=1)]
+            dict(cli=A[0], model=A[1], konto="commandcode", familie=gc.familie(A[1]),
+                 rang_gesperrt=1, rang_sperre=1)]  # 6a: Bremse als wirksamer Rang
 
     monkeypatch.setattr(es, "kandidaten", kandidaten)
     info, meldungen = {}, []
@@ -638,8 +641,9 @@ def test_ersatzkette_nimmt_gebremstes_konto_nur_wenn_sonst_niemand(welt):
         neu, _, _ = gc._ersatz_kette("claude", [A, C], [None, None],
             [finding() if alt is None else alt,
              dict(cli=C[0], model=C[1], adapter_exit=0, returncode=0, verdict="GO")],
-            [dict(cli=c, model=m, familie=gc.familie(m), konto=gc.konto(m, cli=c))
-             for c, m in reserve], runde, SimpleNamespace(pruef_art="smoke"),
+            pr.sortiere([dict(cli=c, model=m, familie=gc.familie(m), konto=gc.konto(m, cli=c))
+                         for c, m in reserve], kategorie={}),
+            runde, SimpleNamespace(pruef_art="smoke"),
             melder=meldungen.append)
         return neu, aufrufe, meldungen
     assert lauf([A2, B])[1] == [B]
@@ -674,7 +678,8 @@ def test_smoke_schliesst_gebremstes_konto_nicht_aus(welt):
 
 def test_bau_und_erstwahl_nehmen_gebremstes_konto_als_letzten_ausweg(welt, monkeypatch, capsys):
     gc._merke_kontingent_sperren([finding()], melder=lambda t: None)
-    pool = [dict(cli=A2[0], model=A2[1], konto="commandcode", familie=gc.familie(A2[1]), rang_gesperrt=1)]
+    pool = [dict(cli=A2[0], model=A2[1], konto="commandcode", familie=gc.familie(A2[1]),
+                 rang_gesperrt=1, rang_sperre=1)]  # 6a: Kandidatenvertrag
     def kandidaten(rolle, **kw):
         if "statistik" in kw:
             kw["statistik"]["kontingent_leer"] = [(B[0], B[1], "openai", None)]
@@ -747,7 +752,7 @@ def test_bau_zieht_nach_bremse_anderes_modell_desselben_kontos(
     def kandidaten(rolle, **kw):
         return pr.sortiere([dict(cli=c, model=m, konto=gc.konto(m, cli=c), familie=gc.familie(m))
                             for c, m in (A, A2, B)], rolle=rolle,
-                           gesperrt=pr.lies_sperren())
+                           gesperrt=kw["_sperren"])  # 6a: auch ungeschriebene Lauf-Bremse
 
     def adapter(cli, model, *a, **kw):
         aufrufe.append((cli, model))

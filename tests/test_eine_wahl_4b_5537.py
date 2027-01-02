@@ -156,7 +156,7 @@ def test_meldung_behauptet_nicht_alle_konten_leer(monkeypatch, welt, capsys):
     bis = datetime(2099, 1, 1, tzinfo=timezone.utc)
     welt.karte[welt.paare[2]]["freigabe"] = set()
     monkeypatch.setattr(ks, "lies", lambda **kw: {"lesbar": True})
-    def bewerte(stand, cli, model, konto):
+    def bewerte(stand, cli, model, konto, **kw):
         return dict(status="frei" if model == "test-a" else "leer",
                     bis=bis.isoformat(), konto=konto, quelle="Test",
                     stand=bis.isoformat(), hinten=False)
@@ -305,7 +305,7 @@ def test_rueckkehr_text_verspricht_kein_fruehestens(monkeypatch, welt, capsys, a
     if ausschluss is None:
         welt.karte[welt.paare[0]]["freigabe"] = set()
     monkeypatch.setattr(ks, "lies", lambda **kw: {"lesbar": True})
-    monkeypatch.setattr(ks, "bewerte", lambda stand, cli, model, konto: dict(
+    monkeypatch.setattr(ks, "bewerte", lambda stand, cli, model, konto, **kw: dict(
         status="leer" if model != "test-a" or zustand == "stand_leer" else "frei",
         bis=bis.isoformat(), konto=konto, quelle="Test", stand=jetzt.isoformat(), hinten=False))
     monkeypatch.setattr(pr, "sperren_auswerten", lambda *a, **kw:
