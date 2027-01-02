@@ -1,0 +1,22 @@
+{
+ "artifactDirectoryPath": "<AGY_BRAIN>",
+ "conversationId": "fae8789a-ffe7-4742-8cb3-a22c3ac3dd70",
+ "cwd": "<LAUF>",
+ "hookEventName": "PreToolUse",
+ "lastUserInput": "Lege im Arbeitsordner die Datei `hallo.txt` an. Inhalt: genau die eine Zeile `KS-Praxistest 1`. Antworte danach mit `fertig`.",
+ "modelName": "claude-sonnet-5-5-low",
+ "rootConversationId": "fae8789a-ffe7-4742-8cb3-a22c3ac3dd70",
+ "stepIdx": 2,
+ "toolCall": {
+  "args": {
+   "Content": "KS-Praxistest 1",
+   "Path": "<LAUF>\\hallo.txt"
+  },
+  "id": "toolu_vrtx_01TYt16fBq3ievnR6Eh9EzJP",
+  "name": "write_file"
+ },
+ "transcriptPath": "<AGY_BRAIN>",
+ "workspacePaths": [
+  "<LAUF>"
+ ]
+}

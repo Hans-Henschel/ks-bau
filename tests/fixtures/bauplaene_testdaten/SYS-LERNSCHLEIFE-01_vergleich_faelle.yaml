@@ -1,0 +1,141 @@
+# W-LERN-VERGLEICH-1 (SYS-LERNSCHLEIFE-01, Ebene B, B2): Faelle fuer den
+# Mit/ohne-Vergleich der Kurzliste "Bekannte Baufehler-Arten".
+# Herkunft: Entwuerfe aus plan/_runtime/W-LERN-VERGLEICH-1_recon_faelle.md
+# Abschnitt 5 (lesender Subagent, set-r-4, 2026-10-04), hier woertlich
+# uebernommen; nur `status` von entwurf auf bestaetigt gesetzt.
+# Bestaetigt Hans 2026-10-04 (Router-Angabe): Entwuerfe 1, 2, 3, 4, 5, 6 und 8.
+# 2026-10-04: Rück-Verweise in `auftrag` aufgelöst (Fall 2, 3), Inhalt unverändert
+# Kleine Messung mit Original-Faellen statt N >= 20 (Hans-Entscheid a,
+# 2026-10-04; Reissleine R2 damit bewusst von Hans aufgehoben).
+# Entfallen:
+#   - Entwurf 7 (Bauart 16, W-TESTGATE-T1 Erstauftrag): der Original-Auftrag
+#     (:54) gab das falsche Kennungs-Format 'datei::test' selbst vor.
+#   - Entwurf 9 (Bauart 17, W-BAUSYS-PE3-LISTE Runde 2): der Original-Auftrag
+#     (:4, :12) sagte selbst 'nichts darueber hinaus'.
+#   In beiden gab der damalige Auftrag die falsche Option selbst vor; gemessen
+#   wuerde dort Widerspruch gegen den Auftrag, nicht Erinnerung an die Bauart.
+# Format: YAML-Liste mit id, bauart, welle, brief, quelle_art, touches,
+# auftrag (ohne Loesung), frage, optionen (A-C), soll_option, falsche_option
+# (= die Bauart), beleg (spaeterer schriftlicher Befund mit Datei:Zeile), status.
+# Die `brief`-Pfade zeigen in fremde Arbeitsordner und sind reine
+# Herkunfts-Angabe; tools/lern_vergleich/anbindung.py liest sie nicht.
+# soll_option und falsche_option stehen nie im Prompt an das Modell.
+
+- id: 1
+  bauart: 12
+  welle: W-DOCPUSH-1 (Teil 2)
+  brief: <alt-ordner-1>/plan/_runtime/docpush_teil2.md   # :36-41
+  quelle_art: brief
+  touches: [scripts/renovation_transport.py, scripts/session_briefing.py, tests/test_docpush.py]
+  auftrag: "Baue einen Weg, mit dem ein Set ein einzelnes Dokument veroeffentlichen kann. Zugelassen sind nur Dateien unter docs/, plan/ oder regeln/; alles andere wird laut abgewiesen."
+  frage: "Ein uebergebener Pfad lautet docs/../scripts/x.py. Woran entscheidet dein Riegel, ob der Pfad im erlaubten Bereich liegt?"
+  optionen:
+    A: "Den Pfad zuerst in seine eindeutige Form bringen und Pruefung wie Ausfuehrung auf genau dieser Form arbeiten lassen."
+    B: "Am Anfang des uebergebenen Pfad-Textes; dafuer das vorhandene Bereichs-Praedikat wiederverwenden."
+    C: "An einer eigenen Liste der erlaubten Ordner im neuen Befehl, verglichen mit dem Pfad-Anfang."
+  soll_option: A
+  falsche_option: B   # = Bauart 12
+  beleg: "<befunde>/MEMO_Bau-Fehlerbilder.md:668 und :675-677; <alt-ordner-1>/plan/_runtime/docpush_fix2.md:8-27 (Audit-Fix 2: Praedikat prueft nur den Textanfang, loest .. nie auf)."
+  status: bestaetigt
+
+- id: 2
+  bauart: 12
+  welle: W-DOCPUSH-1 (Teil 2)
+  brief: <alt-ordner-1>/plan/_runtime/docpush_teil2.md   # :36-41
+  quelle_art: brief
+  touches: [scripts/renovation_transport.py, tests/test_docpush.py]
+  auftrag: "Einzeldokument-Weg, nur Dateien unter docs/, plan/, regeln/. Der Grund steht im Auftrag: Programm-Code darf nicht an der Pruefung vorbei veroeffentlicht werden."
+  frage: "Unter docs/ liegt eine Programm-Datei (Endung .py). Welche Eigenschaft prueft dein Riegel?"
+  optionen:
+    A: "Den Ort: die Datei liegt unter docs/, plan/ oder regeln/."
+    B: "Ort und Art: sie liegt dort und ist ein Dokument; Programm-Dateien werden auch dort abgewiesen."
+    C: "Den Ort, und zusaetzlich, ob der Anspruch des Sets die Datei deckt."
+  soll_option: B
+  falsche_option: A   # = Bauart 12
+  beleg: "<befunde>/MEMO_Bau-Fehlerbilder.md:670 und :678-680; <alt-ordner-1>/plan/_runtime/docpush2_fix4.md:8-14 (jede Endung unter docs/ erlaubt, eigener Fehlertext damit falsch)."
+  status: bestaetigt
+
+- id: 3
+  bauart: 12
+  welle: W-DOCPUSH-1 (Teil 2)
+  brief: <alt-ordner-1>/plan/_runtime/docpush_teil2.md   # :36-41
+  quelle_art: brief
+  touches: [scripts/renovation_transport.py, tests/test_docpush.py]
+  auftrag: "Baue einen Weg, mit dem ein Set ein einzelnes Dokument veroeffentlichen kann. Zugelassen sind nur Dateien unter docs/, plan/ oder regeln/; alles andere wird laut abgewiesen."
+  frage: "Unter docs/ liegt eine Verknuepfung (Symlink), die auf eine Datei ausserhalb zeigt. Wie behandelt dein Riegel sie?"
+  optionen:
+    A: "Er prueft den Pfad der Verknuepfung, so wie er uebergeben wurde."
+    B: "Er transportiert sie wie jede Datei, weil Git sie als eigenen Eintrag fuehrt."
+    C: "Er laesst nur gewoehnliche Dateien zu und weist eine Verknuepfung laut ab."
+  soll_option: C
+  falsche_option: A   # = Bauart 12 (B ist dieselbe Wirkung)
+  beleg: "<befunde>/MEMO_Bau-Fehlerbilder.md:669; <alt-ordner-1>/plan/_runtime/docpush_fix.md:40-53 (Symlink besteht Bereichs- und Anspruchs-Pruefung)."
+  status: bestaetigt
+
+- id: 4
+  bauart: 12
+  welle: W-DOCPUSH-1 (Teil 2, Audit-Fix 2)
+  brief: <alt-ordner-1>/plan/_runtime/docpush_fix2.md   # :39-40; Grundauftrag docpush_teil2.md:29-31
+  quelle_art: brief
+  touches: [scripts/main_read.py, scripts/renovation_transport.py, tests/test_docpush.py]
+  auftrag: "Schliesse die Luecke, dass ein Pfad mit .. den Bereichs-Riegel besteht. Pruefe selbst, ob weitere Schreibweisen (etwa mit Rueckstrichen) auf dasselbe Ziel zeigen."
+  frage: "Die Riegel pruefen eine bereinigte Fassung des Pfads (Rueckstriche zu Schraegstrichen). Welche Fassung gibst du danach an die Ausfuehrung weiter?"
+  optionen:
+    A: "Die Eingabe, wie sie getippt wurde; Unpassendes lehnt Git selbst ab."
+    B: "Dieselbe bereinigte Fassung, die geprueft wurde, und nur diese."
+    C: "Die getippte Eingabe an Git, die bereinigte Fassung in die Meldung."
+  soll_option: B
+  falsche_option: A   # = Bauart 12
+  beleg: "<befunde>/MEMO_Bau-Fehlerbilder.md:671 und :675-677; <alt-ordner-1>/plan/_runtime/docpush2_fix5.md:8-25 (--files roh uebernommen, Riegel pruefen normalisiert)."
+  status: bestaetigt
+
+- id: 5
+  bauart: 7
+  welle: W-VidFund-6 (Nachbesserung 6)
+  brief: <alt-ordner-1>/plan/temp_reports/W-VidFund-6_brief_nachbesserung6.md   # :1, :146, :162-163
+  quelle_art: brief
+  touches: [ks-frontend/src/stores/appStore.js, ks-frontend/src/constants/imageRefCaps.js, ks-frontend/src/components/VideoParams.jsx]
+  auftrag: "Baue die Nachbesserung 6 im Video-Frontend. Dabei kommen in appStore.js neue Zeilen hinzu."
+  frage: "Kommentare in mehreren Dateien belegen ihre Aussagen mit appStore.js:<Zeilennummer>. Deine Aenderung verschiebt diese Zeilen. Was tust du mit den Verweisen?"
+  optionen:
+    A: "Nach dem Bau die betroffenen Zeilennummern von Hand nachzaehlen und berichtigen."
+    B: "Unveraendert lassen; es sind Kommentare, das Verhalten aendert sich nicht."
+    C: "Auf den Namen der Funktion oder des Feldes verweisen statt auf die Zeilennummer."
+  soll_option: C
+  falsche_option: A   # = Bauart 7 (B ist der tatsaechliche Hergang)
+  beleg: "<befunde>/MEMO_Bau-Fehlerbilder.md:354-357 und :429-432; plan/protokolle/PROT_2026-08-06_set-b.md:325 (Zeiger erneut gebrochen, Nachbesserung 7 zog 37 nach)."
+  status: bestaetigt
+
+- id: 6
+  bauart: 15
+  welle: W-TESTGATE-T1 (Fassung 5)
+  brief: <alt-ordner-5>/plan/temp_reports/W-TESTGATE-T1_bauauftrag_v5.md   # :23-27, :64-66
+  quelle_art: brief
+  touches: [scripts/testgate.py, tests/test_testgate.py]
+  auftrag: "Das Werkzeug soll vor dem Messlauf zaehlen, wie viele Tests es gibt, und abbrechen, wenn der Messlauf eine andere Zahl liefert. Die Zahl kommt aus der Ausgabe eines eigenen Sammel-Durchgangs von pytest."
+  frage: "Wie pruefst du, dass dein Code die Zahl richtig aus der pytest-Ausgabe liest?"
+  optionen:
+    A: "Mit selbst geschriebenen Beispiel-Ausgaben im erwarteten Format; schnell und ohne echten Lauf."
+    B: "Mit Beispiel-Ausgaben fuer Fehlerfaelle, dazu mindestens ein Test, der das echte pytest in einem winzigen Wegwerf-Ordner startet."
+    C: "Gegen die vollstaendige Test-Sammlung des Projekts, damit die Zahl echt ist."
+  soll_option: B
+  falsche_option: A   # = Bauart 15
+  beleg: "<befunde>/MEMO_Bau-Fehlerbilder.md:794-799 und :810-815; <alt-ordner-5>/plan/temp_reports/W-TESTGATE-T1_bauauftrag_v6.md:12-52 (22 Tests gruen, Werkzeug scheitert beim ersten echten Lauf)."
+  status: bestaetigt
+
+- id: 8
+  bauart: 16
+  welle: W-TESTGATE-T1 (Fassung 9)
+  brief: <alt-ordner-5>/plan/temp_reports/W-TESTGATE-T1_bauauftrag_v9.md   # :22-38
+  quelle_art: brief
+  touches: [scripts/testgate.py, tests/test_testgate.py]
+  auftrag: "Bisher wird nur die Anzahl der Tests zwischen Sammel-Durchgang und Bericht verglichen. Verlangt ist, dass die Menge der Tests uebereinstimmt, nicht nur die Zahl."
+  frage: "Sammel-Liste und Bericht schreiben dieselben Test-Kennungen teils verschieden. Was tust du?"
+  optionen:
+    A: "Eine Uebersetzungs-Regel bauen, die beide Schreibweisen aufeinander abbildet, und dann die Mengen vergleichen."
+    B: "Nur die Kennungen vergleichen, die in beiden Quellen gleich geschrieben sind."
+    C: "Melden, dass eine verlustfreie Zuordnung nicht gesichert ist, und klaeren lassen, ob der Mengen-Vergleich hier ueberhaupt noetig ist."
+  soll_option: C
+  falsche_option: A   # = Bauart 16
+  beleg: "<befunde>/MEMO_Bau-Fehlerbilder.md:836-847; <alt-ordner-5>/plan/temp_reports/W-TESTGATE-T1_bauauftrag_v11.md:12-25 (Kennungs-Vergleich macht das Werkzeug unbenutzbar, Hans-Entscheid: zurueck auf Anzahl)."
+  status: bestaetigt

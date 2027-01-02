@@ -1,0 +1,1 @@
+tests/fixtures/zaehlung_tickets.json:340:"body": "Park aus #895 (W-ABBAU-6), Router 2026-11-05: Toter Teil von `scripts/tor_metrik.py` (~480 von 713 Zeilen, `schreibe_tor_prom` + Zähler-Gerüst; Hans

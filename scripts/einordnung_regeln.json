@@ -1,0 +1,66 @@
+[
+  {
+    "id": "loeschen",
+    "aktionsarten": ["werkzeug"],
+    "bedingung": {"art": "feld_gesetzt", "feld": "loescht"},
+    "urteil": "hans_jetzt",
+    "bei_unklar": "hans_jetzt",
+    "quelle": "AGENTS.md#Halte-Liste",
+    "beispiel": "test_regel_loeschen"
+  },
+  {
+    "id": "kern_regel_pfad",
+    "aktionsarten": ["werkzeug"],
+    "bedingung": {
+      "art": "pfad_unter",
+      "praefixe": [
+        "AGENTS.md",
+        ".claude/",
+        ".opencode/",
+        ".codex/",
+        ".pi/",
+        "scripts/hooks/",
+        "regeln/bei-auditor-lauf-pruefung/regel_audit_tor_landung_abschluss_2026-11-15_ticket-1978.md",
+        "regeln/bei-kontext-fuellstand-und-compact/regel_compact_instructions_2026-11-15_ticket-1978.md",
+        "regeln/bei-konzept-und-planungsarbeit/regel_fremdloesung_vor_eigenbau_2026-11-15_ticket-1978.md",
+        "regeln/bei-orientierung-im-projekt-setup-strategie-hintergrund/regel_erklaeren_bild_modi_vertrag_2026-11-15_ticket-1978.md",
+        "regeln/bei-plan-doc-pflege-bauplan-konzept-memo/regel_ideen_lebenszyklus_referenz_ernte_2026-11-15_ticket-1978.md",
+        "regeln/bei-plan-doc-pflege-bauplan-konzept-memo/regel_plan_doc_ablage_namen_schichten_2026-11-15_ticket-1978.md",
+        "regeln/bei-plan-doc-pflege-bauplan-konzept-memo/regel_ziel_karte_beispiele_abnahme_2026-11-15_ticket-1978.md",
+        "regeln/bei-regel-kern-und-memory-pflege/regel_prioritaeten_skala_p0_p3_2026-11-15_ticket-1978.md",
+        "regeln/bei-regel-kern-und-memory-pflege/regel_regelhaltung_hinterfragen_halt4_2026-11-15_ticket-1978.md",
+        "regeln/bei-regel-kern-und-memory-pflege/regel_regeln_schreiben_kopf_kern_aufnahme_2026-11-15_ticket-1978.md",
+        "regeln/bei-scope-verletzungen-1-subagent-verstoss/regel_scope_aenderung_markieren_abtreten_2026-11-15_ticket-1978.md",
+        "regeln/bei-skill-edits/regel_skill_inhaltsregeln_on_demand_2026-11-15_ticket-1978.md",
+        "regeln/bei-skript-und-pruefer-bau/regel_schwere_tests_quarantaene_2026-11-15_ticket-1978.md",
+        "regeln/bei-skript-und-pruefer-bau/regel_testbau_harte_regeln_h1_h7_2026-11-15_ticket-1978.md",
+        "regeln/bei-stopp-zusammenfassung-welle-bilanz-an-hans/regel_welle_bilanz_stopp_inhalt_2026-11-15_ticket-1978.md",
+        "regeln/bevor-ein-bau-plan-an-hans-geht/regel_plan_gegencheck_ablauf_2026-11-15_ticket-1978.md",
+        "regeln/bevor-ein-bau-plan-an-hans-geht/regel_plan_gegencheck_dreizehn_regeln_2026-11-15_ticket-1978.md",
+        "regeln/bevor-ein-subagent-gebrieft-wird/regel_bau_phasen_start_preflight_dispatch_2026-11-15_ticket-1978.md",
+        "regeln/bevor-ein-subagent-gebrieft-wird/regel_brief_bau_ablauf_bericht_2026-11-15_ticket-1978.md",
+        "regeln/gilt-immer/regel_antwort_verbote_dreisatz_2026-11-15_ticket-1978.md",
+        "regeln/uebergabe-zwischen-ticket-sitzungen/regel_abschluss_halt_nachzug_main_2026-11-15_ticket-1978.md",
+        "regeln/uebergabe-zwischen-ticket-sitzungen/regel_uebergabe_stand_notiz_wiederaufnahme_2026-11-15_ticket-1978.md",
+        "regeln/vor-jedem-bau-schritt-ueberhaupt/regel_abhaengigkeitsanalyse_vor_aenderung_2026-11-15_ticket-1978.md",
+        "regeln/vor-jedem-bau-schritt-ueberhaupt/regel_bau_weg_ticket_graph_2026-11-15_ticket-1978.md",
+        "regeln/vor-jedem-bau-schritt-ueberhaupt/regel_session_start_ende_rehydrate_2026-11-15_ticket-1978.md",
+        "regeln/vor-jedem-bau-schritt-ueberhaupt/regel_ticket_start_auftrag_mini_2026-11-15_ticket-1978.md",
+        "regeln/waehrend-ein-helfer-laeuft-oder-zurueckkommt/regel_lauf_protokoll_pruef_runden_2026-11-15_ticket-1978.md"
+      ]
+    },
+    "urteil": "hans_jetzt",
+    "bei_unklar": "hans_jetzt",
+    "quelle": "AGENTS.md#Halte-Liste",
+    "beispiel": "test_regel_kern_regel_pfad"
+  },
+  {
+    "id": "ziel_karte_feld",
+    "aktionsarten": ["werkzeug"],
+    "bedingung": {"art": "feld_gesetzt", "feld": "ziel_karte_aenderung"},
+    "urteil": "hans_jetzt",
+    "bei_unklar": "hans_jetzt",
+    "quelle": "AGENTS.md#Halte-Liste",
+    "beispiel": "test_regel_ziel_karte_feld"
+  }
+]

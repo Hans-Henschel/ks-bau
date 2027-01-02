@@ -1,0 +1,8 @@
+{
+  "konten": ["beispiel-org", "beispiel-konto"],
+  "haupt_repo": "Hans-Henschel/kalter-stern",
+  "ideen_sammel_ticket": 2618,
+  "fenster_tage": 14,
+  "commit_titel": 60,
+  "issues_prs": 40
+}

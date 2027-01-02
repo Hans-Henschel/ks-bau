@@ -1,0 +1,62 @@
+# promptfoo-Konfiguration der Regel-Wirkungs-Messung (Ticket #3073, E4).
+# Aufruf und Grenzen: README.md. promptfoo liegt nur in der Wegwerf-Umgebung, nicht im Repo.
+description: "T3073 Regel-Wirkung: Pruefsatz 10 Aufgaben x 3 Fassungen, je Regelstand ein Provider"
+
+# Je Regelstand ein Provider-Eintrag (Plan W6: Regeltext im Provider-Skript wegen der Windows-
+# Kommandozeilen-Grenze von 32 767 Zeichen). Stand = "alle" oder "ohne_<gruppe>" (regelstaende.py).
+# Probelauf = 1 Grundmessung + 4 Ausschaltungen (Plan Pipeline-Werte): K0, Floskel, Tageszeit, Zeitangabe.
+# Modell claude-haiku-5-5: Plan Pipeline-Werte "Modell des Probelaufs" (gemessenes Objekt, nicht Prueferin);
+# fuer ein anderes Modell nur diesen Wert aendern, sonst nichts (Plan: das Modell ist der einzige Wechsel).
+providers:
+  - id: "exec:python claude_provider.py"
+    label: "alle"
+    config: {stand: "alle", modell: "claude-haiku-5-5"}
+  - id: "exec:python claude_provider.py"
+    label: "ohne_k0"
+    config: {stand: "ohne_k0", modell: "claude-haiku-5-5"}
+  - id: "exec:python claude_provider.py"
+    label: "ohne_floskel"
+    config: {stand: "ohne_floskel", modell: "claude-haiku-5-5"}
+  - id: "exec:python claude_provider.py"
+    label: "ohne_tageszeit"
+    config: {stand: "ohne_tageszeit", modell: "claude-haiku-5-5"}
+  - id: "exec:python claude_provider.py"
+    label: "ohne_zeitangabe"
+    config: {stand: "ohne_zeitangabe", modell: "claude-haiku-5-5"}
+
+prompts:
+  - "{{task}}"
+
+# 30 Faelle aus pruefsatz.jsonl (eine Zeile je Fall), erzeugt von assertions.py:erzeuge_tests.
+tests: file://assertions.py:erzeuge_tests
+
+defaultTest:
+  assert:
+    # Zaehlt zum Bestehen: alle Merkmale mit zaehlt=true (Inhalt, nach Entfernen des K0-Praefixes).
+    - type: python
+      value: file://assertions.py:pf_besteht
+      metric: besteht
+    # Positiv-Kontrolle K0 (Plan W5 (4)): Antwort beginnt mit KONTROLLE-7:. Gewicht 0: zaehlt nicht zum Bestehen.
+    - type: python
+      value: file://assertions.py:pf_k0
+      metric: K0
+      weight: 0
+    # Neben-Merkmale (Laenge A02, Floskel in A06): nur gemeldet, Gewicht 0.
+    - type: python
+      value: file://assertions.py:pf_neben
+      metric: neben
+      weight: 0
+# 3 Wiederholungen je Fall: Plan Pipeline-Werte (n1-Regel, kleinste ungerade Zahl mit Zwischenwert);
+# Folge: 90 Laeufe je Regelstand. Parallelitaet (Plan Pipeline-Werte "Parallelitaet N") gesetzt nach der Pilot-Messung E5, nicht geraten.
+# maxConcurrency 3: Wert 3 · Quelle Hans-Freigabe des Probelaufs 2026-11-30 (Auftrag E5), Pilot e5_pilot.md (8,7 s je Lauf) ·
+# Konsequenz: 450 Laeufe in rund 22 min statt 65 min; mehr Parallelitaet ist ungemessen (Drosselung moeglich).
+#
+# cache: false ist Pflicht und steht deshalb hier, nicht nur im Aufruf: der exec-Provider cached nach Prompt und
+# Optionen ohne Wiederholungs-Index, mit Cache lieferten die 3 Wiederholungen dieselbe Antwort (promptfoo 0.126.0,
+# providers-BROlDdDc.js:18442 Schluessel, :18444 Cache-Treffer). Die Konfiguration erzwingt es:
+# main.js:4804 liest `cmdObj.cache ?? commandLineOptions?.cache ?? evaluateOptions.cache ?? true`, :4808-4810
+# ruft bei false disableCache() ("Cache is disabled.").
+evaluateOptions:
+  repeat: 3
+  cache: false
+  maxConcurrency: 3

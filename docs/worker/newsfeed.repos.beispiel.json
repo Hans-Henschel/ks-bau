@@ -1,0 +1,8 @@
+{
+  "konten": ["beispiel-konto"],
+  "haupt_repo": "beispiel-konto/beispiel-repo",
+  "ideen_sammel_ticket": 4711,
+  "fenster_tage": 14,
+  "commit_titel": 60,
+  "issues_prs": 40
+}

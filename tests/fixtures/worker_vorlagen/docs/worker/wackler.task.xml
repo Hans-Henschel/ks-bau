@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Windows-Aufgabe "KS-Worker-wackler" (SYS-WORKER-01, W3, #1898).
+  Anlage durch Hans (Z7), nicht automatisch:
+      python scripts/ks_ort_abgleich.py erzeugen (Option Ort = <ORT>, Option Ziel = <ZIEL>; Aufruf im Skript-Kopf)
+      schtasks /create /tn "KS-Worker-wackler" /xml <ZIEL>\aufgaben\wackler.task.xml
+  Wochentage (Montag, Donnerstag) und Uhrzeit (06:00) sind VORGABE des Routers bis Hans' Wahl (BAUCH).
+  "Zweimal woechentlich" folgt aus der 7-Tage-Aufbewahrung des JUnit-Artefakts (hoechstens 4 Tage Abstand);
+  StartWhenAvailable an, nur bei angemeldetem Benutzer; Regeln stehen nicht hier, sondern im Starter.
+  ExecutionTimeLimit PT0S = keine Stoppuhr (der Windows-Standard waere 72 h, ein stilles Limit).
+  Die Aufgabe ruft nur den Starter auf; Startort ist der Hauptordner.
+  Datei ist ASCII/UTF-8; meldet schtasks einen Kodierungsfehler, vorher nach UTF-16 umwandeln.
+-->
+<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>KS Worker wackler: ruft nur python scripts/worker_start.py wackler auf (SYS-WORKER-01 W3)</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <CalendarTrigger>
+      <StartBoundary>2026-11-16T06:00:00</StartBoundary>
+      <Enabled>true</Enabled>
+      <ScheduleByWeek>
+        <WeeksInterval>1</WeeksInterval>
+        <DaysOfWeek>
+          <Monday />
+          <Thursday />
+        </DaysOfWeek>
+      </ScheduleByWeek>
+    </CalendarTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Enabled>true</Enabled>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>python</Command>
+      <Arguments>scripts/worker_start.py wackler</Arguments>
+      <WorkingDirectory>{KS_SYSTEM_ORT}\Bau_System</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>

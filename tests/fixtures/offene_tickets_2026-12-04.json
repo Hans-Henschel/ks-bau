@@ -1,0 +1,2498 @@
+[
+ {
+  "number": 3673,
+  "title": "Idle AI Doomsday W5: Handprobe-Fassung",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABlNLlQw",
+   "number": 3640,
+   "state": "OPEN",
+   "title": "Idle AI Doomsday: Projektstart (Mini)",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/3640"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3672,
+  "title": "Idle AI Doomsday W4: Notizbuch und Prüfstand",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABlNLlQw",
+   "number": 3640,
+   "state": "OPEN",
+   "title": "Idle AI Doomsday: Projektstart (Mini)",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/3640"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3671,
+  "title": "Idle AI Doomsday W3: Geld, Shop und Burger-Job",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABlNLlQw",
+   "number": 3640,
+   "state": "OPEN",
+   "title": "Idle AI Doomsday: Projektstart (Mini)",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/3640"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3670,
+  "title": "Idle AI Doomsday W2: Teile, Merkmale und Regeln",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABlNLlQw",
+   "number": 3640,
+   "state": "OPEN",
+   "title": "Idle AI Doomsday: Projektstart (Mini)",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/3640"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3669,
+  "title": "Idle AI Doomsday W1: Gerüst im Browser",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABlNLlQw",
+   "number": 3640,
+   "state": "OPEN",
+   "title": "Idle AI Doomsday: Projektstart (Mini)",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/3640"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3668,
+  "title": "PO Galerie-Ausbau: Liste je Job als Quelle, Obsidian-Leinwand, HTML-Galerie",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABbfIMIw",
+   "number": 872,
+   "state": "OPEN",
+   "title": "Produktions-Ordnung: Abnahmen am echten Job, W-PO-48 S8, W-PO-41 und offene Hans-Entscheide",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/872"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3664,
+  "title": "SPIELE-BASIS-01: Schmale Basis für Spiele-Projekte (Werkzeuge + Wissen, kein Spiel-Code)",
+  "parent": null,
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3660,
+  "title": "Idle AI Doomsday: Plan erste spielbare Fassung",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABlNLlQw",
+   "number": 3640,
+   "state": "OPEN",
+   "title": "Idle AI Doomsday: Projektstart (Mini)",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/3640"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3646,
+  "title": "SYS-TEST-RENO-01 E23: überspezifizierte Tests erkennen (Rückverfolgung, Gegenprobe)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABj0RpTw",
+   "number": 3236,
+   "state": "OPEN",
+   "title": "SYS-TEST-RENO-01: Renovierung Testsystem – Test-Qualität und Praxis-Prüfung",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/3236"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3643,
+  "title": "SYS-PCLAST-01 GL-24: Burst-Schalter bricht ab (TypeError im Konfig-PR-Schritt)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABcuT-Vw",
+   "number": 1321,
+   "state": "OPEN",
+   "title": "SYS-PCLAST-01: PC-Last, Test-Absprache und GitHub-Runner",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1321"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3642,
+  "title": "SYS-PCLAST-01 GL-23: Grafana/Prometheus aufräumen, Phase je Set als Übersicht ausbauen",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABcuT-Vw",
+   "number": 1321,
+   "state": "OPEN",
+   "title": "SYS-PCLAST-01: PC-Last, Test-Absprache und GitHub-Runner",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1321"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3640,
+  "title": "Idle AI Doomsday: Projektstart (Mini)",
+  "parent": null,
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 6
+  }
+ },
+ {
+  "number": 3608,
+  "title": "W-KSBAU-8: Alles außerhalb des Ordners ortsunabhängig, Umzugs-Probe (SYS-KSBAU-01)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABjZARNA",
+   "number": 3023,
+   "state": "OPEN",
+   "title": "Idee: KS-Bau öffentlich stellen – Weg für einen Solo-Entwickler",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/3023"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3589,
+  "title": "SYS-PCLAST-01 GL-22: Razer fertig einrichten (Modell-Programme, Messdienste E4, Prüfrechner E5)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABcuT-Vw",
+   "number": 1321,
+   "state": "OPEN",
+   "title": "SYS-PCLAST-01: PC-Last, Test-Absprache und GitHub-Runner",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1321"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3586,
+  "title": "SYS-PCLAST-01 GL-21: Spuren vom zweiten Rechner an Langfuse auf dem Haupt-PC",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABcuT-Vw",
+   "number": 1321,
+   "state": "OPEN",
+   "title": "SYS-PCLAST-01: PC-Last, Test-Absprache und GitHub-Runner",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1321"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3585,
+  "title": "Plan-Nachtrag Z7: ganzes System ortsunabhängig (#3023, SYS-KSBAU-01)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABjZARNA",
+   "number": 3023,
+   "state": "OPEN",
+   "title": "Idee: KS-Bau öffentlich stellen – Weg für einen Solo-Entwickler",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/3023"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3583,
+  "title": "SYS-TELEMETRIE-LANGFUSE-01: Messlücken opencode gegen pi schließen, dann Paarvergleich",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABbfSMVQ",
+   "number": 877,
+   "state": "OPEN",
+   "title": "SYS-TELEMETRIE-LANGFUSE-01: Graph-Abnahme E5, Hans-Schritte, Ziel-Abnahme",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/877"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3582,
+  "title": "SYS-GRAPH-PFLEGE-01: Prüfer-Wahl findet zweite Familie (G12a)",
+  "parent": null,
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3580,
+  "title": "PO Dashboard: kleine Steuer-Oberfläche je Job (Übersicht, Halte-Tafel schalten)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABbfIMIw",
+   "number": 872,
+   "state": "OPEN",
+   "title": "Produktions-Ordnung: Abnahmen am echten Job, W-PO-48 S8, W-PO-41 und offene Hans-Entscheide",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/872"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3549,
+  "title": "W-KSBAU-7: Öffentlich schalten (SYS-KSBAU-01)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABjZARNA",
+   "number": 3023,
+   "state": "OPEN",
+   "title": "Idee: KS-Bau öffentlich stellen – Weg für einen Solo-Entwickler",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/3023"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3548,
+  "title": "W-KSBAU-6: Arbeitszimmer nutzt die installierte Kopie (SYS-KSBAU-01)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABjZARNA",
+   "number": 3023,
+   "state": "OPEN",
+   "title": "Idee: KS-Bau öffentlich stellen – Weg für einen Solo-Entwickler",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/3023"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3547,
+  "title": "W-KSBAU-5: Haus ks-bau mit Prüfungen auf GitHub-Rechnern (SYS-KSBAU-01)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABjZARNA",
+   "number": 3023,
+   "state": "OPEN",
+   "title": "Idee: KS-Bau öffentlich stellen – Weg für einen Solo-Entwickler",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/3023"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3546,
+  "title": "W-KSBAU-4: KS-Bau-Tickets wie Fremd-Projekt-Tickets (SYS-KSBAU-01)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABjZARNA",
+   "number": 3023,
+   "state": "OPEN",
+   "title": "Idee: KS-Bau öffentlich stellen – Weg für einen Solo-Entwickler",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/3023"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3545,
+  "title": "W-KSBAU-3: Produkt und Papier sortieren, Export, README, Lizenz (SYS-KSBAU-01)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABjZARNA",
+   "number": 3023,
+   "state": "OPEN",
+   "title": "Idee: KS-Bau öffentlich stellen – Weg für einen Solo-Entwickler",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/3023"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3544,
+  "title": "W-KSBAU-2: KS-Bau vom Arbeitsort lösen (SYS-KSBAU-01)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABjZARNA",
+   "number": 3023,
+   "state": "OPEN",
+   "title": "Idee: KS-Bau öffentlich stellen – Weg für einen Solo-Entwickler",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/3023"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3543,
+  "title": "W-KSBAU-1: Messlatte bauen (SYS-KSBAU-01)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABjZARNA",
+   "number": 3023,
+   "state": "OPEN",
+   "title": "Idee: KS-Bau öffentlich stellen – Weg für einen Solo-Entwickler",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/3023"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3527,
+  "title": "KS-RECHERCHE-01: Unabhängige Suchwege für KS-Bau an übersehenen Quellen testen",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABgmk_gw",
+   "number": 2618,
+   "state": "OPEN",
+   "title": "Ideen: Sammelstelle für Ideen-Tickets (nicht schließen)",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/2618"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3517,
+  "title": "SYS-PCLAST-01 GL-19: G:-Überlast — Ursache der ×5-Läufe senken, SSD-Umzug planen",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABcuT-Vw",
+   "number": 1321,
+   "state": "OPEN",
+   "title": "SYS-PCLAST-01: PC-Last, Test-Absprache und GitHub-Runner",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1321"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3516,
+  "title": "SYS-PCLAST-01 GL-20: Platz auf C: zurückgewinnen (opencode.db, Testreste, Docker-Abbild)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABcuT-Vw",
+   "number": 1321,
+   "state": "OPEN",
+   "title": "SYS-PCLAST-01: PC-Last, Test-Absprache und GitHub-Runner",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1321"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3509,
+  "title": "PO Regeln und Gedächtnis: ein System statt sieben Orte (übernimmt #1885)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABbfIMIw",
+   "number": 872,
+   "state": "OPEN",
+   "title": "Produktions-Ordnung: Abnahmen am echten Job, W-PO-48 S8, W-PO-41 und offene Hans-Entscheide",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/872"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3498,
+  "title": "SYS-SCHMAL-01: Plan-Prüfung fragt je Design-Entscheidung nach dem schmalsten Weg",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABgmk_gw",
+   "number": 2618,
+   "state": "OPEN",
+   "title": "Ideen: Sammelstelle für Ideen-Tickets (nicht schließen)",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/2618"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3486,
+  "title": "PO Galerie-Prototypen: lokale HTML, Eagle, Orca-Chat-Ansicht",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABbfIMIw",
+   "number": 872,
+   "state": "OPEN",
+   "title": "Produktions-Ordnung: Abnahmen am echten Job, W-PO-48 S8, W-PO-41 und offene Hans-Entscheide",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/872"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3483,
+  "title": "SYS-TELEMETRIE-LANGFUSE-01: Modell-Hinweise erreichen Leser (Zeitplan, Leser-Regel, Cockpit-Quelle)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABbfSMVQ",
+   "number": 877,
+   "state": "OPEN",
+   "title": "SYS-TELEMETRIE-LANGFUSE-01: Graph-Abnahme E5, Hans-Schritte, Ziel-Abnahme",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/877"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3469,
+  "title": "SYS-PCLAST-01 GL-18: CPU-Zeit je Ticket aufzeichnen",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABcuT-Vw",
+   "number": 1321,
+   "state": "OPEN",
+   "title": "SYS-PCLAST-01: PC-Last, Test-Absprache und GitHub-Runner",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1321"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3458,
+  "title": "SYS-PCLAST-01 GL-17: Jede rechenintensive Startstelle durch die Lastsperre",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABcuT-Vw",
+   "number": 1321,
+   "state": "OPEN",
+   "title": "SYS-PCLAST-01: PC-Last, Test-Absprache und GitHub-Runner",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1321"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3456,
+  "title": "SYS-PCLAST-01 GL-16: Skip-Stand auf GitHub-Weg, CI-Jobs umziehen (Hans' Entscheid)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABcuT-Vw",
+   "number": 1321,
+   "state": "OPEN",
+   "title": "SYS-PCLAST-01: PC-Last, Test-Absprache und GitHub-Runner",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1321"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3453,
+  "title": "SYS-FREMDLOESUNG-KEIN-VERZICHT-01: Konto/Zugang/Download sind kein Verzichtsgrund beim Vergleichslauf",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABeMH4eA",
+   "number": 1729,
+   "state": "OPEN",
+   "title": "SYS-BUENDEL-REGELN-01: Regeln und Gedächtnis (Sammel-Dach)",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1729"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3452,
+  "title": "SYS-PRUEFER-KONTO-01: Konto-Sperre an jedem Lauf (Command Code nur Flash)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABjjkPgA",
+   "number": 3129,
+   "state": "OPEN",
+   "title": "SYS-PRUEFER-01: Prüfer-Wahl und -Messung",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/3129"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3402,
+  "title": "SYS-TEST-RENO-01 E22: Fremd-Testlauf INFRA erkennen",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABj0RpTw",
+   "number": 3236,
+   "state": "OPEN",
+   "title": "SYS-TEST-RENO-01: Renovierung Testsystem – Test-Qualität und Praxis-Prüfung",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/3236"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3401,
+  "title": "SYS-TEST-RENO-01 E19: Doku und Schlussprobe",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABj0RpTw",
+   "number": 3236,
+   "state": "OPEN",
+   "title": "SYS-TEST-RENO-01: Renovierung Testsystem – Test-Qualität und Praxis-Prüfung",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/3236"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3400,
+  "title": "SYS-TEST-RENO-01 E18: Ultrareview-Vergleich",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABj0RpTw",
+   "number": 3236,
+   "state": "OPEN",
+   "title": "SYS-TEST-RENO-01: Renovierung Testsystem – Test-Qualität und Praxis-Prüfung",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/3236"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3399,
+  "title": "SYS-TEST-RENO-01 E16: Mutations-Trend nächtlich",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABj0RpTw",
+   "number": 3236,
+   "state": "OPEN",
+   "title": "SYS-TEST-RENO-01: Renovierung Testsystem – Test-Qualität und Praxis-Prüfung",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/3236"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3397,
+  "title": "SYS-TEST-RENO-01 E14: Linter schärfen",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABj0RpTw",
+   "number": 3236,
+   "state": "OPEN",
+   "title": "SYS-TEST-RENO-01: Renovierung Testsystem – Test-Qualität und Praxis-Prüfung",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/3236"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3395,
+  "title": "SYS-TEST-RENO-01 E12: Praxis-Lauf auswerten",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABj0RpTw",
+   "number": 3236,
+   "state": "OPEN",
+   "title": "SYS-TEST-RENO-01: Renovierung Testsystem – Test-Qualität und Praxis-Prüfung",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/3236"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3394,
+  "title": "SYS-TEST-RENO-01 E11: Schließen nur mit Praxis-Lauf",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABj0RpTw",
+   "number": 3236,
+   "state": "OPEN",
+   "title": "SYS-TEST-RENO-01: Renovierung Testsystem – Test-Qualität und Praxis-Prüfung",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/3236"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3392,
+  "title": "SYS-TEST-RENO-01 E9: End-Diff zweifach prüfen",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABj0RpTw",
+   "number": 3236,
+   "state": "OPEN",
+   "title": "SYS-TEST-RENO-01: Renovierung Testsystem – Test-Qualität und Praxis-Prüfung",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/3236"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3390,
+  "title": "SYS-TEST-RENO-01 E7: Fremd-Projekt Mindest-Testzahl",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABj0RpTw",
+   "number": 3236,
+   "state": "OPEN",
+   "title": "SYS-TEST-RENO-01: Renovierung Testsystem – Test-Qualität und Praxis-Prüfung",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/3236"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3388,
+  "title": "SYS-TEST-RENO-01 E5: Rot-Prüfer in Test-Knoten und Landen",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABj0RpTw",
+   "number": 3236,
+   "state": "OPEN",
+   "title": "SYS-TEST-RENO-01: Renovierung Testsystem – Test-Qualität und Praxis-Prüfung",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/3236"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3382,
+  "title": "SYS-AUSRICHTUNG-01 V1: Vergleichslauf ein Ticket – Graph · /goal · /teamwork (Forschung)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABkL6KRw",
+   "number": 3330,
+   "state": "OPEN",
+   "title": "SYS-AUSRICHTUNG-01: KS-Bau in 6 Monaten – Ausrichtung zwischen Eigenbau und Herstellerfunktionen (Brainstorm)",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/3330"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3360,
+  "title": "SYS-PRUEFER-LUNA-01: Luna als Prüfer heraus und Direkt-Konten entfernen",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABjjkPgA",
+   "number": 3129,
+   "state": "OPEN",
+   "title": "SYS-PRUEFER-01: Prüfer-Wahl und -Messung",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/3129"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3330,
+  "title": "SYS-AUSRICHTUNG-01: KS-Bau in 6 Monaten – Ausrichtung zwischen Eigenbau und Herstellerfunktionen (Brainstorm)",
+  "parent": null,
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 1
+  }
+ },
+ {
+  "number": 3329,
+  "title": "RTS-BR S3-W0: Gemeinsame Basis für Unity und Unreal (Messlatte, Kern-Weg, Modell-Übergabe)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABc7fq8Q",
+   "number": 1358,
+   "state": "OPEN",
+   "title": "RTS Battle Royale: neues eigenes Spiel",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1358"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3299,
+  "title": "SYS-PRUEFER-FREIGABE: Prüf-Freigabe nur mit Mess-Beleg",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABjjkPgA",
+   "number": 3129,
+   "state": "OPEN",
+   "title": "SYS-PRUEFER-01: Prüfer-Wahl und -Messung",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/3129"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3251,
+  "title": "SYS-PARKROUTINE-01: Eine Bot-Routine schaut regelmäßig die geparkten Punkte durch",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABgmk_gw",
+   "number": 2618,
+   "state": "OPEN",
+   "title": "Ideen: Sammelstelle für Ideen-Tickets (nicht schließen)",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/2618"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3236,
+  "title": "SYS-TEST-RENO-01: Renovierung Testsystem – Test-Qualität und Praxis-Prüfung",
+  "parent": null,
+  "subIssuesSummary": {
+   "completed": 11,
+   "percentCompleted": 45,
+   "total": 24
+  }
+ },
+ {
+  "number": 3202,
+  "title": "SYS-PCLAST-01 GL-11 E6-1: Ticket-Sitzungen auf dem Razer starten",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABcuT-Vw",
+   "number": 1321,
+   "state": "OPEN",
+   "title": "SYS-PCLAST-01: PC-Last, Test-Absprache und GitHub-Runner",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1321"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3194,
+  "title": "SYS-ZEILENZEIGER-WACHT-01 W9: Nachmessung und echter Konsumentenweg",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABblx_GQ",
+   "number": 915,
+   "state": "OPEN",
+   "title": "SYS-ZEILENZEIGER-WACHT-01: Wächter für Zeilen-Verweise",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/915"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3129,
+  "title": "SYS-PRUEFER-01: Prüfer-Wahl und -Messung",
+  "parent": null,
+  "subIssuesSummary": {
+   "completed": 5,
+   "percentCompleted": 55,
+   "total": 9
+  }
+ },
+ {
+  "number": 3126,
+  "title": "SYS-PRUEFER-HYDROGEN-01: gemini-4-hydrogen und gemini neon als Prüfer messen",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABjjkPgA",
+   "number": 3129,
+   "state": "OPEN",
+   "title": "SYS-PRUEFER-01: Prüfer-Wahl und -Messung",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/3129"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3119,
+  "title": "SYS-WORKER-01: Herzschlag – Ticket-Kommentar weckt die laufende Sitzung automatisch",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABev641Q",
+   "number": 1839,
+   "state": "OPEN",
+   "title": "SYS-WORKER-01: Worker-Schicht mit Routinen",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1839"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3073,
+  "title": "SYS-WORKER-01: Routine Regel-Ausdünnen bei Modellwechsel",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABev641Q",
+   "number": 1839,
+   "state": "OPEN",
+   "title": "SYS-WORKER-01: Worker-Schicht mit Routinen",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1839"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3072,
+  "title": "SYS-TEST-ROT-01: Test muss erst scheitern, Verbotsliste, „Nicht belegt“ im Bericht",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABj0RpTw",
+   "number": 3236,
+   "state": "OPEN",
+   "title": "SYS-TEST-RENO-01: Renovierung Testsystem – Test-Qualität und Praxis-Prüfung",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/3236"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3052,
+  "title": "SYS-GRAPH-PFLEGE-01: Geparkt — soll-Gruppen der Befund-Sortierung #3037",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABbrpr7A",
+   "number": 1032,
+   "state": "OPEN",
+   "title": "SYS-GRAPH-PFLEGE-01: Graph-Befunde sichten und reparieren, Graph-Tickets ordnen",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1032"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3050,
+  "title": "SYS-WORKER-01 MCP-WEGE: MCP für KS — Wege A–D prüfen und abwägen (Vorlage parken/bauen)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABev641Q",
+   "number": 1839,
+   "state": "OPEN",
+   "title": "SYS-WORKER-01: Worker-Schicht mit Routinen",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1839"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3029,
+  "title": "SYS-WORKER-01 BOT-T4: Chef-Bot (Lage, Einordnen, Erinnern, Meldepflicht)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABev641Q",
+   "number": 1839,
+   "state": "OPEN",
+   "title": "SYS-WORKER-01: Worker-Schicht mit Routinen",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1839"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3028,
+  "title": "SYS-WORKER-01 BOT-T2/T3: Wächter-Bot und Späher-Bot",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABev641Q",
+   "number": 1839,
+   "state": "OPEN",
+   "title": "SYS-WORKER-01: Worker-Schicht mit Routinen",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1839"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 3023,
+  "title": "Idee: KS-Bau öffentlich stellen – Weg für einen Solo-Entwickler",
+  "parent": null,
+  "subIssuesSummary": {
+   "completed": 1,
+   "percentCompleted": 10,
+   "total": 10
+  }
+ },
+ {
+  "number": 2974,
+  "title": "SYS-WORKER-01 W14: Regel-Routine findet Widersprüche und kennt die Rangfolge",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABev641Q",
+   "number": 1839,
+   "state": "OPEN",
+   "title": "SYS-WORKER-01: Worker-Schicht mit Routinen",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1839"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 2967,
+  "title": "SYS-GRAPH-PFLEGE-01: Geparkt — native Bau-Hülle (schreibende Variante zu E15)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABbrpr7A",
+   "number": 1032,
+   "state": "OPEN",
+   "title": "SYS-GRAPH-PFLEGE-01: Graph-Befunde sichten und reparieren, Graph-Tickets ordnen",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1032"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 2833,
+  "title": "SYS-PRAXISPROBE-01: Nach der Landung einen echten Anwendungsfall prüfen",
+  "parent": null,
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 2818,
+  "title": "SYS-COCKPIT-01 W3: Startseite „täglich\" bauen",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABhLhDcg",
+   "number": 2799,
+   "state": "OPEN",
+   "title": "SYS-COCKPIT-01: Hans-Übersicht – alles Wichtige an einem Ort",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/2799"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 2807,
+  "title": "SYS-WORKER-01 W13: Wackler- und Pakete-Routine aus Fremd-Vergleich verbessern",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABev641Q",
+   "number": 1839,
+   "state": "OPEN",
+   "title": "SYS-WORKER-01: Worker-Schicht mit Routinen",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1839"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 2799,
+  "title": "SYS-COCKPIT-01: Hans-Übersicht – alles Wichtige an einem Ort",
+  "parent": null,
+  "subIssuesSummary": {
+   "completed": 4,
+   "percentCompleted": 80,
+   "total": 5
+  }
+ },
+ {
+  "number": 2759,
+  "title": "SYS-WORKER-01 W7-Fix3: Newsfeed sucht weiter vom eigenen Repo aus, Websuche leer",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABev641Q",
+   "number": 1839,
+   "state": "OPEN",
+   "title": "SYS-WORKER-01: Worker-Schicht mit Routinen",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1839"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 2738,
+  "title": "DEAL-WATCHER-01-TEST: Test-Unter-Ticket (nur Test)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABgtZh4g",
+   "number": 2661,
+   "state": "OPEN",
+   "title": "DEAL-WATCHER-01: Paperclip-Testprojekt – Gebraucht-Angebote beobachten",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/2661"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 2735,
+  "title": "SYS-DECISION-LAYER-01: Abschluss-Aussage in Code-Hilfe und PR-Vorlage nachziehen (geparkt)",
+  "parent": null,
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 2685,
+  "title": "SYS-PCLAST-01 GL-7: Kosten, Dauer und Wartezeit",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABcuT-Vw",
+   "number": 1321,
+   "state": "OPEN",
+   "title": "SYS-PCLAST-01: PC-Last, Test-Absprache und GitHub-Runner",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1321"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 2683,
+  "title": "SYS-PCLAST-01 GL-5: Vortest am PR und CI-Ausweichen",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABcuT-Vw",
+   "number": 1321,
+   "state": "OPEN",
+   "title": "SYS-PCLAST-01: PC-Last, Test-Absprache und GitHub-Runner",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1321"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 2678,
+  "title": "SYS-OPENHANDS-01 E7: Orca einrichten und startklar (mindestens Claude-Desktop-Stand)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABfPxFoQ",
+   "number": 2063,
+   "state": "OPEN",
+   "title": "SYS-OPENHANDS-01: OpenHands als neutrale Oberfläche über KS testen, mit Leistungstest (C)",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/2063"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 2670,
+  "title": "SYS-WACKLER-01: Dauer-Zuständigkeit für Wackler und auffällige Tests",
+  "parent": null,
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 2661,
+  "title": "DEAL-WATCHER-01: Paperclip-Testprojekt – Gebraucht-Angebote beobachten",
+  "parent": null,
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 1
+  }
+ },
+ {
+  "number": 2660,
+  "title": "SYS-SPRACHE-AN-HANS-01: Ausgaben an Hans ohne Kürzel-Flut",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABgmk_gw",
+   "number": 2618,
+   "state": "OPEN",
+   "title": "Ideen: Sammelstelle für Ideen-Tickets (nicht schließen)",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/2618"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 2659,
+  "title": "SYS-LEHREN-REGELTEST-01: Erfahrungen zu Lehren machen und Regeln in der Praxis testen",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABgmk_gw",
+   "number": 2618,
+   "state": "OPEN",
+   "title": "Ideen: Sammelstelle für Ideen-Tickets (nicht schließen)",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/2618"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 2658,
+  "title": "SYS-NACHWEIS-01: Behauptungen von Agenten an prüfbare Nachweise binden",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABgmk_gw",
+   "number": 2618,
+   "state": "OPEN",
+   "title": "Ideen: Sammelstelle für Ideen-Tickets (nicht schließen)",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/2618"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 2657,
+  "title": "SYS-ADAPTER-VERGLEICH-01: cli_adapter.py mit OneHarness und ACP vergleichen",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABgmk_gw",
+   "number": 2618,
+   "state": "OPEN",
+   "title": "Ideen: Sammelstelle für Ideen-Tickets (nicht schließen)",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/2618"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 2656,
+  "title": "SYS-EVAL-SEEDS-01: Aus echten Fehlern Testaufgaben für Modelle machen",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABgmk_gw",
+   "number": 2618,
+   "state": "OPEN",
+   "title": "Ideen: Sammelstelle für Ideen-Tickets (nicht schließen)",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/2618"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 2655,
+  "title": "SYS-DENKSTUFEN-01: Denkstufe Mittel als Standard, höher nur bei Bedarf",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABgmk_gw",
+   "number": 2618,
+   "state": "OPEN",
+   "title": "Ideen: Sammelstelle für Ideen-Tickets (nicht schließen)",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/2618"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 2647,
+  "title": "Idee: Open Code Review – gezielte Befund-Falsifikation und sparsame Review-Kontextauswahl gegen KS messen",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABgmk_gw",
+   "number": 2618,
+   "state": "OPEN",
+   "title": "Ideen: Sammelstelle für Ideen-Tickets (nicht schließen)",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/2618"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 2621,
+  "title": "SYS-WORKER-01 W12: Worker legen Vorschläge als Ideen-Tickets unter #2618 ab",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABev641Q",
+   "number": 1839,
+   "state": "OPEN",
+   "title": "SYS-WORKER-01: Worker-Schicht mit Routinen",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1839"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 2618,
+  "title": "Ideen: Sammelstelle für Ideen-Tickets (nicht schließen)",
+  "parent": null,
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 10
+  }
+ },
+ {
+  "number": 2468,
+  "title": "SYS-WORKER-01 W5b: Paket-Routine meldet Brüche und Schwere (geparkt)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABev641Q",
+   "number": 1839,
+   "state": "OPEN",
+   "title": "SYS-WORKER-01: Worker-Schicht mit Routinen",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1839"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 2467,
+  "title": "SYS-WORKER-01 W2b: Gegenprobe als Vorfilter für die Vorschlags-Routine (geparkt)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABev641Q",
+   "number": 1839,
+   "state": "OPEN",
+   "title": "SYS-WORKER-01: Worker-Schicht mit Routinen",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1839"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 2406,
+  "title": "SYS-NACHZUG-02: Eingabe-Hook zieht main im sauberen Chef/Mini-Ordner selbst nach",
+  "parent": null,
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 2389,
+  "title": "SYS-WORKER-01 Chat News-Feed: Wecker-Routinen",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABev641Q",
+   "number": 1839,
+   "state": "OPEN",
+   "title": "SYS-WORKER-01: Worker-Schicht mit Routinen",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1839"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 2388,
+  "title": "SYS-WORKER-01 Chat System: Wecker-Routinen",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABev641Q",
+   "number": 1839,
+   "state": "OPEN",
+   "title": "SYS-WORKER-01: Worker-Schicht mit Routinen",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1839"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 2304,
+  "title": "SYS-MERGE-RUND-01: Mergify blockiert nur bei echtem Konflikt oder eigenem Fehler",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABcuT-Vw",
+   "number": 1321,
+   "state": "OPEN",
+   "title": "SYS-PCLAST-01: PC-Last, Test-Absprache und GitHub-Runner",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1321"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 2135,
+  "title": "SYS-EINWAND-TRIAGE-01: Geparkt — Messung, Hand-Weg-Wächter, Plan-Wirkungsfeld, Regel-Zeiger",
+  "parent": null,
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 2097,
+  "title": "SYS-ANGEBOT-03: Minis bieten „schließen?“ erst nach Gegenprobe am Ticket an",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABeMISvQ",
+   "number": 1733,
+   "state": "OPEN",
+   "title": "SYS-BUENDEL-ROUTER-01: Router-Verhalten (Sammel-Dach)",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1733"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 2089,
+  "title": "SYS-AQ-MOD-01 W8: Artifact-Dashboard (Park)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABfPxDBw",
+   "number": 2062,
+   "state": "OPEN",
+   "title": "SYS-AQ-MOD-01: Zusammenfasser und Entscheidungs-Liste als Claude-Mod (B)",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/2062"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 2088,
+  "title": "SYS-AQ-MOD-01 W7: Zusammenfasser per GitHub-Action (Park)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABfPxDBw",
+   "number": 2062,
+   "state": "OPEN",
+   "title": "SYS-AQ-MOD-01: Zusammenfasser und Entscheidungs-Liste als Claude-Mod (B)",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/2062"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 2087,
+  "title": "SYS-AQ-MOD-01 W6: Zählung Knopf-Anteil und Ausgangswert",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABfPxDBw",
+   "number": 2062,
+   "state": "OPEN",
+   "title": "SYS-AQ-MOD-01: Zusammenfasser und Entscheidungs-Liste als Claude-Mod (B)",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/2062"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 2086,
+  "title": "SYS-AQ-MOD-01 W5: Regel-Entwurf „Knopf-Antwort gilt als Hans' Wort“",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABfPxDBw",
+   "number": 2062,
+   "state": "OPEN",
+   "title": "SYS-AQ-MOD-01: Zusammenfasser und Entscheidungs-Liste als Claude-Mod (B)",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/2062"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 2085,
+  "title": "SYS-AQ-MOD-01 W4: Knopf-Antwort mit Rückkanal",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABfPxDBw",
+   "number": 2062,
+   "state": "OPEN",
+   "title": "SYS-AQ-MOD-01: Zusammenfasser und Entscheidungs-Liste als Claude-Mod (B)",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/2062"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 2084,
+  "title": "SYS-AQ-MOD-01 W3: Seitenfeld mit Liste und Zusammenfassung",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABfPxDBw",
+   "number": 2062,
+   "state": "OPEN",
+   "title": "SYS-AQ-MOD-01: Zusammenfasser und Entscheidungs-Liste als Claude-Mod (B)",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/2062"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 2083,
+  "title": "SYS-AQ-MOD-01 W2: Zusammenfasser klein und inkrementell",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABfPxDBw",
+   "number": 2062,
+   "state": "OPEN",
+   "title": "SYS-AQ-MOD-01: Zusammenfasser und Entscheidungs-Liste als Claude-Mod (B)",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/2062"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 2076,
+  "title": "SYS-ANGEBOT-02: Mini reiht Unter-Tickets ohne benannte Abhängigkeit hintereinander",
+  "parent": null,
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 2074,
+  "title": "SYS-WORKER-01 F1: zu_hans liest im Werkstück-Lauf das Fremd-Repo",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABev641Q",
+   "number": 1839,
+   "state": "OPEN",
+   "title": "SYS-WORKER-01: Worker-Schicht mit Routinen",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1839"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 2072,
+  "title": "PO Nachziehen: Folgepunkte geparkt (Codex-Git-Marktplatz, alter Klon Produktions_Ordnung)",
+  "parent": null,
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 2066,
+  "title": "SYS-OPENHANDS-01 Park: E7 Ernstbetrieb · E8 Zweitkandidat · E9 GLM/DeepSeek",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABfPxFoQ",
+   "number": 2063,
+   "state": "OPEN",
+   "title": "SYS-OPENHANDS-01: OpenHands als neutrale Oberfläche über KS testen, mit Leistungstest (C)",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/2063"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 2063,
+  "title": "SYS-OPENHANDS-01: OpenHands als neutrale Oberfläche über KS testen, mit Leistungstest (C)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABcH2a9w",
+   "number": 1123,
+   "state": "OPEN",
+   "title": "SYS-PAPERCLIP-AQ-01: Paperclip als AQ und Steuerung aktiver KS-Arbeit",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1123"
+  },
+  "subIssuesSummary": {
+   "completed": 17,
+   "percentCompleted": 89,
+   "total": 19
+  }
+ },
+ {
+  "number": 2062,
+  "title": "SYS-AQ-MOD-01: Zusammenfasser und Entscheidungs-Liste als Claude-Mod (B)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABcH2a9w",
+   "number": 1123,
+   "state": "OPEN",
+   "title": "SYS-PAPERCLIP-AQ-01: Paperclip als AQ und Steuerung aktiver KS-Arbeit",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1123"
+  },
+  "subIssuesSummary": {
+   "completed": 4,
+   "percentCompleted": 36,
+   "total": 11
+  }
+ },
+ {
+  "number": 2023,
+  "title": "SYS-GRAPH-STOPP-01-PARK: geparkte Etappen (Wochenlimit-Ursache, POSIX-Nachkommen, Job-Objekt)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABe1tQhQ",
+   "number": 1935,
+   "state": "OPEN",
+   "title": "SYS-KONTOWECHSEL-02: Kontowechsel reibungsloser und klarer",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1935"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 2022,
+  "title": "SYS-SCHLANK-01 E4-Rest: Neu-Abnahme der Beispiele in 24 Plänen mit veralteter Prüfziffer",
+  "parent": null,
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 1988,
+  "title": "SYS-KERN-REGELN-01 P: Regel-Tests in Codex, OpenCode, Pi",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABblxwSg",
+   "number": 903,
+   "state": "OPEN",
+   "title": "SYS-DECISION-LAYER-01: Billige Vorsortierung vor dem teuren Router",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/903"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 1987,
+  "title": "SYS-KERN-REGELN-01 R7: Kataloge und Entscheide messen",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABblxwSg",
+   "number": 903,
+   "state": "OPEN",
+   "title": "SYS-DECISION-LAYER-01: Billige Vorsortierung vor dem teuren Router",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/903"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 1986,
+  "title": "SYS-KERN-REGELN-01 V: Verzeichnis um `docs/rules/` erweitern",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABblxwSg",
+   "number": 903,
+   "state": "OPEN",
+   "title": "SYS-DECISION-LAYER-01: Billige Vorsortierung vor dem teuren Router",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/903"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 1985,
+  "title": "SYS-KERN-REGELN-01 R5: Daten-Regeln aus einer Stelle",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABblxwSg",
+   "number": 903,
+   "state": "OPEN",
+   "title": "SYS-DECISION-LAYER-01: Billige Vorsortierung vor dem teuren Router",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/903"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 1984,
+  "title": "SYS-KERN-REGELN-01 R4: Rollen und Skills angleichen",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABblxwSg",
+   "number": 903,
+   "state": "OPEN",
+   "title": "SYS-DECISION-LAYER-01: Billige Vorsortierung vor dem teuren Router",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/903"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 1983,
+  "title": "SYS-KERN-REGELN-01 R3: Referenz-Papiere abgleichen",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABblxwSg",
+   "number": 903,
+   "state": "OPEN",
+   "title": "SYS-DECISION-LAYER-01: Billige Vorsortierung vor dem teuren Router",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/903"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 1964,
+  "title": "SYS-KONTOWECHSEL-02-PARK: geparkte Kandidaten (Rundruf-Kennung, Bestätigungs-Zählung, Wochenlimit-Prüfung)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABe1tQhQ",
+   "number": 1935,
+   "state": "OPEN",
+   "title": "SYS-KONTOWECHSEL-02: Kontowechsel reibungsloser und klarer",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1935"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 1963,
+  "title": "SYS-WORKER-01 Worker-Berichte",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABev641Q",
+   "number": 1839,
+   "state": "OPEN",
+   "title": "SYS-WORKER-01: Worker-Schicht mit Routinen",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1839"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 1939,
+  "title": "SYS-HALTE-TAFEL-01 W-HT-2b: Randfälle des Lese-Werkzeugs (Folge aus #1866)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABblxwSg",
+   "number": 903,
+   "state": "OPEN",
+   "title": "SYS-DECISION-LAYER-01: Billige Vorsortierung vor dem teuren Router",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/903"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 1935,
+  "title": "SYS-KONTOWECHSEL-02: Kontowechsel reibungsloser und klarer",
+  "parent": null,
+  "subIssuesSummary": {
+   "completed": 5,
+   "percentCompleted": 71,
+   "total": 7
+  }
+ },
+ {
+  "number": 1925,
+  "title": "SYS-ANGEBOT-02: Proaktive Angebote für Pi, OpenCode/Codex, Paperclip (geparkt aus #1851)",
+  "parent": null,
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 1894,
+  "title": "Halte-Tafel: Stand der Schalter (nicht schließen)",
+  "parent": null,
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 1888,
+  "title": "PO W-PO-66: Stand-Liste je Job aus Notion",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABbfIMIw",
+   "number": 872,
+   "state": "OPEN",
+   "title": "Produktions-Ordnung: Abnahmen am echten Job, W-PO-48 S8, W-PO-41 und offene Hans-Entscheide",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/872"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 1884,
+  "title": "PO W-PO-62: Kontext in einem Aufruf: Auszug statt Volltext",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABbfIMIw",
+   "number": 872,
+   "state": "OPEN",
+   "title": "Produktions-Ordnung: Abnahmen am echten Job, W-PO-48 S8, W-PO-41 und offene Hans-Entscheide",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/872"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 1873,
+  "title": "SYS-HALTE-TAFEL-01 W-HT-9: Wächter prüft die Protokoll-Zeile (geparkt)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABblxwSg",
+   "number": 903,
+   "state": "OPEN",
+   "title": "SYS-DECISION-LAYER-01: Billige Vorsortierung vor dem teuren Router",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/903"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 1846,
+  "title": "SYS-WORKER-01 P-DAEMON: Dauerdienst als Wecker der Worker-Schicht (geparkt)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABev641Q",
+   "number": 1839,
+   "state": "OPEN",
+   "title": "SYS-WORKER-01: Worker-Schicht mit Routinen",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1839"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 1839,
+  "title": "SYS-WORKER-01: Worker-Schicht mit Routinen",
+  "parent": null,
+  "subIssuesSummary": {
+   "completed": 29,
+   "percentCompleted": 64,
+   "total": 45
+  }
+ },
+ {
+  "number": 1828,
+  "title": "RTS-BR S2b-L-1: Look-Richtung festlegen",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABc7fq8Q",
+   "number": 1358,
+   "state": "OPEN",
+   "title": "RTS Battle Royale: neues eigenes Spiel",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1358"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 1809,
+  "title": "SYS-TELEMETRIE-LANGFUSE-01 #1761-Folge — Lauf-Rolle als metadata.rolle in Langfuse (geparkt)",
+  "parent": null,
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 1808,
+  "title": "SYS-TELEMETRIE-LANGFUSE-01 #1761-Folge — W1a-Werte für #1438/#1503/#1507 nachtragen (geparkt)",
+  "parent": null,
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 1780,
+  "title": "SYS-TELEMETRIE-LANGFUSE-01 W6-Folge — Preise für Nicht-Claude-Modelle (geparkt)",
+  "parent": null,
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 1733,
+  "title": "SYS-BUENDEL-ROUTER-01: Router-Verhalten (Sammel-Dach)",
+  "parent": null,
+  "subIssuesSummary": {
+   "completed": 9,
+   "percentCompleted": 81,
+   "total": 11
+  }
+ },
+ {
+  "number": 1732,
+  "title": "SYS-BUENDEL-PLANFORM-01: Plan- und Papierform (Sammel-Dach)",
+  "parent": null,
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 4
+  }
+ },
+ {
+  "number": 1729,
+  "title": "SYS-BUENDEL-REGELN-01: Regeln und Gedächtnis (Sammel-Dach)",
+  "parent": null,
+  "subIssuesSummary": {
+   "completed": 7,
+   "percentCompleted": 58,
+   "total": 12
+  }
+ },
+ {
+  "number": 1673,
+  "title": "SYS-PCLAST-01 W7-P: geparkt — Prioritätsklassen (P2) und Bash-pytest-Wächter (P3)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABcuT-Vw",
+   "number": 1321,
+   "state": "OPEN",
+   "title": "SYS-PCLAST-01: PC-Last, Test-Absprache und GitHub-Runner",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1321"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 1622,
+  "title": "SYS-SICHTBARKEIT-01 W4: Wirkung an neuen Entscheidungen zählen (Handzählung, keine Automatisierung)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABdQ0ssQ",
+   "number": 1448,
+   "state": "OPEN",
+   "title": "SYS-SICHTBARKEIT-01: Ungemessener Schaden ist kein fehlender Schaden (Abstraktionsregel, Router-Vorplanung zuerst)",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1448"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 1553,
+  "title": "SYS-ZEITGEFUEHL-02: Papier-Parks in Bauplänen am echten Tempo neu takten",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABeMINuA",
+   "number": 1732,
+   "state": "OPEN",
+   "title": "SYS-BUENDEL-PLANFORM-01: Plan- und Papierform (Sammel-Dach)",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1732"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 1448,
+  "title": "SYS-SICHTBARKEIT-01: Ungemessener Schaden ist kein fehlender Schaden (Abstraktionsregel, Router-Vorplanung zuerst)",
+  "parent": null,
+  "subIssuesSummary": {
+   "completed": 5,
+   "percentCompleted": 83,
+   "total": 6
+  }
+ },
+ {
+  "number": 1358,
+  "title": "RTS Battle Royale: neues eigenes Spiel",
+  "parent": null,
+  "subIssuesSummary": {
+   "completed": 34,
+   "percentCompleted": 94,
+   "total": 36
+  }
+ },
+ {
+  "number": 1337,
+  "title": "SYS-SCHLANK-01: 80-%-Bürokratie-Messung (Konzept Z7) nach dem Abbau (Park aus #817)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABbcbHhg",
+   "number": 817,
+   "state": "OPEN",
+   "title": "SYS-SCHLANK-01: Dach: Schlank fertigbauen, Weg alt abräumen",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/817"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 1326,
+  "title": "SYS-SCHLANK-01: toter Teil von tor_metrik.py (Park aus #895)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABbcbHhg",
+   "number": 817,
+   "state": "OPEN",
+   "title": "SYS-SCHLANK-01: Dach: Schlank fertigbauen, Weg alt abräumen",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/817"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 1322,
+  "title": "SYS-SCHLANK-01: Befund-Akten — Alt-Teil ins Archiv rotieren (befunde.py)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABbcbHhg",
+   "number": 817,
+   "state": "OPEN",
+   "title": "SYS-SCHLANK-01: Dach: Schlank fertigbauen, Weg alt abräumen",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/817"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 1321,
+  "title": "SYS-PCLAST-01: PC-Last, Test-Absprache und GitHub-Runner",
+  "parent": null,
+  "subIssuesSummary": {
+   "completed": 31,
+   "percentCompleted": 68,
+   "total": 45
+  }
+ },
+ {
+  "number": 1245,
+  "title": "SYS-PONYTAIL-PILENS-01 W2: Ponytail-Text in jeden Bau-Auftrag (build.py)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABcbvJtg",
+   "number": 1200,
+   "state": "OPEN",
+   "title": "SYS-PONYTAIL-PILENS-01: Prüfauftrag Ponytail und pi-lens für KS-Bau",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1200"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 1200,
+  "title": "SYS-PONYTAIL-PILENS-01: Prüfauftrag Ponytail und pi-lens für KS-Bau",
+  "parent": null,
+  "subIssuesSummary": {
+   "completed": 5,
+   "percentCompleted": 83,
+   "total": 6
+  }
+ },
+ {
+  "number": 1123,
+  "title": "SYS-PAPERCLIP-AQ-01: Paperclip als AQ und Steuerung aktiver KS-Arbeit",
+  "parent": null,
+  "subIssuesSummary": {
+   "completed": 14,
+   "percentCompleted": 77,
+   "total": 18
+  }
+ },
+ {
+  "number": 1114,
+  "title": "SYS-KONTOWECHSEL-01 geparkt: Hook für veraltete Ticket-Sitzungen nach dem Rückwechsel",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABb0ez4w",
+   "number": 1071,
+   "state": "CLOSED",
+   "title": "SYS-KONTOWECHSEL-01: Chef-Übergabe beim Wechsel des Claude-Kontos",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1071"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 1075,
+  "title": "SYS-DELEGATOR-START-01 W-WIEDEREINSTIEG-1C: Auslöser Pi",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABbm1hJQ",
+   "number": 971,
+   "state": "CLOSED",
+   "title": "SYS-DELEGATOR-START-01 W-DELEGATOR-PI-1: Chef und Mini auf Pi GUI",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/971"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 1032,
+  "title": "SYS-GRAPH-PFLEGE-01: Graph-Befunde sichten und reparieren, Graph-Tickets ordnen",
+  "parent": null,
+  "subIssuesSummary": {
+   "completed": 49,
+   "percentCompleted": 92,
+   "total": 53
+  }
+ },
+ {
+  "number": 962,
+  "title": "SYS-TESTZURECHNUNG-01: Fremdes Rot nicht dem Bau anrechnen",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABbrpr7A",
+   "number": 1032,
+   "state": "OPEN",
+   "title": "SYS-GRAPH-PFLEGE-01: Graph-Befunde sichten und reparieren, Graph-Tickets ordnen",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1032"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 924,
+  "title": "SYS-BAUVERTRAUEN-01: Geprüfter Baum beweist sich selbst",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABbrpr7A",
+   "number": 1032,
+   "state": "OPEN",
+   "title": "SYS-GRAPH-PFLEGE-01: Graph-Befunde sichten und reparieren, Graph-Tickets ordnen",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1032"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 915,
+  "title": "SYS-ZEILENZEIGER-WACHT-01: Wächter für Zeilen-Verweise",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABeMH4eA",
+   "number": 1729,
+   "state": "OPEN",
+   "title": "SYS-BUENDEL-REGELN-01: Regeln und Gedächtnis (Sammel-Dach)",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1729"
+  },
+  "subIssuesSummary": {
+   "completed": 8,
+   "percentCompleted": 88,
+   "total": 9
+  }
+ },
+ {
+  "number": 903,
+  "title": "SYS-DECISION-LAYER-01: Billige Vorsortierung vor dem teuren Router",
+  "parent": null,
+  "subIssuesSummary": {
+   "completed": 35,
+   "percentCompleted": 81,
+   "total": 43
+  }
+ },
+ {
+  "number": 899,
+  "title": "kontra.py: Größen-Vorprüfung oder Auszug-Weg (BF-10)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABawpmqw",
+   "number": 498,
+   "state": "OPEN",
+   "title": "SYS-DOCWACHT-01: Plan-Form und Wächter (Stand-Wort, BW-6 bis BW-8, Regel-Texte)",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/498"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 891,
+  "title": "SYS-DELEGATOR-START-01: Chef startet immer unabhängige Mini-Chefs (Regel)",
+  "parent": null,
+  "subIssuesSummary": {
+   "completed": 7,
+   "percentCompleted": 100,
+   "total": 7
+  }
+ },
+ {
+  "number": 877,
+  "title": "SYS-TELEMETRIE-LANGFUSE-01: Graph-Abnahme E5, Hans-Schritte, Ziel-Abnahme",
+  "parent": null,
+  "subIssuesSummary": {
+   "completed": 3,
+   "percentCompleted": 60,
+   "total": 5
+  }
+ },
+ {
+  "number": 872,
+  "title": "Produktions-Ordnung: Abnahmen am echten Job, W-PO-48 S8, W-PO-41 und offene Hans-Entscheide",
+  "parent": null,
+  "subIssuesSummary": {
+   "completed": 21,
+   "percentCompleted": 77,
+   "total": 27
+  }
+ },
+ {
+  "number": 867,
+  "title": "Chef: führt alle Wurzel-Tickets (Delegator)",
+  "parent": null,
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 817,
+  "title": "SYS-SCHLANK-01: Dach: Schlank fertigbauen, Weg alt abräumen",
+  "parent": null,
+  "subIssuesSummary": {
+   "completed": 29,
+   "percentCompleted": 87,
+   "total": 33
+  }
+ },
+ {
+  "number": 816,
+  "title": "Holdout-Probe auf dem Ticket-Weg: behalten oder bewusst weglassen",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABbcbHhg",
+   "number": 817,
+   "state": "OPEN",
+   "title": "SYS-SCHLANK-01: Dach: Schlank fertigbauen, Weg alt abräumen",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/817"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 664,
+  "title": "SYS-REGELSCHRIFT-01 Nachbesserung Z1/Z2/Z5",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABeMH4eA",
+   "number": 1729,
+   "state": "OPEN",
+   "title": "SYS-BUENDEL-REGELN-01: Regeln und Gedächtnis (Sammel-Dach)",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1729"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 576,
+  "title": "befunde.py: Korrekturweg für Akte-Zeilen und Steuerzeichen-Prüfung",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABeMINuA",
+   "number": 1732,
+   "state": "OPEN",
+   "title": "SYS-BUENDEL-PLANFORM-01: Plan- und Papierform (Sammel-Dach)",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1732"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 575,
+  "title": "SYS-OPENCODE2-01: Wechsel auf OpenCode 2 – Probelauf (geparkt)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABcH2a9w",
+   "number": 1123,
+   "state": "OPEN",
+   "title": "SYS-PAPERCLIP-AQ-01: Paperclip als AQ und Steuerung aktiver KS-Arbeit",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1123"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 571,
+  "title": "SYS-LERNSCHLEIFE-01: Ziel-Abnahme (Prüftermin 2026-11-29) und geparkte Ausbaustufen",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABeMISvQ",
+   "number": 1733,
+   "state": "OPEN",
+   "title": "SYS-BUENDEL-ROUTER-01: Router-Verhalten (Sammel-Dach)",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1733"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 498,
+  "title": "SYS-DOCWACHT-01: Plan-Form und Wächter (Stand-Wort, BW-6 bis BW-8, Regel-Texte)",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABeMINuA",
+   "number": 1732,
+   "state": "OPEN",
+   "title": "SYS-BUENDEL-PLANFORM-01: Plan- und Papierform (Sammel-Dach)",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1732"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 1
+  }
+ },
+ {
+  "number": 494,
+  "title": "SYS-ZIELFADEN-01 · Ziel-Faden: Ziele bis in den Betrieb mitnehmen",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABeMINuA",
+   "number": 1732,
+   "state": "OPEN",
+   "title": "SYS-BUENDEL-PLANFORM-01: Plan- und Papierform (Sammel-Dach)",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1732"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 486,
+  "title": "SYS-SPERRABRISS-01",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABeMH4eA",
+   "number": 1729,
+   "state": "OPEN",
+   "title": "SYS-BUENDEL-REGELN-01: Regeln und Gedächtnis (Sammel-Dach)",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1729"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ },
+ {
+  "number": 482,
+  "title": "SYS-REGELHALTUNG-01",
+  "parent": {
+   "id": "I_kwDOSsPHOc8AAAABeMH4eA",
+   "number": 1729,
+   "state": "OPEN",
+   "title": "SYS-BUENDEL-REGELN-01: Regeln und Gedächtnis (Sammel-Dach)",
+   "url": "https://github.com/Hans-Henschel/kalter-stern/issues/1729"
+  },
+  "subIssuesSummary": {
+   "completed": 0,
+   "percentCompleted": 0,
+   "total": 0
+  }
+ }
+]

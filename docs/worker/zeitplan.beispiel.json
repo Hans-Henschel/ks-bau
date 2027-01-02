@@ -1,0 +1,258 @@
+{
+  "chats": {
+    "system": {
+      "ticket": null
+    },
+    "newsfeed": {
+      "ticket": null
+    }
+  },
+  "zeitzone": "Europe/Berlin",
+  "toleranz_min": 120,
+  "lauf_frist_min": 240,
+  "erneuern": "0 8 * * 1,3,5",
+  "wachen": [
+    {
+      "wache": "chef-wache",
+      "bot": "ks-chef",
+      "cron": "45 * * * *",
+      "modell": "claude-sonnet-5-5",
+      "runs_in": "chat",
+      "precheck": "chef-tor",
+      "precheck_timeout_s": 180,
+      "auftrag": "Wache nach deiner Rolle.",
+      "aktiv": false
+    },
+    {
+      "wache": "tagesueberblick",
+      "bot": "ks-chef",
+      "cron": "0 7 * * *",
+      "modell": "claude-haiku-5-5",
+      "runs_in": "chat",
+      "auftrag": "Tagesüberblick nach deiner Rolle.",
+      "aktiv": false
+    },
+    {
+      "wache": "waechter-rundgang",
+      "bot": "ks-waechter",
+      "cron": "30 12 * * *",
+      "modell": "claude-haiku-5-5",
+      "runs_in": "chat",
+      "auftrag": "Rundgang nach deiner Rolle.",
+      "aktiv": false
+    }
+  ],
+  "externe": [
+    {
+      "name": "mutation-trend",
+      "workflow": "ks-mutation-trend.yml",
+      "cron": "41 1 * * 0",
+      "zone": "UTC",
+      "toleranz_min": 720,
+      "seit": "2027-01-01",
+      "aktiv": false
+    }
+  ],
+  "routinen": [
+    {
+      "routine": "pr-tag",
+      "gruppe": "system",
+      "cron": "0 5 * * *",
+      "befehl": "python \"<Hauptordner>/scripts/worker_start.py\" pr-tag --abgekoppelt",
+      "laufzeit_min": 30,
+      "lang": false,
+      "seit": "2027-01-01",
+      "aktiv": false,
+      "bot": "ks-chef"
+    },
+    {
+      "routine": "systemzustand",
+      "gruppe": "system",
+      "cron": "30 7 * * *",
+      "befehl": "python \"<Hauptordner>/scripts/worker_start.py\" systemzustand",
+      "lang": false,
+      "seit": "2027-01-01",
+      "aktiv": false,
+      "bot": "ks-waechter"
+    },
+    {
+      "routine": "go-nachpruefung",
+      "gruppe": "system",
+      "cron": "30 2 * * *",
+      "befehl": "python \"<Hauptordner>/scripts/worker_start.py\" go-nachpruefung --abgekoppelt",
+      "laufzeit_min": 156,
+      "lang": true,
+      "seit": "2027-01-01",
+      "aktiv": false,
+      "bot": "ks-waechter"
+    },
+    {
+      "routine": "langfuse-preise",
+      "gruppe": "system",
+      "cron": "15 8 * * *",
+      "befehl": "python \"<Hauptordner>/scripts/worker_start.py\" langfuse-preise --abgekoppelt",
+      "laufzeit_min": 240,
+      "lang": true,
+      "seit": "2027-01-01",
+      "aktiv": false,
+      "bot": "ks-waechter"
+    },
+    {
+      "routine": "langfuse-sicherung",
+      "gruppe": "system",
+      "cron": "0 21 * * 0",
+      "befehl": "python \"<Hauptordner>/scripts/worker_start.py\" langfuse-sicherung --abgekoppelt",
+      "laufzeit_min": 87,
+      "lang": true,
+      "seit": "2027-01-01",
+      "aktiv": false,
+      "bot": "ks-waechter"
+    },
+    {
+      "routine": "vorschlaege",
+      "gruppe": "system",
+      "cron": "0 5 * * 1",
+      "befehl": "python \"<Hauptordner>/scripts/worker_start.py\" vorschlaege --abgekoppelt",
+      "laufzeit_min": 58,
+      "lang": false,
+      "seit": "2027-01-01",
+      "aktiv": false,
+      "bot": "ks-chef"
+    },
+    {
+      "routine": "wackler",
+      "gruppe": "system",
+      "cron": "0 6 * * 1,4",
+      "befehl": "python \"<Hauptordner>/scripts/worker_start.py\" wackler --abgekoppelt",
+      "laufzeit_min": 16,
+      "lang": false,
+      "seit": "2027-01-01",
+      "aktiv": false,
+      "bot": "ks-waechter"
+    },
+    {
+      "routine": "pakete",
+      "gruppe": "system",
+      "cron": "0 6 * * 1",
+      "befehl": "python \"<Hauptordner>/scripts/worker_start.py\" pakete",
+      "lang": false,
+      "seit": "2027-01-01",
+      "aktiv": false,
+      "bot": "ks-waechter"
+    },
+    {
+      "routine": "deadcode",
+      "gruppe": "system",
+      "cron": "0 5 1 * *",
+      "befehl": "python \"<Hauptordner>/scripts/worker_start.py\" deadcode",
+      "lang": false,
+      "seit": "2027-01-01",
+      "aktiv": false,
+      "bot": "ks-waechter"
+    },
+    {
+      "routine": "regeln",
+      "gruppe": "system",
+      "cron": "0 6 * * 3",
+      "befehl": "python \"<Hauptordner>/scripts/worker_start.py\" regeln",
+      "lang": false,
+      "seit": "2027-01-01",
+      "aktiv": false,
+      "bot": "ks-waechter"
+    },
+    {
+      "routine": "runner",
+      "gruppe": "system",
+      "cron": "*/10 * * * *",
+      "befehl": "python \"<Hauptordner>/scripts/worker_start.py\" runner",
+      "lang": false,
+      "seit": "2027-01-01",
+      "aktiv": false,
+      "bot": "ks-waechter"
+    },
+    {
+      "routine": "prueftermin",
+      "gruppe": "system",
+      "cron": "30 8 * * 2",
+      "befehl": "python \"<Hauptordner>/scripts/worker_start.py\" prueftermin",
+      "lang": false,
+      "seit": "2027-01-01",
+      "aktiv": false,
+      "bot": "ks-waechter"
+    },
+    {
+      "routine": "schlange",
+      "gruppe": "system",
+      "cron": "*/30 * * * *",
+      "befehl": "python \"<Hauptordner>/scripts/worker_start.py\" schlange",
+      "lang": false,
+      "seit": "2027-01-01",
+      "aktiv": false,
+      "bot": "ks-waechter"
+    },
+    {
+      "routine": "orte-raeumen",
+      "gruppe": "system",
+      "cron": "30 5 * * *",
+      "befehl": "python \"<Hauptordner>/scripts/worker_start.py\" orte-raeumen --abgekoppelt",
+      "laufzeit_min": 45,
+      "lang": false,
+      "seit": "2027-01-01",
+      "aktiv": false,
+      "bot": "ks-waechter"
+    },
+    {
+      "routine": "orte-bericht",
+      "gruppe": "system",
+      "cron": "20 6 * * *",
+      "befehl": "python \"<Hauptordner>/scripts/worker_start.py\" orte-bericht --abgekoppelt",
+      "laufzeit_min": 10,
+      "lang": false,
+      "seit": "2027-01-01",
+      "aktiv": false,
+      "bot": "ks-waechter"
+    },
+    {
+      "routine": "spielwissen",
+      "gruppe": "system",
+      "cron": "0 6 1 * *",
+      "befehl": "python \"<Hauptordner>/scripts/worker_start.py\" spielwissen",
+      "lang": false,
+      "seit": "2027-01-01",
+      "aktiv": false,
+      "bot": "ks-waechter"
+    },
+    {
+      "routine": "newsfeed",
+      "gruppe": "newsfeed",
+      "cron": "0 6 * * *",
+      "befehl": "python \"<Hauptordner>/scripts/worker_start.py\" newsfeed --abgekoppelt",
+      "laufzeit_min": 30,
+      "lang": false,
+      "seit": "2027-01-01",
+      "aktiv": false,
+      "bot": "ks-spaeher"
+    },
+    {
+      "routine": "neuerungen",
+      "gruppe": "newsfeed",
+      "cron": "0 7 * * 1",
+      "befehl": "python \"<Hauptordner>/scripts/worker_start.py\" neuerungen --abgekoppelt",
+      "laufzeit_min": 21,
+      "lang": false,
+      "seit": "2027-01-01",
+      "aktiv": false,
+      "bot": "ks-spaeher"
+    },
+    {
+      "routine": "fixdienst",
+      "bot": "ks-waechter",
+      "gruppe": "system",
+      "cron": "30 6 * * *",
+      "befehl": "python \"<Hauptordner>/scripts/worker_start.py\" fixdienst",
+      "lang": false,
+      "seit": "2027-01-01",
+      "aktiv": false
+    }
+  ]
+}

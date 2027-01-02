@@ -1,0 +1,157 @@
+{
+ "dependencies": [
+  {
+   "name": "annotated-types",
+   "version": "0.7.0",
+   "vulns": []
+  },
+  {
+   "name": "anyio",
+   "version": "4.14.1",
+   "vulns": [
+    {
+     "id": "PYSEC-2026-4025",
+     "fix_versions": [
+      "4.14.2"
+     ],
+     "aliases": [
+      "GHSA-82r6-8w77-94w6",
+      "CVE-2026-63374"
+     ],
+     "description": "### Impact Services using internationalized (non-ASCII) domain names are potenti..."
+    },
+    {
+     "id": "PYSEC-2026-4023",
+     "fix_versions": [
+      "4.14.2"
+     ],
+     "aliases": [
+      "GHSA-3w57-8xmc-8v26",
+      "CVE-2026-63349"
+     ],
+     "description": "AnyIO 4.14.0 accepts the POSIX extra_groups argument on anyio.run_process() and ..."
+    },
+    {
+     "id": "PYSEC-2026-4024",
+     "fix_versions": [
+      "4.14.2"
+     ],
+     "aliases": [
+      "GHSA-5p39-cfhj-2xmp",
+      "CVE-2026-64847"
+     ],
+     "description": "### Impact AnyIO starts process-pool workers with stderr connected to a pipe but..."
+    }
+   ]
+  },
+  {
+   "name": "attrs",
+   "version": "26.1.0",
+   "vulns": []
+  },
+  {
+   "name": "certifi",
+   "version": "2026.6.17",
+   "vulns": [
+    {
+     "id": "PYSEC-2026-4320",
+     "fix_versions": [
+      "2026.10.18"
+     ],
+     "aliases": [
+      "GHSA-6q48-6c7w-9gw2"
+     ],
+     "description": "Certifi versions before 2026.10.18 include the `emSign ECC Root CA - G3` root ce..."
+    },
+    {
+     "id": "PYSEC-2026-4320",
+     "fix_versions": [
+      "2026.10.18"
+     ],
+     "aliases": [
+      "GHSA-6q48-6c7w-9gw2"
+     ],
+     "description": "Certifi versions before 2026.10.18 include the `emSign ECC Root CA - G3` root ce..."
+    }
+   ]
+  },
+  {
+   "name": "pillow",
+   "version": "12.2.0",
+   "vulns": [
+    {
+     "id": "PYSEC-2026-2253",
+     "fix_versions": [
+      "12.3.0"
+     ],
+     "aliases": [
+      "CVE-2026-54059",
+      "BIT-pillow-2026-54059",
+      "GHSA-8v84-f9pq-wr9x"
+     ],
+     "description": "Pillow is a Python imaging library. Prior to 12.3.0, PIL/PcfFontFile.py _load_bi..."
+    },
+    {
+     "id": "PYSEC-2026-2255",
+     "fix_versions": [
+      "12.3.0"
+     ],
+     "aliases": [
+      "CVE-2026-55379",
+      "GHSA-45hq-cxwh-f6vc",
+      "BIT-pillow-2026-55379"
+     ],
+     "description": "Pillow is a Python imaging library. Prior to 12.3.0, PIL/BdfFontFile.py bdf_char..."
+    },
+    {
+     "id": "PYSEC-2026-2257",
+     "fix_versions": [
+      "12.3.0"
+     ],
+     "aliases": [
+      "CVE-2026-55798",
+      "GHSA-4x4j-2g7c-83w6"
+     ],
+     "description": "Pillow is a Python imaging library. Prior to 12.3.0, WindowsViewer.get_command()..."
+    },
+    {
+     "id": "PYSEC-2026-2256",
+     "fix_versions": [
+      "12.3.0"
+     ],
+     "aliases": [
+      "CVE-2026-55380",
+      "GHSA-phj9-mv4w-65pm",
+      "BIT-pillow-2026-55380"
+     ],
+     "description": "Pillow is a Python imaging library. Prior to 12.3.0, PIL/GdImageFile.py GdImageF..."
+    },
+    {
+     "id": "PYSEC-2026-2254",
+     "fix_versions": [
+      "12.3.0"
+     ],
+     "aliases": [
+      "CVE-2026-54060",
+      "GHSA-5x94-69rx-g8h2",
+      "BIT-pillow-2026-54060"
+     ],
+     "description": "Pillow is a Python imaging library. Prior to 12.3.0, PIL/FontFile.py FontFile.co..."
+    },
+    {
+     "id": "PYSEC-2026-3453",
+     "fix_versions": [
+      "12.3.0"
+     ],
+     "aliases": [
+      "BIT-pillow-2026-59205",
+      "GHSA-9hw9-ch79-4vh6",
+      "CVE-2026-59205"
+     ],
+     "description": "Pillow is a Python imaging library. Prior to 12.3.0, Pillow's ImageCms.ImageCmsT..."
+    }
+   ]
+  }
+ ],
+ "fixes": []
+}

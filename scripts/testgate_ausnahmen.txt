@@ -1,0 +1,29 @@
+# Quarantaene-Liste des Testtors (W-TESTGATE-LISTENWAECHTER-1, 2026-10-22;
+# Test-Zeilen seit W-SCHLANK-W3B-E3b5b-1, 2026-10-26).
+# Bewusst NICHT im Tor: rote oder durch die Umgebung untaugliche Testdateien
+# (Datei-Zeile) und wackelnde EINZELNE Tests (Test-Zeile).
+#
+# Zwei Zeilenarten; das Zeichen "|" trennt die Spalten und ist im Text nicht erlaubt:
+#   Datei-Zeile (die Datei laeuft NICHT):  pfad | Grund | wieder rein, wenn
+#   Test-Zeile  (der Test laeuft MIT, blockiert bis zur Frist nicht):
+#       pfad::testname | Grund | wieder rein, wenn | zustaendig | bis JJJJ-MM-TT
+# Bei der Datei-Zeile sind Grund und Wiedereinstieg Pflicht; bei der Test-Zeile
+# sind ALLE fuenf Spalten Pflicht (Grund, Wiedereinstieg, zustaendig, Datum).
+# Eine falsche Spaltenzahl, eine leere Spalte oder eine nicht lesbare Datumszelle
+# ist ein Befund des Listen-Waechters (scripts/testgate_klassen.py check/delta) und
+# macht den Lauf rot (Exit 2) — auch ohne eigenen Diff.
+# Die Test-Zeile wirkt ueber tests/conftest.py: der Test bekommt
+# xfail(strict=False) bis EINSCHLIESSLICH "bis" — er laeuft mit, blockiert nicht
+# und steht in jeder Zusammenfassung als "erwartet rot" (XFAIL) bzw. "unerwartet
+# gruen" (XPASS). Nach dem Datum zaehlt er wieder voll; die Zusammenfassung nennt
+# dann Test, Zustaendigen und Datum. Der eingetragene Zustaendige repariert die
+# Ursache in der Frist; wer vorher drauf stoesst und davon blockiert ist, repariert nach
+# regel_pannenhilfe (Ursache, nicht den Test; ein selbst falscher Test: dort Punkt 5)
+# und loescht die Zeile im selben Pull-Request — damit blockiert der Test wieder.
+# Eine Datei-Zeile nur fuer Dateien, die vorher NICHT im Tor liefen; ein Test aus
+# einer Tor-Datei kommt NIE als Datei-Zeile hierher (Regel R-Datei: der Waechter
+# meldet das als Befund b2). Wer eine Datei wieder in die Bau-Auswahl holt,
+# entfernt hier ihre Zeile.
+# Park-Artefakt aller Zeilen: T6-Bauplan, Karte "Listen-Waechter", Abschnitt "Ausgenommene Testdateien".
+# Messung: E1-Lauf 2026-10-22 je Datei im Wegwerf-Klon von main (Bau-Bericht der Welle);
+# letzte Zeile: E2-Korrektur 2 nach dem Abschluss-Stopp 2026-10-22 (Worker-Absturz).

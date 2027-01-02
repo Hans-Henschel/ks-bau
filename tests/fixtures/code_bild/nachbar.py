@@ -1,0 +1,2 @@
+def tun():
+    return None

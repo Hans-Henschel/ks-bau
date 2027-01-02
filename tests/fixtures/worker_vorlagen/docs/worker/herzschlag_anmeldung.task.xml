@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Windows-Aufgabe "KS-Herzschlag-Anmeldung" (SYS-WORKER-01 #3119, W1; Vorlage, W2 legt sie an).
+  Anlage durch Hans (W2), nicht automatisch:
+      Siehe docs/tech/scripts/16_herzschlag.md: Platzhalter vor der Anlage fuer den aktuellen
+      Benutzer ersetzen; die Vorlage niemals unveraendert registrieren.
+  Wert | Quelle | Folge:
+  LogonTrigger sofort | GL-27, Messung 09.12.: Start-Lastberg auf der Platte des Hauptordners | das Skript stellt den
+    Orca-Start vor 300 s Laufzeit (5 min, Rundung ⚠ BAUCH) und bei Last dieser Platte ab 0,8 zurueck;
+    ab 1200 s (20 min, Aufschlag ⚠ BAUCH) startet der erste 5-min-Lauf trotz Last (bis rund
+    25 min nach Boot). Bereits bereites Orca wird nicht verzoegert; kein Warten in der Sperre.
+    Eine Prometheus-Abfrage (Maximum 1 min, Schritte 15 s, Timeout 2 s wie lastsicht),
+    unbekannte Laufzeit oder Messung sperrt nicht. Danach unveraendert bis 180 s auf Orca warten.
+  LogonType InteractiveToken, LeastPrivilege | nur wenn angemeldet; der Runner muss im
+    Benutzerkonto laufen, weil `orca orchestration send` nur aus einem Orca-Terminal geht (gemessen)
+    | als Dienst unter NetworkService (wie ks-gate) traegt der Weg nicht
+  MultipleInstancesPolicy IgnoreNew | zwei Anmeldungen kurz hintereinander sollen keinen zweiten
+    Start ausloesen | der Doppelstart-Schutz im Skript prueft zusaetzlich per
+    `orca terminal list` (JSON) auf den Titel KS-Herzschlag-Runner
+  ExecutionTimeLimit PT10M | eigene Wahl; das Skript wartet hoechstens 180 s und beendet sich |
+    haengt der Start, endet die Aufgabe sichtbar (Task-Verlauf), statt unbegrenzt zu laufen; den
+    laufenden Runner im Orca-Terminal beruehrt das nicht
+  StartWhenAvailable an | verpasste Anmeldung wird nachgeholt, sobald der Rechner wieder da ist |
+    kein stiller Ausfall des Autostarts
+  Keine Stoppuhr fuer den Runner | Regel "Lebenszeichen vor Stoppuhr" | der Runner laeuft im
+    Terminal, nicht mehr unter dieser Aufgabe; nur der Start ist zeitlich begrenzt
+  orca-bin: C:\Werkzeuge\orca\resources\bin\orca.exe | gemessen (W0,
+    `Get-Command orca`; docs/befunde/openhands_leistungstest/e7_messung.md:18) | liegt der Pfad anders,
+    endet die Aufgabe laut im Task-Verlauf; kein stiller Zweitweg. Kein PATH-Fallback, weil
+    `orca` in normalen Shells nicht im PATH liegt
+  Command python (Platzhalter) | die Anleitung setzt beim Registrieren den vollen Pfad der ersten
+    echten python.exe ausserhalb von WindowsApps ein (Befund 2026-12-01: 0x80070002 "Datei nicht
+    gefunden" mit blossem python; Ursache im PATH der Aufgabe ungemessen, der volle Pfad schliesst
+    beide Faelle aus) | der Platzhalter bleibt nur in der Vorlage; fehlt eine echte python.exe,
+    bricht die Anleitung laut ab
+  TimeTrigger alle 5 min (PT5M, StartBoundary in der Vergangenheit, Repetition ohne Duration =
+    unbegrenzt, StopAtDurationEnd false) | drei Runner-Ausfaelle, Hans' Wort 2026-12-04 "1"
+    (Bruecke W7a); Takt ⚠ BAUCH (Plan W7a: Heilung gemessen 4,3 s bis ~45 s, Wächter-Schwelle
+    ~10 min) | Orca-Neustart oder geschlossenes Runner-Fenster wird binnen 5 min geheilt; ob die
+    Wiederholung ohne Duration unbegrenzt laeuft, prueft W7a.0 (b); IgnoreNew bleibt
+  Command pythonw.exe (Platzhalter) | Fensterblitz-Gegenmittel (Plan W7a (b): unter python.exe
+    blitzt die Konsole je Ausloesung); die Anleitung setzt beim Registrieren den vollen
+    pythonw.exe-Pfad neben der echten python.exe ein | der unsichtbare Anmelde-Aufruf schreibt
+    keine Konsole; unter pythonw.exe ist sys.stderr None - das Skript schreibt Fehler dann nur
+    ins Protokoll (_fehlerzeile), und die Schleife im Terminal startet ausdruecklich python.exe
+  WorkingDirectory = Hauptordner | Plan W1 (Terminal-Ort, nicht ein Ticket-Ordner) | das Skript
+    schreibt nichts dorthin, nur der Runner-Unterordner arbeitet unter C:\ks-runner\herzschlag
+  Vorlage ist UTF-8; die Anleitung schreibt die Registrierungskopie als UTF-16.
+-->
+<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>KS Herzschlag: startet nach der Anmeldung und alle 5 Minuten Orca und das Runner-Terminal KS-Herzschlag-Runner (SYS-WORKER-01 #3119, W1/W7a)</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+      <UserId>KS_CURRENT_USER_PLACEHOLDER</UserId>
+    </LogonTrigger>
+    <TimeTrigger>
+      <Enabled>true</Enabled>
+      <StartBoundary>2026-12-04T00:00:00</StartBoundary>
+      <Repetition>
+        <Interval>PT5M</Interval>
+        <StopAtDurationEnd>false</StopAtDurationEnd>
+      </Repetition>
+    </TimeTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>KS_CURRENT_USER_PLACEHOLDER</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <ExecutionTimeLimit>PT10M</ExecutionTimeLimit>
+    <Enabled>true</Enabled>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>pythonw.exe</Command>
+      <Arguments>-B scripts\herzschlag_runner.py anmelden --orca-bin "C:\Werkzeuge\orca\resources\bin\orca.exe"</Arguments>
+      <WorkingDirectory>{KS_SYSTEM_ORT}\Bau_System</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>
+

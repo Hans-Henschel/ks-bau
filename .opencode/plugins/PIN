@@ -1,0 +1,5 @@
+# OpenCode-CLI: SDK-freie V2-Verzeichnis-Plugins.
+# Beleg: docs/vorhaben/bau-system/575-sys-opencode2-01/MEMO_SYS-OPENCODE2-01_Messung-E2-Plugins-2.4.4.md
+# Canary in papier_check.py vergleicht `opencode --version`; kein automatisches Upgrade.
+# Versionswechsel nur nach gruenem Canary, Headless + Messreihe Live (opencode im PATH): `python -m pytest tests/live_oc_*.py`.
+2.4.4

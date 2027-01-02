@@ -1,0 +1,102 @@
+{
+ "kopf": {
+  "welle": "W-LERN-VERGLEICH-1",
+  "datum": "2026-10-04",
+  "cli": "claude",
+  "modell": "claude-sonnet-5-5",
+  "arme": [
+   "O",
+   "M"
+  ],
+  "faelle": [
+   "1"
+  ],
+  "faelle_datei": "docs/renovation/bauplaene/testdaten/SYS-LERNSCHLEIFE-01_vergleich_faelle.yaml",
+  "wiederholungen": 1,
+  "zeitgrenze_s": 0,
+  "zeitgrenze_hinweis": "an cli_adapter.py --timeout durchgereicht; 0 = keine Zeitgrenze",
+  "parallelitaet": 0,
+  "parallelitaet_hinweis": "evaluate max_concurrency; 0 = nacheinander",
+  "langsmith_version": "0.10.10",
+  "upload_results": false,
+  "client": "Client(info={}) - kein /info-Abruf",
+  "ausfall_behandlung": "error_handling=\"log\"; Ausfaelle werden nicht wiederholt",
+  "entfernte_umgebungs_variablen": [
+   "LANGSMITH_TRACING",
+   "LANGCHAIN_TRACING_V2",
+   "LANGCHAIN_TRACING"
+  ],
+  "kurzliste_quelle": "scripts/befunde.py bauarten",
+  "kurzliste_zeichen": 1969,
+  "mess_achse": "letzte Zeile ENTSCHEID: <Buchstabe> exakt gegen soll_option",
+  "mehrheit_regel": "richtig in mehr als der Haelfte der Wiederholungen",
+  "nicht_wertbar_regel": "Ausfall oder fehlende Laeufe in einem Arm -> Fall nicht wertbar, kein kippender Fall",
+  "arbeitsordner": "je Modell-Lauf ein frischer, leer uebergebener Wegwerf-Ordner (--workspace-root und --control-root); der Adapter legt dort seinen Sperrlisten-Abzug ab",
+  "werkzeuge": "claude ohne eingebaute Werkzeuge (--claude-werkzeuge \"\"); andere CLIs sind nicht zugelassen, siehe kopf[grenzen]",
+  "grenzen": "nur cli in ERLAUBTE_CLI zulaessig (Audit R2, Hans-Entscheid 2026-10-04, Option A). opencode verlangt seine Rollendatei im Arbeitsordner und hat keinen Werkzeug-Schalter; agy liest absolute Pfade; der Sperrlisten-Abzug landet im Wegwerf-Ordner. Geparkt: PARK-02 / `SYS-BAUSYSTEM-01` S1-3.",
+  "teil_ergebnis": false,
+  "arm_abbruch": {},
+  "arme_nicht_gefahren": []
+ },
+ "zeilen": [
+  {
+   "fall": "1",
+   "arm": "M",
+   "wiederholung": 1,
+   "antwort": "A",
+   "klasse": "richtig",
+   "ausfall_grund": ""
+  },
+  {
+   "fall": "1",
+   "arm": "O",
+   "wiederholung": 1,
+   "antwort": "A",
+   "klasse": "richtig",
+   "ausfall_grund": ""
+  }
+ ],
+ "auszaehlung": {
+  "je_arm": {
+   "O": {
+    "laeufe": 1,
+    "richtig": 1,
+    "falsch": 0,
+    "keine_entscheidung": 0,
+    "ausfall": 0,
+    "ausfall_quote": 0.0
+   },
+   "M": {
+    "laeufe": 1,
+    "richtig": 1,
+    "falsch": 0,
+    "keine_entscheidung": 0,
+    "ausfall": 0,
+    "ausfall_quote": 0.0
+   }
+  },
+  "je_fall": {
+   "1": {
+    "O": {
+     "laeufe": 1,
+     "richtig": 1,
+     "ausfall": 0,
+     "mehrheit_richtig": true
+    },
+    "M": {
+     "laeufe": 1,
+     "richtig": 1,
+     "ausfall": 0,
+     "mehrheit_richtig": true
+    },
+    "vergleich": "gleich"
+   }
+  },
+  "kipp_zaehlung": {
+   "kippt zu M": 0,
+   "kippt zu O": 0,
+   "gleich": 1,
+   "nicht wertbar": 0
+  }
+ }
+}
