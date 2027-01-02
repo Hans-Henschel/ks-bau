@@ -212,40 +212,47 @@ def test_6080_auf_startet_im_ks_bau_klon(fern, monkeypatch, schalter, alt, lesba
 
 @pytest.mark.parametrize("herkunft,alt", [("ks-bau", False), ("kalter-stern", False),
                                            ("ks-bau", True), ("kalter-stern", True)])
-def test_6080_vergleichs_commit_aus_code_repo(fern, herkunft, alt):
+@pytest.mark.parametrize("befehl", ["ende", "ruhen", "neustart"])
+def test_6080_vergleichs_commit_aus_code_repo(fern, herkunft, alt, befehl):
     fern.herkunft = herkunft
     if alt:
         fern.eintraege[0]["repoId"] = "alt"
     with pytest.raises(GrenzeErreicht):
-        lauf(fern)
-    repo = "kalter-stern" if alt else "ks-bau"
+        lauf(fern, befehl)
+    # V7 (#6466): Ende nutzt ks-bau-Code; ruhen/neustart sichern die bisherige Alt-Zusage.
+    repo = "kalter-stern" if alt and befehl != "ende" else "ks-bau"
     erwartet = ot.ROOT if herkunft == repo else Path(fern.grundkopie_pfad(repo))
     gelesen = [kw.get("cwd", ot.ROOT) for args, kw in fern.git_calls if args[0] == "merge-base"]
     assert gelesen == [erwartet]
     assert repr(("a" if herkunft == repo else "b") * 40) in code(fern)
 
 
-def test_6080_alt_ordner_bleibt_bei_kalter_stern(fern, capsys):
+@pytest.mark.parametrize("befehl", ["ende", "ruhen", "neustart"])
+def test_6080_alt_ordner_bleibt_bei_kalter_stern(fern, capsys, befehl):
     fern.eintraege[0]["repoId"] = "alt"
     with pytest.raises(GrenzeErreicht):
-        lauf(fern)
-    assert "path:D:/test/alt" in terminal(fern)
-    assert "kalter-stern" in capsys.readouterr().err
+        lauf(fern, befehl)
+    # V7 (#6466): Nur Ende wechselt den Code; Alt-Repo-Zusage fuer ruhen/neustart bleibt.
+    repo = "bau" if befehl == "ende" else "alt"
+    assert "path:D:/test/" + repo in terminal(fern)
+    assert ("kalter-stern" in capsys.readouterr().err) == (befehl != "ende")
 
 
 @pytest.mark.parametrize("laufwerk", ["D", "E"])
 @pytest.mark.parametrize("prunable", [False, True])
-def test_6080_alt_ordner_unter_anderem_dach(fern, capsys, laufwerk, prunable):
-    # Fehler vor RED: anderes Dach/prunable startet ks-bau statt kalter-stern.
+@pytest.mark.parametrize("befehl", ["ende", "ruhen", "neustart"])
+def test_6080_alt_ordner_unter_anderem_dach(fern, capsys, laufwerk, prunable, befehl):
+    # V7 (#6466): Ende-Code aus ks-bau an jedem Dach; ruhen/neustart weiterhin kalter-stern.
     fern.eintraege = [dict(fern.ordner("alt", laufwerk + ":/test/anderes.worktrees/6080"),
                            prunable=prunable)]
     with pytest.raises(GrenzeErreicht):
-        lauf(fern)
+        lauf(fern, befehl)
     t = terminal(fern)
-    assert t[t.index("--worktree") + 1] == "path:D:/test/alt"
-    assert "Set-Location -LiteralPath 'D:/test/alt'" in t[-1]
-    assert "_ks_klon = 'D:/test/alt'" in code(fern)
-    assert "kalter-stern" in capsys.readouterr().err
+    repo = "bau" if befehl == "ende" else "alt"
+    assert t[t.index("--worktree") + 1] == "path:D:/test/" + repo
+    assert "Set-Location -LiteralPath 'D:/test/" + repo + "'" in t[-1]
+    assert "_ks_klon = 'D:/test/" + repo + "'" in code(fern)
+    assert ("kalter-stern" in capsys.readouterr().err) == (befehl != "ende")
 
 
 def test_6080_papier_ordner_ist_kein_alt_ordner(fern, capsys):
@@ -282,7 +289,8 @@ def test_6080_ordnerlos_mit_verwaistem_eintrag(fern, ordnerlos, monkeypatch, cap
     assert "Set-Location -LiteralPath 'D:/test/" + erwartet + "'" in terminal(fern, 1)[-1]
     # Je Alt-Code-Lauf genau eine Hinweiszeile, nicht doppelt im Zweitlauf.
     hinweise = [z for z in capsys.readouterr().err.splitlines() if "Code aus" in z]
-    assert len(hinweise) == 1 + (erwartet == "alt")
+    # V7 (#6466): Ende laeuft schon im Erstlauf aus ks-bau, ohne Alt-Code-Hinweis.
+    assert len(hinweise) == (0 if befehl == "ende" else 1 + (erwartet == "alt"))
 
 
 def test_6080_ruhen_ordnerlos_alt_bei_unlesbarem_klon(fern, ordnerlos, monkeypatch, capsys):
