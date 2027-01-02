@@ -1,0 +1,14 @@
+### orig: cd orig; python -m pytest -q -p no:randomly -p no:cacheprovider ../probe_tests.py
+6 passed in 0.57s
+### alt_a_sortiert: cd alt_a_sortiert; python -m pytest -q -p no:randomly -p no:cacheprovider ../probe_tests.py
+FAILED ..\probe_tests.py::test_ueber_reihenfolge - assert [1, 2, 3] == [3, 1, 2]
+1 failed, 5 passed in 0.74s
+### alt_b_tupel: cd alt_b_tupel; python -m pytest -q -p no:randomly -p no:cacheprovider ../probe_tests.py
+FAILED ..\probe_tests.py::test_ueber_reihenfolge - assert (3, 1, 2) == [3, 1, 2]
+FAILED ..\probe_tests.py::test_ueber_typ - AssertionError: assert <class 'tup...
+2 failed, 4 passed in 0.68s
+### alt_c_liest_zweimal: cd alt_c_liest_zweimal; python -m pytest -q -p no:randomly -p no:cacheprovider ../probe_tests.py
+FAILED ..\probe_tests.py::test_ueber_mock - AssertionError: Expected 'lesen' ...
+1 failed, 5 passed in 0.71s
+### alt_ast: cd alt_ast; python -m pytest -q -p no:randomly -p no:cacheprovider ../probe_tests.py
+6 passed in 0.67s

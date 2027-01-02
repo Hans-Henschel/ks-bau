@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Minimized from the read-only live collector result, 2026-11-18.
+     Distinct Product Hunt announcements link to the same product URL. -->
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <id>producthunt-regression</id><title>Product Hunt</title>
+  <updated>2026-11-17T18:46:17Z</updated>
+  <entry>
+    <id>astra-and-sol</id><title>GPT-6.2 Astra and Sol</title>
+    <updated>2026-11-17T18:06:04Z</updated>
+    <link rel="alternate" href="https://www.producthunt.com/products/openai"/>
+    <summary>Two new OpenAI models: frontier Astra and efficient Sol</summary>
+  </entry>
+  <entry>
+    <id>astra</id><title>GPT-6.2 Astra</title>
+    <updated>2026-11-17T18:46:17Z</updated>
+    <link rel="alternate" href="https://www.producthunt.com/products/openai"/>
+    <summary>OpenAI's frontier model for your hardest projects</summary>
+  </entry>
+</feed>

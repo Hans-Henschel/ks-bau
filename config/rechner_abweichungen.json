@@ -1,0 +1,203 @@
+{
+  "_zweck": "RV-4 (#4646): Begruendete Abweichungen vom Soll (config/rechner_soll.json) je Rechner. Jeder Eintrag zeigt per id auf eine Soll-Zeile und braucht grund und quelle. Ein nicht erreichbarer Rechner (razer) ist zur Laufzeit 'nicht erreichbar', keine Abweichung. Eine unbegruendete Abweichung ist ein Fehler.",
+  "_schema": 1,
+  "rechner": {
+    "hans02": [
+      {
+        "id": "programm:Anthropic.ClaudeCode",
+        "ist": "fehlt",
+        "grund": "Claude Code laeuft aus npm; winget list findet ihn nicht. Die Soll-Zeile bleibt fuer fremde Rechner bei winget.",
+        "quelle": "docs/belege/rechnerverbund/rv5_w1_e1/hans02_claude_code.txt",
+        "bis": null
+      }
+    ],
+    "hans-mini": [
+      {
+        "id": "mcp:blender",
+        "ist": "fehlt",
+        "grund": "Orca ohne Anlege-Befehl, Hans-Entscheid 2026-12-18",
+        "quelle": "https://github.com/Hans-Henschel/kalter-stern/issues/4644#issuecomment-7825888585; docs/belege/4643_rechnerverbund/B_inventur.md 2.2 Zeile Orca MCP-Dienste",
+        "bis": null
+      },
+      {
+        "id": "mcp:comfy-mcp",
+        "ist": "fehlt",
+        "grund": "Orca ohne Anlege-Befehl, Hans-Entscheid 2026-12-18",
+        "quelle": "https://github.com/Hans-Henschel/kalter-stern/issues/4644#issuecomment-7825888585; docs/belege/4643_rechnerverbund/B_inventur.md 2.2 Zeile Orca MCP-Dienste",
+        "bis": null
+      },
+      {
+        "id": "mcp:higgsfield",
+        "ist": "fehlt",
+        "grund": "Orca ohne Anlege-Befehl, Hans-Entscheid 2026-12-18",
+        "quelle": "https://github.com/Hans-Henschel/kalter-stern/issues/4644#issuecomment-7825888585; docs/belege/4643_rechnerverbund/B_inventur.md 2.2 Zeile Orca MCP-Dienste",
+        "bis": null
+      },
+      {
+        "id": "ablage:worktrees",
+        "ist": "scripts/raeum_orte.json:7 (O1) nennt fest D:/00_AI_Projekte/01_Bau_System/Bau_System.worktrees",
+        "grund": "Lösch-Konfiguration der Räum-Orte (Halt 2, regel_raeum_orte), nicht in RV-3 geändert; die feste O1-Wurzel gilt nur fuer Hans02, nicht fuer den Ablage-Ort dieses Rechners. RV-4 fuehrt sie als Abweichung und stellt sie nicht um; die Umstellung liegt bei #4611 B'8.1.",
+        "quelle": "docs/belege/4645_rechnerverbund/ABWEICHUNGEN_RV-3.md (Zeile scripts/raeum_orte.json:7); Plan BAUPLAN_SYS-RECHNERVERBUND-01.md Karte RV-4 (d)",
+        "bis": "B'8.1 (#4611)"
+      },
+      {
+        "id": "programm:Anthropic.ClaudeCode",
+        "ist": "fehlt",
+        "grund": "Claude Code laeuft aus npm; winget list findet ihn nicht. Die Soll-Zeile bleibt fuer fremde Rechner bei winget.",
+        "quelle": "docs/belege/rechnerverbund/rv6/w5_messungen/ERGEBNIS_messungen_w5.md M1",
+        "bis": null
+      }
+    ],
+    "razer": [
+      {
+        "id": "mcp:blender",
+        "ist": "fehlt",
+        "grund": "Hans 2026-12-24: \"ich brauche blender gar nicht am razer\"",
+        "quelle": "https://github.com/Hans-Henschel/kalter-stern/issues/5311#issuecomment-8013371528",
+        "bis": null
+      },
+      {
+        "id": "mcp:comfy-mcp",
+        "ist": "fehlt",
+        "grund": "Am Razer nicht in Orca eingetragen; Hans 2026-12-22: reicht übergangsweise",
+        "quelle": "https://github.com/Hans-Henschel/kalter-stern/issues/4646#issuecomment-7959204380",
+        "bis": "RV-6/RV-8"
+      },
+      {
+        "id": "mcp:higgsfield",
+        "ist": "fehlt",
+        "grund": "Am Razer nicht in Orca eingetragen; Hans 2026-12-22: reicht übergangsweise",
+        "quelle": "https://github.com/Hans-Henschel/kalter-stern/issues/4646#issuecomment-7959204380",
+        "bis": "RV-6/RV-8"
+      },
+      {
+        "id": "mcp:magnific-job",
+        "ist": "fehlt",
+        "grund": "Am Razer nicht in Orca eingetragen; Hans 2026-12-22: reicht übergangsweise",
+        "quelle": "https://github.com/Hans-Henschel/kalter-stern/issues/4646#issuecomment-7959204380",
+        "bis": "RV-6/RV-8"
+      },
+      {
+        "id": "programm:OpenJS.NodeJS.LTS",
+        "ist": "fehlt",
+        "grund": "Node laeuft am razer ueber fnm (Schniz.fnm), nicht als winget-Paket.",
+        "quelle": "docs/belege/rechnerverbund/rv4_w2/probelauf_w2-5.md:33; https://github.com/Hans-Henschel/kalter-stern/issues/4648#issuecomment-8024109415",
+        "bis": null
+      }
+    ]
+  },
+  "feste_stellen": [
+    {
+      "fundstelle": "config/rechner.json razer.klon (C:\\ks\\Bau_System)",
+      "art": "Daten",
+      "grund": "Klon-Ordner des Razers, vom gestrichenen `RAZER_KLON` übernommen. Orca-Abfrage am Razer (`orca repo list --environment razer`) nicht gemessen: Razer nicht erreichbar; frühere Messung 2026-12-01 gab `selector_not_found` für den Home-Ordner. Prüfung, ob die Abfrage genau einen Klon liefert und der Eintrag entfallen kann: RV-8.",
+      "quelle": "docs/belege/4645_rechnerverbund/ABWEICHUNGEN_RV-3.md Zeile 12",
+      "stand": "stimmt (gelesen); die Prüfung, ob der Eintrag entfallen kann, bleibt bei RV-8"
+    },
+    {
+      "fundstelle": "config/rechner.json razer.fern_zugang (hansh@razer)",
+      "art": "Daten",
+      "grund": "Der Razer wird per ssh erreicht; Orca liefert kein ssh-Ziel (`orca host list` nennt nur Umgebungen). Benutzer und Host sind damit Rechner-Wissen und stehen als Daten, nicht im Code.",
+      "quelle": "docs/belege/4645_rechnerverbund/ABWEICHUNGEN_RV-3.md Zeile 13",
+      "stand": "stimmt (gelesen)"
+    },
+    {
+      "fundstelle": "config/rechner.json runner_praefix, runner_test, runner_vortest, runner_gate, runner_org",
+      "art": "Daten",
+      "grund": "Runner-Namen sind die Einstellung der installierten GitHub-Runner (Dienstnamen), keine Ableitung aus dem Ort. Werte wortgleich zu den alten Festlisten (`git show bc85c2ed8a:scripts/runner_namen.py`). Die Schlüssel-Schreibweise `hans02`, `hans-mini`, `razer` folgt den Orca-Umgebungsnamen (`razer`, `hans-mini` aus `tests/test_orca_ticket.py` Klon-Fälle); `hans02` ist Vorgabe des Auftrags, im Code nirgends belegt. Alle sieben Razer-Namen sind seit 2026-12-29 entfernt. Die vier Test-/Vortest-Namen von `hans02` sind seit 2026-12-28 entfernt.",
+      "quelle": "docs/belege/4645_rechnerverbund/ABWEICHUNGEN_RV-3.md Zeile 14",
+      "stand": "stimmt (gelesen: ks-mini-…)"
+    },
+    {
+      "fundstelle": "tools/monitoring/prometheus/ks_gruppen.rules.yml:237",
+      "art": "außerhalb Umfang",
+      "grund": "Prometheus-YAML kann kein Python/JSON lesen: zweite Schreibung der Runner-Namen. Gleichlauf sichert `tests/test_rechner_daten.py::test_prometheus_regex_gleich_quelle` gegen `runner_namen.erfassung_regex()`.",
+      "quelle": "docs/belege/4645_rechnerverbund/ABWEICHUNGEN_RV-3.md Zeile 15",
+      "stand": "stimmt (ks-mini-test… in der Regex)"
+    },
+    {
+      "fundstelle": "tools/monitoring/README.md (6 Zeilen), tools/monitoring/grafana/dashboards/provider.yaml:9, tools/monitoring/grafana/einrichten_clickhouse.ps1:17, tools/po_kontext_messung/e6_messung.py:10",
+      "art": "außerhalb Umfang",
+      "grund": "`tools/**` ist laut Auftrag nicht Teil von RV-3. Beschreibt bzw. setzt feste Pfade der Monitoring-/Mess-Werkzeuge.",
+      "quelle": "docs/belege/4645_rechnerverbund/ABWEICHUNGEN_RV-3.md Zeile 16",
+      "stand": "stimmt (README: 6 Trefferzeilen mit dem Muster der Abnahme-Suche)"
+    },
+    {
+      "fundstelle": "scripts/raeum_orte.json C1 (C:/Users/hansh/AppData/Local/Temp)",
+      "art": "außerhalb Umfang",
+      "grund": "Temp-Ordner des Benutzers, Lösch-Konfiguration; nicht von der Suche erfasst, gleiche Art. Nicht in RV-3 geändert.",
+      "quelle": "docs/belege/4645_rechnerverbund/ABWEICHUNGEN_RV-3.md Zeile 18",
+      "stand": "stimmt (C1 vorhanden, Wurzel wie genannt)"
+    },
+    {
+      "fundstelle": "AGENTS.md:73 (G:/00_AI_Projekte/01_Bau_System/Bau_System)",
+      "art": "außerhalb Umfang",
+      "grund": "Kern-Text, Halt 4; nicht in RV-3 geändert.",
+      "quelle": "docs/belege/4645_rechnerverbund/ABWEICHUNGEN_RV-3.md Zeile 20",
+      "stand": "stimmt"
+    },
+    {
+      "fundstelle": ".github/workflows/ks-tests-pc.yml:312,1024",
+      "art": "außerhalb Umfang",
+      "grund": "Letztes Glied der Kette `KS_RUNNER_SPERRPFAD > KS_SYSTEM_ORT > fest`; Workflow nicht Teil von RV-3. `tests/test_herzschlag.py:702` hält den Wortlaut fest.",
+      "quelle": "docs/belege/4645_rechnerverbund/ABWEICHUNGEN_RV-3.md Zeile 21",
+      "stand": "stimmt"
+    },
+    {
+      "fundstelle": "scripts/bench/pruefreihe2/lokal_server_start.ps1:115,127,128",
+      "art": "außerhalb Umfang",
+      "grund": "Modell-Pfade eines Mess-Skripts auf dem Haupt-PC, keine Bau-System-Ortsableitung.",
+      "quelle": "docs/belege/4645_rechnerverbund/ABWEICHUNGEN_RV-3.md Zeile 22",
+      "stand": "stimmt"
+    },
+    {
+      "fundstelle": "scripts/vergleichslauf_p0_pruefer.py:22,173",
+      "art": "außerhalb Umfang (nach RV-3-Start aus main gekommen)",
+      "grund": "Herkunft Ticket #3382: fester Hauptordner des Prüfer-Vergleichslaufs und dessen Pfad-Erkennung; fremde Arbeit, nicht im RV-3-Umfang, hier nicht geändert.",
+      "quelle": "docs/belege/4645_rechnerverbund/ABWEICHUNGEN_RV-3.md Zeile 23",
+      "stand": "stimmt"
+    },
+    {
+      "fundstelle": "scripts/zaehlweg_leitung.py:49",
+      "art": "außerhalb Umfang (nach RV-3-Start aus main gekommen)",
+      "grund": "Herkunft Ticket #4729: fester Ort der externen Vorher-Messung für den Zählweg; fremde Arbeit, nicht im RV-3-Umfang, hier nicht geändert.",
+      "quelle": "docs/belege/4645_rechnerverbund/ABWEICHUNGEN_RV-3.md Zeile 24",
+      "stand": "stimmt"
+    },
+    {
+      "fundstelle": "tests/test_vergleichslauf_beispiele.py:43,109",
+      "art": "außerhalb Umfang (nach RV-3-Start aus main gekommen)",
+      "grund": "Herkunft Ticket #3382: Test-Eingaben spiegeln den Hauptordner des Prüfer-Vergleichslaufs; fremde Arbeit, nicht im RV-3-Umfang, hier nicht geändert.",
+      "quelle": "docs/belege/4645_rechnerverbund/ABWEICHUNGEN_RV-3.md Zeile 25",
+      "stand": "stimmt"
+    },
+    {
+      "fundstelle": "tests/test_herzschlag.py:721",
+      "art": "beschreibend (Test spiegelt Workflow)",
+      "grund": "Erwartungswert für den unveränderten festen Rückfall in `.github/workflows/ks-tests-pc.yml`; kein Produktions-Pfad im Test.",
+      "quelle": "docs/belege/4645_rechnerverbund/ABWEICHUNGEN_RV-3.md Zeile 26",
+      "stand": "stimmt"
+    },
+    {
+      "fundstelle": "scripts/set_schalter.py:64",
+      "art": "beschreibend",
+      "grund": "Kommentar nennt das Orca-Verhalten (nestWorkspaces, #3202) am Razer; Code liest `KS_TICKET_WORKTREES`.",
+      "quelle": "docs/belege/4645_rechnerverbund/ABWEICHUNGEN_RV-3.md Zeile 27",
+      "stand": "Zeile berichtigt (die Notiz nennt :61); Kommentar nennt C:/ks/Bau_System.worktrees/Bau_System; grund bleibt wörtlich"
+    },
+    {
+      "fundstelle": "scripts/runner_zustand.py: Soll je Rechner (_probe_pfade(), Zeilen 90 bis 97)",
+      "art": "außerhalb Umfang (Struktur-Umbau)",
+      "grund": "Das Soll hängt heute am Weg (`lokal`/`github`), nicht am Rechner. `_probe_pfade()` liest nur `wurzeln.systemorte().system_ort` (`scripts/runner_zustand.py:90-97`), kein fester Rechner im Code. Der Umbau der Soll-Struktur ist Neubau; Bauweise entscheidet das RV-2-Ergebnis (Plan Zeile 373).",
+      "quelle": "docs/belege/4645_rechnerverbund/ABWEICHUNGEN_RV-3.md Zeile 32",
+      "stand": "stimmt; der Bezug „Plan Zeile 373“ im Grund-Text ist ein alter Hauptplan-Verweis und bleibt wörtlich"
+    },
+    {
+      "fundstelle": "docs/referenz/REFERENZ_Runner-Zustand.md:86,114",
+      "art": "beschreibend / Soll-Daten",
+      "grund": "Alt-Pfad `G:` durch den Pfad ersetzt, den `ist()` misst. Ein fester Laufwerks-Pfad bleibt im Soll-Block (Daten); Platzhalter aus `systemorte()` wäre Struktur-Umbau (siehe Zeile davor).",
+      "quelle": "docs/belege/4645_rechnerverbund/ABWEICHUNGEN_RV-3.md Zeile 33",
+      "stand": "stimmt (D:/00_AI_Projekte/01_Bau_System im Soll-Block)"
+    }
+  ]
+}

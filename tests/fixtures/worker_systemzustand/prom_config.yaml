@@ -1,0 +1,6 @@
+{
+ "status": "success",
+ "data": {
+  "yaml": "global:\n  scrape_interval: 15s\n  scrape_timeout: 10s\nscrape_configs:\n- job_name: prometheus\n  scrape_interval: 15s\n  scrape_timeout: 10s\n- job_name: otelcol\n  scrape_interval: 15s\n  scrape_timeout: 10s\n- job_name: windows\n  scrape_interval: 15s\n  scrape_timeout: 10s\n"
+ }
+}

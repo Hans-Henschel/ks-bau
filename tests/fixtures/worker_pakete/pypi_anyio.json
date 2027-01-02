@@ -1,0 +1,12 @@
+{
+ "info": {
+  "name": "anyio",
+  "version": "4.16.0",
+  "project_urls": {
+   "Changelog": "https://anyio.readthedocs.io/en/stable/versionhistory.html",
+   "Documentation": "https://anyio.readthedocs.io/en/latest/",
+   "Issue tracker": "https://github.com/agronholm/anyio/issues",
+   "Source code": "https://github.com/agronholm/anyio"
+  }
+ }
+}

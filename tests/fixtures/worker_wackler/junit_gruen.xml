@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- nachgebaut nach Beschreibung, nicht aufgezeichnet; echte Gestalt prüft der Router in E4 -->
+<testsuites>
+  <testsuite name="pytest" tests="6">
+    <testcase classname="tests.test_graph_lauf_ueberlebt_beispiele" name="test_beispiel_1_lauf_ueberlebt_sitzungsende" time="0.5"/>
+    <testcase classname="tests.test_tor_metrik" name="test_parallele_fortschreibung_8_prozesse_zaehlt_8" time="2.0"/>
+    <testcase classname="tests.test_x" name="test_x[2]" time="0.1"/>
+    <testcase classname="tests.test_klasse.TestKlasse" name="test_in_klasse" time="0.1"/>
+    <testcase classname="tests.test_ci_tests_vergessen" name="test_pwsh_pruefung" time="0.0">
+      <skipped type="pytest.skip" message="kein pwsh"/>
+    </testcase>
+    <testcase classname="tests.test_immer_rot" name="test_rot" time="0.1">
+      <failure message="AssertionError">x</failure>
+    </testcase>
+  </testsuite>
+</testsuites>

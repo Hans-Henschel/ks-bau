@@ -1,0 +1,20 @@
+Configured marketplaces:
+
+  > anthropic-plugin-directory
+    Source: Built in (Anthropic Directory)
+
+  > claude-plugins-official
+    Source: GitHub (anthropics/claude-plugins-official)
+
+  > openai-codex
+    Source: GitHub (openai/codex-plugin-cc)
+
+  > local-desktop-app-uploads
+    Source: Folder (<LOCAL_MARKETPLACE>)
+
+  > private-market
+    Source: Git (https://github.com/example/private-plugins.git)
+
+From claude.ai:
+
+  > (no CLI name) · listed as "Anthropic Directory" (browse on claude.ai)

@@ -1,0 +1,4 @@
+# nachgebaut nach Beschreibung, nicht aufgezeichnet; echte Gestalt prüft der Router in E4
+2026-11-10T08:12:40.1234567Z =========================== short test summary info ===========================
+2026-11-10T08:12:40.1234999Z FAILED tests/test_tor_metrik.py::test_parallele_fortschreibung_8_prozesse_zaehlt_8 - AssertionError
+2026-11-10T08:12:40.2000000Z 1 failed, 3000 passed in 600.00s

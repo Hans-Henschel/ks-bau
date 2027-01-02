@@ -1,0 +1,15 @@
+{
+  "info": {"id": "fixture-session", "directory": "fixture-workspace"},
+  "messages": [
+    {
+      "id": "fixture-message", "time": {"created": 1}, "type": "assistant",
+      "agent": "build", "model": {}, "snapshot": null, "finish": "tool-calls",
+      "rawFinish": "tool_calls", "cost": 0.0029928779999999996,
+      "tokens": {"input": 19117, "output": 161, "reasoning": 21, "cache": {"read": 5376, "write": 0}},
+      "content": [{"type": "tool", "id": "fixture-tool", "name": "read", "executed": true,
+        "time": {"start": 1, "end": 2}, "state": {"status": "completed",
+          "input": {"path": "regeln/_wegweiser/gilt-immer.md"},
+          "content": [{"type": "text", "text": "fixture"}], "metadata": {}}}]
+    }
+  ]
+}

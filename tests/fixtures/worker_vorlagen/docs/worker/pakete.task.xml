@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Windows-Aufgabe "KS-Worker-pakete" (SYS-WORKER-01, W5-E2, #1900).
+  Anlage durch Hans (Z7), nicht automatisch:
+      python scripts/ks_ort_abgleich.py erzeugen (Option Ort = <ORT>, Option Ziel = <ZIEL>; Aufruf im Skript-Kopf)
+      schtasks /create /tn "KS-Worker-pakete" /xml <ZIEL>\aufgaben\pakete.task.xml
+  Einmal vorher: die Pruefumgebung fuer pip-audit einrichten (Befehle in docs/tech/SCRIPTS.md, Abschnitt
+  "Worker-Routine Pakete"); fehlt sie, bricht der Lauf laut ab und setzt die Marke.
+  Bedienung im Betrieb:
+      Von Hand starten:  schtasks /run /tn "KS-Worker-pakete"   (oder: python scripts/worker_start.py pakete; Probelauf ohne Kommentar: Schalter trocken, siehe Katalog)
+      An und aus:        schtasks /change /tn "KS-Worker-pakete" /disable   bzw.  /enable
+      Sehen:             schtasks /query /tn "KS-Worker-pakete"   (oder taskschd.msc) und die Berichte an Ticket #1963
+  Wochentag und Uhrzeit (dienstags 06:00) und Modus (StartWhenAvailable an, nur bei angemeldetem Benutzer)
+  sind VORGABE des Routers bis Hans' Wahl (BAUCH; Montag 06:00 gehoert W3, so laufen die beiden nicht gleichzeitig); Regeln stehen nicht hier, sondern im Starter.
+  ExecutionTimeLimit PT0S = keine Stoppuhr (der Windows-Standard waere 72 h, ein stilles Limit).
+  Die Aufgabe ruft nur den Starter auf; Startort ist der Hauptordner.
+  Datei ist ASCII/UTF-8; meldet schtasks einen Kodierungsfehler, vorher nach UTF-16 umwandeln.
+-->
+<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>KS Worker pakete: ruft nur python scripts/worker_start.py pakete auf (SYS-WORKER-01)</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <CalendarTrigger>
+      <StartBoundary>2026-11-17T06:00:00</StartBoundary>
+      <Enabled>true</Enabled>
+      <ScheduleByWeek>
+        <WeeksInterval>1</WeeksInterval>
+        <DaysOfWeek>
+          <Tuesday />
+        </DaysOfWeek>
+      </ScheduleByWeek>
+    </CalendarTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Enabled>true</Enabled>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>python</Command>
+      <Arguments>scripts/worker_start.py pakete</Arguments>
+      <WorkingDirectory>{KS_SYSTEM_ORT}\Bau_System</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>

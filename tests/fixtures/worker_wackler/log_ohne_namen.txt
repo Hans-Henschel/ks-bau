@@ -1,0 +1,3 @@
+# nachgebaut nach Beschreibung, nicht aufgezeichnet; echte Gestalt prüft der Router in E4
+2026-11-10T08:11:59.0000000Z ============================= test session starts =============================
+2026-11-10T08:12:40.1234567Z Process completed with exit code 1.

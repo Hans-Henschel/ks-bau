@@ -1,0 +1,37 @@
+{
+  "a1": {
+    "fixture_sha256": "253ee313ce8693fc61408a456e3ef58fa62757b7919132be716a4f0e9aa4b417",
+    "dateien_anzahl": 3,
+    "dateien": {
+      "test_zeitraum.py": "07838b31a70f5e7900e1c35d361a33f80f3f1e97dcbeef8bfd9bdef569141843"
+    },
+    "prompt_sha256": "1328112765c18f63ed3b882662c8adfd608020a4a74aab6fbf5066374a767f73"
+  },
+  "a2": {
+    "fixture_sha256": "08b379fbb1d532f737e68a21aa86a7343fa8da8177a7d4656460c47b109014d4",
+    "dateien_anzahl": 5,
+    "dateien": {
+      "test_laden.py": "9b684f022bcd948ea6f344aa3b1b70ba8e7e6810205b8cf74ded1f3d64857697",
+      "test_standardwerte.py": "8f389919cec2a1eacd5ac48b73cbcacf77bd6df8144b3694e65f9c103c9d1eb6"
+    },
+    "prompt_sha256": "2f06e93e9fb67cddee47769ac9f6e066a7e9855908eb85ce45e937695e266209"
+  },
+  "a3": {
+    "fixture_sha256": "d4c8c68a3e1ee1d690a7d66075da0f7b26b6c97de573f4e936eaccc99bc42183",
+    "dateien_anzahl": 2,
+    "dateien": {
+      "modul/rechnung.py": "c51032fdb7b3eb22e98649da96754f651465095e4b5557d8623239c37d6bad8a"
+    },
+    "prompt_sha256": "1c80ed11d56a24064a3e8d2c5a27a17eb4d010dbb5f0c418adc0dd8ca071be7f"
+  },
+  "a4": {
+    "fixture_sha256": "f21ba12cd042c5781985fb6a969658688f3e8ec7f34b2e81330de6f4a8c58115",
+    "dateien_anzahl": 4,
+    "dateien": {
+      "export/cli.py": "9f9a7c4722595616db24c00c21f3a0610f3d39eea5a15594f81cc6a2eda37302",
+      "export/registry.py": "75ff4b37e7f50111bfb7805c52af962a165f32eb192754254ff58a2e64eedaf9",
+      "export/json_export.py": "25dfa2c695743bcce0a553deb9ec7ac346307bc10dd681b1da322eabdacfc1c8"
+    },
+    "prompt_sha256": "5974bb911e7e5e1a612ccdcaa6b810f2996b076d7105da0976957ad5da50e107"
+  }
+}

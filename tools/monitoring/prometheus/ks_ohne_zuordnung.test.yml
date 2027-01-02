@@ -1,0 +1,116 @@
+# promtool-Regel-Test fuer GL-4a (Beispiel 4): 2 Kerne, PC 90 %, Prozesse 60 % -> 30 Prozentpunkte.
+# Lauf: promtool test rules tools/monitoring/prometheus/ks_ohne_zuordnung.test.yml
+rule_files:
+  - ks_gruppen.rules.yml
+evaluation_interval: 15s
+# Modi wie im echten Exporter: privileged enthaelt dpc+interrupt (ueberlappend); idle+user+privileged = 100 %.
+tests:
+  # Fall 1: Kurzlebig-Reihe vorhanden, aber ohne Zuwachs -> Luecke bleibt 30.
+  - interval: 15s
+    input_series:
+      - series: 'windows_cpu_time_total{mode="idle",core="0,0"}'
+        values: '0+1.5x40'
+      - series: 'windows_cpu_time_total{mode="idle",core="0,1"}'
+        values: '0+1.5x40'
+      - series: 'windows_cpu_time_total{mode="user",core="0,0"}'
+        values: '0+10.5x40'
+      - series: 'windows_cpu_time_total{mode="privileged",core="0,0"}'
+        values: '0+3x40'
+      - series: 'windows_cpu_time_total{mode="dpc",core="0,0"}'
+        values: '0+0.3x40'
+      - series: 'windows_cpu_time_total{mode="interrupt",core="0,0"}'
+        values: '0+0.2x40'
+      - series: 'windows_cpu_time_total{mode="user",core="0,1"}'
+        values: '0+10.5x40'
+      - series: 'windows_cpu_time_total{mode="privileged",core="0,1"}'
+        values: '0+3x40'
+      - series: 'windows_cpu_time_total{mode="dpc",core="0,1"}'
+        values: '0+0.3x40'
+      - series: 'windows_cpu_time_total{mode="interrupt",core="0,1"}'
+        values: '0+0.2x40'
+      - series: 'windows_process_cpu_time_total{process="Idle",process_id="0"}'
+        values: '0+28.5x40'
+      - series: 'windows_process_cpu_time_total{process="a",process_id="1"}'
+        values: '0+18x40'
+      - series: 'ks_kurzlebig_cpu_seconds_total{name="git"}'
+        values: '5+0x40'
+    promql_expr_test:
+      - expr: round(ks:cpu_ohne_zuordnung_prozentpunkte, 0.001)
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: 30
+  # Fall 2: kurzlebige Prozesse erklaeren 0,2 Kerne (= 10 Prozentpunkte) -> Luecke 20.
+  - interval: 15s
+    input_series:
+      - series: 'windows_cpu_time_total{mode="idle",core="0,0"}'
+        values: '0+1.5x40'
+      - series: 'windows_cpu_time_total{mode="idle",core="0,1"}'
+        values: '0+1.5x40'
+      - series: 'windows_cpu_time_total{mode="user",core="0,0"}'
+        values: '0+10.5x40'
+      - series: 'windows_cpu_time_total{mode="privileged",core="0,0"}'
+        values: '0+3x40'
+      - series: 'windows_cpu_time_total{mode="dpc",core="0,0"}'
+        values: '0+0.3x40'
+      - series: 'windows_cpu_time_total{mode="interrupt",core="0,0"}'
+        values: '0+0.2x40'
+      - series: 'windows_cpu_time_total{mode="user",core="0,1"}'
+        values: '0+10.5x40'
+      - series: 'windows_cpu_time_total{mode="privileged",core="0,1"}'
+        values: '0+3x40'
+      - series: 'windows_cpu_time_total{mode="dpc",core="0,1"}'
+        values: '0+0.3x40'
+      - series: 'windows_cpu_time_total{mode="interrupt",core="0,1"}'
+        values: '0+0.2x40'
+      - series: 'windows_process_cpu_time_total{process="Idle",process_id="0"}'
+        values: '0+28.5x40'
+      - series: 'windows_process_cpu_time_total{process="a",process_id="1"}'
+        values: '0+18x40'
+      - series: 'ks_kurzlebig_cpu_seconds_total{name="git"}'
+        values: '0+3x40'
+    promql_expr_test:
+      - expr: round(ks:cpu_ohne_zuordnung_prozentpunkte, 0.001)
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: 20
+  # Fall 3: gar keine Kurzlebig-Reihe (vector(0)-Zweig) -> 30 Prozentpunkte,
+  # Anteil an der Gesamt-Last = 0,6 / 1,8 = 33,33 %.
+  - interval: 15s
+    input_series:
+      - series: 'windows_cpu_time_total{mode="idle",core="0,0"}'
+        values: '0+1.5x40'
+      - series: 'windows_cpu_time_total{mode="idle",core="0,1"}'
+        values: '0+1.5x40'
+      - series: 'windows_cpu_time_total{mode="user",core="0,0"}'
+        values: '0+10.5x40'
+      - series: 'windows_cpu_time_total{mode="privileged",core="0,0"}'
+        values: '0+3x40'
+      - series: 'windows_cpu_time_total{mode="dpc",core="0,0"}'
+        values: '0+0.3x40'
+      - series: 'windows_cpu_time_total{mode="interrupt",core="0,0"}'
+        values: '0+0.2x40'
+      - series: 'windows_cpu_time_total{mode="user",core="0,1"}'
+        values: '0+10.5x40'
+      - series: 'windows_cpu_time_total{mode="privileged",core="0,1"}'
+        values: '0+3x40'
+      - series: 'windows_cpu_time_total{mode="dpc",core="0,1"}'
+        values: '0+0.3x40'
+      - series: 'windows_cpu_time_total{mode="interrupt",core="0,1"}'
+        values: '0+0.2x40'
+      - series: 'windows_process_cpu_time_total{process="Idle",process_id="0"}'
+        values: '0+28.5x40'
+      - series: 'windows_process_cpu_time_total{process="a",process_id="1"}'
+        values: '0+18x40'
+    promql_expr_test:
+      - expr: round(ks:cpu_ohne_zuordnung_prozentpunkte, 0.001)
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: 30
+      - expr: round(ks:cpu_ohne_zuordnung_anteil_prozent, 0.001)
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: 33.333

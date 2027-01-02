@@ -1,0 +1,4 @@
+{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"ToolSearch","input":{"query":"select:TaskStop"}}]}}
+{"type":"assistant","message":{"id":"m2","content":[{"type":"tool_use","id":"t2","name":"TaskStop","input":{"task_id":"test-task"}}]}}
+{"type":"assistant","message":{"id":"m3","content":[{"type":"tool_use","id":"t3","name":"Monitor","input":{"description":"Testergebnis"}}]}}
+{"type":"assistant","message":{"id":"m4","content":[{"type":"tool_use","id":"t4","name":"Bash","input":{"command":"git status --short"}}]}}

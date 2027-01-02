@@ -1,0 +1,5 @@
+# nachgebaut nach Beschreibung, nicht aufgezeichnet; echte Gestalt prüft der Router in E4
+2026-11-10T08:11:59.0000000Z ============================= test session starts =============================
+2026-11-10T08:12:40.1234567Z =========================== short test summary info ===========================
+2026-11-10T08:12:40.1234999Z FAILED tests/test_graph_lauf_ueberlebt_beispiele.py::test_beispiel_1_lauf_ueberlebt_sitzungsende - AssertionError
+2026-11-10T08:12:40.2000000Z 1 failed, 3000 passed in 600.00s
