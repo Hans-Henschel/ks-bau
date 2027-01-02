@@ -2786,13 +2786,19 @@ def leitstand(*, jetzt=None, wartende_datei=None):
     return lesen(ticket_repo=TICKET_REPO, bau_repo=BAU_REPO, wartende_datei=wartende_datei, jetzt=jetzt)
 
 
+def review_bot(*, jetzt=None):
+    # SYS-REVIEWBOT-01 B6 E1: später Import, nur lesend gegenüber GitHub und Bot-Ordner.
+    from cockpit_review_bot import lesen
+    return lesen(jetzt=jetzt)
+
+
 LESER = {"realkosten": realkosten, "limits": limits, "tafel": tafel_lesen, "wartende": wartende, "halte": halte, "handgriffe": halte,
          "wiedervorlagen": wiedervorlagen, "routinen": routinen,
          "tests_quarantaene": tests_quarantaene, "tests_ci": tests_ci,
          "system": system, "leistung": leistung, "graph": graph, "tickets": tickets,
          "vergessen": vergessen, "modelle": modelle, "hooks_skripte": hooks_skripte,
          "herzschlag": herzschlag, "mutation_trend": mutation_trend, "langfuse": langfuse,
-         "modell_hinweise": modell_hinweise, "leitstand": leitstand}
+         "modell_hinweise": modell_hinweise, "leitstand": leitstand, "review_bot": review_bot}
 
 
 # W9-C/D notwendigkeit: muss. Abhaengigkeiten vor Aenderung:

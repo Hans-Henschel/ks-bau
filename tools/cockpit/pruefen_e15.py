@@ -56,8 +56,8 @@ ROUTINEN_FAELLE = frozenset(('d1', 'd1a', 'd1c', 'd2', 'd3', 'd4-fehler',
     'd4-unbekannt', 'd5', 'd7', 'd1b-exit', 'd1b-muell', 'd1b-leer',
     'd1b-form', 'd1b-typ', 'd1b-fehlend', 'd2-ueberlappung'))
 
-# V2: 120 s je Quelle; V3-E19: 17 Quellen, fünf zugleich, vier Wellen, maximal 480 s Sammler.
-V2, WELLEN = 120, 4
+# V2: 120 s je Quelle; V3-E19/B6: 21 Quellen, fünf zugleich, fünf Wellen, maximal 600 s Sammler.
+V2, WELLEN = 120, 5
 # V5/V15: echte Zeit, keine Browser-Uhr-Attrappe.
 V5, V15 = 300, 60
 # V13: höchstens drei Klammern; instabile Quelle bleibt offen.
@@ -660,6 +660,23 @@ def w8_zeilen_soll(widget, huellen, *, alle=False):
             unbekannt = ' Zustand unbekannt' if r['ticket_offen'] is None else ''
             rows.append([dom_text(f"#{r['nr']} · {r['art']} · {r['kurztext']}" + unbekannt)])
         return rows, halte['weitere']
+    if ident == 'rb_bot':
+        ent = huelle['daten']['entscheide']
+        if not ent['lesbar']:
+            return [], 0
+        eintraege = ent['eintraege']
+        if alle:
+            for r in eintraege:
+                rows.append([e8_zeit(r['zeit']), '#' + str(r['ticket']),
+                             dom_text(r['gegenstand'] or r['antrag_id']),
+                             dom_text(r['wort']), dom_text(r['antrag_id']), r['url']])
+            return rows, 0
+        gh_lesbar = huelle['daten']['github']['lesbar']
+        for r in eintraege[:5]:
+            zeit = datetime.fromisoformat(r['zeit'].replace('Z', '+00:00')).strftime('%d.%m. %H:%M')
+            zusatz = ' · Ticket-Zustand nicht geprüft' if (not gh_lesbar and r['ticket_offen'] is None) else ''
+            rows.append([dom_text(f"{r['gegenstand'] or r['antrag_id']} · {r['wort']} · {zeit} · #{r['ticket']}{zusatz}")])
+        return rows, max(0, len(eintraege) - 5)
     # W14 E2: beide Handgriff-Details haben denselben vollständigen Lesevertrag.
     # Explizite Quellprojektion statt alter Tabellen-/Schlüsselbeschriftung;
     # Wortlaut, Vorgeschichte, Grund, Alter, Ticket, Zustand und Link bleiben Pflicht.
@@ -924,6 +941,9 @@ def w8_g1_zeilen_soll(widget, huellen, *, budget=5):
     alt, rest = w8_zeilen_soll(widget, huellen)
     if ident == 'ht_tafel':
         return alt, rest  # W9-A: eigene Darstellung, keine G1-Kuerzung/Top-5 auf Schalter.
+    if ident == 'rb_bot':
+        # B6: .rb-liste läuft im Browser durch formregeln (kurzDatum/lesetext).
+        return [[w8_g1_text(v) for v in row] for row in alt], rest
     if art in {'tabelle', 'tickets', 'gruppen', 'quarantaene'} or ident == 'ro_alle':
         labels = [f['titel'] for f in o.get('felder', [])]
         if ident == 'ro_alle':
@@ -1523,7 +1543,7 @@ def z5_funde(root):
                     funde['schaltflaechen'].append(row)
                     if not ok:
                         funde['schaltflaechen_mit_wirkung'].append(row)
-    for name in ('cockpit_erzeuger.py', 'cockpit_quellen.py', 'cockpit_leitstand.py'):
+    for name in ('cockpit_erzeuger.py', 'cockpit_quellen.py', 'cockpit_leitstand.py', 'cockpit_review_bot.py'):
         p = root / 'scripts' / name
         for n, z in enumerate(p.read_text(encoding='utf-8').splitlines(), 1):
             if python.search(z):
@@ -1986,13 +2006,14 @@ class Probe:
                       if(ident==='mo_matrix')return es.map(e=>[feld(e,'Modell'),feld(e,'Hersteller'),feld(e,'Stärke',true),feld(e,'Freigegebene Rollen',true)]);
                       return es.map(e=>[feld(e,'Dienst'),feld(e,'Oben',true)]);
                     }
-                    // E8: fünf neue Detailseiten am nativen Listen-Ort; weder Suchwerte noch JSON als Ersatz-DOM.
-                    if(['te_mut','te_quar','te_ci','sy_kenn','sy_dienste'].includes(ident)) {
+                    // E8 + B6: neue Detailseiten am nativen Listen-Ort; weder Suchwerte noch JSON als Ersatz-DOM.
+                    if(['te_mut','te_quar','te_ci','sy_kenn','sy_dienste','rb_bot'].includes(ident)) {
                       const text=(e,s)=>{const x=e.querySelector(s);return x ? norm(x) : '';};
                       const feld=(e,t)=>{const h=[...e.querySelectorAll('.dl-volltext h3')].find(x=>x.textContent===t);return h?.nextElementSibling ? norm(h.nextElementSibling) : '';};
                       const es=[...c.querySelectorAll('.detail-liste details.dl-eintrag')];
                       // E8 Nachtrag: Zustandswort nicht mit Quellwert verwechseln; Original aus derselben sichtbaren Zelle.
                       const roh=(e,s)=>e.querySelector(s+' [title^="Original: "]')?.getAttribute('title').slice(10) ?? '';
+                      if(ident==='rb_bot') return es.map(e=>[text(e,'.dl-zeit'),text(e,'.dl-ticket'),text(e,'.dl-titel'),text(e,'.dl-status'),feld(e,'Antrag-Id'),e.querySelector('.dl-volltext a')?.getAttribute('href') || '']);
                       if(ident==='te_mut') return es.map(e=>[text(e,'.dl-zeit'),text(e,'.dl-titel'),roh(e,'.dl-status'),text(e,'.dl-quote'),...['Commit','Mutanten','getötet','überlebt','Zeitüberschreitung','Fehler','Δ Quote','Dauer (s)'].map(t=>feld(e,t))]);
                       if(ident==='te_quar') return es.map(e=>[text(e,'.dl-status'),text(e,'.dl-titel'),text(e,'.dl-kurz'),feld(e,'wieder rein wenn'),feld(e,'Test'),feld(e,'zuständig'),feld(e,'bis')]);
                       if(ident==='te_ci') return es.map(e=>[text(e,'.dl-zeit'),roh(e,'.dl-status'),text(e,'.dl-titel'),decodeURI(e.querySelector('.dl-volltext a')?.getAttribute('href') || '').replace(/%27/gi,"'").replace(/%28/gi,'(').replace(/%29/gi,')').replace(/%3c/gi,'<').replace(/%3e/gi,'>')]);

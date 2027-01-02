@@ -945,6 +945,7 @@ def test_z5_dateiarten_und_fundstellen(pruefer,tmp_path):
     (s/'cockpit_erzeuger.py').write_text('# POST Kommentar',encoding='utf-8')
     (s/'cockpit_quellen.py').write_text('fetch_name = 1',encoding='utf-8')
     (s/'cockpit_leitstand.py').write_text('',encoding='utf-8')
+    (s/'cockpit_review_bot.py').write_text('',encoding='utf-8')
     assert pruefer.z5_funde(tmp_path) == {'browser_konfiguration':[],'python':[],
         'schaltflaechen': [], 'schaltflaechen_mit_wirkung': []}
     (d/'cockpit.js').write_text("fetch('/write')",encoding='utf-8')
@@ -1507,7 +1508,8 @@ def test_w16_z5_ausnahme_nur_dieses_feld(pruefer, tmp_path):
     """
     pfade = ('tools/cockpit/assets/abo_eingabe.js', 'tools/cockpit/assets/cockpit.js',
              'tools/cockpit/glance.yml', 'scripts/cockpit_abo_dienst.py',
-             'scripts/cockpit_erzeuger.py', 'scripts/cockpit_quellen.py', 'scripts/cockpit_leitstand.py')
+             'scripts/cockpit_erzeuger.py', 'scripts/cockpit_quellen.py', 'scripts/cockpit_leitstand.py',
+             'scripts/cockpit_review_bot.py')
     faelle = {
         'original': None,
         'zweites_fetch': ('tools/cockpit/assets/abo_eingabe.js', '\nfetch(DIENST + pfad);'),
@@ -1601,7 +1603,7 @@ def test_z5_liste_aller_gelesenen_knopfe_und_unbekannter_laut(pruefer, tmp_path)
     assert all(r['handler'] and ':' in r['fundstelle'] and r['einordnung'] for r in f['schaltflaechen'])
     d = tmp_path / 'tools/cockpit'; d.mkdir(parents=True)
     s = tmp_path / 'scripts'; s.mkdir()
-    for name in ('cockpit_erzeuger.py', 'cockpit_quellen.py', 'cockpit_leitstand.py'):
+    for name in ('cockpit_erzeuger.py', 'cockpit_quellen.py', 'cockpit_leitstand.py', 'cockpit_review_bot.py'):
         (s / name).write_text('', encoding='utf-8')
     (d / 'neu.html').write_text('<button onclick="schreiben()">Go</button>', encoding='utf-8')
     f = pruefer.z5_funde(tmp_path)
@@ -2006,7 +2008,7 @@ def test_ampel_text_verspaetet_nicht_bestaetigt_ist_gelb_und_kopf_neu(pruefer):
 # E19 (#2818): Stand-Nachzug E19 2026-12-13, vorher test_treue_zaehlt_59_teile_nach_e21 (prüft 60)
 def test_treue_zaehlt_57_teile_nach_w10(pruefer):
     # W13 E5e: Pruefplan beschreibt den dynamischen Vorlagenvertrag statt Altzahl.
-    assert len(pruefer._TEILE) == 60
+    assert len(pruefer._TEILE) == 61
     assert '12 Bereiche, Teile aus glance.yml' == pruefer.PRUEFPLAN['P-Treue'][0]
     assert pruefer.PRUEFPLAN['P-Chip'][0].startswith('Chips laut glance.yml')
 
@@ -2830,7 +2832,7 @@ def test_z5_leitstand_schreibaufruf(pruefer, tmp_path):
     """W18: ohne die dritte Datei in der Python-Prüfung bliebe ein Schreibaufruf der Quelle unsichtbar."""
     (tmp_path / 'tools/cockpit').mkdir(parents=True)
     s = tmp_path / 'scripts'; s.mkdir()
-    for name in ('cockpit_erzeuger.py', 'cockpit_quellen.py'):
+    for name in ('cockpit_erzeuger.py', 'cockpit_quellen.py', 'cockpit_review_bot.py'):
         (s / name).write_text('', encoding='utf-8')
     (s / 'cockpit_leitstand.py').write_text("args = ['gh', 'api', '-X', 'PUT', pfad]", encoding='utf-8')
     funde = pruefer.z5_funde(tmp_path)['python']
