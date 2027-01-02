@@ -153,3 +153,4 @@
 01:04:18 cpu=98.9 frei_mb=13710 swap%=16.7 n=153 runner={'Runner.Listener.exe': (1236, 'running', 2), 'Runner.Worker.exe': (8212, 'running', 6)}
 01:04:25 cpu=99.4 frei_mb=13704 swap%=16.7 n=149 runner={'Runner.Listener.exe': (1236, 'running', 2), 'Runner.Worker.exe': (8212, 'running', 6)}
    weg (3728, 952, 'svchost.exe', 'running', 8, 0, 2)
+01:04:33 cpu=93.9 frei_mb=13692 swap%=16.5 n=149 runner={'Runner.Listener.exe': (1236, 'running', 2), 'Runner.Worker.exe': (8212, 'running', 6)}
