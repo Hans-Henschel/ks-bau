@@ -10,3 +10,6 @@
 00:46:24 cpu=99.8 frei_mb=12660 swap%=0.0 n=155 runner={'Runner.Listener.exe': (1708, 'running', 1), 'Runner.Worker.exe': (1796, 'running', 4)}
    weg (4980, 8160, 'rundll32.exe', 'running', 11, 0, 4)
 00:46:41 cpu=97.5 frei_mb=12634 swap%=0.0 n=156 runner={'Runner.Listener.exe': (1708, 'running', 1), 'Runner.Worker.exe': (1796, 'running', 4)}
+00:46:58 cpu=98.5 frei_mb=12603 swap%=0.0 n=157 runner={'Runner.Listener.exe': (1708, 'running', 1), 'Runner.Worker.exe': (1796, 'running', 4)}
+   weg (3752, 944, 'TrustedInstaller.exe', 'running', 10, 0, 7)
+   weg (8696, 792, 'TiWorker.exe', 'running', 27, 3, 6)
