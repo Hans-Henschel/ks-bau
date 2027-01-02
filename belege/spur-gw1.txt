@@ -122,3 +122,5 @@
 01:12:14 2844 > tests/test_verteiler.py::test_beendeter_auftrag_blockiert_keinen_neuen[abgebrochen]
 01:12:19 2844 < tests/test_verteiler.py::test_beendeter_auftrag_blockiert_keinen_neuen[abgebrochen]
 01:12:19 2844 > tests/test_verteiler.py::test_statusfehler_nach_dem_schieben_beendet_den_lauf[status]
+01:12:27 2844 < tests/test_verteiler.py::test_statusfehler_nach_dem_schieben_beendet_den_lauf[status]
+01:12:27 2844 > tests/test_verteiler.py::test_statusfehler_nach_dem_schieben_beendet_den_lauf[aufraeumen]
