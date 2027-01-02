@@ -160,3 +160,5 @@
 01:08:09 1056 > tests/test_verteiler.py::test_aussetzer_nach_fertig_verliert_ergebnis_nicht
 01:08:17 1056 < tests/test_verteiler.py::test_aussetzer_nach_fertig_verliert_ergebnis_nicht
 01:08:17 1056 > tests/test_verteiler.py::test_verlorene_einreich_antwort_erzeugt_keinen_zweiten_auftrag[True]
+01:08:26 1056 < tests/test_verteiler.py::test_verlorene_einreich_antwort_erzeugt_keinen_zweiten_auftrag[True]
+01:08:26 1056 > tests/test_verteiler.py::test_verlorene_einreich_antwort_erzeugt_keinen_zweiten_auftrag[False]
