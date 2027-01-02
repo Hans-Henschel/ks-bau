@@ -25,3 +25,6 @@
 00:48:27 cpu=99.6 frei_mb=12440 swap%=0.0 n=181 runner={'Runner.Listener.exe': (7488, 'running', 1), 'Runner.Worker.exe': (8232, 'running', 4)}
    weg (1352, 8420, 'python.exe', 'running', 4, 0, 3)
    weg (5508, 1352, 'python.exe', 'running', 13, 0, 5)
+00:49:23 cpu=100.0 frei_mb=10650 swap%=0.3 n=378 runner={'Runner.Listener.exe': (7488, 'running', 1), 'Runner.Worker.exe': (8232, 'running', 4)}
+   weg (7772, 800, 'smartscreen.exe', 'running', 13, 0, 4)
+   weg (7616, 940, 'svchost.exe', 'running', 35, 0, 8)
