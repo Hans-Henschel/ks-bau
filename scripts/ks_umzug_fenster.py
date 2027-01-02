@@ -11,12 +11,15 @@ Exit 0 fertig, 1 angehalten (etwas ist schon veraendert), 2 nichts veraendert.
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import os
+import queue
 import re
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -27,6 +30,7 @@ if _SKRIPTE not in sys.path:
 import psutil  # noqa: E402
 
 import herzschlag_umstellen as hu  # noqa: E402
+import ks_ort_git as og  # noqa: E402
 import ks_struktur_migration as sm  # noqa: E402
 import link_fuer_hans as link  # noqa: E402
 import orca_ticket as ot  # noqa: E402
@@ -39,6 +43,8 @@ CODE, PAPIER = wurzeln.CODE_ORDNERNAME, wurzeln.PAPIER_ORDNERNAME
 OPENCODE_PAUSE_S = 15
 # 100000 | Plan B'8, Schritt 2 | eine abgeschnittene Liste gilt als Fehler, nie still gekuerzt.
 LISTEN_GRENZE = "100000"
+# 0,2 s | eigene Wahl | so oft schaut der Hauptthread nach Strg+C, waehrend ein Programm laeuft.
+TAKT_S = 0.2
 SHELLS = ("cmd.exe", "powershell.exe", "pwsh.exe", "bash.exe")
 _TICKET = re.compile(r"(?:worktrees|ks-bau|kalter-stern)/(\d+)(?![\w.-])")
 _HALTER = re.compile(r"^(?:Prozess haelt |Befehlszeile nennt ).*\bPID (\d+)")
@@ -49,6 +55,22 @@ FEHLER = sm.MESSFEHLER + hu.FEHLER + (subprocess.SubprocessError, psutil.Error, 
 
 class Halt(Exception):
     """Ein Schritt ist nicht gelungen; der Text ist der Satz an Hans."""
+
+
+def _beende_baum(pid):
+    """Beendet das Programm samt allen Unterprogrammen und wartet ihr Ende ab."""
+    try:
+        wurzel = psutil.Process(pid)
+        wurzel.suspend()                    # startet waehrenddessen nichts Neues
+        baum = [*wurzel.children(recursive=True), wurzel]
+    except psutil.NoSuchProcess:
+        return
+    for prozess in baum:
+        try:
+            prozess.kill()
+        except psutil.Error:                # schon weg; das Warten darunter ist der Beleg
+            pass
+    psutil.wait_procs(baum)
 
 
 class Naht:
@@ -71,6 +93,24 @@ class Naht:
         """Die Gruende der vorhandenen Messung von `umbenennen` (nur lesend)."""
         return sm.messe_umzug(self.sm, umzug, bekannt, True)[0]
 
+    def lage(self, projekt):
+        """Das Wort, das `pruefen` fuer den Schalter neuer Ticket-Ordner nennt (nur lesend)."""
+        try:
+            return sm.lies_lage(projekt, self.sm).zustand
+        except sm.FEHLER:
+            return "nicht messbar"
+
+    def ordner(self, haupt):
+        return og.eigene_gesunde_ordner(haupt)
+
+    def sammler_pid(self, haupt):
+        """Die Nummer aus der PID-Datei des Sammlers (`otel_collector.py`) oder None."""
+        try:
+            return int((Path(wurzeln.runtime_pfad(Path(haupt), "temp_reports")) / "otelcol.pid")
+                       .read_text(encoding="ascii").strip())
+        except (OSError, ValueError):
+            return None
+
     def prozesse(self):
         """[(PID, Name, Eltern-PID)] dieses Rechners."""
         return [(p.info["pid"], (p.info["name"] or "").lower(), p.info["ppid"])
@@ -86,9 +126,10 @@ class Naht:
         self.aussen.schlaf(sekunden)
 
     def kind(self, argv, sag, frei=False, abbrechbar=False):
-        """(Exit, Ausgabe). `frei`: Hans antwortet dem Programm, es erbt die Konsole. Sonst laufen die
-        Zeilen durch `sag`. Strg+C beendet nur ein `abbrechbar`es Programm; jedes andere laeuft erst zu
-        Ende (ein halb beendeter Umzug liesse Orca zu)."""
+        """(Exit, Ausgabe). `frei`: das Programm erbt die Konsole. Sonst liest ein Thread die Zeilen, und der
+        Hauptthread wartet in kurzen Abstaenden (Windows unterbricht ein wartendes Lesen nicht). Strg+C
+        beendet nur ein `abbrechbar`es Programm samt Unterprogrammen; jedes andere laeuft erst zu Ende (ein
+        halb beendeter Umzug liesse Orca zu)."""
         env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
         ort = tempfile.gettempdir()             # Arbeitsordner ausserhalb beider Projektordner
         if frei:
@@ -108,17 +149,27 @@ class Naht:
         zeilen, abgebrochen = [], False
         with subprocess.Popen(argv, cwd=ort, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, **verborgen_kwargs()) as p:
+            eingang = queue.Queue()
+
+            def lies():
+                for roh in p.stdout:
+                    eingang.put(roh)
+                eingang.put(None)
+
+            threading.Thread(target=lies, daemon=True).start()
             while True:
                 try:
-                    roh = p.stdout.readline()
-                    if not roh:
-                        p.wait()
+                    try:
+                        roh = eingang.get(timeout=TAKT_S)
+                    except queue.Empty:
+                        continue
+                    if roh is None:
                         break
                     zeilen.append(roh.decode("utf-8", errors="replace").rstrip("\r\n"))
                     sag("    " + zeilen[-1])
                 except KeyboardInterrupt:
                     if abbrechbar:
-                        p.kill()
+                        _beende_baum(p.pid)
                         raise
                     abgebrochen = True
                     sag("Bitte warten: dieser Schritt läuft erst zu Ende, dann halte ich an.")
@@ -158,6 +209,7 @@ class Fenster:
         self.orca_datei = sicherung / "orca_vor_umzug.json"
         self.protokoll = sm.Protokoll(str(sicherung / "umzug_fenster.log"))
         self.vor = None
+        self.herz = "unverändert"           # Ergebnis fuer die Schlussmeldung; "an" nur nach Exit 0
 
     def sag(self, text):
         self.protokoll.zeile(text)
@@ -210,18 +262,32 @@ class Fenster:
     def codex(self):
         return [pid for pid, name, _ in self.n.prozesse() if name.startswith("codex")]
 
-    def linkdienst(self):
-        rc, aus, fehl = self.n.aussen.schtasks("/query", "/fo", "csv", "/nh")
+    def abfrage(self, *args):
+        rc, aus, fehl = self.n.aussen.schtasks("/query", *args)
         if rc != 0:
             raise Halt("Die Aufgabenliste von Windows ist nicht lesbar: %s" % fehl[:200])
-        return '"\\%s"' % link.AUTOSTART_NAME in aus.decode("latin-1")
+        return aus
+
+    def linkdienst(self):
+        """"keine", "an" oder "aus"."""
+        if '"\\%s"' % link.AUTOSTART_NAME not in self.abfrage("/fo", "csv", "/nh").decode("latin-1"):
+            return "keine"
+        xml = hu._dekodieren(self.abfrage("/tn", link.AUTOSTART_NAME, "/xml"))
+        return "an" if hu._aktiv(hu._baum(xml)) else "aus"
+
+    def schalte(self, aufgabe, an):
+        rc, _, fehl = self.n.aussen.schtasks("/change", "/tn", aufgabe, "/enable" if an else "/disable")
+        if rc != 0:
+            raise Halt("Die Windows-Aufgabe %s ließ sich nicht %s (%s). Nicht bestätigt."
+                       % (aufgabe, "einschalten" if an else "ausschalten", fehl[:200]))
 
     def eigene_pids(self):
-        """Herzschlag (samt seinem Terminal) und Sammler: sie haelt das Skript selbst an."""
+        """Herzschlag (samt Nachzug und Terminal) und Sammler: sie haelt das Skript selbst an."""
         pids = set(self.sammler())
         eintraege = {pid: (name, eltern) for pid, name, eltern in self.n.prozesse()}
-        for treffer in self.herzschlag()[0].herzschlag_prozesse()[0]:
-            pid = treffer[1]
+        for pid, _, befehl in self.herzschlag()[0].a.prozesse()[0]:
+            if not (hu._herzschlag_art(befehl) or hu._ist_nachzug(befehl)):
+                continue
             pids.add(pid)
             eltern = eintraege.get(pid, ("", None))[1]
             while eltern in eintraege and eintraege[eltern][0] in SHELLS and eltern not in pids:
@@ -262,11 +328,21 @@ class Fenster:
             u = self.umzug(projekt)
             if u.steht != u.quelle or u.baeume_offen:
                 continue                    # schon am Ziel oder halb: `umbenennen` setzt selbst fort
-            for grund in self.n.messe(u, self.bekannt()):
-                halter = _HALTER.search(grund)
-                if not (halter and int(halter[1]) in eigene):
-                    gruende.append(grund)
-        liste += [_satz(g) for g in dict.fromkeys(gruende)]
+            wort = self.n.lage(projekt)
+            if wort != self.nach:
+                liste.append('Der Schalter für neue Ticket-Ordner von %s steht auf "%s" statt "%s". Zuerst: '
+                             'python "%s" %s --projekt %s --ja-echt'
+                             % (projekt, wort, self.nach, Path(self.n.skripte) / "ks_struktur_migration.py",
+                                "zurueck" if self.zurueck else "umstellen", projekt))
+            gruende += self.n.messe(u, self.bekannt())
+        eigene |= self.eigene_pids()        # die Messung dauert; ein neuer Takt ist auch "eigen"
+        for grund in dict.fromkeys(gruende):
+            halter = _HALTER.search(grund)
+            if not (halter and int(halter[1]) in eigene):
+                liste.append(_satz(grund))
+        datei = self.n.sammler_pid(haupt)
+        liste += ["Ein Sammler läuft, den dieses Skript nicht anhalten kann (Nummer %d). Bitte beenden." % pid
+                  for pid in self.sammler() if pid != datei]
         liste += ["Codex läuft noch (Nummer %d). Bitte beenden." % pid for pid in self.codex()]
         if not os.environ.get("LF_BASIC", "").strip():
             self.sag("ACHTUNG: Die Einstellung LF_BASIC fehlt in diesem Fenster. Der Sammler lässt sich ohne "
@@ -288,10 +364,10 @@ class Fenster:
             sm.schreib_json(str(self.orca_datei), daten, "orca_vor_umzug")
         json.loads(self.orca_datei.read_text(encoding="utf-8"))
         if not self.vorzustand_datei.exists():
-            xml = self.herzschlag()[1]
+            werkzeug, xml = self.herzschlag()
             stand = {"aufgabe": "keine" if xml is None else "an" if hu._aktiv(hu._baum(xml)) else "aus",
-                     "gesperrt": self.n.gesperrt(), "sammler": bool(self.sammler()),
-                     "linkdienst": self.linkdienst()}
+                     "gesperrt": self.n.gesperrt(), "laeuft": bool(werkzeug.herzschlag_prozesse()[0]),
+                     "sammler": bool(self.sammler()), "linkdienst": self.linkdienst()}
             sm.schreib_json(str(self.vorzustand_datei), stand, "umzug_fenster")
         self.vor = json.loads(self.vorzustand_datei.read_text(encoding="utf-8"))
 
@@ -302,12 +378,14 @@ class Fenster:
             return
         self.sag("Schritt 3: Ich schalte den Herzschlag aus und warte, bis er fertig ist.")
         self.geaendert = True
+        self.herz = "nicht bestätigt"
         if xml is not None:
             werkzeug._aufgabe_anhalten(xml)         # schaltet aus und wartet den laufenden Takt ab
         self.muss(self.skript("herzschlag_dauer.py", "sperre", "an"), "Der Herzschlag ließ sich nicht sperren.")
         werkzeug.prozesse_beenden()
         if xml is not None:
             werkzeug.terminals_schliessen(hu._orca_aus(hu._baum(xml)))
+        self.herz = "AUS"
 
     def sammler_aus(self):
         if self.sammler():
@@ -341,8 +419,10 @@ class Fenster:
                 rc, aus = self.lauf(argv)
             if rc != 0:
                 raise Halt("Der Projektordner %s ist nicht fertig umgezogen. Oben steht der Grund." % projekt)
-        self.muss([sys.executable, str(Path(self.n.skripte) / "ks_struktur_migration.py"), "pruefen"],
-                  "Die Prüfung nach dem Umzug ist nicht in Ordnung.")
+        rc, aus = self.lauf([sys.executable, str(Path(self.n.skripte) / "ks_struktur_migration.py"), "pruefen"])
+        if rc != 0 or not all(re.search(r"^%s: %s\b" % (p, self.nach), aus, re.M) for p in (CODE, PAPIER)):
+            raise Halt("Die Prüfung nach dem Umzug ist nicht in Ordnung: für beide Projekte muss \"%s\" stehen."
+                       % self.nach)
 
     # --- Schritte 7 bis 11 ---
     def codex_haken(self):
@@ -365,9 +445,11 @@ class Fenster:
                 return
             haupt = self.paar(PAPIER)[1]
             eigen = Path(self.n.skripte).parent
-            ordner = [f["worktree"] for k, f in sm.baeume(self.n, haupt).items()
-                      if k != ot.norm(haupt) and os.path.isdir(f["worktree"])
-                      and not {"locked", "prunable"} & set(f) and Path(f["worktree"]).name != eigen.name][:2]
+            ordner = [o for o in self.n.ordner(haupt) if Path(o).name != eigen.name][:2]
+            if len(ordner) < 2:
+                self.sag("Probe übersprungen: es gibt keine zwei passenden Arbeitsordner. Nur der nächste "
+                         "Ausbau-Schritt bleibt gesperrt.")
+                return
             argv = self.skript("ks_umzugs_probe.py", "probe", "--wegwerf-ort",
                                tempfile.mkdtemp(prefix="ks_umzugsprobe_"), "--quelle-haupt", haupt)
             for o in ordner:
@@ -383,36 +465,56 @@ class Fenster:
             self.protokoll.beginne()
 
     def herzschlag_an(self):
-        if self.vor["aufgabe"] == "keine":
-            self.sag("Schritt 9: Auf diesem Rechner war kein Herzschlag eingerichtet. Übersprungen.")
+        """Umgestellt wird nur, was vorher lief (Aufgabe an, Sperre frei); "an" heisst nur Exit 0 von
+        `herzschlag_umstellen.py`. Jeder andere Vorzustand wird nur wiederhergestellt."""
+        aufgabe, gesperrt = self.vor["aufgabe"], self.vor["gesperrt"]
+        umstellen = aufgabe == "an" and not gesperrt
+        self.sag("Schritt 9: Ich %s." % ("schalte den Herzschlag wieder ein" if umstellen
+                                         else "stelle den Herzschlag so ein wie vorher"))
+        self.herz = "nicht bestätigt"
+        self.muss(self.skript("herzschlag_dauer.py", "sperre", "an" if gesperrt else "aus"),
+                  "Die Sperre des Herzschlags ließ sich nicht zurückstellen. Nicht bestätigt.")
+        if umstellen:
+            self.schalte(hu.AUFGABE, True)
+            fertig = False
+            try:
+                self.muss(self.skript("herzschlag_umstellen.py"), "Der Herzschlag ist nicht bestätigt.", frei=True)
+                fertig = True
+            finally:
+                if not fertig:
+                    self.schalte(hu.AUFGABE, False)
+            self.herz = "an"
             return
-        if self.vor["gesperrt"]:
-            self.sag("Schritt 9: Der Herzschlag war schon vorher gesperrt. Er bleibt aus.")
-            return
-        frei = self.skript("herzschlag_dauer.py", "sperre", "aus")
-        self.muss(frei, "Die Sperre des Herzschlags ließ sich nicht aufheben. Nicht bestätigt.")
-        if self.vor["aufgabe"] == "aus":
-            self.sag("Schritt 9: Die Herzschlag-Aufgabe war schon vorher ausgeschaltet. Sie bleibt aus.")
-            return
-        self.sag("Schritt 9: Ich schalte den Herzschlag wieder ein. Wenn das Programm fragt, bitte antworten.")
-        rc, _, fehl = self.n.aussen.schtasks("/change", "/tn", hu.AUFGABE, "/enable")
-        if rc != 0:
-            raise Halt("Die Herzschlag-Aufgabe ließ sich nicht einschalten (%s). Nicht bestätigt." % fehl[:200])
-        self.muss(self.skript("herzschlag_umstellen.py"), "Der Herzschlag ist nicht bestätigt.", frei=True)
+        if aufgabe != "keine":
+            self.schalte(hu.AUFGABE, aufgabe == "an")
+        self.herz = ('wie vorher (Aufgabe %s, Sperre %s)%s. Vor dem nächsten Einschalten: python "%s"'
+                     % ("nicht eingerichtet" if aufgabe == "keine" else aufgabe, "an" if gesperrt else "aus",
+                        "; der laufende Herzschlag wurde beendet" if self.vor["laeuft"] else "",
+                        self.skript("herzschlag_umstellen.py")[1]))
+        self.sag("Herzschlag: %s" % self.herz)
 
     def dienste(self):
-        if self.vor["sammler"]:
-            self.sag("Schritt 10: Ich starte den Sammler wieder.")
-            self.muss(self.skript("otel_collector.py", "abgleichen"),
-                      "Der Sammler läuft NICHT wieder. Der Grund steht in der Zeile darüber.")
-        else:
+        """Sammler und Link-Dienst unabhaengig voneinander; was scheitert, wird am Ende gemeinsam gemeldet."""
+        fehler = []
+        if not self.vor["sammler"]:
             self.sag("Schritt 10: Der Sammler lief vorher nicht. Übersprungen.")
-        if self.vor["linkdienst"]:
-            self.muss(self.skript("link_fuer_hans.py", "dienst", "einrichten", "--ja"),
-                      "Der Link-Dienst ließ sich nicht neu einrichten.")
-            self.sag("Der Link-Dienst nutzt den neuen Ordner erst nach seinem nächsten Neustart.")
         else:
+            self.sag("Schritt 10: Ich starte den Sammler wieder.")
+            if self.lauf(self.skript("otel_collector.py", "abgleichen"))[0] != 0:
+                fehler.append("Der Sammler läuft NICHT wieder. Der Grund steht weiter oben.")
+        dienst = self.vor["linkdienst"]
+        if dienst == "keine":
             self.sag("Auf diesem Rechner gibt es keinen Link-Dienst. Übersprungen.")
+        elif self.lauf(self.skript("link_fuer_hans.py", "dienst", "einrichten", "--ja"))[0] != 0:
+            fehler.append("Der Link-Dienst ließ sich nicht neu einrichten.")
+        else:
+            if dienst == "aus":             # `einrichten` schaltet ein
+                self.schalte(link.AUTOSTART_NAME, False)
+            self.sag("Der Link-Dienst nutzt den %s Ordner erst nach seinem nächsten Neustart%s."
+                     % ("alten" if self.zurueck else "neuen",
+                        "; er bleibt wie vorher ausgeschaltet" if dienst == "aus" else ""))
+        if fehler:
+            raise Halt(" ".join(fehler))
 
     def schluss(self):
         ort = os.environ.get("KS_SYSTEM_ORT", "").strip()
@@ -447,23 +549,18 @@ class Fenster:
         self.herzschlag_an()
         self.dienste()
         self.schluss()
+        # Nach ganzem Lauf nimmt der naechste neu auf; die alte Datei bleibt mit Zeitstempel liegen.
+        self.vorzustand_datei.rename(self.vorzustand_datei.with_name(
+            "umzug_fenster_%s.json" % datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")))
         return 0
 
     def zustand(self):
-        """Was an und was aus ist; eine gescheiterte Messung heisst `unbekannt`, nie `an`."""
-        def messe(messung):
-            try:
-                return messung()
-            except Exception:  # noqa: BLE001 - die Schlussmeldung darf nicht scheitern
-                return "unbekannt"
-
-        def herz():
-            xml = self.herzschlag()[1]
-            if xml is None:
-                return "keiner eingerichtet"
-            return "an" if hu._aktiv(hu._baum(xml)) and not self.n.gesperrt() else "AUS"
-
-        return "Herzschlag: %s. Sammler: %s." % (messe(herz), messe(lambda: "an" if self.sammler() else "AUS"))
+        """Das Ergebnis des Herzschlags und ob der Sammler laeuft."""
+        try:
+            sammler = "an" if self.sammler() else "AUS"
+        except Exception:  # noqa: BLE001 - die Schlussmeldung darf nicht scheitern
+            sammler = "unbekannt"
+        return "Herzschlag: %s. Sammler: %s." % (self.herz, sammler)
 
     def halt_melden(self, grund):
         self.sag("ANGEHALTEN: %s" % grund)

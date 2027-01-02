@@ -3,24 +3,31 @@
 Testgrenze: faengt falsche Reihenfolge, fehlende Zustimmung, verlorenen Vorzustand und stillen Herzschlag;
 faengt nicht Orca, Aufgabenplanung, Rechte und echte Datei-Sperren (nachgebaut; die zeigt die razer-Probe).
 Alles in tmp_path mit gesetztem KS_SYSTEM_ORT; Prozesse, Aufgaben, Orca und Kindprogramme sind nachgebaut,
-die Reihenfolge-Logik des Herzschlags (`herzschlag_umstellen.Umstellung`) ist die echte.
+die Reihenfolge-Logik des Herzschlags (`herzschlag_umstellen.Umstellung`) ist die echte. Nur der
+Abbruch-Test startet eigene kleine Prozesse.
 """
+import _thread
 import json
 import os
+import sys
 import tempfile
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
+import psutil
 import pytest
 
 import herzschlag_umstellen as hu
 import ks_umzug_fenster as uf
+from tests import _prozess as prozess
 from tests import test_umzug_zwei_orte as zwei_orte
 from tests.test_wurzeln_ticket_papier import git, repo
 
 welt = zwei_orte.welt          # Fixture: `tmp_path` als <Ort> mit gesetztem KS_SYSTEM_ORT
 
-HERZ_PID, SHELL_PID, SAMMLER_PID = 4101, 4100, 4200
+HERZ_PID, SHELL_PID, SAMMLER_PID, NACHZUG_PID = 4101, 4100, 4200, 4300
+LINK = uf.link.AUTOSTART_NAME
 
 
 @pytest.fixture
@@ -52,19 +59,29 @@ class Aufgabe:
         baum = hu._baum(hu._erst_aufgabe("pythonw.exe", "C:\\orca\\orca.exe", "konto", klon))
         hu._setze_aktiv(baum, True)
         self.r, self.xml, self.aktiv, self.laeuft = r, hu._als_text(baum), True, 0
+        self.vorhanden, self.link_aktiv = True, True
         self.prozesse_da = [(HERZ_PID, 1, 'python.exe "%s" schleife' % (klon / "scripts" / "herzschlag_dauer.py"))]
         self.zeit = 0
 
     def schtasks(self, *args):
         if args[:1] == ("/query",) and "/xml" in args:
+            if args[2] == LINK:
+                xml = '<Task xmlns="%s"><Settings><Enabled>%s</Enabled></Settings></Task>' % (
+                    hu.NS, "true" if self.link_aktiv else "false")
+                return 0, xml.encode("utf-16"), ""
             baum = hu._baum(self.xml)
             hu._setze_aktiv(baum, self.aktiv)
             return 0, hu._als_text(baum).encode("utf-16"), ""
         if args[:1] == ("/query",):
-            return 0, b'"\\KS-Herzschlag-Anmeldung","x"\r\n"\\KS-Links-Dienst","x"\r\n', ""
+            namen = [LINK] + ([hu.AUFGABE] if self.vorhanden else [])
+            return 0, "".join('"\\%s","x"\r\n' % n for n in namen).encode("latin-1"), ""
         assert args[0] == "/change", args
-        self.aktiv = args[-1] == "/enable"
-        self.r.folge.append("aufgabe " + args[-1][1:])
+        if args[2] == LINK:
+            self.link_aktiv = args[-1] == "/enable"
+            self.r.folge.append("linkdienst " + args[-1][1:])
+        else:
+            self.aktiv = args[-1] == "/enable"
+            self.r.folge.append("aufgabe " + args[-1][1:])
         return 0, b"", ""
 
     def aufgabe_laeuft(self):
@@ -101,24 +118,21 @@ class Rechner:
         self.folge, self.kinder, self.fragen = [], [], []
         self.antworten = ["ja"]
         self.gruende = {}               # Projekt -> Gruende der Messung
-        self.rot = set()                # (Skript, Wort in den Argumenten) mit Exit 1
+        self.rot = set()                # (Skript, Wort in den Argumenten oder None) mit Exit 1
         self.probe_abbruch = False
         self.sammler_da = True
+        self.pid_datei = SAMMLER_PID
         self.sperre = False
         self.liste = ["erste Liste"]
+        self.schalter = {}              # Projekt -> Wort vor dem Umzug (sonst das passende)
+        self.schalter_danach = {}       # Projekt -> Wort von `pruefen` (sonst das passende)
+        self.ordner_namen = ["4611", "7", "8", "9"]
 
     def cwd(self):
         return str(self.welt.ort)
 
     def git(self, *args, cwd):
-        if args[0] == "symbolic-ref":
-            return SimpleNamespace(stdout="main\n")
-        if args[0] == "worktree":
-            baeume = [self.welt.dach / n for n in ("4611", "7", "8", "9")]
-            for baum in baeume:
-                baum.mkdir(exist_ok=True)
-            return SimpleNamespace(stdout="".join("worktree %s\0\0" % b for b in [cwd, *baeume]))
-        return SimpleNamespace(stdout="")
+        return SimpleNamespace(stdout="main\n" if args[0] == "symbolic-ref" else "")
 
     def orca(self, *args):
         assert args[:2] == ("worktree", "list"), args
@@ -126,6 +140,15 @@ class Rechner:
 
     def messe(self, umzug, bekannt):
         return list(self.gruende.get(umzug.projekt, []))
+
+    def lage(self, projekt):
+        return self.schalter.get(projekt) or ("alt" if orte(self.welt)[projekt][1].exists() else "neu")
+
+    def ordner(self, haupt):
+        return [str(self.welt.dach / n) for n in self.ordner_namen]
+
+    def sammler_pid(self, haupt):
+        return self.pid_datei
 
     def prozesse(self):
         erg = [(HERZ_PID, "python.exe", SHELL_PID), (SHELL_PID, "powershell.exe", 1)]
@@ -147,15 +170,20 @@ class Rechner:
         name = skript.stem
         projekt = args[args.index("--projekt") + 1] if "--projekt" in args else None
         self.folge.append(" ".join(x for x in (name, projekt or (args[0] if args else "")) if x))
-        if any(name == s and w in args for s, w in self.rot):
+        if any(name == s and (w is None or w in args) for s, w in self.rot):
             return 1, ""
         if name == "ks_struktur_migration" and args[0] == "umbenennen":
             alt, neu = orte(self.welt)[projekt]
             quelle, ziel = (alt, neu) if args[args.index("--nach") + 1] == "neu" else (neu, alt)
             ziel.parent.mkdir(parents=True, exist_ok=True)
             os.rename(quelle, ziel)
+        if name == "ks_struktur_migration" and args[0] == "pruefen":
+            return 0, "\n".join("%s: %s (x)" % (p, self.schalter_danach.get(p) or ("neu" if n.exists() else "alt"))
+                                for p, (_, n) in orte(self.welt).items())
         if name == "otel_collector":
             self.sammler_da = args[0] != "stop"
+        if name == "link_fuer_hans":
+            self.aussen.link_aktiv = True           # `einrichten` schaltet ein
         if name == "herzschlag_dauer":
             self.sperre = args[-1] == "an"
         if name == "ks_umzugs_probe" and self.probe_abbruch:
@@ -170,20 +198,34 @@ def sicherung(welt, name):
     return welt.ort / "_sicherung" / name
 
 
+def abgelegt(welt):
+    """Die Vorzustaende ganzer Laeufe (mit Zeitstempel)."""
+    return sorted((welt.ort / "_sicherung").glob("umzug_fenster_*.json"))
+
+
 def test_offener_chat_wird_genannt_und_nichts_geaendert(umgebung, capsys):
     lege_an(umgebung)
     r = Rechner(umgebung)
+    r.aussen.prozesse_da.append((NACHZUG_PID, 1, "python.exe -B scripts\\herzschlag_nachzug.py"))
     eigene = ["Prozess haelt X: python.exe (PID %d)" % HERZ_PID, "Prozess haelt X: powershell.exe (PID %d)" % SHELL_PID,
-              "Befehlszeile nennt X: PID %d" % SAMMLER_PID]
+              "Befehlszeile nennt X: PID %d" % SAMMLER_PID, "Prozess haelt X: python.exe (PID %d)" % NACHZUG_PID]
     r.gruende = {"ks-bau": [*eigene, "erreichbare Sitzung s1 in %s" % (umgebung.dach / "4611")]}
 
     assert uf.main([], naht=r) == 2
     aus = capsys.readouterr().out
-    assert "#4611" in aus and str(SAMMLER_PID) not in aus and str(HERZ_PID) not in aus
+    assert "#4611" in aus and not any(str(p) in aus for p in (SAMMLER_PID, HERZ_PID, NACHZUG_PID))
     assert not r.fragen and not r.folge and not r.kinder
     assert not (umgebung.ort / "_sicherung").exists()
 
+    # Ein Sammler ohne passende PID-Datei und ein falsch stehender Schalter halten schon hier an.
+    r.gruende, r.pid_datei, r.schalter = {}, None, {"kalter-stern": "alt"}
+    assert uf.main([], naht=r) == 2
+    aus = capsys.readouterr().out
+    assert str(SAMMLER_PID) in aus and "umstellen --projekt kalter-stern" in aus
+    assert not r.fragen and not r.folge
+
     r.gruende, r.antworten = {"ks-bau": eigene, "kalter-stern": eigene}, ["nein"]
+    r.pid_datei, r.schalter = SAMMLER_PID, {}
     assert uf.main([], naht=r) == 2
     assert len(r.fragen) == 1 and not r.folge
 
@@ -212,17 +254,25 @@ def test_zweiter_start_nach_abbruch_setzt_fort(umgebung, capsys):
     vorzustand = sicherung(umgebung, "umzug_fenster.json").read_text(encoding="utf-8")
     liste = sicherung(umgebung, "orca_vor_umzug.json").read_text(encoding="utf-8")
 
-    r.rot, r.antworten, r.liste, r.kinder = set(), ["ja", "nein"], ["spaetere Liste"], []
-    assert uf.main([], naht=r) == 0
+    # `pruefen` endet mit Exit 0, nennt aber das falsche Wort: das haelt an.
+    r.rot, r.antworten, r.liste, r.kinder = set(), ["ja"], ["spaetere Liste"], []
+    r.schalter_danach = {"ks-bau": "alt"}
+    assert uf.main([], naht=r) == 1
     umzuege = [a[a.index("--projekt") + 1] for _, a in r.gelaufen("ks_struktur_migration") if a[0] == "umbenennen"]
-    assert umzuege == ["kalter-stern"]
+    assert umzuege == ["kalter-stern"] and not r.gelaufen("codex_haken_einrichten")
     assert sicherung(umgebung, "umzug_fenster.json").read_text(encoding="utf-8") == vorzustand
+
+    r.schalter_danach, r.antworten = {}, ["ja", "nein"]
+    assert uf.main([], naht=r) == 0
+    assert not sicherung(umgebung, "umzug_fenster.json").exists()
+    assert [d.read_text(encoding="utf-8") for d in abgelegt(umgebung)] == [vorzustand]
     assert sicherung(umgebung, "orca_vor_umzug.json").read_text(encoding="utf-8") == liste
     assert r.aussen.aktiv and r.gelaufen("herzschlag_umstellen")
 
 
-@pytest.mark.parametrize("lage", ["rot", "uebersprungen", "abgebrochen", "vorher gesperrt"])
-def test_herzschlag_geht_nach_jeder_m1_lage_an(umgebung, lage):
+@pytest.mark.parametrize("lage", ["rot", "uebersprungen", "abgebrochen", "ohne ordner", "vorher gesperrt",
+                                  "vorher aus", "keine aufgabe"])
+def test_herzschlag_geht_nach_jeder_m1_lage_an(umgebung, capsys, lage):
     lege_an(umgebung)
     r = Rechner(umgebung)
     r.aussen.laeuft = 2
@@ -230,15 +280,29 @@ def test_herzschlag_geht_nach_jeder_m1_lage_an(umgebung, lage):
     r.rot = {("ks_umzugs_probe", "probe")} if lage == "rot" else set()
     r.probe_abbruch = lage == "abgebrochen"
     r.sperre = lage == "vorher gesperrt"
+    r.aussen.aktiv = lage != "vorher aus"
+    r.aussen.vorhanden = lage != "keine aufgabe"
+    if lage == "ohne ordner":
+        r.ordner_namen = ["4611", "7"]
 
     assert uf.main([], naht=r) == 0
     erster = r.folge.index("ks_struktur_migration ks-bau")
-    assert r.folge.count("takt laeuft") == 2
-    assert max(i for i, w in enumerate(r.folge) if w.startswith("takt")) < erster
+    assert r.folge.count("takt laeuft") == (0 if lage == "keine aufgabe" else 2)
+    assert all(i < erster for i, w in enumerate(r.folge) if w.startswith("takt"))
     assert r.folge.index("beenden %d" % HERZ_PID) < erster
-    assert bool(r.gelaufen("ks_umzugs_probe")) == (lage != "uebersprungen")
-    if lage == "vorher gesperrt":
-        assert r.sperre and not r.aussen.aktiv and not r.gelaufen("herzschlag_umstellen")
+    probe = r.gelaufen("ks_umzugs_probe")
+    assert bool(probe) == (lage not in ("uebersprungen", "ohne ordner"))
+    if probe:
+        args = probe[0][1]
+        gewaehlt = [Path(args[i + 1]).name for i, a in enumerate(args) if a == "--arbeitsordner"]
+        assert gewaehlt == ["7", "8"]
+    befehl = str(orte(umgebung)["ks-bau"][1] / "scripts" / "herzschlag_umstellen.py")
+    aus = capsys.readouterr().out
+    if lage in ("vorher gesperrt", "vorher aus", "keine aufgabe"):
+        assert r.sperre == (lage == "vorher gesperrt")
+        assert r.aussen.aktiv == (lage != "vorher aus")
+        assert not r.gelaufen("herzschlag_umstellen")
+        assert befehl in aus.splitlines()[-1]           # die Schlussmeldung wiederholt das Ergebnis
     else:
         assert not r.sperre and r.aussen.aktiv and r.gelaufen("herzschlag_umstellen")
         assert r.folge.index("aufgabe enable") < r.folge.index("herzschlag_umstellen")
@@ -251,13 +315,13 @@ def test_zurueck_in_umgekehrter_reihenfolge_vom_alten_ort(umgebung):
     nach_dem_umzug = ("codex_haken_einrichten", "herzschlag_umstellen", "link_fuer_hans", "ks_ort_abgleich")
 
     def orte_der_aufrufe():
-        erg = [s for s, a in r.kinder if s.stem in nach_dem_umzug or a[0] == "abgleichen"]
+        erg = [s for s, a in r.kinder if s.stem in nach_dem_umzug or a[:1] == ["abgleichen"]]
         assert len(erg) == 5
         return {s.parent for s in erg}
 
     assert not sicherung(umgebung, "umzug_fenster.json").exists()
     assert uf.main(["--zurueck"], naht=r) == 0
-    assert sicherung(umgebung, "umzug_fenster.json").exists()
+    assert len(abgelegt(umgebung)) == 1
     umzuege = [i for i, w in enumerate(r.folge) if w.startswith("ks_struktur_migration k")]
     assert [r.folge[i].split()[1] for i in umzuege] == ["kalter-stern", "ks-bau"]
     for davor in ("takt ruht", "beenden %d" % HERZ_PID, "otel_collector stop"):
@@ -268,6 +332,13 @@ def test_zurueck_in_umgekehrter_reihenfolge_vom_alten_ort(umgebung):
     r.kinder, r.antworten = [], ["ja", "nein"]
     assert uf.main([], naht=r) == 0
     assert orte_der_aufrufe() == {neu / "scripts"}
+    assert len(abgelegt(umgebung)) == 2 and r.aussen.link_aktiv
+
+    # Sammler rot: der Link-Dienst wird trotzdem eingerichtet, und ein ausgeschalteter bleibt aus.
+    r.kinder, r.antworten, r.aussen.link_aktiv = [], ["ja"], False
+    r.rot = {("otel_collector", "abgleichen")}
+    assert uf.main(["--zurueck"], naht=r) == 1
+    assert r.gelaufen("link_fuer_hans") and not r.aussen.link_aktiv
 
 
 def test_lauf_aus_grundkopie_bricht_ab_aus_arbeitsbaum_nicht(umgebung):
@@ -289,3 +360,48 @@ def test_lauf_aus_grundkopie_bricht_ab_aus_arbeitsbaum_nicht(umgebung):
         assert uf.main([], naht=r) == 2
         assert len(r.fragen) == fragen, ort
         assert not r.folge
+
+
+def test_schlussmeldung_nennt_nur_bestaetigten_herzschlag(umgebung, capsys):
+    lege_an(umgebung)
+    r = Rechner(umgebung)
+    r.antworten = ["ja", "nein"]
+    r.rot = {("herzschlag_umstellen", None)}
+
+    assert uf.main([], naht=r) == 1
+    assert not capsys.readouterr().out.splitlines()[-1].startswith("Herzschlag: an.")
+    assert not r.aussen.aktiv                   # zeigte sonst auf den verschwundenen Ordner
+
+    r.rot, r.antworten = set(), ["ja", "nein"]
+    assert uf.main([], naht=r) == 0
+    assert capsys.readouterr().out.splitlines()[-1].startswith("Herzschlag: an.")
+    assert r.aussen.aktiv
+
+
+def test_abbruch_der_probe_beendet_ihre_unterprogramme(tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    marke = tmp_path / "zu_ende_gelaufen"
+    probe = tmp_path / "probe.py"
+    probe.write_text(
+        "import pathlib, subprocess, sys, time\n"
+        "enkel = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'],\n"
+        "                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+        "print(enkel.pid, flush=True)\n"
+        "time.sleep(20)\n"
+        "pathlib.Path(sys.argv[1]).write_text('x')\n", encoding="utf-8")
+    griffe, strg_c = [], threading.Timer(0.5, _thread.interrupt_main)
+
+    def sag(zeile):
+        griffe.append(prozess.halte(int(zeile)))
+        strg_c.start()                          # kommt, waehrend auf die naechste Zeile gewartet wird
+
+    with prozess.griffe_bis_testende():
+        try:
+            with pytest.raises(KeyboardInterrupt):
+                uf.Naht.kind(None, [sys.executable, str(probe), str(marke)], sag, abbrechbar=True)
+            assert not marke.exists(), "Strg+C wirkte erst, als die Probe von selbst zu Ende war"
+            assert griffe[0].zustand() == prozess.TOT, griffe[0].meldung()
+        finally:
+            strg_c.cancel()
+            if griffe and griffe[0].zustand() == prozess.LEBT:
+                psutil.Process(griffe[0].pid).kill()
