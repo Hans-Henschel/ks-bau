@@ -114,3 +114,5 @@
 01:11:56 2844 > tests/test_verteiler.py::test_verschwundener_auftrag_endet_benannt[wrapper_langer_lauf]
 01:11:59 2844 < tests/test_verteiler.py::test_verschwundener_auftrag_endet_benannt[wrapper_langer_lauf]
 01:11:59 2844 > tests/test_verteiler.py::test_verschwundener_auftrag_endet_benannt[wrapper_startfehler]
+01:12:02 2844 < tests/test_verteiler.py::test_verschwundener_auftrag_endet_benannt[wrapper_startfehler]
+01:12:02 2844 > tests/test_verteiler.py::test_langer_pfad_in_der_vorgabe_kopie
