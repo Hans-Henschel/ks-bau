@@ -44,3 +44,5 @@
 01:10:02 4944 > tests/test_verteiler.py::test_ordner_wird_zur_datei_und_umgekehrt[keine-ordner_datei]
 01:10:10 4944 < tests/test_verteiler.py::test_ordner_wird_zur_datei_und_umgekehrt[keine-ordner_datei]
 01:10:10 4944 > tests/test_verteiler.py::test_ordner_wird_zur_datei_und_umgekehrt[keine-datei_ordner]
+01:10:19 4944 < tests/test_verteiler.py::test_ordner_wird_zur_datei_und_umgekehrt[keine-datei_ordner]
+01:10:19 4944 > tests/test_verteiler.py::test_ordner_wird_zur_datei_und_umgekehrt[fremd-ordner_datei]
