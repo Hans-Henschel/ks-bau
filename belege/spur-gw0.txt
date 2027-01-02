@@ -588,3 +588,5 @@
 02:31:12 4732 > tests/test_verteiler.py::test_rundlauf_neu_geloescht_umlaut
 02:31:17 4732 < tests/test_verteiler.py::test_rundlauf_neu_geloescht_umlaut
 02:31:17 4732 > tests/test_verteiler.py::test_unveraenderter_crlf_checkout_ist_kein_konflikt
+02:31:22 4732 < tests/test_verteiler.py::test_unveraenderter_crlf_checkout_ist_kein_konflikt
+02:31:22 4732 > tests/test_verteiler.py::test_ps1_behaelt_crlf_in_der_kopie
