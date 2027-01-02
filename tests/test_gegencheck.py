@@ -121,6 +121,8 @@ def test_6053_audit_ticket_geht_vor(tmp_path, monkeypatch, explizit):
             self.daten = {"ticket": ticket}
         def sichern(self, *a, **kw):
             pass  # Issue-Systemgrenze; kein echtes gh.
+        def ersatz_nachtragen(self, findings):
+            pass  # Issue-Systemgrenze; hier nur Ticket-Weitergabe pruefen.
         def gegenpruefen(self, findings, auftrag, *, stufe=None, bau_modell=None):
             pass  # Fremdmodell-Systemgrenze; hier nur Ticket-Weitergabe pruefen.
         def abschliessen(self):
