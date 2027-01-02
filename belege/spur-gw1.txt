@@ -804,3 +804,7 @@
 02:33:12 9084 > tests/test_verteiler.py::test_ignorierte_ergebnisse_gehen_nicht_verloren[neu]
 02:33:17 9084 < tests/test_verteiler.py::test_ignorierte_ergebnisse_gehen_nicht_verloren[neu]
 02:33:17 9084 > tests/test_verteiler.py::test_ignorierte_ergebnisse_gehen_nicht_verloren[geaendert]
+02:33:24 9084 < tests/test_verteiler.py::test_ignorierte_ergebnisse_gehen_nicht_verloren[geaendert]
+02:33:24 9084 > tests/test_verteiler.py::test_ignorierte_ergebnisse_gehen_nicht_verloren[geloescht]
+02:33:31 9084 < tests/test_verteiler.py::test_ignorierte_ergebnisse_gehen_nicht_verloren[geloescht]
+02:33:31 9084 > tests/test_verteiler.py::test_geheimnis_in_ungeschobenem_commit
