@@ -1,1 +1,4 @@
 01:11:24 11016 start
+01:11:35 11016 > tests/test_verteiler.py::test_geheimnis_in_eingabe_und_beigabe_wird_nicht_geschoben
+01:11:37 11016 < tests/test_verteiler.py::test_geheimnis_in_eingabe_und_beigabe_wird_nicht_geschoben
+01:11:37 11016 > tests/test_verteiler.py::test_geheimnis_beim_worker_laesst_kopie_liegen

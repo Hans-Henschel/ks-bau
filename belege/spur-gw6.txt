@@ -1,1 +1,4 @@
 01:11:25 11152 start
+01:11:35 11152 > tests/test_verteiler.py::test_geheimnis_in_ungeschobenem_commit
+01:11:39 11152 < tests/test_verteiler.py::test_geheimnis_in_ungeschobenem_commit
+01:11:39 11152 > tests/test_verteiler.py::test_atomare_akten_wiederholen_windows_sperren
