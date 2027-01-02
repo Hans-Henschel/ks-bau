@@ -253,7 +253,10 @@ def test_soll_haengt_nicht_am_aufruf_ort(lage, tmp_path, monkeypatch):
         return 0, json.dumps({"ok": True, "result": ergebnis}), ""
 
     monkeypatch.setattr(wau, "_HERE", Path(haupt) / "scripts")
-    monkeypatch.setattr(wau, "modell_waehlen", lambda routing: ("claude", "claude-haiku-4-5"))
+    def wahl(routing, *, wahl_info):
+        wahl_info["wahl_grund"] = "Test-Grund"
+        return "claude", "claude-haiku-4-5"
+    monkeypatch.setattr(wau, "modell_waehlen", wahl)
     aus = []
     assert wau.zeigen(plan, "b1", orca=orca, ausgabe=aus.append) == wau.EXIT_ABWEICHUNG
     text = "\n".join(aus)
@@ -441,17 +444,20 @@ def test_zurueck_verbraucht_sicherung_trotz_festem_feld(lage):
 # Rueckverfolgung: Code-Durchsicht 21523ae91548, Fund 3 | apply the same path mapping to the wache prompt
 def test_wache_auftrag_folgt_dem_umstellen(lage, monkeypatch):
     haupt, klon, _ = lage
-    wache = {"wache": "w", "bot": "b1", "cron": "0 4 * * *", "modell": "claude-haiku-4-5",
+    wache = {"wache": "w", "bot": "b1", "cron": "0 4 * * *", "modell": "claude-haiku-5-5",
              "auftrag": "python %s/scripts/y.py zeigen" % haupt}
     plan = {"zeitzone": "Europe/Berlin", "routinen": [], "wachen": [wache]}
     soll = wau.soll_wecker(plan, wache, "claude", "claude-haiku-4-5")
     assert klon + "/scripts/y.py" in soll["prompt"] and haupt + "/scripts" not in soll["prompt"]
-    monkeypatch.setattr(wau, "modell_waehlen", lambda routing: ("claude", "claude-haiku-4-5"))
+    def wahl(routing, *, wahl_info):
+        wahl_info["wahl_grund"] = "Test-Grund"
+        return "claude", "claude-haiku-5-5"
+    monkeypatch.setattr(wau, "modell_waehlen", wahl)
     stand = {"id": "id-1", "name": soll["name"], "enabled": False, "rrule": soll["cron"],
              "timezone": soll["zeitzone"], "missedRunGraceMinutes": soll["nachhol"],
              "precheck": {"command": soll["precheck"]},
              "bot": {"botId": "b1", "runsIn": "new",
-                     "agentSetup": {"agent": "claude", "launch": {"model": "claude-haiku-4-5"}}}}
+                     "agentSetup": {"agent": "claude", "launch": {"model": "claude-haiku-5-5"}}}}
 
     def orca(argv):
         ergebnis = {"bots": [{"id": "b1", "name": "b1"}]} if argv[0] == "bot" else {"automations": [stand]}

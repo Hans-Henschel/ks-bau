@@ -3657,7 +3657,7 @@ def werkzeug_installiert(naht, werkzeug):
                       f"installiert: {', '.join(installiert)}; nichts geaendert")
 
 
-def modell_aufloesen(werkzeug, modell):
+def modell_aufloesen(werkzeug, modell, *, melde_grund=True):
     """Start-Modell fuer `auf` und `neustart` bestimmen, vor jeder Aenderung (#2982).
     Gemeinsam genutzt, nicht kopiert.
 
@@ -3672,6 +3672,11 @@ def modell_aufloesen(werkzeug, modell):
     Freigabe geprueft."""
     if modell is None:
         if werkzeug != "opencode":
+            import modellkarte
+            if melde_grund:
+                print(modellkarte.wahl_grund("hauptsitzung", werkzeug, "Vorgabe", "Vorgabe", None,
+                                            freigabe="Vorgabe des Kontos", platz=1, gesamt=1,
+                                            ausgeschlossen=()), file=sys.stderr)
             return None
         modell = OPENCODE_VORGABE_MODELL
     hier = str(Path(__file__).resolve().parent)
@@ -3687,6 +3692,8 @@ def modell_aufloesen(werkzeug, modell):
                 print(f"HINWEIS (Startname): {modell} startet als {start}", file=sys.stderr)
                 modell = start
         import modellkarte
+        if karten_cli == "claude":
+            modell = modellkarte.agent_alias(modell)
         freigegeben = [m for cli, m in modellkarte.routing_freigegebene() if cli == karten_cli]
     except (modellkarte_tabellen.ModellkarteError, OSError, UnicodeError) as exc:
         raise Abbruch(f"Modellkarte nicht lesbar ({exc}); Modell {modell!r} nicht pruefbar, "
@@ -3702,6 +3709,23 @@ def modell_aufloesen(werkzeug, modell):
     if ziel not in freigegeben:
         raise Abbruch(f"Modell {modell!r} ist fuer das Werkzeug {werkzeug!r} nicht freigegeben "
                       f"(Freigabe `routing`); freigegeben: {', '.join(freigegeben)}; nichts geaendert")
+    pruef_name = (MODELLKARTE_MODELL_PRAEFIX[werkzeug] + ziel
+                  if werkzeug in MODELLKARTE_MODELL_PRAEFIX else ziel)
+    try:
+        urteil = modellkarte.darf_starten("hauptsitzung", karten_cli, pruef_name)
+        if not urteil.erlaubt:
+            raise Abbruch(urteil.meldung + "; nichts geaendert")
+        zweck = "fester Wunsch, Freigabe routing"
+        if werkzeug == "opencode" and ziel == OPENCODE_VORGABE_MODELL:
+            zweck = next(e["zweck"] for e in modellkarte.einzweck_modelle()
+                         if e["fundstelle"] == "scripts/orca_ticket.py:OPENCODE_VORGABE_MODELL")
+        import model_registry
+        if melde_grund:
+            print(modellkarte.wahl_grund("hauptsitzung", werkzeug, ziel,
+                                        model_registry.konto(pruef_name, cli=karten_cli), None,
+                                        freigabe=zweck, platz=1, gesamt=1, ausgeschlossen=()), file=sys.stderr)
+    except (modellkarte_tabellen.ModellkarteError, OSError, UnicodeError) as exc:
+        raise Abbruch(f"Modellkarte nicht lesbar ({exc}); nichts geaendert") from exc
     return ziel
 
 
@@ -3760,7 +3784,8 @@ def neustart_werkzeug(naht, plan, alle, agent, model):
         plan["wahl"]["werkzeug"] = None
         raise Abbruch(f"{exc} · Handgriff: {NEUSTART_AGENT_HANDGRIFF}") from exc
     plan["wahl"] = {"werkzeug": werkzeug, "modell": None}
-    modell = modell_aufloesen(werkzeug, model)
+    # Fern-Vorbereitung startet kein Modell; der Aufrufer meldet beim Launch.
+    modell = modell_aufloesen(werkzeug, model, melde_grund=not plan.get("fremder_starter"))
     plan["wahl"]["modell"] = modell
     quelle = ("--agent" if agent is not None
               else f"alter Chat {', '.join(sid for sid, _ in paare)}")
@@ -12144,6 +12169,7 @@ def fern_launchen(naht, umgebung, nr, ordner, rolle, titel, *, ersatz="", warnun
     """Gemeinsamer Chat-Start fuer auf/neustart; genau ein Launch, nie Rueckbenennen."""
     ort = ort_name(umgebung)
     warnungen = list(warnungen)
+    modell_aufloesen("claude", None)  # Fern-Start ohne Modell: derselbe Kontogrund.
     # GL-31 E1: derselbe Aufruf wie am Haupt-PC (`sitzung_launchen`) plus `--environment`; kein
     # `--keep-open`, kein `--spec`, kein `worker-start`. Scheitert er, bricht `auf --rechner` laut ab
     # (kein stiller Rueckfall auf den Worker-Weg, der Orca-Fehlertext wird durchgereicht).
@@ -12729,7 +12755,8 @@ def starten(naht, args):
                           f"(kein Weckruf des Starters bei FERTIG): {grund}\n{ersatz}")
             raise Abbruch(f"{exc}; nichts geaendert\n{ersatz}") from exc
         raise
-    modell = modell_aufloesen(werkzeug, args.model)
+    # Fern-Starts melden am gemeinsamen Launch-Punkt (auch neustart).
+    modell = modell_aufloesen(werkzeug, args.model) if not args.rechner else None
     rolle = args.rolle or "ticket"
     if args.rolle == "planer":
         pruef_nr = args.eltern_ticket if args.titel else args.nr

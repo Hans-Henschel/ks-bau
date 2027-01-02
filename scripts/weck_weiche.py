@@ -29,7 +29,7 @@ import ablage_zustand  # noqa: E402
 from absender_vormerkung import SITZUNGSMARKE_RE  # noqa: E402
 
 MODELL_PROGRAMM = "claude"
-MODELL = "haiku"
+MODELL = "claude-haiku-5-5"
 MODELL_BIN_ENV = "KS_WECK_MODELL_BIN"
 # Wert: 20 s, BAUCH (rund das Neunfache der einen Probe von 2,19 s). Folge: der einstraengige
 # Dauerlauf wartet je haengendem Aufruf so lange (plus Baum-Abbruch), danach wird geweckt.
@@ -86,7 +86,16 @@ def _jetzt():
 
 
 def _melde(text):
-    sys.stderr.write(text.encode("ascii", "backslashreplace").decode("ascii") + "\n")
+    # Ausgabe ist eine Systemgrenze: UTF-8 erhaelt die gemeinsame Textform
+    # auch bei ASCII-Konsolen. Ein defekter Empfaenger aendert kein Urteil.
+    try:
+        strom = sys.stderr
+        if hasattr(strom, "reconfigure"):
+            strom.reconfigure(encoding="utf-8", errors="backslashreplace")
+        strom.write(text + "\n")
+        strom.flush()
+    except Exception:  # Fremder Ausgabestrom, auch geschlossen/ohne Konsole.
+        pass
 
 
 def _werfen(text):
@@ -194,6 +203,9 @@ def _programm(bin_env=MODELL_BIN_ENV, pfad=None):
 
 def _modell_fragen(text, lauf):
     """('wecken'|'ablegen', Grund-Text); sonst _ModellFehler. `lauf` ist herzschlag._lauf."""
+    import modellkarte
+    _melde(modellkarte.wahl_grund("klassifikator", "claude", MODELL, "claude:anthropic", None,
+                                  freigabe="Weck-Weiche", platz=1, gesamt=1, ausgeschlossen=()))
     befehl = [*_programm(), "-p", "--model", MODELL, "--tools", "", "--setting-sources", "",
               "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence",
               "--system-prompt", PROMPT, "--output-format", "json"]
