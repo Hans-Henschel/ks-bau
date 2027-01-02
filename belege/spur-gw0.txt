@@ -530,3 +530,7 @@
 02:31:30 7688 > tests/test_verteiler.py::test_abbruch_vor_der_einreich_antwort_ist_unbestaetigt[zuweisung_gesehen]
 02:31:30 7688 < tests/test_verteiler.py::test_abbruch_vor_der_einreich_antwort_ist_unbestaetigt[zuweisung_gesehen]
 02:31:30 7688 > tests/test_verteiler.py::test_abbruch_vor_der_einreich_antwort_ist_unbestaetigt[http_403]
+02:31:35 7688 < tests/test_verteiler.py::test_abbruch_vor_der_einreich_antwort_ist_unbestaetigt[http_403]
+02:31:35 7688 > tests/test_verteiler.py::test_jeder_zustandswechsel_haelt_ein_offenes_ende_fest_nur_eine_stelle
+02:31:35 7688 < tests/test_verteiler.py::test_jeder_zustandswechsel_haelt_ein_offenes_ende_fest_nur_eine_stelle
+02:31:35 7688 > tests/test_verteiler.py::test_jeder_zustandswechsel_haelt_ein_offenes_ende_fest[wiedereinstieg]

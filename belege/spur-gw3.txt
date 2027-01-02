@@ -14,3 +14,7 @@
 02:31:23 3724 > tests/test_verteiler.py::test_geloeschte_datei_ist_nicht_sauber[True]
 02:31:33 3724 < tests/test_verteiler.py::test_geloeschte_datei_ist_nicht_sauber[True]
 02:31:33 3724 > tests/test_verteiler.py::test_genannte_ablage_und_git_reisen_nicht_mit[_runtime/verteiler]
+02:31:37 3724 < tests/test_verteiler.py::test_genannte_ablage_und_git_reisen_nicht_mit[_runtime/verteiler]
+02:31:37 3724 > tests/test_verteiler.py::test_genannte_ablage_und_git_reisen_nicht_mit[_runtime/verteiler/status/lauf.json]
+02:31:40 3724 < tests/test_verteiler.py::test_genannte_ablage_und_git_reisen_nicht_mit[_runtime/verteiler/status/lauf.json]
+02:31:40 3724 > tests/test_verteiler.py::test_genannte_ablage_und_git_reisen_nicht_mit[.git]
