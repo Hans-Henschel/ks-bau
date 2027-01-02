@@ -162,3 +162,4 @@
    weg (7504, 7372, 'tee.exe', 'running', 6, 0, 4)
    weg (3768, 956, 'svchost.exe', 'running', 8, 0, 2)
    weg (6124, 2996, 'python.exe', 'running', 23, 4, 7)
+01:13:46 cpu=7.0 frei_mb=14075 swap%=12.5 n=147 runner={'Runner.Listener.exe': (944, 'running', 2), 'Runner.Worker.exe': (8956, 'running', 5)}
