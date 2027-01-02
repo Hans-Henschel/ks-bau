@@ -588,11 +588,8 @@ def konto(model, cli=None):
     (`model_registry.konto`) fuer die realistischen Faelle, statt ein divergentes
     nacktes `<cli>` zu liefern.
 
-    Der MERKER (`lies_sperren`) ist fail-soft und sortiert sonst nur nach hinten
-    (`rang_gesperrt`) bzw. ueberspringt einen Slot in der Ersatz-Kette (der
-    Kandidat BLEIBT in der Reserve; Ausnahme `smoke` in `kandidaten_pruefer`).
-    Ausnahme Guthaben: ein aktiver Guthaben-Grund schliesst das ganze Konto
-    aus der automatischen Wahl aus, auch als letzten Ausweg.
+    Der MERKER (`lies_sperren`) ist fail-soft und stellt nur nach hinten.
+    Eine juengere Messung mit Rest hebt diesen Nachrang fuer die Wahl auf.
     Die Stand-Bewertung (`kontingent_stand`, E3) schliesst ein als `leer`
     bewertetes Konto dagegen aus der Wahl aus; `ungewiss`+`hinten` bleibt
     waehlbar (`kontingent_hinten`). Weicht ein
@@ -1422,9 +1419,9 @@ def waehle_pairing(key, pruefer_override=None, kandidaten_fn=None,
             # Gegenrechnung mit denselben Regeln: plan-/audit-gesperrte Familien
             # zaehlen weder als frei noch als Kontingent-Grund.
             statistik["familien"] = {k["familie"] for k in geordnet}
-            for feld in ("kontingent_leer", "kontingent_ausgeschlossen"):
-                statistik[feld] = [e for e in (statistik.get(feld) or [])
-                                   if e[2] not in ausgenommen]
+            statistik["kontingent_leer"] = [
+                e for e in statistik.get("kontingent_leer", [])
+                if e[2] not in ausgenommen]
         # Wahl-Grund je Start-Paar, fuer `--wahl-grund` an jedem Pruefer-Start:
         # wie bei `plaetze` zaehlt der erste Eintrag der geordneten Reihe, erst
         # nach der Familiensperre; gesetzte Pruefer haben Vorrang.
@@ -1499,7 +1496,7 @@ def waehle_pairing(key, pruefer_override=None, kandidaten_fn=None,
         # Gleiche Wahl ohne Leer-Filter, ohne zieh()/Reservierung und Abruf.
         # Gilt nur fuer den aktuellen Topf, auch nach Zuzug der Zen-Reserve.
         statistik.pop("kontingent_gegenrechnung_gueltig", None)
-        if (statistik.get("kontingent_leer") or statistik.get("kontingent_ausgeschlossen")) and (
+        if statistik.get("kontingent_leer") and (
                 len(pairing) != anzahl or not assert_pairing_fremd(
                     key, pairing, bau_modell=bau_modell, karte_fn=karte_fn,
                     freigabe=freigabe, pruef_art=pruef_art, pruef_stufe=pruef_stufe,
@@ -4378,7 +4375,7 @@ def _merke_kontingent_sperren(findings, verworfen=None, pfad=None, melder=None,
 
 def _nicht_pruefbar_ausschluss(statistik, anzahl):
     """Frueheste Freigabe-Zeit (Text), wenn die geforderte Prueferzahl NUR am
-    Kontingent-Ausschluss scheitert (Stand `leer` oder smoke-Merker), sonst
+    Kontingent-Ausschluss scheitert (Stand `leer`), sonst
     `None`. Gegenprobe: waeren die ausgeschlossenen Familien dabei, kaeme die
     Zahl zusammen; fehlt auch dann etwas (andere Ursache), bleibt es ein echter
     Fehler (kein Feld). `kontingent_bis` ist der frueheste Zeitpunkt, zu dem die
@@ -4387,8 +4384,7 @@ def _nicht_pruefbar_ausschluss(statistik, anzahl):
 
     if statistik.get("kontingent_gegenrechnung_gueltig") is False:
         return None
-    aus = (list(statistik.get("kontingent_ausgeschlossen") or [])
-           + list(statistik.get("kontingent_leer") or []))
+    aus = statistik.get("kontingent_leer", [])
     if not aus:
         return None
     frei = set(statistik.get("familien") or ())

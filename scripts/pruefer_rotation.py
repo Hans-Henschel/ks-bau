@@ -609,7 +609,7 @@ def melde_schluessel(konto, ende, vorher, jetzt):
         except ValueError:
             start = None
         if start is None or jetzt >= start + MELDE_ZEITRAUM_S:
-            start = jetzt
+            start = float(jetzt)
         return prefix + str(start)
     return key + "|" + str(ende)
 
@@ -977,8 +977,8 @@ def sortiere(kandidaten, rolle="pruefer", gesperrt=None, kategorie=None):
     laeuft auf `eintrag["konto"]` (die Route/Wallet), NICHT mehr auf `familie` —
     ein leeres Konto zieht nur SEINE Route nach hinten, nicht die ganze Marke. Wer
     im Merker steht, rutscht ans ENDE — **der Merker schliesst niemanden aus**
-    (ausser `smoke` in `gegencheck.kandidaten_pruefer`; die Stand-Bewertung
-    `kontingent_stand` filtert leere Konten bereits VOR `sortiere`). (Traegt ein
+    (die Stand-Bewertung `kontingent_stand` filtert leere Konten bereits
+    VOR `sortiere`, auch bei `smoke`). (Traegt ein
     Kandidat kein `konto`-Feld, matcht er nie eine Sperre; der Aufrufer reichert
     es an — `gegencheck.py:529`, im Graph `eskalation.py` (Welle B-a).)
 
@@ -991,9 +991,8 @@ def sortiere(kandidaten, rolle="pruefer", gesperrt=None, kategorie=None):
     lazy geladen; faellt sie aus, hat niemand einen Kategorie-Rang und die
     Sortierung faellt fail-soft auf die Namens-Ordnung zurueck. `abgestellt` und
     `gesperrt`/`kontingent_hinten` sind reine 'nach-hinten'-Flags; der
-    Sortierer selbst schliesst nicht aus. Ausnahme im Wahl-Weg: ein aktiver
-    Guthaben-Grund wird vor der Sortierung ausgeschlossen (wie Stand-Filter
-    und smoke in gegencheck).
+    Sortierer selbst schliesst nicht aus. Im Wahl-Weg entscheidet die Messung;
+    ein Merker allein begruendet auch dort keinen Ausschluss.
     """
     if kategorie is None:
         kategorie = _kategorie_quelle()

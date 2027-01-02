@@ -1328,7 +1328,9 @@ def wahl_reihe(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
         e = dict(e, karte=karte, bau_modell=bau_modell, bau_basis=bau_basis)
     liste = (kandidaten if e is None else _filter_kern)(slot, ausschluss_familien=ausschluss_familien,
                        **({"kandidaten_fn": kandidaten_fn} if kandidaten_fn is not None else {}),
-                        melder=melder, rotation_pfad=rotation_pfad, pruef_art=pruef_art,
+                         melder=melder,
+                         rotation_pfad=os.devnull if e is None and not dauerhaft else rotation_pfad,
+                         pruef_art=pruef_art,
                        **({"freigabe_fn": freigabe_fn} if freigabe_fn is not None else {}),
                        kontingent=False if dauerhaft else kontingent,
                        statistik=statistik,
@@ -1724,7 +1726,7 @@ def _adapter_exits(report):
 #     `max_infra_versuche`-Anrechnung. Falsches LIMIT aendert das Verhalten.
 #   * W7 E1: MEMO_Pruefer-Ausfaelle.md:1161,1164-1165 belegt NUR Wochen-/
 #     Monats-Limit Exhausted. Enger Treffer verhindert "token/context limit
-#     exhausted" als Konto-Sperre; Treffer wechselt Konto und merkt es 3 h.
+#     exhausted" als Konto-Sperre; Treffer wechselt Konto und merkt den Nachrang.
 #   * W-FIX-5 (d): `limit is used up` aufgenommen — belegter Wortlaut "Your
 #     OpenCode Go limit is used up. Extra usage is on, but your balance is
 #     empty." (402), Ausfall-Akte t3660_*/t3586_* (2026-12-04, opencode-go,
@@ -3091,8 +3093,7 @@ def _entscheide_kern(state, pruef_report=None, quelle="pruefung", policy=None,
             # Nur Kandidaten, die am Ziel-Platz wirklich laufen duerften.
             import model_registry                             # noqa: PLC0415
             paare = {(k["cli"], model_registry.startname(k["model"])) for k in erlaubt}
-            eintraege = (list(stat.get("kontingent_leer") or [])
-                         + list(stat.get("kontingent_ausgeschlossen") or []))
+            eintraege = stat.get("kontingent_leer", [])
             bis = kontingent_stand.frueheste_rueckkehr(
                 eintraege, lambda e: (e[0], model_registry.startname(e[1])) in paare)
             return kontingent_stand.bis_kurz(bis)
@@ -3169,9 +3170,7 @@ def _entscheide_kern(state, pruef_report=None, quelle="pruefung", policy=None,
             # gegengerechnet (kein neuer Abruf, keine Reservierung). Ergaebe sie
             # dann einen brauchbaren Ersatz, ist Kontingent der Grund: kein Zen-Griff.
             gegen = []
-            if (stand["lesbar"]
-                    and (stat_norm.get("kontingent_leer")
-                         or stat_norm.get("kontingent_ausgeschlossen"))):
+            if stand["lesbar"] and stat_norm.get("kontingent_leer"):
                 stat_gegen = {}
                 gegen = [k for k in _brauchbar(_pruef_kandidaten(
                     kontingent_wert=False, stat=stat_gegen,
@@ -3179,15 +3178,7 @@ def _entscheide_kern(state, pruef_report=None, quelle="pruefung", policy=None,
                     if _erlaubter_ersatz(k)]
             if gegen:
                 bis = _fruehste_kontingent_rueckkehr(stat_norm, gegen)
-                # Ein Smoke-Merker allein darf die bisherige Reserve nicht
-                # umgehen (auch nicht bei abgeschaltetem Stand-Leser).
-                import model_registry                         # noqa: PLC0415
-                erlaubte_paare = {
-                    (k["cli"], model_registry.startname(k["model"])) for k in gegen}
-                passend_leer = any(
-                    (cli, model_registry.startname(model)) in erlaubte_paare
-                    for cli, model, _fam, _bis in stat_norm.get("kontingent_leer") or [])
-                if passend_leer and bis is not None:
+                if bis is not None:
                     # #6085: erst auffuellen (ohne Zen), dann erst das Ende.
                     abbruch, ersatz, hinweis = _familien_ersatz(mit_zen=False)
                     if abbruch:
@@ -3230,18 +3221,16 @@ def _entscheide_kern(state, pruef_report=None, quelle="pruefung", policy=None,
                         kand = [ersatz]
                     elif stand["lesbar"]:
                         gegen_r = []
-                        if (stat_reserve.get("kontingent_leer")
-                                or stat_reserve.get("kontingent_ausgeschlossen")):
+                        if stat_reserve.get("kontingent_leer"):
                             gegen_r = [k for k in _brauchbar(_pruef_kandidaten(
                                 zen_reserve=True, kontingent_wert=False, stat={},
                                 melder_wert=lambda text: None, gegenrechnung=True))
                                 if _erlaubter_ersatz(k)]
                         # Erst nach erfolgloser Reserve zaehlen beide Toepfe fuer
-                        # Grund und frueheste Rueckkehr, einschliesslich Smoke-Merker.
-                        stat_gesamt = {
-                            feld: list(stat_norm.get(feld) or [])
-                            + list(stat_reserve.get(feld) or [])
-                            for feld in ("kontingent_leer", "kontingent_ausgeschlossen")}
+                        # Grund und frueheste gemessene Rueckkehr.
+                        stat_gesamt = {"kontingent_leer":
+                            list(stat_norm.get("kontingent_leer", []))
+                            + list(stat_reserve.get("kontingent_leer", []))}
                         bis = _fruehste_kontingent_rueckkehr(stat_gesamt, gegen + gegen_r)
                         if bis is not None:
                             return _kontingent_ende(bis, "auch nach Zen-Reserve")

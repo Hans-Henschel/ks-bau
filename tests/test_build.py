@@ -1294,16 +1294,15 @@ def test_x3_gesperrtes_konto_wird_uebersprungen():
 
 
 def test_x4_alles_gesperrt_fail_closed_kein_adapter():
-    """Alles gesperrt -> EX_RUN_ERROR, KEIN run_adapter-Aufruf (fail-closed,
-    kein Griff auf ein gesperrtes Konto)."""
+    """#6084 W-MW-12c: reine Merker stellen hinten an, sperren aber nicht."""
     pool = [
         {"cli": "opencode", "model": "opencode/a", "rang_gesperrt": 1},
         {"cli": "claude",   "model": "claude/b",   "rang_gesperrt": 1},
     ]
     store = os.path.join(tempfile.mkdtemp(prefix="mw_store4_"), "rot.json")
     code, chosen = _run_modellwahl_build(pool, store)
-    assert code == build.EX_RUN_ERROR, code
-    assert chosen is None, chosen  # run_adapter nie gerufen
+    assert code == 0, code
+    assert chosen in {(k["cli"], k["model"]) for k in pool}, chosen
 
 
 def test_x5_nichts_schreibfaehig_fail_closed():
@@ -1480,9 +1479,7 @@ def test_x12_nichts_bau_freigegeben_fail_closed_kein_adapter():
 
 
 def test_x13_geeigneter_aber_gesperrter_zugang_dann_None():
-    """(d) Der EINZIGE bau-freigegebene Zugang ist gesperrt -> None,
-    fail-closed, kein Adapter (gesperrte werden auch in der geeigneten Menge
-    uebersprungen)."""
+    """#6084 W-MW-12c: der einzige freigegebene Zugang bleibt letzter Ausweg."""
     pool = [
         {"cli": "opencode", "model": "opencode/ja-gesperrt", "rang_gesperrt": 1},
         {"cli": "claude",   "model": "claude/nein",          "rang_gesperrt": 0},
@@ -1493,8 +1490,9 @@ def test_x13_geeigneter_aber_gesperrter_zugang_dann_None():
     }
     store = os.path.join(tempfile.mkdtemp(prefix="mw_store13_"), "rot.json")
     code, chosen = _run_modellwahl_build(pool, store, karte=karte)
-    assert code == build.EX_RUN_ERROR, code
-    assert chosen is None, chosen
+    # #6084 W-MW-12c: einziger freigegebener Zugang bleibt letzter Ausweg.
+    assert code == 0, code
+    assert chosen == ("opencode", "opencode/ja-gesperrt"), chosen
 
 
 def test_x14_bau_karte_liest_echte_handliste_nicht_claude_only():

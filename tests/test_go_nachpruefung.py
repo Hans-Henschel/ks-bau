@@ -993,7 +993,8 @@ def test_verbindungsfehler_zweiter_versuch_andere_cli_anderes_konto(
     assert gn.nachpruefen([fall]) == 0
     assert aufrufe == [("pi", "kontoa/m1"), ("opencode", "kontob/m3")]
     assert len(werte) == 1 and "Nachpruefer=opencode/kontob/m3" in werte[0][0][3]
-    assert not sperren and not merker.konten()
+    # #6084 W-MW-12c: Erfolg wird gemeldet, Verbindungsfehler setzt keinen Merker.
+    assert _nur_erfolg(sperren) and not merker.konten()
     assert "OHNE WERT Fall" not in capsys.readouterr().out
     assert all(not p.exists() for p in ordner)
 
@@ -1005,7 +1006,8 @@ def test_verbindungsfehler_keine_andere_cli_dann_anderes_konto_gleiche_cli(
         monkeypatch, tmp_path, modelle, ["Connection error."])
     assert gn.nachpruefen([fall]) == 0
     assert aufrufe == [("pi", "kontoa/m1"), ("pi", "kontob/m3")]
-    assert len(werte) == 1 and not sperren and not merker.konten()
+    # #6084 W-MW-12c: gemeinsamer Erfolgsweg statt fehlendem Schreibaufruf.
+    assert len(werte) == 1 and _nur_erfolg(sperren) and not merker.konten()
 
 
 @pytest.mark.parametrize("nur_ein_modell", [False, True])
@@ -1019,7 +1021,8 @@ def test_verbindungsfehler_nur_gleiches_konto_wie_heute(
     assert gn.nachpruefen([fall]) == 0
     assert aufrufe == [modelle[0], modelle[-1]]
     assert "kein Pruefer auf anderem Konto; Wiederholung wie bisher" in capsys.readouterr().out
-    assert len(werte) == 1 and not sperren and not merker.konten()
+    # #6084 W-MW-12c: Erfolg wird auch auf demselben Konto gemeldet.
+    assert len(werte) == 1 and _nur_erfolg(sperren) and not merker.konten()
 
 
 @pytest.mark.parametrize("meldung", ["Anbieterfehler " + "vollstaendig " * 100,
@@ -1082,7 +1085,8 @@ def test_art_local_ausfall_wie_heute(fall, monkeypatch, tmp_path, capsys, art):
     monkeypatch.setattr(gn.gc, "run_adapter", local)
     assert gn.nachpruefen([fall]) == 0
     assert aufrufe == modelle[:2]
-    assert len(werte) == 1 and not sperren and not merker.konten()
+    # #6084 W-MW-12c: lokaler Ausfall setzt keinen Merker, der Erfolg raeumt auf.
+    assert len(werte) == 1 and _nur_erfolg(sperren) and not merker.konten()
     assert "OHNE WERT Fall" not in capsys.readouterr().out
 
 
@@ -1183,6 +1187,14 @@ def _sperren_fake(monkeypatch):
     return gerufen
 
 
+def _nur_erfolg(aufrufe):
+    """#6084 W-MW-12c: genau ein Erfolgsbefund, keine Absage gemeldet."""
+    return (len(aufrufe) == 1 and len(aufrufe[0]) == 1
+            and aufrufe[0][0]["adapter_exit"] == 0
+            and aufrufe[0][0]["returncode"] == 0
+            and bool(aufrufe[0][0]["raw_output"]))
+
+
 def test_kontingent_ausfall_zweiter_versuch_anderes_konto(fall, monkeypatch, tmp_path, capsys):
     _konten_welt(monkeypatch)
     ordner, aufrufe, werte = _welt(monkeypatch, tmp_path)
@@ -1202,7 +1214,9 @@ def test_kontingent_ausfall_zweiter_versuch_anderes_konto(fall, monkeypatch, tmp
     assert "KONTO LEER kontoa: Kontingent-Signal" in text
     assert "ausgeschlossen opencode/kontoa/m2: Konto kontoa leer" in text
     # Beleg geht an den vorhandenen Sperr-Merker (einmal, mit genau diesem Ausfall).
-    assert len(sperren) == 1 and [f["model"] for f in sperren[0]] == ["kontoa/m1"]
+    # #6084 W-MW-12c: Absage und danach erfolgreicher Ersatz werden gemeldet.
+    assert len(sperren) == 2 and [f["model"] for f in sperren[0]] == ["kontoa/m1"]
+    assert _nur_erfolg(sperren[1:])
     assert all(not p.exists() for p in ordner)
 
 
@@ -1227,7 +1241,9 @@ def test_konto_merker_spaeterer_fall_waehlt_anderes_konto_zuerst(fall, monkeypat
     assert "Nachpruefer=opencode/kontob/m3" in werte[-1][0][3]
     text = capsys.readouterr().out
     assert "zurueckgestellt opencode/kontoa/m1: Konto kontoa leer" in text
-    assert len(sperren) == 1 and [f["model"] for f in sperren[0]] == ["kontoa/m1"]
+    # #6084 W-MW-12c: Absage plus zwei Erfolge in den beiden Faellen.
+    assert len(sperren) == 3 and [f["model"] for f in sperren[0]] == ["kontoa/m1"]
+    assert all(_nur_erfolg([aufruf]) for aufruf in sperren[1:])
     assert all(not p.exists() for p in ordner)
 
 
@@ -1254,7 +1270,8 @@ def test_ausfall_ohne_kontingent_signal_wie_heute(fall, monkeypatch, tmp_path, c
     assert "KONTO LEER" not in text
     assert "ausgeschlossen opencode/kontoa/m1: im ersten Versuch schon verwendet" in text
     assert len(werte) == 1 and "Nachpruefer=opencode/kontoa/m2" in werte[0][0][3]
-    assert not sperren
+    # #6084 W-MW-12c: nur Erfolg, keine unbelegte Kontingent-Absage.
+    assert _nur_erfolg(sperren)
     assert all(not p.exists() for p in ordner)
 
 
@@ -1296,7 +1313,8 @@ def test_modell_zugang_fehlt_sperrt_kein_konto(fall, monkeypatch, tmp_path, caps
     assert "KONTO LEER" not in text
     assert "ausgeschlossen opencode/kontoa/m1: im ersten Versuch schon verwendet" in text
     assert len(werte) == 1 and "Nachpruefer=opencode/kontoa/m2" in werte[0][0][3]
-    assert not sperren
+    # #6084 W-MW-12c: Modell-Ausfall sperrt kein Konto; Erfolg wird gemeldet.
+    assert _nur_erfolg(sperren)
     assert all(not p.exists() for p in ordner)
 
 
