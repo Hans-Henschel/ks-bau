@@ -324,11 +324,13 @@ def _pruefe_treue(werkzeug, args, base):
         if werkzeug not in LESE_WERKZEUGE:
             raise ValueError("Werkzeug '%s' nicht erlaubt" % werkzeug)
         papiere = json.loads(os.environ[TREUE_ENV])
-        if not (isinstance(papiere, list) and papiere
+        if not (isinstance(papiere, list) and len(papiere) == 2
                 and all(isinstance(p, str) and os.path.isabs(p) for p in papiere)):
-            raise ValueError("Papierliste leer oder nicht aus absoluten Pfaden")
+            raise ValueError("Papierliste nicht aus genau zwei absoluten Pfaden")
         # normcase: unter Windows ohne Gross-/Kleinschreibung.
         erlaubt = {os.path.normcase(os.path.realpath(p)) for p in papiere}
+        if len(erlaubt) != 2:
+            raise ValueError("zweimal dasselbe Papier")
         ziele = [args[feld] for feld in PFAD_FELDER if feld in args]
         if not ziele:
             raise ValueError("kein Pfad-Feld")

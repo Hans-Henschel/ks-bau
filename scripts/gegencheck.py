@@ -5836,6 +5836,7 @@ def cmd_check(args, register=None):
 
     # #6477 E10: Wiederholungen je Platz; sie verschieben die Nummern der Ersatz-Runden.
     wiederholt = {}
+    geheilt = []  # #6477 E12: erste Ergebnisse vor der Wiederholung.
 
     def _lauf(schluessel, cli, model, effort, platz, versuch):
         """Ein Pruefer-Slot: laufen lassen, danach IMMER aus dem Register raus.
@@ -5925,6 +5926,7 @@ def cmd_check(args, register=None):
                                  "nicht, der Pruefer laeuft genau einmal erneut.\n"
                                  % (cli, model, grund))
                 register.austragen(schluessel)
+                geheilt.append(result)
                 _papier_fassungen_pruefen(papier_fassungen)
                 wiederholt[platz] = wiederholt.get(platz, 0) + 1
                 if "pruef_versuch" in kennung:
@@ -6197,6 +6199,8 @@ def cmd_check(args, register=None):
                                pfad=getattr(args, "_rotation_pfad", None))
     limit_meldungen = _merke_kontingent_sperren(
         findings, verworfen, pfad=getattr(args, "_rotation_pfad", None))
+    # #6477 E12: erst NACH den Sperren - ein geheilter Ausfall sperrt kein Konto.
+    verworfen += [_judge(r, rohtext_ungekuerzt=_roh_voll) for r in geheilt]
     _ausfall_akten(findings, verworfen,
                    ticket=(audit_lauf.daten["ticket"] if audit_lauf is not None
                            else getattr(args, "audit_ticket", None)),

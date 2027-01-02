@@ -588,15 +588,24 @@ def messen(ticket):
             luecken.append("Abweichung Buch gegen Langfuse %s: Buch %d, Langfuse %d; "
                            "nur Buch: %s; nur Langfuse: %s" % (
                                art, len(buch_ids), len(lf_ids), nur_buch, nur_lf))
+    # #6477 E14: derselbe Pruefer am selben Platz davor = Wiederholung, kein Ersatz.
+    stelle = ("pruefung_id", "pruef_runde", "pruef_platz")
+    lief = {(*map(m.get, stelle), str(m.get("pruef_versuch"))): (m.get("cli"), m["model"])
+            for m in meta if m.get("model")}
+
+    def ersatz(m):
+        versuch = str(m.get("pruef_versuch", ""))
+        davor = versuch.isdigit() and lief.get((*map(m.get, stelle), str(int(versuch) - 1)))
+        return versuch not in ("", "0") and davor != (m.get("cli"), m.get("model"))
+
     neben = {"rohe_huellen": len(huellen),
              "ohne_pruefung_id": sum(not m.get("pruefung_id") for m in meta),
              # scripts/cli_adapter.py:656 schreibt bei fehlender Art "unbekannt".
              "ohne_art": sum(not m.get("pruef_art") or m["pruef_art"] == "unbekannt"
                              for m in meta),
              "go_sichtung": sum(m.get("pruef_art") == "go_sichtung" for m in meta),
-             # gegencheck zählt versuch ab 0; bereits 1 ist ein Ersatz.
-             "ersatz_versuche": sum(str(m.get("pruef_versuch", "")) not in ("", "0")
-                                    for m in meta),
+             # Versuch ab 0; ab 1 Ersatz, ausser derselbe Pruefer lief davor.
+             "ersatz_versuche": sum(ersatz(m) for m in meta),
              "sonstige_arten": sorted({m["pruef_art"] for m in meta
                                        if m.get("pruef_art") and m["pruef_art"] not in MESS_ARTEN})}
     for feld in ("ohne_pruefung_id", "ohne_art"):

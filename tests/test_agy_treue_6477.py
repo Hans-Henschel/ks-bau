@@ -4,6 +4,7 @@ Ausfall zaehlt nicht und wird einmal wiederholt.
 Faengt Luecken im Treue-Modus des Waechters, in der zweiten Schicht, in der Wahl und in
 der Wiederholung; faengt nicht das Verhalten des echten `agy` (Live-Laeufe).
 """
+import contextlib
 import json
 import os
 import types
@@ -19,6 +20,7 @@ import test_kontingent_wahl as wahlwelt
 from test_kontingent_wahl import A, B, C, KARTE, _leser, _paare, _stand, _zeile, pr
 
 welt = wahlwelt.welt  # Fixture: feste Karte und Familien, kein echter Bestand
+_ECHTE_AUSFALL_AKTEN = gc._ausfall_akten  # `welt` ersetzt sie durch eine Attrappe
 
 
 def _papiere(tmp_path):
@@ -177,14 +179,20 @@ def _befund(cli, model, grund):
             "run_status": "run_error" if grund else "ok"}
 
 
-def _treue_check(monkeypatch, welt, capsys, ausfaelle):
+def _treue_check(monkeypatch, welt, capsys, ausfaelle, akten=None):
     """Echter cmd_check mit treue; `agy` faellt `ausfaelle`-mal aus.
 
     Liefert (Starts als (cli, (Platz, Versuch)), Ausgabe, Bericht)."""
     _leser(monkeypatch, _stand(_zeile(prozent=10)))  # alle Konten frei
     # H5: Laufprotokoll und Befund-Akten des echten Rechners bleiben unberuehrt.
     monkeypatch.setattr(gc.lauf_log, "_RUNTIME_DIR", welt / "runtime")
-    monkeypatch.setattr(gc, "_ausfall_akten", lambda *a, **kw: None)
+    if akten is None:
+        monkeypatch.setattr(gc, "_ausfall_akten", lambda *a, **kw: None)
+    else:
+        import befunde
+        monkeypatch.setattr(gc, "_ausfall_akten", _ECHTE_AUSFALL_AKTEN)
+        monkeypatch.setattr(befunde, "akten_ort", lambda *a, **kw: contextlib.nullcontext())
+        monkeypatch.setattr(befunde, "fuege_ausfall", lambda **kw: akten.append(kw))
     monkeypatch.setattr(pr, "lies_sperren", lambda *a, **kw: {})
     zugaenge = lambda: _paare([A, B, C])
     monkeypatch.setattr(gc, "zugangsliste", lambda fn=None: zugaenge())
@@ -211,7 +219,7 @@ def _treue_check(monkeypatch, welt, capsys, ausfaelle):
         pruefer_override=["1=%s:%s" % C], papier_datei=[str(konzept), str(plan)],
         _karte_fn=lambda: KARTE, _drift_namen=[], _kandidaten_fn=zugaenge,
         _rotation_pfad=str(welt / "rotation.json"))
-    gc.cmd_check(args)
+    assert gc.cmd_check(args) == gc.EX_GO
     aus = capsys.readouterr()
     return starts, aus, json.loads(aus.out[aus.out.index("{"):])
 
@@ -242,6 +250,43 @@ def test_waechter_ausfall_einmal_wiederholt_dann_naechster(monkeypatch, welt, ca
     else:
         assert "agy" not in endpaar and len(starts) == 4, (starts, endpaar)
     assert all(f["verdict"] == "GO" for f in bericht["findings"])
+
+
+def test_geheilter_waechter_ausfall_bleibt_im_bericht(monkeypatch, welt, capsys):
+    import pruefer_rotation
+    sperren, akten = [], []
+    monkeypatch.setattr(pruefer_rotation, "merke_sperre",
+                        lambda *a, **kw: sperren.append(a) or (False, None))
+    _, _, bericht = _treue_check(monkeypatch, welt, capsys, 1, akten=akten)
+    (alt,) = bericht["verworfene_befunde"]
+    assert alt["cli"] == "agy" and alt["abbruch_grund"] == "agy_waechter_ausfall"
+    assert len(akten) == 1
+    assert bericht["ausfall_statistik"]["s5_zaehler"] == 1
+    assert bericht["wechsel_historie"] == [] and not sperren
+
+
+def test_waechter_liste_braucht_genau_zwei_papiere(monkeypatch, tmp_path):
+    job, papiere = _papiere(tmp_path)
+    erstes, zweites = [str(p) for p in papiere]
+    for liste in ([erstes], [erstes, erstes], [erstes, zweites, str(job / "nachbar.md")]):
+        monkeypatch.setenv(gate.TREUE_ENV, json.dumps(liste))
+        assert _urteil(job, "read_file", {"Path": erstes}), liste
+
+
+def test_wiederholung_zaehlt_nicht_als_ersatz(monkeypatch, tmp_path):
+    import spuren_backend
+
+    def huelle(platz, versuch, modell):
+        return {"extra": {"metadata": {
+            "pruefung_id": "p", "pruef_art": "treue", "pruef_runde": "1", "cli": "c",
+            "model": modell, "pruef_platz": platz, "pruef_versuch": versuch}}}
+
+    # Platz 0: A, A wiederholt, B ersetzt. Platz 1: C, D ersetzt.
+    daten = [huelle("0", "0", "A"), huelle("0", "1", "A"), huelle("0", "2", "B"),
+             huelle("1", "0", "C"), huelle("1", "1", "D")]
+    monkeypatch.setattr(pruef_runden, "git_orte", lambda start=None: (tmp_path, tmp_path))
+    monkeypatch.setattr(spuren_backend, "laeufe_der_welle", lambda *a, **kw: (daten, False))
+    assert pruef_runden.messen("42")["nebenzahlen"]["ersatz_versuche"] == 2
 
 
 def test_wahl_nimmt_agy_nur_fuer_treue():
