@@ -49,8 +49,10 @@ Jeder Fehler und ein fehlendes/leeres CommandLine -> deny. Ohne den
 Schalter bleibt das Verhalten unveraendert. Grund (E1a, agy 1.5.23): der Pruefer-Lauf traegt
 `command(*)`, der Schutz liegt allein hier.
 
-Zeitgrenze: 15 s in .agents/hooks.json (Quelle: codex_haken_einrichten.py 10 s + 5 s
-Windows-Python-Startreserve; Konsequenz: bei Ueberschreitung meldet agy einen Hook-Fehler).
+Zeitgrenze: 45 s in .agents/hooks.json (Quelle: laengster gemessener Rechner-Haenger 28,0 s
+unter 311.667 Haken-Aufrufen, 28.12. bis 02.01., #6530, dazu Reserve; Konsequenz: in einem
+Haenger Wartezeit statt Ausfall; bei Ueberschreitung laesst agy den Aufruf durch, dann gelten
+die --settings-Sperren).
 """
 import json
 import os

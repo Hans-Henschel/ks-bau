@@ -21,7 +21,7 @@
           {
             "type": "command",
             "command": "python ../scripts/hooks/agy_gate_adapter.py",
-            "timeout": 15
+            "timeout": 45
           }
         ]
       },
