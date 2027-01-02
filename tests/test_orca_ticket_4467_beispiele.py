@@ -120,6 +120,8 @@ class Welt(Fake):
 
     # ---- gh: nur Aufruf-Protokoll und ein kleiner Ticket-Zustand ----
     def gh(self, *args):
+        if args[:2] == ("repo", "view"):                      # #6506: Namensabfrage vor der PR-Suche
+            return json.dumps({"nameWithOwner": args[2] if args[2] != "--json" else "Hans-Henschel/kalter-stern"})
         self.calls.append(("gh", *args))
         if args[:2] == ("pr", "list"):
             return json.dumps(self.prs)

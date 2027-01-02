@@ -2505,6 +2505,12 @@ class _AltEndeNaht:
     def __getattr__(self, name):
         return getattr(self._naht, name)
 
+    @property
+    def antrags_repo(self):
+        """#6506: Repo der PR-Suche ohne Code-Seite, ausdruecklich statt ueber den Arbeitsordner."""
+        from welle_merge import TICKET_REPO
+        return TICKET_REPO
+
     def git(self, *args, **kw):
         from ticket_sitzung import PAPIER_PROJEKT
         if "cwd" not in kw:
@@ -5068,7 +5074,8 @@ def _orca_rest_raeumen(naht, nr, eintrag, vorbereitet="Ticket zu, Zweig gesicher
 def _herkunft_pruefen(naht, haupt, repo):
     """GitHub-Host UND erwarteter Eigentuemer/Repo vor jedem Mehrseiten-Push."""
     herkunft = naht.git("remote", "get-url", "origin", cwd=haupt).stdout.strip()
-    if re.fullmatch(rf"(?:https://(?:[^/@]+@)?|ssh://git@|git@)github\.com[/:]{re.escape(repo)}(?:\.git)?/?",
+    namen = "|".join(re.escape(r) for r in wurzeln.code_repo_varianten(repo))
+    if re.fullmatch(rf"(?:https://(?:[^/@]+@)?|ssh://git@|git@)github\.com[/:](?:{namen})(?:\.git)?/?",
                     herkunft, re.IGNORECASE) is None:
         raise Abbruch(f"Repo {haupt}: Herkunft nicht {repo}; nichts geaendert")
 
@@ -7230,6 +7237,10 @@ def _gemergte_ticket_prs(naht, nr, repo=None):
     bis die Antwort nachweislich vollstaendig ist (keine feste Treffer-Kappe).
     """
     limit = 30
+    # #6506: auch ohne `repo` den aktuellen Code-Repo-Namen nennen, sonst sucht gh unter dem origin-Namen.
+    name = wurzeln.repo_name_aktuell(repo or None, lambda args: naht.gh(*args), fehler=Abbruch)
+    if repo or len(wurzeln.code_repo_varianten(name)) > 1:      # andere Repos ohne `repo`: wie bisher am cwd
+        repo = name
     while True:
         prs = json.loads(naht.gh("pr", "list", "--state", "merged", "--search",
             f"head:ticket/{nr}-", "--limit", str(limit), "--json",
@@ -7883,7 +7894,10 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
         # Eine gelesene Landung ist ein positiver Beleg. Ihr Fehlen ist nur
         # bei vollstaendigen Kommentaren belegt, sonst koennte sie im Ausfall liegen.
         landung = fehlt
-    code_prs = teile.lesen("Code-Antraege", lambda: _gemergte_ticket_prs(naht, nr, code.repo if code else None))
+    # #6506: Ohne Code-Seite gilt `antrags_repo` der Naht (Alt-Ende aus ks-bau: das Ticket-Repo). Ohne Angabe
+    # fragte die Namensabfrage am Code-Repo, und die Umleitung in `_AltEndeNaht.gh` griffe nicht mehr.
+    code_prs = teile.lesen("Code-Antraege", lambda: _gemergte_ticket_prs(
+        naht, nr, code.repo if code else getattr(naht, "antrags_repo", None)))
     papier_prs = fehlt
     if code is not None:
         TICKET_REPO = teile.lesen("Import TICKET_REPO", lambda: _praxis_import("welle_merge").TICKET_REPO)
@@ -11499,9 +11513,11 @@ def fern_teilzustand(naht, umgebung, nr, vorher, fernzustand=None, *, repo="kalt
 
 
 KS_KENNUNG = "github.com/Hans-Henschel/kalter-stern"
-KS_BAU_KENNUNG = "github.com/Hans-Henschel/ks-bau"
+KS_BAU_KENNUNG = "github.com/" + wurzeln.CODE_REPO
+# #6506: Orca meldet den Klon unter dem Namen seiner origin-Adresse.
+KS_BAU_KENNUNGEN = tuple("github.com/" + r for r in wurzeln.code_repo_varianten(wurzeln.CODE_REPO))
 KS_BAU_KLON_HANDGRIFFE = (
-    'Am Ziel klonen: gh repo clone Hans-Henschel/ks-bau "<Ablage>/ks-bau/_haupt"\n'
+    f'Am Ziel klonen: gh repo clone {wurzeln.CODE_REPO} "<Ablage>/ks-bau/_haupt"\n'
     'Vorhandenen Klon in Orca anmelden: orca repo add --path "<Ablage>/ks-bau/_haupt"')
 
 
@@ -11528,7 +11544,7 @@ def fern_code_klon(naht, rechner, nr, worktrees, *, klon=None, repo=None, start=
             if r["id"] in herkunft and herkunft[r["id"]] != kennung:
                 raise ValueError("Repo-Id mit mehreren Herkuenften")
             herkunft[r["id"]] = kennung
-        ks_bau_fehlt = KS_BAU_KENNUNG not in herkunft.values()
+        ks_bau_fehlt = not set(KS_BAU_KENNUNGEN).intersection(herkunft.values())
         alte, neue = [], []
         for e in (worktrees if worktrees is not None else []):
             pfad = e["path"].replace("\\", "/").rstrip("/")
@@ -11555,7 +11571,8 @@ def fern_code_klon(naht, rechner, nr, worktrees, *, klon=None, repo=None, start=
                     r"(?:refs/heads/)?ticket/" + re.escape(str(nr)) + r"-.+", zweig):
                 raise ValueError(f"Ticket-Ordner {e['path']}: Zweig fehlt, ist unlesbar oder passt nicht zu #{nr}; "
                                  "Ordner am Ziel ansehen (laufender Rebase, falscher Zweig)")
-        gefunden = {herkunft.get(e.get("repoId")) for e in ordner}
+        gefunden = {KS_BAU_KENNUNG if k in KS_BAU_KENNUNGEN else k
+                    for k in (herkunft.get(e.get("repoId")) for e in ordner)}
         if not gefunden.issubset({KS_KENNUNG, KS_BAU_KENNUNG}) or len(gefunden) > 1:
             raise ValueError("Ticket-Herkunft unbekannt oder aus beiden Repos")
     except (Abbruch, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -11631,6 +11648,7 @@ def klon_pfad(naht, rechner, kennung=KS_KENNUNG, _repos=None, *, leer_erlaubt=Fa
         return daten[rechner]["klon"]
     hinweis = f"Orca-Anmeldung berichtigen (Rechner {rechner}); nichts geaendert"
     kandidaten = []
+    kennungen = KS_BAU_KENNUNGEN if kennung == KS_BAU_KENNUNG else (kennung,)
     try:
         repos = naht.orca("repo", "list", "--environment", rechner)["repos"] if _repos is None else _repos
         if not isinstance(repos, list):
@@ -11638,7 +11656,7 @@ def klon_pfad(naht, rechner, kennung=KS_KENNUNG, _repos=None, *, leer_erlaubt=Fa
         treffer, ticket_repos, sichtbar = [], [], []
         for repo in repos:
             identitaet = repo.get("gitRemoteIdentity") or {}
-            if identitaet.get("canonicalKey") != kennung:
+            if identitaet.get("canonicalKey") not in kennungen:
                 continue
             pfad = repo["path"]
             if not isinstance(pfad, str) or not pfad.strip():

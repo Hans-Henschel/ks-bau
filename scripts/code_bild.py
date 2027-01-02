@@ -1613,8 +1613,11 @@ def marken_quellen(root, args, luecken):
     for c in issue["comments"]:
         quellen.append(dict(datei="gh:issue/%d#comment-%s" % (nr, c["id"]), praefix="", zeit=c["createdAt"],
                             text=c["body"], art="issue"))
+    # gh laeuft hier mit der geerbten Umgebung: `gh pr list` folgt `GH_REPO`, `gh repo view` ohne Angabe nicht.
+    repo = wurzeln.repo_name_aktuell(os.environ.get("GH_REPO") or None, lambda args: gh_json(root, *args),
+                                     ordner=root, fehler=ZiehFehler)
     prs = gh_json(root, "pr", "list", "--state", "all", "--search", "head:ticket/%d" % nr,
-                  "--limit", str(PR_GRENZE), "--json", "number,headRefName")
+                  "--limit", str(PR_GRENZE), "--json", "number,headRefName", "--repo", repo)
     if len(prs) >= PR_GRENZE:
         luecken.append(dict(datei="gh:issue/%d" % nr, zeile=0, grund="PR-Liste an der Grenze %d: evtl. unvollständig" % PR_GRENZE))
     for eintrag in prs:

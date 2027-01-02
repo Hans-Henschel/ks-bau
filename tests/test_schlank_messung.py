@@ -200,6 +200,21 @@ def http_events(events, weitere_seite=False):
     return "HTTP/2.0 200 OK%s\r\nContent-Type: application/json\r\n\r\n%s" % (link, json.dumps(events))
 
 
+NAMENS_ANTWORT = json.dumps({"nameWithOwner": "Hans-Henschel/ks-bau"})
+
+
+@pytest.fixture(autouse=True)
+def _repo_name_nicht_gemerkt():
+    sm.wurzeln._REPO_GEMERKT.clear()
+    yield
+    sm.wurzeln._REPO_GEMERKT.clear()
+
+
+def leer_gh(args):
+    """Jede Antwort ausser der Namensabfrage (#6506) ist leer."""
+    return NAMENS_ANTWORT if args[:2] == ["repo", "view"] else ""
+
+
 class GhAttrappe:
     """Antwortet auf `pr list --search merged:A..B` aus einer festen PR-Liste; --limit wird gekappt wie bei gh.
 
@@ -224,6 +239,8 @@ class GhAttrappe:
         return [p for p in self.alle if (self._stand(p) > tag if op == ">" else self._stand(p) >= tag)]
 
     def __call__(self, args):
+        if args[:2] == ["repo", "view"]:                      # #6506: Namensabfrage vor der Suche
+            return NAMENS_ANTWORT
         self.aufrufe.append(args)
         if args[0] == "api":
             assert args[args.index("--method") + 1] == "GET"
@@ -802,7 +819,7 @@ def test_unlesbare_rebase_marken_mehrere_prs_und_wochen_werden_gezaehlt():
 
 @pytest.mark.parametrize("json_ausgabe", [False, True])
 def test_main_landungs_abriss_liefert_wochen_und_bisherigen_fehlerexit(monkeypatch, capsys, json_ausgabe):
-    monkeypatch.setattr(sm, "_gh", lambda args: "")
+    monkeypatch.setattr(sm, "_gh", leer_gh)
     monkeypatch.setattr(sm, "_git", lambda args, cwd=None: "")
     args = ["--von", "2026-10-12", "--bis", "2026-10-22"] + (["--json"] if json_ausgabe else [])
     assert sm.main(args) == 2
@@ -873,7 +890,7 @@ def test_volle_woche_bleibt_voll_und_laufende_woche_wird_teilwoche():
 
 
 def test_teilwoche_auch_bei_landungs_abriss_sichtbar():
-    e = sm.messen(date(2026, 10, 15), date(2026, 10, 18), gh=lambda args: "",
+    e = sm.messen(date(2026, 10, 15), date(2026, 10, 18), gh=leer_gh,
                   git=lambda args, cwd=None: "", lesen=lesen_fest({}), heute=date(2026, 10, 22))
     t = sm.text(e)
     assert "2026-W42 (2026-10-15..2026-10-18, Teilwoche)" in t

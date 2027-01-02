@@ -619,7 +619,7 @@ def ci_parse(roh):
     return {"zaehlung": zaehlung, "laeufe": laeufe, "letzter_aussagekraeftiger": aussage[0] if aussage else None}
 
 
-BAU_REPO = "Hans-Henschel/ks-bau"
+BAU_REPO = wurzeln.CODE_REPO
 
 
 def tests_ci_befehl():

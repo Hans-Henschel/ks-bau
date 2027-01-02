@@ -19,6 +19,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import langfuse_modell_bericht as mb  # noqa: E402
 import spuren_backend as sb  # noqa: E402
+import wurzeln  # noqa: E402
 from ticket_sitzung import _projekt_repo, WERKZEUG_PROJEKT, PAPIER_PROJEKT  # noqa: E402
 from welle_merge import _gh_json, _rollup_rot  # noqa: E402
 
@@ -163,11 +164,13 @@ def gh(args):
 def prs_holen(repo, nummern, *, juengste=None, von=None, kopfseite=False, suchkopf=True):
     """Explizite Tickets vollstaendig suchen, sonst zeitlich begrenzter Cursor."""
     if nummern:
+        # #6506: nur die Suche braucht den aktuellen Namen; der Cursor-Abruf folgt der Umleitung.
+        such_repo = wurzeln.repo_name_aktuell(repo, gh, fehler=QuellenFehler)
         result = []
         for nr in nummern:
             limit = 30  # Vorbild orca_ticket._gemergte_ticket_prs: gh-Standardseite.
             while True:
-                rows = gh(["pr", "list", "--repo", repo, "--state", "merged", "--search",
+                rows = gh(["pr", "list", "--repo", such_repo, "--state", "merged", "--search",
                            f"head:ticket/{nr}-", "--limit", str(limit), "--json",
                            "number,headRefName,mergedAt"])
                 if not isinstance(rows, list):
