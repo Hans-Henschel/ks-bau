@@ -1515,7 +1515,7 @@ def waehle_pairing(key, pruefer_override=None, kandidaten_fn=None,
     if len(pairing) < anzahl:
         kontingent_bis = _nicht_pruefbar_ausschluss(statistik, anzahl)
         # Leere Konten schon besetzter Familien schliessen die Luecke nicht;
-        # ein Smoke-Merker der fehlenden Familie allein verhindert Zen nicht.
+        # ein Nachrang-Merker der fehlenden Familie allein verhindert Zen nicht.
         passend_leer = any(
             fam not in (statistik.get("familien") or ())
             for _cli, _model, fam, _bis in statistik.get("kontingent_leer") or [])
@@ -4325,9 +4325,6 @@ def _merke_kontingent_sperren(findings, verworfen=None, pfad=None, melder=None,
             if (f.get("strukturierter_fehler_art") == "provider"
                     and (f.get("strukturierter_fehler_text") or "").startswith(beleg)):
                 text += "\n" + f["strukturierter_fehler_text"]
-            if kto in gesehen:
-                f.update(gesehen[kto])
-                continue
             info = {}
             dauer = adapter_puls.reset_dauer_s(text)
             ok, bis = pruefer_rotation.merke_sperre(
@@ -4356,6 +4353,11 @@ def _merke_kontingent_sperren(findings, verworfen=None, pfad=None, melder=None,
                           "(kein Ausschluss)." % (kto, fenster, rueckkehr))
                 melder(zeile)
                 meldungen.append(zeile)
+        # Spaetere Anbieterzeiten gelten auch fuer vorherige Absage-Befunde.
+        for f in befunde:
+            kto = konto(f.get("model"), cli=f.get("cli"))
+            if kto in gesehen and ist_anbieter_absage(f)[0] and not ist_gleichzeitig_bremse(f):
+                f.update(gesehen[kto])
         # #6084 W-MW-12c: Erfolg am Ende schlaegt verworfene Absagen,
         # aber nicht eine Absage unter den Endbefunden desselben Kontos.
         abgesagt = {konto(f.get("model"), cli=f.get("cli")) for f in endbefunde

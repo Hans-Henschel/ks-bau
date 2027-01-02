@@ -764,9 +764,11 @@ def merke_sperre(konto, grund="", beleg="", dauer_s=None, pfad=None,
         if (alt and grund == GRUND_BREMSE and alt.get("grund") != GRUND_BREMSE
                 and (alt.get("bis") is None or float(alt["bis"]) > jetzt)):
             return True, alt["bis"]
-        if (alt and limit_info is None and bis is not None
-                and float(alt.get("bis") or 0) >= bis):
-            return True, alt["bis"]
+        if (alt and alt.get("bis") is not None and float(alt["bis"]) > jetzt
+                and (bis is None or (limit_info is None and float(alt["bis"]) >= bis))):
+            if grund == GRUND_BREMSE:
+                return True, alt["bis"]
+            bis = alt["bis"]
         from ausfall_beleg import schwaerze
         eintrag = dict(alt or {})
         eintrag.update(bis=bis, grund=str(grund or ""), beleg=schwaerze(beleg)[:400])

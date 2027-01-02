@@ -38,10 +38,55 @@ def _stand_leer(grenze, welt, reset):
         *a, **dict(kw, jetzt=ks.merker_zeit(welt["uhr"]["t"]))))
 
 
-def test_limit_beleg_ohne_eigene_uhr(welt, monkeypatch, tmp_path):
+@pytest.mark.parametrize("r3_fall", ("anbieterzeit", "ohne-reset", "kuerzer"))
+def test_limit_beleg_ohne_eigene_uhr(welt, monkeypatch, tmp_path, r3_fall):
     """E1: Anbieterzeit ungekappt, sonst None; Erfolg erhaelt Melde-/Aktenfelder."""
     import build
     import go_nachpruefung as gn
+
+    # #6084 W-MW-12c Runde 3: spaetere Anbieterzeit ergaenzt alle Befunde.
+    if r3_fall == "anbieterzeit":
+        pfad = str(tmp_path / "spaetere-anbieterzeit.json")
+        frueh, spaet = finding(), finding(LEER + " Resets in 5 days")
+        gc._merke_kontingent_sperren([spaet], verworfen=[frueh], pfad=pfad,
+                                    jetzt=START, melder=lambda t: None)
+        assert pr.lies_sperren(pfad)["commandcode"]["bis"] == START + 5 * TAG
+        assert pr.lies_sperren(pfad)["commandcode"]["fenster_ende"] == START + 5 * TAG
+        for f in (frueh, spaet):
+            # #6084 W-MW-12c: Befundformat hat Minutenpraezision, Merker oben exakt.
+            assert f["fenster_ende"] == gc._iso_kurz(START + 5 * TAG)
+
+    # Ohne neue Zeit bleibt nur eine noch laufende Anbieterzeit erhalten.
+    # Grund, Beleg und seit werden auch ohne limit_info erneuert.
+    if r3_fall == "ohne-reset":
+        for mit_info in (False, True):
+            pfad = str(tmp_path / ("erneuert-%s.json" % mit_info))
+            for zeit, dauer, erwartet in (
+                    (START, TAG, START + TAG),
+                    (START + 60, None, START + TAG),
+                    (START + TAG + 60, None, None)):
+                welt["uhr"]["t"] = zeit
+                info = {} if mit_info else None
+                assert pr.merke_sperre(
+                    "commandcode", grund="kontingent_erschoepft",
+                    beleg=str(zeit), dauer_s=dauer, pfad=pfad,
+                    jetzt=zeit, limit_info=info, melder=lambda t: None) == (True, erwartet)
+                eintrag = pr.lies_sperren(pfad)["commandcode"]
+                assert eintrag["seit"] == zeit
+                assert eintrag["grund"] == "kontingent_erschoepft"
+                assert eintrag["beleg"] == str(zeit)
+                assert eintrag["bis"] == erwartet
+
+    if r3_fall == "kuerzer":
+        welt["uhr"]["t"] = START + 60
+        pfad = str(tmp_path / "kuerzere-zeit.json")
+        pr.merke_sperre("commandcode", dauer_s=TAG, pfad=pfad, jetzt=START)
+        pr.merke_sperre("commandcode", grund="neuer Beleg", beleg="erneuert",
+                       dauer_s=60, pfad=pfad, jetzt=START + 60)
+        eintrag = pr.lies_sperren(pfad)["commandcode"]
+        assert eintrag["bis"] == START + TAG
+        assert eintrag["seit"] == START + 60
+        assert eintrag["grund"] == "neuer Beleg" and eintrag["beleg"] == "erneuert"
 
     # #6084 W-MW-12c: keine Ersatzuhr/Kappung, kein Sondergrund.
     # Anders als Rueckkehr-eine-Regel treibt dies die echten Schreiber.
@@ -142,6 +187,24 @@ def test_limit_beleg_ohne_eigene_uhr(welt, monkeypatch, tmp_path):
 
 def test_probe_mit_hinweis_aus_messung(welt, monkeypatch):
     """E1: Probe startet bewusst; Hinweis nennt nur den gemessenen Reset."""
+    # #6084 W-MW-12c Runde 3: Meldung folgt dem wirksamen Rang.
+    merke(welt, A, LEER)
+    with monkeypatch.context() as grenze:
+        grenze.setitem(welt["uhr"], "t", START + 60)
+        for messzeit, hinten in ((START + 30, False), (START - 30, True)):
+            grenze.setitem(welt["stand"], "zeilen", [
+                beispiele.zeile("Command Code", 40, messzeit, START + TAG)])
+            for weg in ("kandidaten", "wahl_reihe"):
+                meldungen = []
+                kw = dict(kandidaten_fn=lambda: [dict(cli=A[0], model=A[1])],
+                          kontingent=ks.lies(), rotation_pfad=welt["pfad"],
+                          melder=meldungen.append)
+                if weg == "kandidaten":
+                    es.kandidaten("bauer", **kw)
+                else:
+                    es.wahl_reihe("bauer", **kw)
+                assert any("commandcode" in t and "stehen HINTEN" in t
+                           for t in meldungen) == hinten, (weg, messzeit, meldungen)
     merke(welt, A, LEER)
     monkeypatch.setattr(mr, "pruefe_modellname", lambda *a: (True, ""))
     monkeypatch.setattr(gc, "familien_drift_melder", lambda **kw: None)
@@ -202,6 +265,34 @@ def test_konsumenten_ohne_sonderausschluss(welt, monkeypatch, tmp_path, capsys):
     import praxis_lauf as pl
     import cockpit_quellen as cq
     from test_kontingent_wahl import _ersatz_entscheidung, _report, _finding
+
+    # #6084 W-MW-12c Runde 3: echter Zieh-Weg einschliesslich reihum:
+    # zuletzt gebremst benutzt bleibt vor unbenutzt leer gemerkt.
+    import importlib
+    from pathlib import Path
+    with monkeypatch.context() as grenze:
+        grenze.syspath_prepend(str(Path(build.__file__).parent / "bench" / "pruefreihe2"))
+        pb = importlib.import_module("pruefgut_bau")
+        pfad = str(tmp_path / "pruefgut-rang.json")
+        grenze.setenv(pr.SPEICHER_ENV, pfad)
+        gc._merke_kontingent_sperren(
+            [finding(), dict(finding(beispiele.BREMSE), cli=B[0], model=B[1])],
+            pfad=pfad, jetzt=START, melder=lambda t: None)
+        pr.merke("claude", [B], pfad=pfad, melder=lambda t: None)
+        original_kandidaten = es.kandidaten
+
+        def rank_kandidaten(rolle, **kw):
+            return original_kandidaten(
+                rolle, kandidaten_fn=lambda: [dict(cli=c, model=m) for c, m in (A, B)],
+                kontingent=False, **kw)
+
+        grenze.setattr(es, "kandidaten", rank_kandidaten)
+        grenze.setattr(pb, "h4b_frei", lambda m: True)
+        kandidaten = pb._rotation_kandidaten()
+        assert {k["konto"]: k.get("rang_sperre") for k in kandidaten} == {
+            "commandcode": 2, "openai": 1}
+        wahl = pb.modell_aus_rotation("claude")
+        assert (wahl["cli"], wahl["model"]) == B
 
     # Messung leer: nur Messreset, niemals eine spaetere Merkerzeit.
     merke(welt, A, LEER)
