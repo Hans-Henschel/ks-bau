@@ -134,3 +134,7 @@
    weg (1660, 8212, 'python.exe', 'running', 31, 0, 5)
    weg (8212, 4160, 'python.exe', 'running', 4, 0, 3)
    weg (7928, 2560, 'provtool.exe', 'running', 21, 0, 6)
+02:35:53 cpu=100.0 frei_mb=12643 swap%=15.1 n=159 runner={'Runner.Worker.exe': (3580, 'running', 5), 'Runner.Listener.exe': (7540, 'running', 2)}
+   weg (1128, 4944, 'MpCmdRun.exe', 'running', 11, 0, 5)
+   weg (5244, 3668, 'DefenderAiPlatformHost.exe', 'running', 7, 0, 2)
+   weg (3668, 956, 'MpDefenderCoreService.exe', 'running', 33, 1, 11)
