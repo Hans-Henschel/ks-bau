@@ -46,7 +46,7 @@ Die Go-Prüfung läuft immer mit, ohne Pflicht-Schalter. Die optionale oberste L
 Sperren-Go: 2026-12-28 sha:0123456789ab „ja, genau diese Änderung“ https://github.com/Hans-Henschel/kalter-stern/issues/5801#issuecomment-123
 ```
 
-Das Datum muss ein echtes Kalenderdatum sein, der Abdruck genau zwölf kleine Hex-Zeichen, der geglättete Wortlaut mindestens zwei Zeichen lang. Gerade doppelte Anführungszeichen sind ebenfalls erlaubt, ebenso `/pull/<nr>#issuecomment-<nr>`. Ungültige Form ist Exit 2 mit Zeilenangabe. Ein fremdes Repo im sonst formgültigen Link ergibt R3.
+Das Datum muss ein echtes Kalenderdatum sein, der Abdruck genau zwölf kleine Hex-Zeichen, der geglättete Wortlaut mindestens zwei Zeichen lang oder ein einzelner Buchstabe oder eine einzelne Ziffer (auch „1“ gilt als Hans' Wort). Gerade doppelte Anführungszeichen sind ebenfalls erlaubt, ebenso `/pull/<nr>#issuecomment-<nr>`. Ungültige Form ist Exit 2 mit Zeilenangabe. Ein fremdes Repo im sonst formgültigen Link ergibt R3.
 
 Im verlinkten Kommentar zählt der Wortlaut nur vollständig zwischen Anführungszeichen (`„“`, `""`, `“”`, `«»`; Leerraum geglättet, `sha:`-Kennungen zählen nicht mit). `wort_im_kommentar()` ist dafür im Ziel-Karten-Haken gespiegelt; ein Test hält beide gleich.
 
