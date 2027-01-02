@@ -18,3 +18,7 @@
 01:18:30 4396 > tests/test_verteiler.py::test_genannte_ablage_und_git_reisen_nicht_mit[_runtime/verteiler/status/lauf.json]
 01:18:33 4396 < tests/test_verteiler.py::test_genannte_ablage_und_git_reisen_nicht_mit[_runtime/verteiler/status/lauf.json]
 01:18:33 4396 > tests/test_verteiler.py::test_genannte_ablage_und_git_reisen_nicht_mit[.git]
+01:18:37 4396 < tests/test_verteiler.py::test_genannte_ablage_und_git_reisen_nicht_mit[.git]
+01:18:37 4396 > tests/test_verteiler.py::test_genannte_ablage_und_git_reisen_nicht_mit[.git/config]
+01:18:41 4396 < tests/test_verteiler.py::test_genannte_ablage_und_git_reisen_nicht_mit[.git/config]
+01:18:41 4396 > tests/test_verteiler.py::test_genannte_ablage_und_git_reisen_nicht_mit[unter/.git/config]
