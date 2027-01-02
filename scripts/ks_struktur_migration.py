@@ -332,7 +332,8 @@ def orca_schliessen():
 
 def _orca_starten(naht):
     try:
-        naht.prozess([*ot.ORCA_BEFEHL, "open"], None, zeit=ORCA_OEFFNEN_S)
+        # `--environment local`: sonst leitet `ORCA_ENVIRONMENT` den Aufruf auf einen anderen Rechner.
+        naht.prozess([*ot.ORCA_BEFEHL, "open", "--environment", "local"], None, zeit=ORCA_OEFFNEN_S)
     except (ot.Abbruch, OSError, subprocess.SubprocessError) as exc:
         sag("Hinweis: orca open: %s" % exc)     # ob Orca da ist, entscheidet die Abfrage danach
 
@@ -1528,7 +1529,7 @@ def lies_journal(projekt):
     return j
 
 
-def lies_umzug(projekt, nach):
+def lies_umzug(projekt, nach, schliessen=False):
     """Orte, Journal und Platte. Massstab fuer eine Grundkopie ist ein echter Klon (`.git`-Ordner)."""
     for p in PROJEKTE:
         orte_paar(p, "0")       # wirft, wenn kein neuer Ort ableitbar ist (auch bei abweichendem Dach)
@@ -1543,20 +1544,21 @@ def lies_umzug(projekt, nach):
     if not wurzeln.ordner_steht(os.path.join(u.steht, ".git")):
         raise Vorbedingung("%s ist kein echter Klon (kein .git-Ordner)" % u.steht, "von Hand klaeren")
     if not u.fertig:
-        pruefe_reihenfolge(projekt, nach)
+        pruefe_reihenfolge(projekt, nach, schliessen)
     return u
 
 
-def pruefe_reihenfolge(projekt, nach):
+def pruefe_reihenfolge(projekt, nach, schliessen=False):
     """Nach neu erst `ks-bau`, zurueck erst `kalter-stern`."""
     if nach == "neu" and projekt == wurzeln.PAPIER_ORDNERNAME:
         alt, neu = grundkopie_paar(wurzeln.CODE_ORDNERNAME)
         if wurzeln.pfad_steht(alt) or not wurzeln.pfad_steht(os.path.join(neu, ".git")):
-            raise Vorbedingung("erst ks-bau umbenennen", befehl_umbenennen(wurzeln.CODE_ORDNERNAME, nach))
+            raise Vorbedingung("erst ks-bau umbenennen",
+                               befehl_umbenennen(wurzeln.CODE_ORDNERNAME, nach, schliessen=schliessen))
     if nach == "alt" and projekt == wurzeln.CODE_ORDNERNAME:
         if wurzeln.pfad_steht(os.path.join(grundkopie_paar(wurzeln.PAPIER_ORDNERNAME)[1], ".git")):
             raise Vorbedingung("erst kalter-stern zurueckholen",
-                               befehl_umbenennen(wurzeln.PAPIER_ORDNERNAME, nach))
+                               befehl_umbenennen(wurzeln.PAPIER_ORDNERNAME, nach, schliessen=schliessen))
 
 
 def befehl_umbenennen(projekt, nach, bekannt=(), schliessen=False):
@@ -1995,8 +1997,9 @@ def repo_teil(eintrags_id):
 def lies_orca_angaben(naht, u):
     """Vor der ersten Wirkung: Ticket-Nummer, Anzeigename und Eltern (als Pfad) jedes Eintrags des bewegten
     Repos, dazu die Eltern der Kinder aus anderen Repos. Die Neuanmeldung vergibt eine neue Repo-Id und damit
-    neue, leere Eintraege. `repo`/`eltern_repo` None: das bewegte Repo. Ein Eltern-Eintrag, den die Liste
-    nicht mehr fuehrt, wird nicht uebernommen."""
+    neue, leere Eintraege. `repo`/`eltern_repo` None: das bewegte Repo. Nennt die Eltern-Id eine weggefallene
+    alte Id, gilt der bleibende Eintrag mit demselben Pfad; fuehrt die Liste auch den nicht, wird der Verweis
+    nicht uebernommen."""
     repo = lies_repos(naht, (u.quelle,)).get(ot.norm(u.quelle))
     if repo is None:
         return []
@@ -2007,10 +2010,19 @@ def lies_orca_angaben(naht, u):
         eigen = repo_teil(e["id"]) == repo["id"]
         eltern_id = e.get("parentWorktreeId")
         eltern = ot.worktree_pfad_teil(eltern_id)
-        eltern_repo = None if eltern is None or repo_teil(eltern_id) == repo["id"] else repo_teil(eltern_id)
+        traeger = None if eltern is None else repo_teil(eltern_id)
+        if eltern is not None and (traeger, ot.norm(eltern)) not in gefuehrt:
+            # Die Grundkopie zaehlt am Ziel-Pfad: ihr alter Eintrag nennt noch den anderen.
+            bleibend = {r for r, p in gefuehrt
+                        if ot.norm(umgesetzt(p, u, u.ziel)) == ot.norm(umgesetzt(eltern, u, u.ziel))}
+            if len(bleibend) == 1:
+                (traeger,) = bleibend
+        eltern_repo = None if eltern is None or traeger == repo["id"] else traeger
         if not eigen and (eltern is None or eltern_repo is not None):
             continue
-        if eltern is not None and (repo_teil(eltern_id), ot.norm(eltern)) not in gefuehrt:
+        if eltern is not None and not any(
+                r == traeger and ot.norm(umgesetzt(p, u, u.ziel)) == ot.norm(umgesetzt(eltern, u, u.ziel))
+                for r, p in gefuehrt):
             sag("Hinweis: Orca fuehrt den Eltern-Eintrag %s von %s nicht mehr; Verweis entfaellt"
                 % (eltern, e["path"]))
             eltern = eltern_repo = None
@@ -2373,7 +2385,7 @@ def _umbenennen(naht, projekt, nach, bekannt, ja_echt, schliessen):
         return 2
 
     try:
-        u = lies_umzug(projekt, nach)
+        u = lies_umzug(projekt, nach, schliessen)
         if u.fertig:
             sag("%s: nichts zu tun, Grundkopie steht unter %s" % (projekt, u.ziel))
             return 0

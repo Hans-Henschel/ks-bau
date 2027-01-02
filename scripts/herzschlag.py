@@ -472,6 +472,30 @@ def _zahlen_ordner(stempel=None):
     return je_nummer, unlesbar
 
 
+def _mit_altem_eintrag(agenten, ordner, ungefiltert):
+    """`agenten` (Antwort auf `path:<ordner>`), notfalls ergaenzt um die Chats am alten Eintrag. Nach dem
+    Umzug eines Projekts trifft `path:` nur den sichtbaren Eintrag; ein vorher geoeffneter Chat haengt am
+    ausgeblendeten (gemessen 2027-01-02). Nur wenn `path:` keinen Chat ausser beendeten nennt, liest
+    `ungefiltert()` (Ausgabe von `orca agent list --json`) und ordnet ueber den Pfadteil der `worktreeId`
+    zu. Eine unlesbare oder gekuerzte Antwort ist ein Fehler, nie "keine Sitzung". Ein Ordner ohne `.git`
+    ist kein Arbeitsbaum, ihn kann Orca nach keinem Umzug doppelt fuehren: keine Nachlese."""
+    if not os.path.lexists(os.path.join(ordner, ".git")) or any(isinstance(a, dict) and (a.get("orcaSessionId") or "").strip() and a.get("state") != "done"
+           for a in agenten):
+        return agenten
+    daten = json.loads(ungefiltert())
+    liste = daten.get("result", daten) if isinstance(daten, dict) else daten
+    if isinstance(liste, dict) and liste.get("truncated") is True:
+        raise HerzschlagFehler("Orca-Sitzungsliste unvollstaendig: truncated ist true")
+    gesucht = os.path.normcase(os.path.realpath(ordner))
+    am_ordner = []
+    for a in _agenten_aus_json(daten):
+        wid = a.get("worktreeId") if isinstance(a, dict) and a.get("hostId") == "local" else None
+        if (isinstance(wid, str) and "::" in wid
+                and os.path.normcase(os.path.realpath(wid.split("::", 1)[1])) == gesucht):
+            am_ordner.append(a)
+    return agenten + [a for a in am_ordner if a not in agenten]
+
+
 def _sitzung_fuer(nr, stempel=None):
     """(sitzung_id, grund) fuer Ticket-Ordner <Dach>/<nr> (alt oder neu); grund ist nur belegt, wenn None."""
     vorhanden = [p for p in (Path(d) / str(nr) for d in _ticket_daecher(stempel)) if _ordner_steht(p)]
@@ -487,6 +511,8 @@ def _sitzung_fuer(nr, stempel=None):
     p = _lauf(befehl, ORCA_SEKUNDEN, "orca agent list")
     try:
         agenten = _agenten_aus_json(json.loads(p.stdout))
+        agenten = _mit_altem_eintrag(agenten, ordner, lambda: _lauf(
+            [*_orca_weg(), "agent", "list", "--json"], ORCA_SEKUNDEN, "orca agent list").stdout)
     except json.JSONDecodeError as exc:
         raise HerzschlagFehler("orca agent list: Ausgabe unlesbar (%s)" % exc) from None
     sitzung = _sitzung_waehlen(agenten, alt_chats=alt_chats)

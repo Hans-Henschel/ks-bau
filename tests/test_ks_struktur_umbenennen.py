@@ -249,7 +249,10 @@ class Rechner:
             for pfad in pfade:
                 e = {"id": r["id"] + "::" + pfad, "path": pfad, "hostId": "local", "linkedIssue": None,
                      "displayName": os.path.basename(pfad), "displayNameMode": "automatic", "parentWorktreeId": None}
-                erg.append({**e, **self.meta.get(self.schluessel(e), {})})
+                e = {**e, **self.meta.get(self.schluessel(e), {})}
+                if r["id"] in self.versteckt:       # gemessen: ausgeblendet ohne Zweig und Kopf
+                    e.update(branch="", head="", displayName="_haupt")
+                erg.append(e)
         return erg
 
     def schluessel(self, eintrag):
@@ -886,6 +889,21 @@ def test_orca_angaben_der_baeume_bleiben_erhalten(umgebung, monkeypatch, capsys)
     del alt_fassung["orca_vorher"]
     pfad.write_text(json.dumps(alt_fassung), encoding="utf-8")
     assert zieh(r, "ks-bau") == 0
+
+
+def test_eltern_verweis_auf_alten_eintrag_bleibt_erhalten(umgebung, monkeypatch, capsys):
+    monkeypatch.setattr(sm, "ORCA_PAUSE_S", 0)
+    r = Rechner(umgebung)
+    code, neu = r.alt["ks-bau"], r.neu["ks-bau"]
+    sieben, acht = r.baeume["ks-bau"]
+    assert zieh(r, "ks-bau") == 0
+    # Ein Chat am alten Eintrag startet ein Kind: dessen Eltern-Id nennt das ausgeblendete Repo.
+    r.setze_angaben(neu, acht, parentWorktreeId="id-ks-bau::" + str(sieben))
+
+    capsys.readouterr()
+    assert zieh(r, "ks-bau", "alt") == 0
+    assert "Verweis entfaellt" not in text(capsys)
+    assert r.eintrag(code, acht)["parentWorktreeId"] == r.eintrag(code, sieben)["id"]
 
 
 @pytest.mark.parametrize("fall", ["eltern-schon-weg", "eltern-spaeter-weg", "neuere-angaben", "rueckweg-halb",

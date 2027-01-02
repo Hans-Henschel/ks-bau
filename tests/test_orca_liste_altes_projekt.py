@@ -3,13 +3,17 @@
 Testgrenze: faengt doppelte und uebrig gebliebene Eintraege in der lokalen und in der Liste eines anderen
 Rechners und das Wegwerfen ohne Beleg; faengt nicht die echte Orca-App. Orca ist nachgebaut.
 """
+import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 import ablage_zustand
+import herzschlag
 import orca_ticket as ot
 import ticket_sitzung
+import uebergabe_ziel
 
 KENNUNG = {"canonicalKey": "github.com/beispiel/ks"}
 
@@ -41,6 +45,30 @@ class Orca:
         if isinstance(self.repos, Exception):
             raise self.repos
         return {"repos": list(self.repos)}
+
+
+def alter_eintrag(repo, pfad, **mehr):
+    """Gemessene Form des Eintrags unter dem ausgeblendeten Repo: ohne Zweig und Kopf."""
+    return eintrag(repo, pfad, **{"branch": "", "head": "", "displayName": "_haupt", **mehr})
+
+
+class OrcaMitChats(Orca):
+    """`path:` trifft bei doppeltem Pfad nur den sichtbaren Eintrag (`neu`), `id:` genau den genannten."""
+
+    def __init__(self, eintraege, repos, chats=(), terminals=(), **mehr):
+        super().__init__(eintraege, repos, **mehr)
+        self.chats, self.terminals = list(chats), list(terminals)
+
+    def orca(self, *args, **kw):
+        if args[:2] not in (("agent", "list"), ("terminal", "list")):
+            return super().orca(*args, **kw)
+        self.aufrufe.append(args)
+        liste, art = (self.chats, "agents") if args[0] == "agent" else (self.terminals, "terminals")
+        if "--worktree" in args:
+            wahl, _, wert = args[args.index("--worktree") + 1].partition(":")
+            treffer = wert if wahl == "id" else "neu::" + wert
+            liste = [x for x in liste if x["worktreeId"] == treffer]
+        return {art: list(liste), "truncated": False, "hostScope": {"omittedHostIds": []}}
 
 
 def umgezogen(tmp_path):
@@ -214,3 +242,67 @@ def test_erlaubte_doppel_loesen_keinen_ausfall_aus(tmp_path, monkeypatch):
     with pytest.raises(ot.Abbruch):                 # das unerlaubte Doppel bricht weiter ab
         ot.lage_eintraege(listen, "Luecke")
     assert not listen.neu_ausgefallen and not geschrieben
+
+
+def test_alter_eintrag_ohne_zweigangabe_faellt_weg(tmp_path):
+    repos, _, _, baum = umgezogen(tmp_path)
+    neu = eintrag("neu", baum)
+    ohne_feld = {k: v for k, v in alter_eintrag("alt", baum).items() if k != "branch"}
+    for alt in (alter_eintrag("alt", baum), ohne_feld):
+        naht = Orca([neu, alt], repos)
+        assert ot.orca_liste(naht, beleg=True)["worktrees"] == [neu]
+
+        fern = Orca([], [{"id": "neu", "path": str(tmp_path / "f" / "neu"), "gitRemoteIdentity": KENNUNG},
+                         {"id": "alt", "path": str(tmp_path / "f" / "alt"), "hiddenAt": 1,
+                          "gitRemoteIdentity": KENNUNG}], fremd=[neu, alt])
+        assert ot.TicketOrdnerSuche(fern).liste("a")["worktrees"] == [neu]
+
+
+@pytest.mark.parametrize("selektor", [(), ("--environment", "a")])
+def test_chat_am_alten_eintrag_sperrt_das_raeumen(tmp_path, selektor):
+    repos, _, _, baum = umgezogen(tmp_path)
+    doppelt = [eintrag("neu", baum), alter_eintrag("alt", baum)]
+    chat = {"orcaSessionId": "s-alt", "state": "working", "worktreeId": doppelt[1]["id"]}
+    terminal = {"handle": "t-alt", "connected": True, "worktreeId": doppelt[1]["id"]}
+    naht = OrcaMitChats(doppelt, repos, [chat], [terminal], fremd=doppelt)
+
+    assert ot.Naht.sitzungen_im(naht, baum, selektor) == [chat]
+    if not selektor:
+        assert ot.Naht.terminale_im(naht, baum) == [terminal]
+
+    # Ohne Doppelung bleibt es bei dem einen `path:`-Aufruf.
+    einfach = OrcaMitChats(doppelt[:1], repos, fremd=doppelt[:1])
+    assert ot.Naht.sitzungen_im(einfach, baum, selektor) == []
+    assert [a for a in einfach.aufrufe if a[0] == "agent"] == [
+        ("agent", "list", *selektor, "--worktree", "path:" + str(baum))]
+
+    # Ist die Zusatz-Lesung nicht moeglich, heisst das nie "keine Sitzung".
+    class Ohne(OrcaMitChats):
+        def orca(self, *args, **kw):
+            if args[:2] == ("agent", "list") and "--worktree" not in args:
+                raise ot.OrcaAusfall("antwortet nicht")
+            return super().orca(*args, **kw)
+
+    with pytest.raises(ot.Abbruch):
+        ot.Naht.sitzungen_im(Ohne(doppelt, repos, fremd=doppelt), baum, selektor)
+
+
+def test_zustellung_findet_chat_am_alten_eintrag(tmp_path, monkeypatch):
+    baum = tmp_path / "worktrees" / "7"
+    baum.mkdir(parents=True)
+    (baum / ".git").write_text("gitdir: anderswo", encoding="utf-8")
+    chat = {"orcaSessionId": "s-alt", "state": "working", "hostId": "local",
+            "worktreeId": "alt::" + str(baum)}
+    fremd = {**chat, "orcaSessionId": "s-fremd", "worktreeId": "alt::" + str(tmp_path / "8")}
+
+    def lauf(befehl, *a):
+        liste = [] if "--worktree" in befehl else [fremd, chat]
+        return SimpleNamespace(stdout=json.dumps({"result": {"agents": liste}}))
+
+    monkeypatch.setattr(herzschlag, "_orca_weg", lambda: ["orca"])
+    monkeypatch.setattr(herzschlag, "_ticket_daecher", lambda stempel=None: [tmp_path / "worktrees"])
+    monkeypatch.setattr(herzschlag, "_lauf", lauf)
+    assert herzschlag._sitzung_fuer("7") == ("s-alt", None)
+
+    monkeypatch.setattr(uebergabe_ziel, "_lauf", lambda befehl, *a: lauf(befehl).stdout)
+    assert uebergabe_ziel._sitzung(herzschlag, ["orca"], baum, 4) is True
