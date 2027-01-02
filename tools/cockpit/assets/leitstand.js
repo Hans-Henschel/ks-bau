@@ -98,7 +98,8 @@
 
   function rechnen() {
     const a = aktiv();
-    z.sc = new Map(z.D.initiativen.map(i => [i.nr, Math.round(summe(a, r => r.val * treffer(i, r)))]));
+    // Alle Werte sind Vielfache von 0,1: eine Nachkommastelle hält Gleichstand trotz Gleitkomma.
+    z.sc = new Map(z.D.initiativen.map(i => [i.nr, Math.round(summe(a, r => r.val * treffer(i, r)) * 10) / 10]));
     z.ord = [...z.D.initiativen].sort((x, y) => z.sc.get(y.nr) - z.sc.get(x.nr) || bewegung(x, y));
   }
 
@@ -127,12 +128,16 @@
     return u.geparkt ? 'p' : u.laeuft ? 'l' : 'o';
   }
 
+  // Ist „wartet“ unbekannt, kann jedes offene Ticket warten: das steht neben dem bekannten Zustand.
+  const UNBEKANNT = 'wartet: unbekannt';
+  const unklar = u => !z.D.wartet && !u.zu;
+
   function zellen(i) {
     const liste = [...i.unter].sort((a, b) => ORDER[status(a)] - ORDER[status(b)]);
     return element('div', {class: 'zellen', role: 'img', 'aria-label': Object.keys(WORT).map(k =>
-      liste.filter(u => status(u) === k).length + ' ' + WORT[k]).join(', ')},
+      k === 'w' && !z.D.wartet ? UNBEKANNT : liste.filter(u => status(u) === k).length + ' ' + WORT[k]).join(', ')},
     liste.map(u => element('span', {class: 'z ' + status(u) + (woerter().some(q => low(u.titel).includes(q)) ? ' f' : ''),
-      title: '#' + u.nr + ' · ' + WORT[status(u)]})));
+      title: '#' + u.nr + ' · ' + WORT[status(u)] + (unklar(u) ? ' · ' + UNBEKANNT : '')})));
   }
 
   function marken(i) {
@@ -204,7 +209,8 @@
   function balken(i) {
     if (!i.unter.length) return element('span', {class: 'muted'}, '–');
     const teile = ['d', 'l', 'w', 'o', 'p'].map(k => [k, i.unter.filter(u => status(u) === k).length]).filter(t => t[1]);
-    return element('div', {class: 'stack', title: teile.map(([k, n]) => n + ' ' + WORT[k]).join(', ')},
+    return element('div', {class: 'stack', title: [...teile.map(([k, n]) => n + ' ' + WORT[k]), z.D.wartet ? null : UNBEKANNT]
+      .filter(Boolean).join(', ')},
       teile.map(([k, n]) => element('i', {class: k, style: 'flex:' + n})));
   }
 
@@ -372,7 +378,8 @@
           element('tbody', null, unter.map(u => {
             const s = status(u);
             return element('tr', null, element('td', null, ticket(u.nr)), element('td', {class: 'um'}, markiert(u.titel)),
-              element('td', null, element('span', {class: 'pill ' + PILL[s]}, s === 'w' ? (z.D.wartet.alle[u.nr] === 'frage' ? 'Frage offen' : 'nur Marke') : WORT[s])),
+              element('td', {class: 'stand'}, element('span', {class: 'pill ' + PILL[s]}, s === 'w' ? (z.D.wartet.alle[u.nr] === 'frage' ? 'Frage offen' : 'nur Marke') : WORT[s]),
+                unklar(u) ? element('small', null, UNBEKANNT) : null),
               element('td', {class: 'muted'}, u.zu ? dm(u.zu_am) : ''));
           }))) : element('div', {class: 'leer'}, 'Keine Unter-Tickets.')));
     const seite = element('div', {class: 'spalte'},
@@ -436,7 +443,8 @@
     const rest = ziel.querySelector('#ls-rest');
     if (rest) z.restOffen = rest.open;
     const i = z.D.initiativen.find(x => x.nr === z.offen);
-    if (!i) z.offen = null;
+    // Ohne offene Initiative gilt auch der Weg dorthin nicht mehr.
+    if (!i) { z.offen = null; z.pfad = []; }
     z.root.querySelector('#ls-mix').hidden = Boolean(i);
     angleichen(ziel, element('div', {class: 'ls-inhalt'}, i ? detail(i)
       : element('div', {class: 'raster'}, links(), element('div', {class: 'spalte'}, wartetKasten(), arbeit()))));
@@ -538,23 +546,42 @@
     // Vor dem ersten sichtbaren Bild gehören Fokus und Leseposition noch zum alten Stand.
     if (z.gemerkt) { schreiben('sessionStorage', ANSICHT, z.gemerkt); return; }
     const feld = z.root.querySelector('#ls-suchwort'), rest = z.root.querySelector('#ls-rest');
+    const hinweise = z.root.querySelector('#ls-hinweise');
     schreiben('sessionStorage', ANSICHT, {eingabe: feld.value, cursor: [feld.selectionStart, feld.selectionEnd],
       fokus: z.root.contains(d.activeElement) ? d.activeElement.id : '', rest: rest ? rest.open : z.restOffen,
-      offen: z.offen, pfad: z.pfad, scroll: window.scrollY, scrollVor: z.scrollVor});
+      hinweise: Boolean(hinweise?.open), offen: z.offen, pfad: z.pfad, scroll: window.scrollY, scrollVor: z.scrollVor});
   }
 
   // cockpit.js gibt der Lücke unter der festen Kopfleiste ihre Höhe erst nach; wächst sie nach dem
   // Setzen der Leseposition, rutscht die Seite um diese Höhe weiter.
   function kopfSteht() {
     const platz = d.querySelector('.ks-kopf-platz');
-    return Boolean(platz) && (getComputedStyle(platz).display === 'none' ||
+    return Boolean(platz?.nextElementSibling) && (getComputedStyle(platz).display === 'none' ||
       platz.offsetHeight === platz.nextElementSibling.offsetHeight);
+  }
+
+  // Die Kopfleiste kann später oder nie kommen: nicht auf sie warten, sondern die Leseposition
+  // bei ihrem Erscheinen noch einmal setzen.
+  function beiKopf(setzen) {
+    const stand = z;
+    stand.nachziehen = new MutationObserver(() => {
+      if (!stand.root.isConnected) stand.nachziehen.disconnect();
+      else if (kopfSteht()) { stand.nachziehen.disconnect(); setzen(); }
+    });
+    stand.nachziehen.observe(d.body, {childList: true, subtree: true, attributes: true, attributeFilter: ['style']});
+  }
+
+  // Erste Bedienung durch den Nutzer beendet das Wiederherstellen: ab da gilt, was auf der Seite steht.
+  function bedient(e) {
+    if (!e.isTrusted || !z) return;
+    z.gemerkt = null;
+    z.nachziehen?.disconnect();
   }
 
   // Glance fügt den Inhalt unsichtbar ein: Fokus und Leseposition erst bei sichtbarer Seite setzen.
   function fokusUndLage() {
     if (!z.gemerkt || !z.root.isConnected) return;
-    if (!kopfSteht() || !z.root.getClientRects().length || getComputedStyle(z.root).visibility !== 'visible') {
+    if (!z.root.getClientRects().length || getComputedStyle(z.root).visibility !== 'visible') {
       requestAnimationFrame(fokusUndLage);
       return;
     }
@@ -563,8 +590,10 @@
       ziel.focus({preventScroll: true});
       if (ziel.id === 'ls-suchwort' && Array.isArray(s.cursor)) ziel.setSelectionRange(...s.cursor);
     }
-    window.scrollTo({top: s.scroll || 0, behavior: 'instant'});
+    const setzen = () => window.scrollTo({top: s.scroll || 0, behavior: 'instant'});
+    setzen();
     z.gemerkt = null;
+    if (!kopfSteht()) beiKopf(setzen);
   }
 
   // ------------------------------------------------------------ Aufbau
@@ -596,7 +625,7 @@
         'Geschlossen = geschlossene direkte Unter-Tickets. Wartet zählt alle Unter-Ebenen.'),
       element('p', {class: 'zaehl'}, 'Platz: Summe aus Reglergewicht mal Treffer (direkt 1, am Rand 0,4; Suchwort: Titel 1, Textanfang 0,6, ' +
         'Unter-Tickets 0,3 plus 0,1 je Treffer). Ein Suchwort trifft vom Ticket-Text nur den Textanfang.'),
-      hinweise.length ? element('details', {class: 'zaehl'}, element('summary', null, pl(hinweise.length, 'Hinweis', 'Hinweise') + ' zu den Daten'),
+      hinweise.length ? element('details', {id: 'ls-hinweise', class: 'zaehl', open: z.hinweiseOffen},element('summary', null, pl(hinweise.length, 'Hinweis', 'Hinweise') + ' zu den Daten'),
         element('ul', null, hinweise.map(h => element('li', null, h)))) : null);
   }
 
@@ -605,7 +634,8 @@
     if (!root || root.dataset.bereit) return;
     d.querySelector('.ks-seite[href="/leitstand"]')?.setAttribute('aria-current', 'page');
     const app = root.querySelector('#ls-app');
-    z = {root, D: null, regler: [], sc: new Map(), ord: [], offen: null, pfad: [], scrollVor: 0, restOffen: false, gemerkt: null};
+    z = {root, D: null, regler: [], sc: new Map(), ord: [], offen: null, pfad: [], scrollVor: 0, restOffen: false, hinweiseOffen: false, gemerkt: null,
+      nachziehen: null};
     let D = null;
     try { D = root.dataset.daten ? JSON.parse(root.dataset.daten) : null; }
     catch (e) { console.error('Leitstand: Daten nicht lesbar', e); }
@@ -618,7 +648,9 @@
     z.D = D;
     const s = lesen('sessionStorage', ANSICHT);
     if (s) {
-      z.offen = s.offen; z.pfad = s.pfad; z.scrollVor = s.scrollVor; z.restOffen = s.rest; z.gemerkt = s;
+      // Nummern, die es nicht mehr gibt, fallen aus dem Weg.
+      z.offen = s.offen; z.pfad = s.pfad.filter(nr => D.initiativen.some(i => i.nr === nr));
+      z.scrollVor = s.scrollVor; z.restOffen = s.rest; z.hinweiseOffen = s.hinweise; z.gemerkt = s;
     }
     reglerLaden();
     rechnen();
@@ -638,6 +670,7 @@
   d.addEventListener('keydown', e => {
     if (e.key === 'Escape' && z && z.offen !== null && z.root.isConnected) { e.preventDefault(); zurueck(); }
   });
+  for (const art of ['pointerdown', 'keydown', 'input', 'wheel', 'touchstart']) d.addEventListener(art, bedient, true);
   window.addEventListener('pagehide', ansichtMerken);
   matchMedia('(min-width:700px)').addEventListener('change', () => { if (z && z.D) zeichne(); });
   new MutationObserver(aufbauen).observe(d.documentElement, {childList: true, subtree: true});

@@ -6,6 +6,12 @@ body:has(#leitstand) .mobile-navigation,body:has(#leitstand) .mobile-navigation-
 body:has(#leitstand) .ks-seite[aria-current=page]{color:var(--info);border-color:var(--info);background:var(--info-bg)}
 body:has(#leitstand) #ks-kopfzahlen .k b{color:var(--info);line-height:1.2}
 body:has(#leitstand) #ks-kopfzahlen .k small{font-size:11px;color:var(--muted)}
+@media(min-width:701px){
+/* Entwurf: 12 px zwischen Kopfleiste und Inhalt. cockpit.js nimmt die Leiste aus Glances Kopf-Behälter;
+   dessen Abstand und der Seiten-Rand blieben sonst als leerer Streifen stehen. */
+body:has(#leitstand) .page{padding-top:12px}
+body:has(#leitstand) .head-widgets:not(:has(.cmd)){margin-bottom:0}
+}
 @media(max-width:700px){
 /* Entwurf: schmal scrollt die Kopfleiste mit, statt die Seite zu verdecken. */
 body:has(#leitstand) .cmd{position:static}
@@ -132,6 +138,8 @@ body:has(#leitstand) #ks-kopfzahlen .k{flex:1 1 40%;min-width:0}
 #leitstand .text{border-left:3px solid var(--line);padding-left:10px;white-space:pre-wrap;overflow-wrap:anywhere;max-width:90ch}
 #leitstand .facts{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 #leitstand .detail .tbl td.um{white-space:normal;overflow-wrap:anywhere}
+#leitstand .detail .tbl td.stand{white-space:normal}
+#leitstand .detail .tbl td.stand small{display:block;font-size:11px;color:var(--warn)}
 
 @media(max-width:1200px){#leitstand .karten{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:1100px){#leitstand .raster,#leitstand .detail{grid-template-columns:minmax(0,1fr)}}
@@ -139,6 +147,6 @@ body:has(#leitstand) #ks-kopfzahlen .k{flex:1 1 40%;min-width:0}
 @media(max-width:640px){
 #leitstand .karten{grid-template-columns:minmax(0,1fr)}
 #leitstand .bk .r{flex:1 1 100%;margin-left:0}
-#leitstand input[type=text]{flex:1}
+#leitstand input[type=text]{flex:1 1 100%}
 #leitstand .tbl td,#leitstand .tbl th{padding-left:4px;padding-right:4px}
 }
