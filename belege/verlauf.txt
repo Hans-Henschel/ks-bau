@@ -154,3 +154,8 @@
    weg (6572, 8348, 'sh.exe', 'running', 11, 0, 7)
    weg (8636, 8896, 'python.exe', 'running', 4, 0, 3)
    weg (9404, 8636, 'python.exe', 'running', 14, 0, 4)
+01:22:51 cpu=100.0 frei_mb=13249 swap%=23.0 n=163 runner={'Runner.Worker.exe': (1412, 'running', 6), 'Runner.Listener.exe': (2020, 'running', 2)}
+   weg (7544, 2584, 'default-browser-agent.exe', 'running', 7, 0, 4)
+   weg (4696, 2908, 'firefox.exe', 'running', 69, 0, 29)
+   weg (7040, 4696, 'crashhelper.exe', 'running', 10, 0, 5)
+   weg (2908, 7544, 'firefox.exe', 'running', 10, 0, 4)
