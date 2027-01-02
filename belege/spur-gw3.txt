@@ -30,3 +30,7 @@
 02:30:45 9892 > tests/test_verteiler.py::test_repo_neben_der_ablage_wird_erkannt
 02:30:52 9892 < tests/test_verteiler.py::test_repo_neben_der_ablage_wird_erkannt
 02:30:52 9892 > tests/test_verteiler.py::test_unlesbare_datei_gilt_nicht_als_geloescht[nicht_datei]
+02:30:57 9892 < tests/test_verteiler.py::test_unlesbare_datei_gilt_nicht_als_geloescht[nicht_datei]
+02:30:57 9892 > tests/test_verteiler.py::test_unlesbare_datei_gilt_nicht_als_geloescht[lesen]
+02:31:02 9892 < tests/test_verteiler.py::test_unlesbare_datei_gilt_nicht_als_geloescht[lesen]
+02:31:02 9892 > tests/test_verteiler.py::test_ungeeignetes_nebenprodukt_kostet_nicht_das_ergebnis[gross]
