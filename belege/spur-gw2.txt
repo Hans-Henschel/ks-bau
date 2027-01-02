@@ -228,3 +228,5 @@
 01:22:13 4532 > tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[Auftrag]
 01:22:18 4532 < tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[Auftrag]
 01:22:18 4532 > tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[Arbeitsort]
+01:22:24 4532 < tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[Arbeitsort]
+01:22:24 4532 > tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[Text]
