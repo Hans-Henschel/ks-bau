@@ -218,12 +218,18 @@ def test_vertretung_deny_in_quelle_und_erzeugnissen():
     assert not any(fnmatch.fnmatchcase("python scripts/vertretung_schalter.py zeigen", m) for m in res["opencode_bash_deny"])
 
 
-def _installiert(tmp_path, monkeypatch, *, messung=True, probe=True):
-    """Dieses Skript liegt als installierte Kopie unter einem Test-Ort; die Belege liegen nur im Hauptordner."""
+def _welt_r5(tmp_path, monkeypatch, *, messung=True, probe=True, struktur="alt", code=None):
+    """Dieses Skript liegt in der Grundkopie `ks-bau/_haupt` eines Test-Orts (alte oder neue Struktur,
+    oder in `code`); die Belege liegen nur im Hauptordner."""
     import wurzeln
-    code = tmp_path / "ort" / "ks-bau-installiert"
+    ort = tmp_path / "ort"
+    orte_ = {"alt": ort / (wurzeln.HAUPTORDNER_NAME + wurzeln.FREMD_ENDUNG) / "ks-bau" / "_haupt",
+             "neu": ort / "ks-bau" / "_haupt"}
+    code = orte_[struktur] if code is None else ort / code
     (code / "scripts").mkdir(parents=True)
-    haupt = tmp_path / "ort" / wurzeln.HAUPTORDNER_NAME
+    if struktur == "neu":
+        (code / ".git").mkdir()  # am neuen Ort zählt nur ein echter Klon
+    haupt = ort / wurzeln.HAUPTORDNER_NAME
     belege = haupt / vs.BELEGE_REL
     belege.mkdir(parents=True)
     if messung:
@@ -236,7 +242,7 @@ def _installiert(tmp_path, monkeypatch, *, messung=True, probe=True):
     for name in (*wurzeln.ENV_PAPIER_ROOT, *wurzeln.ENV_STATE_ROOT, *wurzeln.ENV_FREMD_ORDNER,
                  *wurzeln.ENV_ARBEITSORDNER_DACH):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv(wurzeln.ENV_SYSTEM_ORT[0], str(tmp_path / "ort"))
+    monkeypatch.setenv(wurzeln.ENV_SYSTEM_ORT[0], str(ort))
     monkeypatch.setenv("KS_FREIGABE_WURZEL", str(tmp_path / "freigabe"))
     monkeypatch.setattr(vs, "__file__", str(code / "scripts" / "vertretung_schalter.py"))
     return code, haupt
@@ -248,36 +254,64 @@ def _an():
     return code, len(aufrufe)
 
 
-def test_r5_installierte_kopie_nimmt_belege_aus_dem_hauptordner(tmp_path, monkeypatch):
-    _installiert(tmp_path, monkeypatch)
+@pytest.mark.parametrize("struktur", ["alt", "neu"])
+def test_r5_grundkopie_nimmt_belege_aus_dem_hauptordner(tmp_path, monkeypatch, struktur):
+    _welt_r5(tmp_path, monkeypatch, struktur=struktur)
     assert _an() == (1, 1)  # die Rückfrage wird erreicht (Doppel lehnt ab)
 
 
 @pytest.mark.parametrize("fehlt", ["messung", "probe"])
 def test_r5_fehlender_beleg_verweigert(tmp_path, monkeypatch, fehlt):
-    _installiert(tmp_path, monkeypatch, **{fehlt: False})
+    _welt_r5(tmp_path, monkeypatch, **{fehlt: False})
     assert _an() == (2, 0)
 
 
 @pytest.mark.parametrize("ziel", ["fremd", "kopie"])
 def test_r5_gesetzter_papier_ordner_behaelt_seinen_weg(tmp_path, monkeypatch, ziel):
-    code, _ = _installiert(tmp_path, monkeypatch)
+    code, _ = _welt_r5(tmp_path, monkeypatch)
     ordner = code if ziel == "kopie" else tmp_path / "leer"
     ordner.mkdir(exist_ok=True)
     monkeypatch.setenv("KS_PAPIER_ROOT", str(ordner))
     assert _an() == (2, 0)
 
 
-def test_r5_nicht_installierter_ordner_unveraendert(tmp_path, monkeypatch):
-    _installiert(tmp_path, monkeypatch)
-    anderer = tmp_path / "ort" / "anderer-klon" / "scripts"
-    anderer.mkdir(parents=True)
-    monkeypatch.setattr(vs, "__file__", str(anderer / "vertretung_schalter.py"))
+def test_r5_anderer_ordner_unveraendert(tmp_path, monkeypatch, capsys):
+    _welt_r5(tmp_path, monkeypatch, code="anderer-klon")
+    assert _an() == (2, 0)
+    assert "abgelöst" not in capsys.readouterr().err
+
+
+def test_r5_alte_grundkopie_neben_neuer_verweigert(tmp_path, monkeypatch):
+    code, _ = _welt_r5(tmp_path, monkeypatch)  # läuft am alten Ort
+    (tmp_path / "ort" / "ks-bau" / "_haupt" / ".git").mkdir(parents=True)  # gültig ist der neue Klon
     assert _an() == (2, 0)
 
 
+def test_r5_alte_installierte_kopie_verweigert_und_nennt_die_grundkopie(tmp_path, monkeypatch, capsys):
+    _welt_r5(tmp_path, monkeypatch, code="ks-bau-installiert")
+    (tmp_path / "ort" / "Bau_System.fremd" / "ks-bau" / "_haupt").mkdir(parents=True)
+    assert _an() == (2, 0)
+    meldung = capsys.readouterr().err.replace("\\", "/")
+    assert "ks-bau-installiert ist abgelöst, nicht benutzen" in meldung
+    assert "Bau_System.fremd/ks-bau/_haupt" in meldung
+
+
+@pytest.mark.parametrize("system_ort", [False, True], ids=["ohne-ks-system-ort", "ordner-fehlt"])
+def test_r5_installierte_kopie_ohne_vorhandene_grundkopie_nennt_keinen_pfad(tmp_path, monkeypatch, capsys,
+                                                                          system_ort):
+    import wurzeln
+    code, _ = _welt_r5(tmp_path, monkeypatch, code="ks-bau-installiert")
+    if not system_ort:  # ohne Einstellung leitet die Wurzel-Kette den Code-Klon selbst als Hauptordner ab
+        monkeypatch.delenv(wurzeln.ENV_SYSTEM_ORT[0])
+        monkeypatch.setattr(wurzeln, "_BAU_SYSTEM_MAIN_ROOT", str(code).replace("\\", "/"))
+    assert _an() == (2, 0)
+    meldung = capsys.readouterr().err.replace("\\", "/")
+    assert "ks-bau-installiert ist abgelöst" in meldung and "ks-bau/_haupt" not in meldung.replace("`", "")
+    assert ("KS_SYSTEM_ORT fehlt" in meldung) is not system_ort
+
+
 def test_r5_unbestimmbarer_ort_bleibt_exit_2(tmp_path, monkeypatch, capsys):
-    _installiert(tmp_path, monkeypatch)
+    _welt_r5(tmp_path, monkeypatch)
     monkeypatch.setenv("KS_MAIN_ROOT", str(tmp_path / "gibt-es-nicht"))
     assert _an() == (2, 0)
     assert "nicht bestimmbar" in capsys.readouterr().err
