@@ -49,14 +49,17 @@ def test_e5_volles_kurzes_fenster_macht_leer(konto, anbieter, model, lang_voll, 
         kurz.update(stand=(JETZT - timedelta(hours=25)).isoformat(),
                     reset=(JETZT + timedelta(hours=3)).isoformat())
         wert = ks.bewerte(daten, 'pi', model, konto, jetzt=JETZT)
-        assert wert['status'] == 'ungewiss' and wert['hinten']
+        # V7: alter voller Stand sperrt im selben Resetfenster weiter.
+        assert wert['status'] == 'leer' and not wert['hinten']
+        assert wert['bis'] == kurz['reset']
 
 
-@pytest.mark.parametrize('prozent,alter,reset', [
-    (None, 1, 3), (100, 1, 0), (20, 1, None), (20, 25, 3), (20, 1, 3)])
+@pytest.mark.parametrize('prozent,alter,reset,kurz_unbekannt', [
+    (None, 1, 3, True), (100, 1, 0, True), (20, 1, None, True),
+    (20, 25, 3, False), (20, 1, 3, False)])
 @pytest.mark.parametrize('lang_prozent', [20, None, 100])
 def test_e5_unbekanntes_kurzes_fenster_aendert_status_nicht(
-        monkeypatch, capsys, prozent, alter, reset, lang_prozent):
+        monkeypatch, capsys, prozent, alter, reset, kurz_unbekannt, lang_prozent):
     daten = stand(zeile(lang_prozent, 1))
     vorher = ks.bewerte(daten, 'pi', 'openai/test', 'openai', jetzt=JETZT)
     kurz = zeile(prozent, alter, reset, fenster='5 Stunden')
@@ -72,7 +75,9 @@ def test_e5_unbekanntes_kurzes_fenster_aendert_status_nicht(
     bericht = json.loads(capsys.readouterr().out)
     assert 'hinweis' not in bericht  # Kein pauschaler Vermerk mehr.
     assert bericht['konten'][0]['kurz'] == [kurz]
-    assert bericht['konten'][0]['hinweis'] == (ks.FENSTER_HINWEIS if prozent is None else '')
+    # V7: Hinweis folgt verwertbarer Messung, nicht bloss vorhandener Zahl;
+    # Reset erreicht/fehlend bleibt unbekannt. Alle Status-Assertions bleiben.
+    assert bericht['konten'][0]['hinweis'] == (ks.FENSTER_HINWEIS if kurz_unbekannt else '')
     assert bericht['konten'][1]['hinweis'] == ks.FENSTER_HINWEIS
     assert ks.main([], jetzt=JETZT, kandidaten=kandidaten) == 0
     text = capsys.readouterr().out
@@ -98,9 +103,12 @@ def leser_ersetzt(monkeypatch):
 
 @pytest.mark.parametrize("prozent,alter,reset,status,hinten", [
     (99.9, 23, 48, "ok", False), (100, 23, 48, "leer", False),
-    (100, 24, 48, "leer", False), (100, 25, 48, "ungewiss", True),
+    # V7: der Reset begrenzt die Wirkung, nicht das Messalter von 24 h.
+    (100, 24, 48, "leer", False), (100, 25, 48, "leer", False),
     (100, None, 48, "ungewiss", True), (100, 23, None, "ungewiss", True),
-    (99.9, 25, 48, "ungewiss", False), (99.9, 23, None, "ungewiss", False),
+    (99.9, 25, 48, "ok", False), (99.9, 23, None, "ungewiss", False),
+    (100, -1, 48, "ungewiss", True), (99.9, -1, 48, "ungewiss", False),
+    (99.9, None, 48, "ungewiss", False),
     (None, 23, 48, "ungewiss", False), (100, 23, -1, "ungewiss", False),
     (99.9, 23, 0, "ungewiss", False),
 ])
@@ -123,7 +131,10 @@ def test_schlechtestes_fenster_entscheidet(fenster):
     assert wert["bis"] == (JETZT + timedelta(hours=48)).isoformat()
     wert = bewerte(z(100, 48, fenster), z(100, 72, anderes))
     assert wert["bis"] == (JETZT + timedelta(hours=72)).isoformat()
-    assert bewerte(z(100, 48, fenster, 25), z(20, 72, anderes))["hinten"] is True
+    # V7: auch das alte volle Fenster bleibt bis zu seinem Reset leer.
+    alt = bewerte(z(100, 48, fenster, 25), z(20, 72, anderes))
+    assert alt["status"] == "leer" and not alt["hinten"]
+    assert alt["bis"] == (JETZT + timedelta(hours=48)).isoformat()
     assert bewerte(z(None, 48, fenster), z(20, 72, anderes))["status"] == "ungewiss"
 
 

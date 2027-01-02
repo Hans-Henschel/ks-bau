@@ -38,22 +38,24 @@ def welt(monkeypatch, tmp_path):
 @pytest.mark.parametrize("altes_modell", [None, "ignorierter-Routinenwert"])
 def test_zeigen_unabhaengig_vom_kontostand(welt, monkeypatch, befehl, altes_modell):
     plan, _ = welt
+    # 6a: worker/normal ohne Menge entscheidet nach klein/Name, nicht Hand-Rang.
+    # Der Soll/Ist-Vertrag bleibt streng; kein Kontostand darf gelesen werden.
     if altes_modell is not None:
         plan["routinen"][0]["modell"] = altes_modell
-    soll = wa.soll_wecker(plan, plan["routinen"][0], "claude", SONNET)
+    soll = wa.soll_wecker(plan, plan["routinen"][0], "claude", HAIKU)
     ist = dict(name=soll["name"], rrule=soll["cron"], timezone=soll["zeitzone"], prompt=soll["prompt"],
                enabled=False, precheck=dict(command=soll["precheck"]), missedRunGraceMinutes=soll["nachhol"],
-               bot=dict(botId="bot-1", runsIn="new", agentSetup=dict(agent="claude", launch=dict(model=SONNET))))
+               bot=dict(botId="bot-1", runsIn="new", agentSetup=dict(agent="claude", launch=dict(model=HAIKU))))
     def orca(argv):
         data = dict(bots=[dict(name="probe-bot", id="bot-1")]) if argv[:2] == ["bot", "list"] else dict(automations=[] if befehl == wa.anlegen else [ist])
         return 0, json.dumps(dict(ok=True, result=data)), ""
     monkeypatch.setattr(ks, "lies", lambda **kw: pytest.fail("dauerhafte Wahl liest keinen Kontostand"))
     zeilen = []
     assert befehl(plan, "probe-bot", orca=orca, ausgabe=zeilen.append) == 0
-    assert any("Wahl worker: claude/" + SONNET in z for z in zeilen)
+    assert any("Wahl worker: claude/" + HAIKU in z for z in zeilen)
     assert not any("ABWEICHUNG" in z for z in zeilen)
     if befehl != wa.zeigen:
-        assert any("--model " + SONNET in z for z in zeilen)
+        assert any("--model " + HAIKU in z for z in zeilen)
 
 
 def test_wecker_nie_groesser_als_sonnet(welt, monkeypatch):

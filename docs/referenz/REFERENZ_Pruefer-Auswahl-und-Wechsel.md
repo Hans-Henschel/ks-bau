@@ -12,8 +12,9 @@
 ## Hans-Ebene (Ebene A)
 
 Wenn ein Plan oder ein Bau geprüft wird, sucht das System die Prüfer nach Prüf-Stufe nicht mehr aus einer
-handgeschriebenen Liste, sondern aus Deinen **echten Zugängen** — und es dreht reihum, statt immer
-dasselbe teure Paar zu ziehen. Fällt ein Prüfer mitten im Lauf aus, rückt der nächste nach.
+handgeschriebenen Liste, sondern aus Deinen **echten Zugängen**. Unter gleich von Hand eingestuften
+Modellen gewinnt der größere freie Rest je Stunde bis zur Erneuerung; zuletzt entscheidet klein,
+Pi vor OpenCode und der Name. Die bisherige Nutzung dreht die Betriebswahl nicht mehr. Fällt ein Prüfer mitten im Lauf aus, rückt der nächste nach.
 
 **Und jeder Wechsel steht namentlich im Bericht:** wer weichen musste, wer eingesprungen ist, warum.
 Wer einen Prüfbericht liest, muss dafür nicht wissen, welcher Weg gelaufen ist.
@@ -48,28 +49,37 @@ gleichnamigen Modells geerbt.
 1. `gegencheck.waehle_pairing()` (`scripts/gegencheck.py:466`) leitet das Paar aus den echten
    Zugangslisten ab — **gemessen 2 → 25 Kandidaten** für einen Claude-Router.
 2. Die Rangfolge steht **einmal** im Repo: `pruefer_rotation.sortiere()`
-   (`scripts/pruefer_rotation.py:433`); sie kennt die Rolle (Prüf-Note vs. Bau-Note).
-3. `pruefer_rotation.reihum()` schiebt den zuletzt Gezogenen nach hinten; die Endsortierung
-   in `eskalation.wahl_reihe()` wahrt danach den Nachrang der Ersatz-Familien sowie leerer Konten. Der Vermerk liegt an einem
-   **nicht versionierten** Laufzeit-Ort, wird atomar und unter Schloss geschrieben
-   (`pruefer_rotation.zieh()` `:309`).
+   (`scripts/pruefer_rotation.py`, `sortier_schluessel()`, W-MW-6/6a). Vor Rest je Stunde
+   stehen leere Konten zuletzt, dann Ersatzbindung, übriger Konto-Zustand, Bau-Freigabe,
+   gemiedenes Programm und die Hand-Einstufung
+   (bei hoch immer, bei normal nur beim Bauen und Prüfen). Vollständig bekannter Rest steht vor
+   unvollständigem, dieser vor fehlendem; unbekannt ist weder null noch vollständig frei.
+3. `eskalation.wahl_reihe()` ordnet nur die schon gefilterte Menge, vor dem Entfernen doppelter
+   Basismodelle; keine Reihum-Drehung und keine zweite Nachsortierung. `pruefer_rotation.zieh()`
+   schreibt weiterhin den Auswahl-Vermerk atomar unter Schloss an den nicht versionierten
+   Laufzeit-Ort; der Vermerk entscheidet die Betriebswahl nicht. Der Benchmark behält seine Rotation.
 4. **Freigabe- und Paar-Sperre, fail-closed:** Nur Karten-Abrufnamen mit `pruefung` kommen in
    Frage (§2a). Beide Prüfer brauchen belegte, **verschiedene** Hersteller-Familien.
    Unbekannte Native- oder Prüfer-Familie und nicht lesbare Karte führen zum Abbruch.
 5. **Kein festes Ersatzpaar:** Scheitert der Registry-Abruf zweimal, bricht der Lauf ab.
    Antwortet die Registry ohne ausreichendes Paar, wird genau einmal die Zen-Reserve mit
    demselben Freigabe-Filter versucht; reicht auch sie nicht, folgt ein lauter Abbruch.
+   Normale Zugänge stehen auch beim Auffüllen vor der Zen-Reserve, auch Ersatz-Familien; nur
+   leere Konten (gemerkt oder im Aufruf) stehen hinter einer freien Reserve. Jede Gruppe folgt
+   intern derselben 6a-Ordnung. Bei totem Normal-Topf bleibt die Auswahl leer.
 
 **Auf dem Graph-/Eskalations-Weg** zieht `eskalation.kandidaten()` (`scripts/eskalation.py:552`) aus
 derselben Registry — **gemessen 3 → 44 Kandidaten**, für Prüfer- wie Bauer-Rolle. Von den früheren
 fünf harten Wertungs-Sperren ist keine mehr ein Ausschluss; es bleiben genau zwei: unbekannter
 Hersteller und ausgeschlossene Familie (Hans-Leitsatz 2026-08-06: *alle Modelle werden einbezogen*).
 
-Seit Entscheid 2027-01-01 (#6468) prüfen DeepSeek und GLM vorläufig nur als Ersatz, wenn sonst die Prüferzahl oder zweite Familie fehlt; auch gebremste andere Prüfer gehen vor, leere Konten dahinter (Bauer/Helfer/Smoke unverändert).
+Seit Entscheid 2027-01-01 (#6468) prüfen DeepSeek und GLM vorläufig nur als Ersatz, wenn sonst die Prüferzahl oder zweite Familie fehlt. Andere Prüfer gehen auch gebremst oder voll mit unbekanntem Reset vor; Ersatz-Familien auf normalen Zugängen stehen vor der Zen-Reserve und vor leeren Konten; die Reserve steht hinter allen normalen, nicht leeren Zugängen, auch hinter Ersatz-Familien. Innerhalb beider Leer-Gruppen (gemerkt / im Aufruf leer) bleiben andere vor Ersatz. Das Merkmal `nur_ersatz` gilt nur bei echten Prüf-Rollen; Bauer/Helfer/Smoke/Prozess bleiben unverändert. Lauf-lokale Bremsen erneuern in `_ersatz_kette()` ausschließlich den Konto-Zustand derselben 6a-Ordnung, nie den davorstehenden Ersatz-Nachrang.
 Einzige Schalt-Stelle ist `PRUEFER_NUR_ERSATZ` in `scripts/gegencheck.py`; Menge leeren nimmt den Nachrang zurück.
 Jeder aktive Einsatz steht mit Platz, Modell und konkretem Grund im Berichtsfeld `ersatz_pruefer` und im Klartext; die Mitschrift nennt „nur als Ersatz“.
 
 **Messung vor Absage (W-MW-12c, #6084):** `eskalation._merker_rang()` bewertet Modell und Konto gemeinsam. Eine jüngere Messung mit Rest hebt den Leer-Nachrang auf; alte oder fehlende Messwerte lassen das Konto als letzten Ausweg wählbar. Ausschluss und Rückkehr stammen nur aus der Leermessung. Anbieterzeiten werden nicht gekappt, ohne Anbieterzeit bleibt der Nachrang offen. Ein erfolgreicher Endbefund entfernt ihn unter Schloss; Melde- und Aktenfelder sowie das Auftragsgedächtnis bleiben. Das gilt auch beim Bauen, in der GO-Nachprüfung und im Prüfgut; Holdout meldet weiterhin weder Absage noch Erfolg.
+
+**Gemeinsamer Rang und Grund-Satz (6a + #6084):** `kandidaten()` berechnet `rang_sperre` je Programm/Modell aus demselben Messwert und Zeitpunkt wie den Rest; `wahl_reihe()` reicht seinen Sperren-Snapshot hinein. `sortiere()` bewahrt diesen Rang (nur ohne Feld gilt die Konto-Vorgabe); Vergleich und Grund-Satz benutzen denselben Schlüssel, keine Rang-Nachsortierung. Ein jüngerer freier Langstand bleibt bei ungemessenem Kurzfenster frei; die Rest-Angabe nennt ausdrücklich „5-Stunden-Fenster unbekannt“. Jede automatische Wahl einschließlich Folgeplätzen und Einzelkandidaten nennt die Aufgabenart ohne belegtes freies Modell sowie die Einstufung von Hand als ungemessenen Ersatz, nicht als Eignungsnachweis. Welche Glieder tatsächlich entscheiden, steht weiterhin im Vergleich; reine Prozessarbeit erhält dadurch keinen neuen Hand-Rang. Feste Wahlen ohne Auswahl bleiben textgleich.
 
 ## 2a · Freigabe statt Erzeuger (W-MODELLEINSATZ-2) — mit Bau-Ausschluss (SYS-FREMD-REPARATUR-01 W1)
 

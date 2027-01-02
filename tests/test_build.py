@@ -1194,7 +1194,9 @@ def _run_modellwahl_build(pool, store_path, kandidaten_fn=None, karte=None,
 
     def fake_kandidaten(rolle, *a, **kw):
         assert rolle == "bauer", rolle
-        return [dict(k, familie="Test", konto=k["model"])
+        # #6084/6a: Die Kandidaten-Naht liefert den wirksamen Rang mit.
+        return [dict(k, familie="Test", konto=k["model"],
+                     rang_sperre=pruefer_rotation.sperr_rang(k["model"], kw["_sperren"]))
                 for k in (kandidaten_fn() if kandidaten_fn else pool)]
 
     def fake_run_adapter(cli_, model_, prompt_file, timeout, effort=None, **kw):
@@ -1216,7 +1218,9 @@ def _run_modellwahl_build(pool, store_path, kandidaten_fn=None, karte=None,
     out_dir = tempfile.mkdtemp(prefix="build_mw_")
     try:
         wahl_patch.enter_context(patch.object(modellkarte, "kategorie_quelle", lambda: effektiv_karte))
-        wahl_patch.enter_context(patch.object(pruefer_rotation, "sortiere", lambda roh, **kw: roh))
+        # Die Testordnung ersetzt nur die Modellordnung, nicht den Kontoschutz.
+        wahl_patch.enter_context(patch.object(pruefer_rotation, "sortiere",
+            lambda roh, **kw: sorted(roh, key=lambda k: k["rang_sperre"])))
         # Der Snapshot traegt Sperren, nicht mehr ein Rang-Feld der Attrappe.
         for k in pool:
             if k.get("rang_gesperrt"):
@@ -1248,8 +1252,10 @@ def _run_modellwahl_build(pool, store_path, kandidaten_fn=None, karte=None,
 
 
 def test_x_modellwahl_rotiert_ueber_mehrere_modelle_inkl_claude():
-    """--modellwahl bauer rotiert ueber MEHRERE Modelle ueber N Laeufe
-    (Modellflexibilitaet); opencode UND claude kommen gleichberechtigt dran."""
+    """6a: gleicher Stand bleibt stabil; keine Drehung durch den Vermerk.
+
+    Beide Programme bleiben explizit waehlbar, kein Claude-/Fremd-Ausschluss.
+    """
     pool = [
         {"cli": "opencode", "model": "opencode/m-a", "rang_gesperrt": 0},
         {"cli": "claude",   "model": "claude/c-b",   "rang_gesperrt": 0},
@@ -1262,14 +1268,16 @@ def test_x_modellwahl_rotiert_ueber_mehrere_modelle_inkl_claude():
         code, chosen = _run_modellwahl_build(pool, store)
         assert code == 0, code
         gewaehlt.append(chosen)
-    assert len(set(gewaehlt)) >= 3, gewaehlt          # echte Rotation, nicht immer dasselbe
-    assert any(c == "opencode" for c, _ in gewaehlt), gewaehlt
-    assert any(c == "claude" for c, _ in gewaehlt), gewaehlt  # Claude gleichberechtigt im Pool
+    assert gewaehlt == [("opencode", "opencode/m-a")] * 6
+    # Alle Zugaenge bleiben bei passendem Wunsch im Pool, trotz fehlender Rotation.
+    for k in pool:
+        code, chosen = _run_modellwahl_build(pool, store, kandidaten_fn=lambda k=k: [k])
+        assert code == 0 and chosen == (k["cli"], k["model"])
 
 
 def test_x2_kein_cli_vorzug_claude_kann_zuerst_kommen():
     """Kein cli-Vorzug: steht claude in der kandidaten-Ordnung vorn, wird claude
-    zuerst gewaehlt — die Reihenfolge folgt kandidaten+reihum, nicht dem cli-Namen."""
+    zuerst gewaehlt — die eingespeiste Testordnung ersetzt hier den Sortierer."""
     pool = [
         {"cli": "claude",   "model": "claude/c-b",   "rang_gesperrt": 0},
         {"cli": "opencode", "model": "opencode/m-a", "rang_gesperrt": 0},
@@ -1282,7 +1290,7 @@ def test_x2_kein_cli_vorzug_claude_kann_zuerst_kommen():
 
 def test_x3_gesperrtes_konto_wird_uebersprungen():
     """Ein rang_gesperrt==1-Konto wird uebersprungen, auch wenn es vorn steht —
-    das erste FREIE nach reihum gewinnt (gpt-5.5-Fix)."""
+    das erste FREIE der gemeinsamen Ordnung gewinnt."""
     pool = [
         {"cli": "opencode", "model": "opencode/gesperrt", "rang_gesperrt": 1},
         {"cli": "claude",   "model": "claude/frei",       "rang_gesperrt": 0},
@@ -1385,8 +1393,10 @@ def test_x8_ohne_modellwahl_ohne_cli_model_fail_closed():
 # --------------------------------------------------------------------------- #
 
 def test_x9_nur_bau_freigegebene_werden_gezogen():
-    """(a) Rotation zieht NUR bau/bau-aufsicht-Modelle; ein `—`-Modell kommt NIE
-    dran, auch wenn es frei und schreibfaehig im Pool steht."""
+    """6a: NUR bau/bau-aufsicht; wiederholt stabil, bei Ausschluss Ersatz.
+
+    Ein nicht freigegebenes Modell kommt auch als Ersatz nie dran.
+    """
     pool = [
         {"cli": "opencode", "model": "opencode/ja1",   "rang_gesperrt": 0},
         {"cli": "claude",   "model": "claude/ja2",     "rang_gesperrt": 0},
@@ -1407,12 +1417,15 @@ def test_x9_nur_bau_freigegebene_werden_gezogen():
         assert code == 0, code
         gewaehlt.append(chosen)
     assert all(c in geeignet for c in gewaehlt), gewaehlt        # NIE ein —-Modell
-    assert set(gewaehlt) == geeignet, gewaehlt                    # beide geeigneten rotieren durch
+    assert gewaehlt == [("opencode", "opencode/ja1")] * 8  # 6a: stabil, kein Reihum
+    code, chosen = _run_modellwahl_build(pool, store, karte=karte,
+        felder={"bau_ausschluss": "modell=opencode:opencode/ja1"})
+    assert code == 0 and chosen == ("claude", "claude/ja2")  # Ersatz bleibt erlaubt
 
 
 def test_x10_basismodell_dedupe_kein_modell_doppelt():
     """(b) Zwei Abrufnamen desselben Basismodells -> nur EINER im Pool (der erste
-    in der Ordnung). Der zweite Zugang wird NIE gezogen, egal wie oft rotiert."""
+    in der Ordnung). Wiederholte Wahl bleibt stabil; Basis-Ausschluss erfasst beide."""
     pool = [
         {"cli": "opencode", "model": "opencode/kimi-a", "rang_gesperrt": 0},
         {"cli": "opencode", "model": "opencode/kimi-b", "rang_gesperrt": 0},  # gleiches Basismodell
@@ -1431,15 +1444,16 @@ def test_x10_basismodell_dedupe_kein_modell_doppelt():
         gewaehlt.append(chosen)
     # kimi-b (der zweite Zugang desselben Modells) taucht NIE auf.
     assert ("opencode", "opencode/kimi-b") not in gewaehlt, gewaehlt
-    # Genau EIN Kimi-Zugang + der andere -> zwei distinkte Gewaehlte.
-    assert set(gewaehlt) == {("opencode", "opencode/kimi-a"),
-                             ("claude", "claude/other")}, gewaehlt
+    # 6a: kein Reihum. Beide Zugaenge der ausgeschlossenen Basis fallen weg.
+    assert gewaehlt == [("opencode", "opencode/kimi-a")] * 8
+    code, chosen = _run_modellwahl_build(pool, store, karte=karte,
+        felder={"bau_ausschluss": "modell=opencode:opencode/kimi-a"})
+    assert code == 0 and chosen == ("claude", "claude/other")
 
 
 def test_x11_menge_enthaelt_claude_UND_fremd_nicht_claude_only():
     """(c) Die Bau-Freigabe-Menge enthaelt Claude UND Fremd-Modelle;
-    ueber N Laeufe kommen BEIDE cli-Familien dran — nicht mehr Claude-only (das
-    war der Audit-NO-GO von Welle A: der Claude-Kopf dominierte die Rotation)."""
+    bei gleichem Stand bleibt der Kopf stabil, bei Basis-Ausschluss kommt Fremd."""
     pool = [
         {"cli": "claude",   "model": "claude/opus",   "rang_gesperrt": 0},
         {"cli": "opencode", "model": "opencode/kimi", "rang_gesperrt": 0},
@@ -1457,7 +1471,10 @@ def test_x11_menge_enthaelt_claude_UND_fremd_nicht_claude_only():
         assert code == 0, code
         clis.add(chosen[0])
     assert "claude" in clis, clis          # Claude ist Teil der Menge
-    assert "opencode" in clis, clis        # aber NICHT Claude-only — Fremd kommt dran
+    assert clis == {"claude"}  # 6a: bau vor bau-aufsicht, kein Reihum.
+    code, chosen = _run_modellwahl_build(pool, store, karte=karte,
+        felder={"bau_ausschluss": "modell=claude:claude/opus"})
+    assert code == 0 and chosen[0] == "opencode"  # Fremd bleibt als Ersatz im Pool
 
 
 def test_x12_nichts_bau_freigegeben_fail_closed_kein_adapter():

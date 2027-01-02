@@ -391,11 +391,18 @@ def test_bauer_wahl_medium_gleiche_platzfolge(tmp_path, monkeypatch):
         paare_vor, vermerke_vor = _bauer_zuege(monkeypatch, tmp_path / "vor.json")
     paare_nach, vermerke_nach = _bauer_zuege(monkeypatch, tmp_path / "nach.json")
 
-    neon = [m for _c, m in paare_nach if _ist_neon(m)]
-    assert neon, "Neon kam nie dran"
-    assert set(neon) == {_MEDIUM}
     assert vermerke_nach == vermerke_vor
     assert paare_nach == [(c, _MEDIUM if _ist_neon(m) else m) for c, m in paare_vor]
+    # 6a: Ein stabiler Misch-Pool dreht nicht mehr bis Neon. Den echten
+    # Neon-Start deshalb zusaetzlich im Neon-Pool erzwingen, nicht wegpruefen.
+    _bauer_grenzen(monkeypatch, _NEONS)
+    with monkeypatch.context() as m:
+        m.setattr(mr, "STARTNAMEN", {})
+        neon_vor, _ = _bauer_zuege(monkeypatch, tmp_path / "neon-vor.json")
+    neon_nach, _ = _bauer_zuege(monkeypatch, tmp_path / "neon-nach.json")
+    assert all(_ist_neon(m) for _c, m in neon_vor)
+    assert neon_nach == [(c, _MEDIUM) for c, _m in neon_vor]
+    assert {m for _c, m in neon_nach} == {_MEDIUM}
 
 
 def test_bauer_ausfall_kein_neon_zurueck(tmp_path, monkeypatch):

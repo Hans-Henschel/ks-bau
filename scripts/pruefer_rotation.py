@@ -1,32 +1,19 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""pruefer_rotation.py — Rangfolge + Reihum-Vermerk fuer die Pruefer-Auswahl.
+"""pruefer_rotation.py — Gemeinsame Mengenordnung und Auswahl-Vermerk.
 
-Bauplan W-NEU-ADAPTER-ESKALATION-1, Welle W5 (S5.3 + S5.3b). Zwei Aufgaben,
-bewusst in EINEM Modul, weil sie nur gemeinsam einen Sinn ergeben:
+W-MW-6/6a ersetzt Reihum in der Betriebswahl durch einen stabilen Schluessel:
 
-  * `sortiere`  — S5.3 / SYS-MODELLKARTE-01 W2: die von Hand gepflegte
-                  Kategorien-Liste SORTIERT, sie schliesst nichts aus. Aktive vor
-                  abgestellten, hoehere Kategorie vor niedrigerer, bei Pruefern
-                  Pruef-/Audit-Modelle weich nach vorn. Die alten Mess-Felder
-                  bleiben nur noch als Beleg am Eintrag, nicht mehr im Schluessel.
-                  (Hans-Leitsatz 2026-08-06: "Alle Modelle werden einbezogen.")
-  * `reihum`    — S5.3b: wer zuletzt gezogen wurde, rueckt ans ENDE der GESAMTEN
-                  zugelassenen Menge. Ohne diesen Schritt waere die Zusage
-                  "verteilt die Last ueber Laeufe hinweg" leer: eine bloss
-                  sortierte Liste zieht bei unveraenderten Daten immer dasselbe
-                  Spitzenpaar, und genau das ist der belegte Anlass der
-                  Initiative (B11, `sol`-Kontingent regelmaessig vorzeitig leer).
+  * `sortiere` — Konto-Schutz, Ersatzbindung, Bau-Freigabe, gemiedenes Programm,
+                 Hand-Einstufung je Rolle/Anspruch, bekannte Menge und Rest je
+                 Stunde, klein, Pi vor OpenCode und Name. Keine Ausschluesse,
+                 keine Abfragen, kein Einsatz- oder Abstellvorzug.
+  * `reihum`   — alte S5.3b-Drehung, nur noch fuer den Benchmark. Kein Aufruf
+                 in der Betriebswahl; bestehende Historie bleibt lesbar.
 
-WARUM NICHT INNERHALB DES RANGS ROTIEREN (Plan-Gegencheck Runde 5, A-Blocker):
-Die erste Formulierung "reihum INNERHALB gleichrangiger Kandidaten" war
-wirkungslos — die Sortierung unterscheidet Note und Stufe, ein alleiniger
-Spitzenreiter waere damit DAUERHAFT vorn geblieben. Deshalb: ans Ende der ganzen
-Menge. Die Hand-Kategorie bleibt die Ordnung fuer alle uebrigen; sie entscheidet, WER
-ALS NAECHSTES drankommt, nicht OB jemand drankommt.
-
-AUSDRUECKLICH NICHT ZUFALL: ein Wuerfel verteilt zwar auch, macht aber zwei
-Laeufe nicht mehr vergleichbar und die Fehlersuche unmoeglich.
+Bei unveraenderten Daten bleibt die Wahl wiederholbar; der Vermerk zaehlt nicht
+als Verbrauchsvergleich oder Belegungszaehler. Die Hand-Einstufung ist keine
+Messung. Konto, Rest, Erneuerung und erster Unterschied begruenden die Wahl.
 
 WO DER VERMERK LIEGT (S5.3b, Plan-Gegencheck Runde 5, Folgepunkt):
 An einem NICHT VERSIONIERTEN Laufzeit-Ort ausserhalb jedes Arbeitsbaums —
@@ -123,7 +110,7 @@ def schluessel(cli, model):
 # Speicherort + Schloss
 # --------------------------------------------------------------------------- #
 def speicher_pfad():
-    """Pfad des Reihum-Vermerks. Legt NICHTS an — das tut erst `merke`."""
+    """Pfad des Auswahl-Vermerks (Reihum nur noch im Benchmark). Legt NICHTS an — das tut erst `merke`."""
     import ablage_zustand
     gesetzt = os.environ.get(SPEICHER_ENV)
     if gesetzt:
@@ -341,7 +328,7 @@ def lies(pfad=None):
     """{native_key: [schluessel, ...]} — leer bei jedem Ausfall.
 
     Fail-soft mit Absicht: ein unlesbarer oder fremder Vermerk darf keine
-    Pflichtpruefung stilllegen. Die Folge ist benannt (kein Reihum, nur Wertung),
+    Pflichtpruefung stilllegen. Die Folge ist benannt (kein Auswahl-Vermerk, Ordnung unveraendert),
     nicht still — `waehle_pairing` meldet sie.
     """
     roh = _lies_roh(pfad)
@@ -910,8 +897,7 @@ def _kategorie_quelle():
     Lazy und fail-soft: die von Hand gepflegte
     Kategorien-Liste (Tabelle in der Modellkarten-Referenz) liefert seit
     SYS-MODELLKARTE-01 W1 der Leser `modellkarte.kategorie_quelle()`. Faellt er
-    aus, hat schlicht niemand einen Kategorie-Rang -> jeder `_kat_rang=-1`,
-    `rang_abgestellt=0`, und die Sortierung faellt auf die Namens-Ordnung zurueck.
+    aus, hat niemand einen Kategorie-Rang; Rest und Gleichstand bleiben wirksam.
     Kein Absturz, kein stiller Ausschluss — nur der Verlust der Kuratierung.
     """
     hier = os.path.dirname(os.path.abspath(__file__))
@@ -932,12 +918,24 @@ def _kategorie_quelle():
 LAEUFER_RANG = {"pi": ("opencode", 0), "opencode": ("opencode", 1)}
 
 
-def _einsatz_vorzug(einsatz, rolle):
-    """Weiches Glied: bei rolle=='pruefer' Pruef-/Audit-Modelle nach VORN (0),
-    alle anderen dahinter (1). Bei jeder anderen Rolle konstant 0 (kein Effekt)."""
-    if rolle != "pruefer":
-        return 0
-    return 0 if einsatz in ("pruefung", "audit") else 1
+# Erstes verschiedenes Glied begruendet die Wahl, ohne zweite Sortierlogik.
+WAHL_GLIEDER = (
+    "Konto nicht leer", "Konto nicht im Aufruf leer",
+    "normaler Zugang vor Zen-Reserve", "kein Ersatz-Pruefer noetig", "guenstigerer Konto-Zustand",
+    "volle Bau-Freigabe vor bau-aufsicht", "nicht das gemiedene Programm",
+    "hoehere Einstufung von Hand, nicht gemessen",
+    "bekannter vor unvollstaendigem vor fehlendem Rest", "mehr Rest je Stunde",
+    "kleines Modell laut Karte", "Pi direkt vor OpenCode / Programmname", "Name",
+)
+
+
+def wahl_unterschied(erster, zweiter, **ordnung):
+    """Wortlaut zum ersten verschiedenen Glied desselben Sortierschluessels."""
+    for grund, a, b in zip(WAHL_GLIEDER, sortier_schluessel(erster, **ordnung),
+                           sortier_schluessel(zweiter, **ordnung)):
+        if a != b:
+            return grund
+    return "gleicher Sortierschluessel"
 
 
 def sperr_rang(konto, gesperrt):
@@ -952,95 +950,57 @@ def sperr_rang(konto, gesperrt):
     return 2
 
 
-def sortiere(kandidaten, rolle="pruefer", gesperrt=None, kategorie=None):
-    """Kandidaten ordnen. Gibt eine NEUE Liste, ohne Ausschluss.
+def sortiere(kandidaten, rolle="pruefer", gesperrt=None, kategorie=None,
+             anspruch="hoch", gesperrte_konten=(), bevorzugte_cli_nicht=None):
+    """Eine Ordnung (6a), neue Eintraege, keine Ausschluesse oder Abfragen.
 
-    STAERKE-DISKRIMINATOR ist seit SYS-MODELLKARTE-01 W2 allein die von Hand
-    gepflegte Kategorien-Liste (`_kategorie_quelle`), NICHT die gemessene
-    Note: der Schluessel ordnet nach `rang_sperre` (frei, gebremst, leer)
-    -> `kontingent_hinten` ->
-    `rang_abgestellt` -> Kategorie-Rang -> (weich, nur Pruefer) Einsatz-Vorzug ->
-    Laeufer-Rang -> Name. Seit
-    W-LANGFUSE-WERTUNG-ABBAU-1 E1 liest die Funktion keine Wertung mehr; die
-    Mess-Felder (`rang_stufe`, `rang_wert`, `meta_key`) gibt es nicht mehr.
-
-    `rolle` waehlt nur noch den weichen Einsatz-Vorzug (nur "pruefer"). Weil
-    der Sortier-Schluessel rollen-
-    neutral ist (Kategorie-Rang + Laeufer-Rang + Name), ordnet JEDE Rolle — inklusive des
-    SYS-BAUMODELLWAHL-01-Welle-B-Slots "prozess" — ueber dieselbe Modell-Pool-
-    Ordnung; "prozess" hat bewusst keine eigene Guete-Achse (Konzept §2b,
-    Ein-Werkzeug: keine zweite Rotations-Mechanik).
-
-    Jeder Eintrag ist ein dict mit mindestens `cli` und `model`; er wird um
-    `rang_gesperrt` (weiter 0/1), `rang_sperre` (0/1/2) und `rang_abgestellt`
-    ergaenzt, damit ein Leser im Nachhinein BELEGEN kann, warum jemand vorn stand.
-
-    `gesperrt` (SYS-KONTINGENT-SPERRE-01 / -ROUTE-01): Abbildung `{konto: {...}}`
-    aus `lies_sperren` oder eine blosse Menge von Konto-Schluesseln. Der Abgleich
-    laeuft auf `eintrag["konto"]` (die Route/Wallet), NICHT mehr auf `familie` —
-    ein leeres Konto zieht nur SEINE Route nach hinten, nicht die ganze Marke. Wer
-    im Merker steht, rutscht ans ENDE — **der Merker schliesst niemanden aus**
-    (die Stand-Bewertung `kontingent_stand` filtert leere Konten bereits
-    VOR `sortiere`, auch bei `smoke`). (Traegt ein
-    Kandidat kein `konto`-Feld, matcht er nie eine Sperre; der Aufrufer reichert
-    es an — `gegencheck.py:529`, im Graph `eskalation.py` (Welle B-a).)
-
-    `kontingent_hinten` (SYS-MODELLWAHL-NEU-01 W-MW-2 E3): ein volles Konto mit
-    veraltetem Stand oder unbekanntem Reset bleibt waehlbar, steht aber als
-    zweites Sortiermerkmal hinter den freien (nach `rang_gesperrt`).
-
-    `kategorie` (SYS-MODELLKARTE-01 W2): `{(cli, model): {"rang", "einsatz",
-    "abgestellt"}}` aus `_kategorie_quelle`. Fehlt das Argument, wird die Liste
-    lazy geladen; faellt sie aus, hat niemand einen Kategorie-Rang und die
-    Sortierung faellt fail-soft auf die Namens-Ordnung zurueck. `abgestellt` und
-    `gesperrt`/`kontingent_hinten` sind reine 'nach-hinten'-Flags; der
-    Sortierer selbst schliesst nicht aus. Im Wahl-Weg entscheidet die Messung;
-    ein Merker allein begruendet auch dort keinen Ausschluss.
+    Leer im Merker, leer im Aufruf, Normal vor Reserve, Ersatzbindung, Konto-Zustand, Bau-Freigabe,
+    gemiedenes Programm, Hand-Einstufung, Menge/Rest, klein, Pi/OpenCode, Name.
+    Hand-Einstufung gilt bei hoch immer, normal nur fuer Bauer und Pruefer.
+    Unvollstaendiger Rest bleibt Anzeige, nicht Zahlenvergleich. Einsatz und
+    abgestellt ordnen nicht mehr. `wahl_schluessel` belegt den Grund-Satz.
+    rang_sperre je Modell/Programm ist massgeblich, auch im Grund-Satz.
+    Nur ohne dieses Feld gelten Konto-Sperren (dict oder Menge) als Vorgabe.
     """
+    if anspruch not in ("gering", "normal", "hoch"):
+        raise ValueError("Unbekannter Anspruch: %s" % anspruch)
     if kategorie is None:
         kategorie = _kategorie_quelle()
-    # dict (aus `lies_sperren`) und blosse Menge sind beide zulaessig — der
-    # Aufrufer soll nicht erst umbauen muessen.
-    sperr_kontos = set(gesperrt or ())
-    kategorie = kategorie or {}
-
     angereichert = []
     for k in kandidaten:
-        cli, model = k.get("cli"), k.get("model")
-        eintrag = dict(k)
-        # SYS-MODELLKARTE-01 W2: Kategorie-Werte aus der Hand-Liste. Fehlt das Paar,
-        # bleibt `_kat_rang=-1` (hinter jedem gelisteten) und `rang_abgestellt=0`.
-        kat = kategorie.get((cli, model)) or {}
-        eintrag["rang_abgestellt"] = 1 if kat.get("abgestellt") else 0
-        eintrag["_kat_rang"] = kat.get("rang", -1)
-        eintrag["_kat_einsatz"] = kat.get("einsatz")
-        # SYS-KONTINGENT-SPERRE-01 / -ROUTE-01: Kontingent-Sperre als Rang-Merkmal,
-        # NICHT als Filter. Sie steht an erster Stelle des Schluessels, weil ein
-        # leerer Topf jeden Rang wertlos macht — ein gesperrter Spitzenreiter
-        # liefert kein Urteil, sondern eine Absage. Der Abgleich laeuft auf dem
-        # **Konto** (Route/Wallet), nicht der Familie: ein leeres Konto zieht nur
-        # seine Route hinten an, nicht die ganze Marke. Ohne `gesperrt` (oder ohne
-        # `konto`-Feld am Kandidaten) ist das Feld ueberall 0.
-        eintrag["rang_gesperrt"] = 1 if eintrag.get("konto") in sperr_kontos else 0
-        eintrag["rang_sperre"] = sperr_rang(eintrag.get("konto"), gesperrt)
-        angereichert.append(eintrag)
+        e = dict(k)
+        if "rang_sperre" not in e:
+            e["rang_sperre"] = sperr_rang(e.get("konto"), gesperrt)
+        e["rang_gesperrt"] = int(e["rang_sperre"] != 0)
+        e["wahl_schluessel"] = sortier_schluessel(
+            e, rolle=rolle, gesperrt=gesperrt, kategorie=kategorie, anspruch=anspruch,
+            gesperrte_konten=gesperrte_konten, bevorzugte_cli_nicht=bevorzugte_cli_nicht)
+        angereichert.append(e)
+    return sorted(angereichert, key=lambda e: e["wahl_schluessel"])
 
-    # SYS-MODELLKARTE-01 W2: die Kategorien-Liste ist der alleinige Staerke-
-    # Diskriminator.
-    angereichert.sort(key=lambda e: (
-        e["rang_sperre"],                      # 0. frei -> gebremst -> leer
-        bool(e.get("kontingent_hinten")),       # 1. voll+alt -> hinter die freien
-        e["rang_abgestellt"],                  # 2. abgestellt -> hinter die Aktiven
-        -e["_kat_rang"],                       # 3. Kategorie-Rang (frontier>...>leicht)
-        _einsatz_vorzug(e.get("_kat_einsatz"), rolle),  # 4. weich, nur Pruefer
-        LAEUFER_RANG.get(e.get("cli"),
-                        (str(e.get("cli") or "").strip(), 0)),  # 5. Pi direkt vor OpenCode
-        schluessel(e.get("cli"), e.get("model")),       # 6. Name, Determinismus-Anker
-    ))
-    for e in angereichert:
-        e.pop("_kat_rang", None)
-        e.pop("_kat_einsatz", None)
-    return angereichert
+
+def sortier_schluessel(e, *, rolle="pruefer", gesperrt=None, kategorie,
+                       anspruch="hoch", gesperrte_konten=(), bevorzugte_cli_nicht=None):
+    """Reine Rechnung fuer Sortierung und Grund-Satz, ohne Leser-Aufruf."""
+    cli, model = e.get("cli"), e.get("model")
+    kat = kategorie.get((cli, model)) or {}
+    rang = (e["rang_sperre"] if "rang_sperre" in e
+            else sperr_rang(e.get("konto"), gesperrt))
+    lauf_leer = e.get("konto") in gesperrte_konten
+    einstufung = anspruch == "hoch" or anspruch == "normal" and rolle in ("bauer", "pruefer")
+    menge = {"bekannt": 0, "unvollstaendig": 1, "fehlend": 2}[e.get("menge", "fehlend")]
+    return (
+        rang == 2 or lauf_leer, lauf_leer, bool(e.get("zen_reserve")),
+        rolle == "pruefer" and bool(e.get("nur_ersatz")),
+        2 if rang == 1 else 1 if e.get("kontingent_hinten") else 0,
+        rolle == "bauer" and "bau" not in kat.get("freigabe", ()),
+        bevorzugte_cli_nicht is not None and cli == bevorzugte_cli_nicht,
+        -kat.get("rang", -1) if einstufung else 0,
+        menge, -e["rest_je_stunde"] if menge == 0 else 0,
+        not kat.get("klein", False),
+        LAEUFER_RANG.get(cli, (str(cli or "").strip(), 0)),
+        schluessel(cli, model),
+    )
 
 
 # --------------------------------------------------------------------------- #
