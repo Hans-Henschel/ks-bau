@@ -6,3 +6,7 @@
 00:58:15 4068 > tests/test_verteiler.py::test_zugangsdaten_der_server_adresse_reisen_nicht[http]
 00:58:22 4068 < tests/test_verteiler.py::test_zugangsdaten_der_server_adresse_reisen_nicht[http]
 00:58:22 4068 > tests/test_verteiler.py::test_zugangsdaten_der_server_adresse_reisen_nicht[https]
+00:58:30 4068 < tests/test_verteiler.py::test_zugangsdaten_der_server_adresse_reisen_nicht[https]
+00:58:30 4068 > tests/test_verteiler.py::test_veralteter_tracking_zweig_ist_kein_nachweis
+00:58:33 4068 < tests/test_verteiler.py::test_veralteter_tracking_zweig_ist_kein_nachweis
+00:58:33 4068 > tests/test_verteiler.py::test_geloeschte_datei_ist_nicht_sauber[False]

@@ -156,3 +156,7 @@
 00:58:22 6816 > tests/test_verteiler.py::test_leerraum_vor_transport_adresse
 00:58:23 6816 < tests/test_verteiler.py::test_leerraum_vor_transport_adresse
 00:58:23 6816 > tests/test_verteiler.py::test_altes_origin_main_wird_geprueft
+00:58:26 6816 < tests/test_verteiler.py::test_altes_origin_main_wird_geprueft
+00:58:26 6816 > tests/test_verteiler.py::test_aussetzer_nach_fertig_verliert_ergebnis_nicht
+00:58:31 6816 < tests/test_verteiler.py::test_aussetzer_nach_fertig_verliert_ergebnis_nicht
+00:58:31 6816 > tests/test_verteiler.py::test_verlorene_einreich_antwort_erzeugt_keinen_zweiten_auftrag[True]
