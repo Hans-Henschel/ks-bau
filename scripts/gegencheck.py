@@ -299,7 +299,7 @@ def _lese_cli_grund(cli, pruef_art, wahl=False):
     verhalten = pruef_verhalten(pruef_art)
     if verhalten["lese_menge"] == "papiere_und_stand" and not (wahl and cli not in TREUE_CLIS):
         return "go_nachpruefung erlaubt nur opencode/pi, nicht %s" % cli
-    return "Treue-Leseprofil für CLI %s unsupported" % cli
+    return "Programm %s nicht zugelassen: kein Treue-Leseprofil" % cli
 
 
 #: Blinde Rollen-Kopie fuer den Treue-Lauf — Wortlaut aus dem
@@ -5546,9 +5546,13 @@ def cmd_check(args, register=None):
         ok, grund = False, statistik["override_abgelehnt"]
     if not ok:
         keine_zweite_familie = _ausschluss_eintraege(statistik.get("ausgeschlossen", []))
-        grund += "; " + zweite_familie_text(keine_zweite_familie)
         sperr_bericht = {"findings": [], "keine_zweite_familie": keine_zweite_familie,
                          "exit_verdict": "LAUF-FEHLER"}
+        # Registry-Ausfall ist ein Werkzeugfehler, keine Sperr-Ursache: ohne das
+        # Feld behaelt die Treue-Station die FEHLER-Zeilen von stderr.
+        if pairing_quelle != "ausfall-registry":
+            sperr_bericht["sperr_grund"] = grund
+        grund += "; " + zweite_familie_text(keine_zweite_familie)
         # #3839 E10b: fehlt die zweite Familie NUR wegen des smoke-Ausschlusses
         # gesperrter Konten, sagt der Bericht es maschinenlesbar (Exit bleibt 1).
         kontingent_bis = _nicht_pruefbar_ausschluss(
