@@ -36,7 +36,8 @@ model_context_window und model_auto_compact_token_limit (T6109 E9) liest sie mit
 unter ProgramData. Weicht der System-Wert vom Soll ab, ist er das Ist; stimmt er, gelten die abweichenden Werte der
 benutzten Benutzer-`config.toml`. Ausgegeben werden nur Ganzzahlen und Typnamen.
 Soll-Art `haken` (T6109): liest die Haken-Dateien und meldet je Haken "fehlt" oder "anders (Grund)", bei Codex dazu
-aus den `config.toml` daneben "anders: Haken abgeschaltet"; ausgegeben werden nur Haken-Namen, nie ein Befehl oder
+aus den `config.toml` daneben "anders: Haken abgeschaltet"; Claude-Zeilen werden wortgleich verglichen (Grund
+"Wortlaut"); ausgegeben werden nur Haken-Namen, nie ein Befehl oder
 Datei-Inhalt. Der Fern-Befehl traegt den Quelltext zlib-gepackt.
 """
 from __future__ import annotations
@@ -80,7 +81,7 @@ HAKEN_AUS_PROJEKT = ".claude/settings.json:"
 HAKEN_BENUTZER = "codex_dateien"
 # Claude-Ort -> Ordner, gegen den er aufgeloest wird (papier = Hauptordner, klon = wurzeln.code_grundkopie)
 HAKEN_CLAUDE_ORTE = {".claude/settings.json": "papier", "werkzeug:.claude/settings.json": "klon"}
-HAKEN_GRUENDE = ("Filter", "doppelt", "Zeitgrenze", "Ort", "Skript fehlt")
+HAKEN_GRUENDE = ("Filter", "doppelt", "Zeitgrenze", "Ort", "Skript fehlt", "Wortlaut")
 HAKEN_GATTUNGEN = ("Orca-Laufordner", "Orca-Profil")
 FESTE_STELLEN_FELDER = ("fundstelle", "art", "grund", "quelle", "stand")
 
@@ -339,8 +340,13 @@ def _haken_frage(z):
             erwartet = _haken_erwartet(daten["hooks"], marken)
         except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as exc:  # Lesegrenze
             return None, "Projekt-Datei nicht lesbar (%s)" % type(exc).__name__
+        # Claude fuehrt zwei Zeilen nur bei gleichem Wortlaut einmal aus: der rohe Text reist als Erwartung mit.
+        roh = [(ereignis, h["command"]) for ereignis, gruppen in daten["hooks"].items()
+               for gruppe in gruppen for h in gruppe.get("hooks", [])
+               if any(m in str(h.get("command", "")).replace("\\", "/") for m in marken)]
         for e in erwartet:
             e["skript"] = skript
+            e["wortlaut"] = [befehl for ereignis, befehl in roh if ereignis == e["ereignis"]]
         basis, ort = HAKEN_CLAUDE_ORTE[ort], None
     else:
         return None, "erwartet_aus unbekannt"
@@ -672,11 +678,13 @@ def _kind(argv, mit_ausgabe, umgebung=None, mit_fehlerstrom=False):
 # liest die Soll-Datei (Codex: System-Datei aus `ort`; Claude: `.claude/settings.json` im Hauptordner oder im
 # Werkzeug-Klon) und bei `benutzer` die Dateien aus codex_dateien(), in denen kein KS-Haken stehen darf. Ist
 # "vorhanden" oder Teile "fehlt: a, b[ (Datei fehlt)]", "anders: a (Grund)" und "anders: unbekannter KS-Haken"
-# (KS-Eintrag mit nicht erwartetem Namen), bei Orca-Dateien mit Gattung davor. Nur Codex (`benutzer`): ist je
+# (KS-Eintrag mit nicht erwartetem Namen), bei Orca-Dateien mit Gattung davor. Claude (nicht `benutzer`): statt `Ort`
+# zaehlt der rohe Befehlstext gegen `wortlaut` der Erwartung (jede Abweichung: `Wortlaut`, auch eine nicht zerlegbare
+# Zeile); der Befehlstext wird nie ausgegeben. Nur Codex (`benutzer`): ist je
 # Benutzer-Ordner die Tabelle `[features]` aus System- und Benutzer-`config.toml` gemischt (der Benutzer-Wert
 # ersetzt denselben Schluessel), darin `hooks` vor `codex_hooks`, sonst an; ist der Wert false, kommt
 # "anders: Haken abgeschaltet" dazu (je Gattung einmal); eine unlesbare `config.toml` dort ist nicht messbar.
-# Lesefehler, fremde Form (auch `command` ohne Text oder nicht zerlegbarer KS-Befehl), gesperrter Ordner und
+# Lesefehler, fremde Form (auch `command` ohne Text; Codex: nicht zerlegbarer KS-Befehl), gesperrter Ordner und
 # unbestimmbarer Ort (auch: Hauptordner waere der Werkzeug-Klon) sind nicht messbar, nie "fehlt".
 def sammle(fragen, wurzel=None):
     import json
@@ -1090,8 +1098,9 @@ def sammle(fragen, wurzel=None):
                     ist, hinweis = "Anmeldung offen", HINWEIS_GH_OFFEN
         zeile(zid, ist, hinweis)
 
-    def haken_lesen(pfad, marken):
-        """KS-Haken einer Datei; None, wenn sie fehlt. Fremde Form wirft ValueError (nie "fehlt")."""
+    def haken_lesen(pfad, marken, wortlaut=False):
+        """KS-Haken einer Datei; None, wenn sie fehlt. Fremde Form wirft ValueError (nie "fehlt").
+        `wortlaut` (Claude): Marke ohne Gross/Klein, und eine nicht zerlegbare Zeile bleibt als Fund stehen."""
         try:
             with open(pfad, encoding="utf-8") as datei:
                 daten = json.load(datei)
@@ -1112,14 +1121,18 @@ def sammle(fragen, wurzel=None):
                     befehl = h.get("command", "")
                     if not isinstance(befehl, str):
                         raise ValueError("Form")
-                    befehl = befehl.replace("\\", "/")
-                    if not any(m in befehl for m in marken):
+                    roh, befehl = befehl, befehl.replace("\\", "/")
+                    suche = befehl.casefold() if wortlaut else befehl
+                    if not any((m.casefold() if wortlaut else m) in suche for m in marken):
                         continue
                     teile = _haken_teile(befehl, marken)
                     if teile is None:
-                        raise ValueError("Form")
+                        if not wortlaut:
+                            raise ValueError("Form")
+                        teile = (marken[0].rsplit("/", 1)[-1].rsplit(".", 1)[0], "", "")
                     gefunden.append({"name": teile[0], "ereignis": ereignis, "filter": gruppe.get("matcher"),
-                                     "pfad": teile[1], "argumente": teile[2], "zeitgrenze": h.get("timeout")})
+                                     "pfad": teile[1], "argumente": teile[2], "zeitgrenze": h.get("timeout"),
+                                     "roh": roh})
         return gefunden
 
     for f in fragen.get("haken", []):
@@ -1153,7 +1166,7 @@ def sammle(fragen, wurzel=None):
                 zeile(zid, None, "Ort der Haken-Datei nicht aufloesbar")
                 continue
         try:
-            system = haken_lesen(ort, f["marken"])
+            system = haken_lesen(ort, f["marken"], wortlaut=not f["benutzer"])
             benutzer, gesperrt, abgeschaltet = [], [], set()
             if f["benutzer"]:  # nur die Codex-Zeile
                 dateien = codex_dateien(gesperrt=gesperrt)
@@ -1203,8 +1216,14 @@ def sammle(fragen, wurzel=None):
                 grenze, ist_grenze = soll["zeitgrenze"], g["zeitgrenze"]
                 if grenze is not None and (type(ist_grenze) not in (int, float) or ist_grenze < grenze):
                     gruende.append("Zeitgrenze")
-                if g["pfad"].casefold() != pfad.casefold() or g["argumente"] != soll["argumente"]:
-                    gruende.append("Ort")
+                if "wortlaut" in soll:  # Claude: Zeichen fuer Zeichen, statt des zerlegten Ort-Vergleichs
+                    abweichung = None if any(g["roh"] in x["wortlaut"] for x in gleiche) else "Wortlaut"
+                elif g["pfad"].casefold() != pfad.casefold() or g["argumente"] != soll["argumente"]:
+                    abweichung = "Ort"
+                else:
+                    abweichung = None
+                if abweichung:
+                    gruende.append(abweichung)
                 elif not os.path.isfile(os.path.join(basis, "scripts", "hooks", soll["skript"])):
                     gruende.append("Skript fehlt")
             anders.setdefault(None, []).extend((name, grund) for grund in gruende)

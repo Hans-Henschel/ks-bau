@@ -755,6 +755,7 @@ _KERN_JE_HUELLE = {
     "ruhig_marke.sh": "scripts/hooks/ruhig_marke.py",
     "selbstanklage_waechter.sh": "scripts/hooks/selbstanklage_waechter.py",
     "orte_start.sh": "scripts/hooks/orte_start.py",
+    "disziplin_melder.sh": "scripts/hooks/disziplin_melder.py",
 }
 
 
