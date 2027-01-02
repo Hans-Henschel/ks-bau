@@ -6,3 +6,5 @@
 01:07:55 5476 > tests/test_verteiler.py::test_zugangsdaten_der_server_adresse_reisen_nicht[http]
 01:08:08 5476 < tests/test_verteiler.py::test_zugangsdaten_der_server_adresse_reisen_nicht[http]
 01:08:08 5476 > tests/test_verteiler.py::test_zugangsdaten_der_server_adresse_reisen_nicht[https]
+01:08:21 5476 < tests/test_verteiler.py::test_zugangsdaten_der_server_adresse_reisen_nicht[https]
+01:08:21 5476 > tests/test_verteiler.py::test_veralteter_tracking_zweig_ist_kein_nachweis
