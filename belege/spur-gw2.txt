@@ -254,3 +254,4 @@
 02:33:57 10224 > tests/test_verteiler.py::test_genannte_datei_in_anderer_grossschreibung
 02:33:59 10224 < tests/test_verteiler.py::test_genannte_datei_in_anderer_grossschreibung
 02:33:59 10224 > tests/test_verteiler.py::test_veroeffentlichte_geschichte_wird_nicht_geprueft
+02:34:01 10224 < tests/test_verteiler.py::test_veroeffentlichte_geschichte_wird_nicht_geprueft
