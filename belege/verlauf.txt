@@ -5,3 +5,4 @@
    weg (7576, 944, 'svchost.exe', 'running', 35, 0, 8)
 02:29:38 cpu=90.0 frei_mb=13396 swap%=0.0 n=154 runner={'Runner.Listener.exe': (4592, 'running', 1), 'Runner.Worker.exe': (9212, 'running', 3)}
 02:29:45 cpu=99.0 frei_mb=13028 swap%=0.0 n=154 runner={'Runner.Listener.exe': (4592, 'running', 1), 'Runner.Worker.exe': (9212, 'running', 3)}
+02:29:52 cpu=100.0 frei_mb=12767 swap%=0.0 n=156 runner={'Runner.Listener.exe': (4592, 'running', 1), 'Runner.Worker.exe': (9212, 'running', 4)}
