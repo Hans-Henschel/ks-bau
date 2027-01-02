@@ -640,3 +640,6 @@
 01:23:31 1728 > tests/test_verteiler.py::test_git_ordner_in_den_ergebnissen[fremd-True]
 01:23:40 1728 < tests/test_verteiler.py::test_git_ordner_in_den_ergebnissen[fremd-True]
 01:23:40 1728 > tests/test_verteiler.py::test_git_ordner_in_den_ergebnissen[_runtime/fremd-False]
+01:23:47 1728 < tests/test_verteiler.py::test_git_ordner_in_den_ergebnissen[_runtime/fremd-False]
+01:23:47 1728 > tests/test_verteiler.py::test_veroeffentlichte_geschichte_wird_nicht_geprueft
+01:23:50 1728 < tests/test_verteiler.py::test_veroeffentlichte_geschichte_wird_nicht_geprueft

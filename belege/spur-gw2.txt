@@ -252,3 +252,4 @@
 01:23:32 4532 > tests/test_verteiler.py::test_halbes_uebernehmen_mit_loeschung[True]
 01:23:41 4532 < tests/test_verteiler.py::test_halbes_uebernehmen_mit_loeschung[True]
 01:23:41 4532 > tests/test_verteiler.py::test_genannte_datei_in_anderer_grossschreibung
+01:23:44 4532 < tests/test_verteiler.py::test_genannte_datei_in_anderer_grossschreibung

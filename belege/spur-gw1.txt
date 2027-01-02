@@ -822,3 +822,5 @@
 01:23:31 8536 > tests/test_verteiler.py::test_git_ordner_in_den_ergebnissen[fremd-False]
 01:23:39 8536 < tests/test_verteiler.py::test_git_ordner_in_den_ergebnissen[fremd-False]
 01:23:39 8536 > tests/test_verteiler.py::test_git_ordner_in_den_ergebnissen[_runtime/fremd-True]
+01:23:47 8536 < tests/test_verteiler.py::test_git_ordner_in_den_ergebnissen[_runtime/fremd-True]
+01:23:47 8536 > tests/test_verteiler.py::test_vorhandene_ignorierte_datei_ist_kein_konflikt
