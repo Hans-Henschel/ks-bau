@@ -218,6 +218,60 @@ def test_main_haelften_der_leichten_stufe(umgebung, monkeypatch, capsys):
     assert "Teil 1:" in err and "Teil 2:" in err
 
 
+# --- SYS-FIXDIENST-01 #6512 E1: Uebergang bis zur Ursachen-Reparatur ----------------------------
+
+
+@pytest.mark.parametrize("anzahl", [20, 21])
+@pytest.mark.parametrize("dauer_bekannt", [True, False])
+def test_6512_verteiler_laeuft_ab_zwanzig_teilen_allein(umgebung, capsys, anzahl, dauer_bekannt):
+    verteiler = "tests/test_verteiler.py"
+    rest = [f"tests/test_{i:03d}.py" for i in range(39)]
+    auswahl = [*rest, verteiler]
+    dauern = {d: 10 for d in auswahl if d != verteiler or dauer_bekannt}
+    pfade = ci_teststufe.haelften_schreiben(auswahl, "probe", dauern, anzahl)
+    teile = [_zeilen(p) for p in pfade]
+    assert len(teile) == anzahl
+    assert teile[0] == [verteiler]
+    assert teile[1:] == ci_teststufe.teile_nach_dauer(rest, dauern, anzahl - 1)[0]
+    flach = [d for teil in teile for d in teil]
+    assert sorted(flach) == sorted(auswahl)
+    assert len(flach) == len(set(flach))
+    erwartet = 10 if dauer_bekannt else 0
+    assert f"Teil 1: 1 Dateien, erwartet {erwartet} Worker-Sekunden" in capsys.readouterr().err
+    for doppelt in (verteiler, rest[0]):
+        with pytest.raises(ci_teststufe.StufenFehler, match="doppelte Testdateien"):
+            ci_teststufe.haelften_schreiben([*auswahl, doppelt], "probe", dauern, anzahl)
+
+
+def test_6512_echte_auswahl_teil_1_ist_nur_verteiler(umgebung, monkeypatch, capsys):
+    monkeypatch.setenv("KS_TESTSTUFE", "voll")
+    monkeypatch.setenv("KS_TEILE", "20")
+    monkeypatch.setenv("KS_TEIL", "1")
+    code, out, _err = _lauf(capsys)
+    assert code == 0
+    werte = dict(z.split("=", 1) for z in umgebung.read_text(encoding="utf-8").splitlines())
+    assert werte["auswahl_mein_teil"] == werte["auswahl_teil_1"]
+    assert _zeilen(werte["auswahl_mein_teil"]) == ["tests/test_verteiler.py"]
+    teile = [_zeilen(werte[f"auswahl_teil_{i}"]) for i in range(1, 21)]
+    flach = [d for teil in teile for d in teil]
+    assert sorted(flach) == sorted(_zeilen(out)) == sorted(VOLL)
+    assert len(flach) == len(set(flach))
+
+
+@pytest.mark.parametrize("anzahl,mit_verteiler", [(2, True), (5, True), (20, False)])
+def test_6512_sonst_bleibt_die_verteilung(umgebung, anzahl, mit_verteiler):
+    auswahl = [f"tests/test_{i:03d}.py" for i in range(40)]
+    if mit_verteiler:
+        auswahl.append("tests/test_verteiler.py")
+    dauern = {d: (i * 7) % 23 + 0.5 for i, d in enumerate(auswahl)}
+    pfade = ci_teststufe.haelften_schreiben(auswahl, "probe", dauern, anzahl)
+    teile = [_zeilen(p) for p in pfade]
+    assert teile == ci_teststufe.teile_nach_dauer(auswahl, dauern, anzahl)[0]
+    flach = [d for teil in teile for d in teil]
+    assert sorted(flach) == sorted(auswahl)
+    assert len(flach) == len(set(flach))
+
+
 # --- SYS-PCLAST-01 W2 E1: Teilezahl aus KS_TEILE, eigene Datei aus KS_TEIL ------------------------
 
 
