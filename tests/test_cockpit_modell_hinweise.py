@@ -5,7 +5,7 @@ Ersatz für den Konsumenten. Fängt nicht: echten Takt, Edge oder Actions-Lauf.
 Nächste Bestandstests: Quellen-Beispiele 1–4 prüfen nur den Produzenten;
 Seiten-Muster te_mut prüfen eine andere Quelle, nicht diese Feldzuordnung.
 T-MH-14: test_index_laufende_und_parallele_grenze prüft den Pool, nicht die
-480-s-Reserve. T-MH-S4 treibt die echte JS-Uhr mit festem DOM/Uhr, keinen Browser.
+600-s-Reserve. T-MH-S4 treibt die echte JS-Uhr mit festem DOM/Uhr, keinen Browser.
 E19c (§11.14.8, Tabelle „Bestandstests gegen A3“): T-MH-21 rollen-Fälle → T-MH-31,
 T-MH-S6 → T-MH-S15, T-MH-S7 gestrichen (Text-Fassung abgelöst), T-MH-S11 (Bestand) → T-MH-S17.
 """
@@ -592,14 +592,15 @@ def test_T_MH_24_quote_nicht_paarzahl(ablage):
 
 def test_T_MH_14_wellenreserve():
     assert ce.PARALLEL == 5
-    assert math.ceil(len(ce.QUELLEN) / ce.PARALLEL) * ce.ZEITGRENZE_S <= 480
+    # 21 Quellen, fünf Wellen zu 120 s, der Takt von 900 s lässt 300 s Reserve (Bauplan B6, „Werte“).
+    assert math.ceil(len(ce.QUELLEN) / ce.PARALLEL) * ce.ZEITGRENZE_S <= 600
 
 
 def test_T_MH_S1_identitaeten():
     widgets = teile(config_lesen())
     ids = [w['options']['teil'] for w in widgets]
-    # W13 E5e: drei rk_*-Kacheln erweitern die aus glance.yml gelesenen IDs.
-    assert len(ids) == len(set(ids)) == 60
+    # W13 E5e: drei rk_*-Kacheln; SYS-REVIEWBOT-01 B6: Kachel rb_bot erweitert die IDs auf 61.
+    assert len(ids) == len(set(ids)) == 61
     assert {w['options']['bereich'] for w in widgets} == set(range(1, 13))
     assert ids == [i for gruppe in IDS for i in gruppe.split()]
     assert 'mo_hinweis' in NACH_ENTWURF and ERWARTETE_FELDER['mo_hinweis'] == 'daten.anzahl_paare'

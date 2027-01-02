@@ -605,8 +605,8 @@ def test_kopf_hat_zurueck_link_und_nachbarn(e2):
     Grenze: alle 37 Seiten verlangen nur Kopf; Kennzahlen nur auf den zwei E2-Seiten.
     """
     slugs = _alle_slugs()
-    # W13 E6: acht Detailseiten in Bereich 7 kommen dazu (37 + 8); W14 E13: vier doppelte entfallen.
-    assert len(slugs) == 41
+    # W13 E6: acht Detailseiten in Bereich 7 kommen dazu (37 + 8); W14 E13: vier doppelte entfallen; B6: +1 rb_bot.
+    assert len(slugs) == 42
     for slug in slugs:
         kopf = e2.dom(slug).select('.detail-kopf')
         assert len(kopf) == 1, f'{slug}: genau ein .detail-kopf erwartet, gefunden {len(kopf)}'
@@ -845,6 +845,8 @@ ETAPPEN = {  # Bauplan „Die Seiten je Etappe“ und E4 bis E10; 2 + 4 + 3 + 3 
             'sy_top5', 'ho_ev', 'ti_marken', 'ti_notw'],
     # W13 E6: Bereich 7 (#5171), Aufbau prueft test_cockpit_seite::test_e6_*.
     'W13E6': ['rk_zahlt', 'rk_voll', 'rk_bringt', 'ke_woche', 'ke_modelle', 'ke_nein', 'ke_merge', 'ke_runden'],
+    # SYS-REVIEWBOT-01 B6: Review-Bot-Detailseite in Bereich 2.
+    'B6': ['rb_bot'],
 }
 
 
@@ -857,8 +859,8 @@ def test_seitenbestand_je_etappe_genau_einmal():
     """
     zuordnung = [f'{teil}-detail' for teile in ETAPPEN.values() for teil in teile]
     ist = _alle_slugs()
-    # W13 E6: acht Detailseiten in Bereich 7 kommen dazu (37 + 8); W14 E13: vier doppelte entfallen.
-    assert len(ist) == 41
+    # W13 E6: acht Detailseiten in Bereich 7 kommen dazu (37 + 8); W14 E13: vier doppelte entfallen; B6: +1 rb_bot.
+    assert len(ist) == 42
     assert sorted(zuordnung) == sorted(ist), (
         f'ohne Etappe: {sorted(set(ist) - set(zuordnung))}; doppelt/unbekannt: '
         f'{sorted(s for s in set(zuordnung) if zuordnung.count(s) > 1 or s not in ist)}')
@@ -9933,7 +9935,7 @@ def test_alle_detailseiten_vollstaendig(e2):
             page.goto(e2.url + '/uebersicht')
             gut = probe.detailseiten_vollstaendig(page, huellen)
             # W13 E6: acht Detailseiten in Bereich 7 kommen dazu (37 + 8).
-            assert len(gut) == 41, f'{len(gut)} statt 41 Detailseiten'  # W14 E13 (Seitenbestand)
+            assert len(gut) == 42, f'{len(gut)} statt 42 Detailseiten'  # W14 E13 + B6 (Seitenbestand)
             assert all(b['ok'] for b in gut.values()), {
                 k: {f: b.get(f) for f in ('grund', 'anzahl_soll', 'anzahl_ist', 'kopf_soll', 'kopf_ist')}
                 for k, b in gut.items() if not b['ok']}
@@ -11418,7 +11420,7 @@ def test_e13_je_seitenpaar_eine_seite(e2, tmp_path):
     """
     slugs = _alle_slugs()
     assert not {f'{a}-detail' for a in E13_WEG} & set(slugs), 'entfallene Seiten stehen noch in der Konfiguration'
-    assert len(slugs) == 41, f'{len(slugs)} statt 41 Detailseiten'
+    assert len(slugs) == 42, f'{len(slugs)} statt 42 Detailseiten'
     alle_seiten = {p.get('slug') for p in bestand.config_lesen()['pages']} | {'', 'uebersicht', 'mein-dashboard'}
     maengel = []
     for alt_id in E13_WEG:

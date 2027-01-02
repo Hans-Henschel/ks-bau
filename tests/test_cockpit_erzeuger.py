@@ -1307,7 +1307,7 @@ def test_windows_zeitgrenze_taskkill_ohne_fenster(monkeypatch):
     assert aufrufe == [["taskkill", "/PID", "123", "/T", "/F"]]
 
 
-@pytest.mark.parametrize("name", ["cockpit_erzeuger.py", "cockpit_quellen.py", "cockpit_leitstand.py"])
+@pytest.mark.parametrize("name", ["cockpit_erzeuger.py", "cockpit_quellen.py", "cockpit_leitstand.py", "cockpit_review_bot.py"])
 def test_fenster_gate_gesamte_neue_skripte(name):
     quelle = (QUELLE.parent / name).read_text(encoding="utf-8")
     # Neue Dateien werden im PR vollständig geprüft, nicht nur der Reparatur-Diff.

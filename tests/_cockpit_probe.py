@@ -54,6 +54,27 @@ def probedaten():
     daten["leitstand"].update(wartet_grund=None)
     daten["leitstand"]["wartet"].update(anzahl=2, frage=1, marke=1, aussen_frage=0, aussen_marke=0, alle={})
     daten["leitstand"]["datei"]["fehler"] = None
+    # SYS-REVIEWBOT-01 B6: widerspruchsfreie Probedaten für `review_bot`.
+    import review_antrag as ra
+    rb_zeit = "2026-11-29T12:00:00+01:00"
+    daten["review_bot"] = {
+        "schalter": {"lesbar": True, "grund": "", "geprueft_um": rb_zeit, "stand": "an", "seit": rb_zeit},
+        "zuletzt": {"lesbar": True, "grund": "", "geprueft_um": rb_zeit, "zeit": rb_zeit,
+                    "schritt": "Beleg geschrieben", "antrag_id": "4984-probe-1"},
+        "github": {"lesbar": True, "grund": "", "geprueft_um": rb_zeit, "tickets": 1},
+        "entscheide": {
+            "lesbar": True, "grund": "", "geprueft_um": rb_zeit, "fenster_tage": 30,
+            "nicht_lesbar": 0, "aeltere": 0,
+            "zahlen": {"liegt_bei_dir": 1, "wartet": 0, "freigegeben": 0, "abgenommen": 0,
+                       "art_offen": 0, "zurueckgewiesen": 0, "lag_bei_dir": 0},
+            "eintraege": [{
+                "antrag_id": "4984-probe-1", "ticket": 4984, "ticket_offen": True,
+                "art": "admin", "gegenstand": "Probe <script>alert('kein HTML')</script> & Zeichen",
+                "lage": "liegt_bei_dir", "wort": "liegt bei Dir · Sperrliste",
+                "zeit": rb_zeit, "url": f"https://github.com/{ra.REPO}/issues/4984#issuecomment-1",
+            }],
+        },
+    }
     daten["tests_ci"]["zaehlung"] ={"success": 1, "failure": 0, "skipped": 0, "sonstige": 0}
     daten["routinen"]["gesamt_ampel"] = "rot"
     daten["routinen"].update(orca_erreichbar=True, orca_grund=None, drift=[])
