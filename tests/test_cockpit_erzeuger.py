@@ -1563,6 +1563,60 @@ def test_w16_preisfehler_startet_quelle_nicht(w16_welt, monkeypatch):
     assert h['fehler']['text'] == 'Preisteil: erfunden: Liste gesperrt'
 
 
+def test_leitstand_alte_huelle_ohne_neue_felder(tmp_path, monkeypatch):
+    """Nachbar: test_routinen_alte_huelle_alten_vertrags_ist_ein_takt_ausfall_dann_ok (anderer Vertrag,
+    dort ist ein Takt Ausfall gewollt); nur neu: die Hülle von vor E4 verwirft den letzten guten Stand
+    und die Quelle wird nicht abgefragt.
+    """
+    woche = {"tage7": [], "wochen9": []}
+    neu = {"stand_tag": "2026-11-29", "offen_gesamt": 1, "datei": {"fehler": None, "hinweise": []},
+           "schwerpunkte": [], "wartet": None, "wartet_grund": "Probe", "ausserhalb": woche,
+           "ohne_nummer": {"tage7": 0, "wochen9": 0}, "hinweise": [], "nicht_eingeordnet": [],
+           "initiativen": [{"nr": 10, "titel": "Vorhaben 10", "text": "", "rolle": "Ticket", "eltern": None,
+               "bereich": None, "dringlichkeit": None, "fokus": {}, "angelegt": ZEIT, "geaendert": ZEIT,
+               "blockiert_von": [], "fertig": 0, "gesamt": 0, "geschlossen7": 0, "abnahme": None,
+               "unter": [], "wf": None, "wm": None, **woche}]}
+    alt = json.loads(json.dumps(neu))
+    del alt["nicht_eingeordnet"], alt["initiativen"][0]["abnahme"]
+    pfad = tmp_path / "assets/daten/leitstand.json"
+    antwort, aufrufe = [None], []
+
+    def prozess(befehl, **kw):
+        aufrufe.append(befehl)
+        if antwort[0] is None:
+            return subprocess.CompletedProcess(befehl, 1)
+        kw["stdout"].write(json.dumps(antwort[0]).encode("utf-8"))
+        return subprocess.CompletedProcess(befehl, 0)
+
+    def lauf(bestand=None):
+        if bestand is not None:
+            ce.json_schreiben(pfad, dict(schema=1, quelle="leitstand", erzeugt_um=ZEIT, versuch_um=ZEIT,
+                                         zustand="ok", dauer_s=0.1, fehler=None, daten=bestand))
+        return ce.sammeln_quelle("leitstand", ["Quelle"], tmp_path, uhr=lambda: ZEIT)
+
+    monkeypatch.setattr(ce, "quellprozess", prozess)
+    # Zwei Ausfälle hintereinander: der alte Stand bleibt, unverändert und ohne erfundene Felder.
+    for h in (lauf(alt), lauf()):
+        assert (h["zustand"], h["fehler"]["art"], h["erzeugt_um"]) == ("ausgefallen", "exit", ZEIT), h["fehler"]
+        assert h["daten"] == alt
+    assert len(aufrufe) == 2
+    # Frisch gesammelte Daten brauchen beide Felder; der alte Stand bleibt.
+    antwort[0] = alt
+    h = lauf()
+    assert (h["zustand"], h["fehler"]["art"], h["daten"]) == ("ausgefallen", "ungueltig", alt)
+    antwort[0] = neu
+    h = lauf()
+    assert (h["zustand"], h["daten"]) == ("ok", neu)
+    # Jeder andere Formfehler der alten Hülle bleibt ein Fehler: auch nur eines der Felder zu wenig.
+    ohne_abnahme = dict(neu, initiativen=alt["initiativen"])
+    ohne_hinweis = {k: v for k, v in neu.items() if k != "nicht_eingeordnet"}
+    for kaputt in (ohne_abnahme, ohne_hinweis, dict(alt, offen_gesamt="1")):
+        vorher = len(aufrufe)
+        h = lauf(kaputt)
+        assert h["fehler"]["text"].startswith("Alte Hülle nicht lesbar"), h["fehler"]
+        assert h["daten"] is None and len(aufrufe) == vorher
+
+
 def test_leitstand_startet_nach_wartende(tmp_path, monkeypatch):
     """W18: `leitstand` liest die fertige Wartende-Hülle desselben Laufs, auch bei Einzelauswahl."""
     gestartet = []

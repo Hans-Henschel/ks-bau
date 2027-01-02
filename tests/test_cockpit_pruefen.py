@@ -1592,8 +1592,9 @@ def test_z5_liste_aller_gelesenen_knopfe_und_unbekannter_laut(pruefer, tmp_path)
     # W13 E6b: eigene zwei Fundzeilen der Bereich-7-Liste, gleicher lokaler Handler.
     # E8c: genau ein zusaetzlicher, artefaktgebundener Ausnahme-Nachweis.
     # W18 E2: dazu acht Ansichts-Knöpfe und ein Klick-Handler der Leitstand-Seite.
-    assert len(f['schaltflaechen']) == 16 + 9
-    assert sum('leitstand.js' in r['fundstelle'] for r in f['schaltflaechen']) == 9
+    # W18 E4: dazu Ordnung, Zustand-Filter und Nur-Filter der Abnahme-Seite.
+    assert len(f['schaltflaechen']) == 16 + 12
+    assert sum('leitstand.js' in r['fundstelle'] for r in f['schaltflaechen']) == 12
     assert sum(r['einordnung'].startswith('Einzige freigegebene') for r in f['schaltflaechen']) == 1
     neue = [r for r in f['schaltflaechen'] if 'class="dl-alle"' in r['zeile']]
     assert any('Alle aufklappen' in r['zeile'] for r in neue)
