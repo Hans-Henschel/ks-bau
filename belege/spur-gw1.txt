@@ -6,3 +6,5 @@
 00:58:30 8664 > tests/test_verteiler.py::test_kopie_nach_schieben_weg_sonst_noch_da
 00:58:38 8664 < tests/test_verteiler.py::test_kopie_nach_schieben_weg_sonst_noch_da
 00:58:38 8664 > tests/test_verteiler.py::test_workerfehler_nach_modelllauf_endet_mit_null
+00:58:45 8664 < tests/test_verteiler.py::test_workerfehler_nach_modelllauf_endet_mit_null
+00:58:45 8664 > tests/test_verteiler.py::test_holen_scheitert_ist_ablehnung
