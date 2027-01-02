@@ -50,3 +50,5 @@
 02:32:07 5060 > tests/test_verteiler.py::test_abbrechen_ticket_findet_auftrag_ohne_akte
 02:32:12 5060 < tests/test_verteiler.py::test_abbrechen_ticket_findet_auftrag_ohne_akte
 02:32:12 5060 > tests/test_verteiler.py::test_abbrechen_ticket_liste_nicht_erreichbar
+02:32:14 5060 < tests/test_verteiler.py::test_abbrechen_ticket_liste_nicht_erreichbar
+02:32:14 5060 > tests/test_verteiler.py::test_kontra_wiederholung_nach_abgeholtem_lauf_startet_neu

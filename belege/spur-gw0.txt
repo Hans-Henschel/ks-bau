@@ -592,3 +592,5 @@
 02:32:06 4328 > tests/test_verteiler.py::test_unveraenderter_crlf_checkout_ist_kein_konflikt
 02:32:11 4328 < tests/test_verteiler.py::test_unveraenderter_crlf_checkout_ist_kein_konflikt
 02:32:11 4328 > tests/test_verteiler.py::test_ps1_behaelt_crlf_in_der_kopie
+02:32:17 4328 < tests/test_verteiler.py::test_ps1_behaelt_crlf_in_der_kopie
+02:32:17 4328 > tests/test_verteiler.py::test_zwei_gleichzeitige_packvorgaenge
