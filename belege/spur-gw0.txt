@@ -616,3 +616,7 @@
 02:32:50 8148 > tests/test_verteiler.py::test_beendet_ohne_ergebnis_ist_eigener_fehler
 02:32:52 8148 < tests/test_verteiler.py::test_beendet_ohne_ergebnis_ist_eigener_fehler
 02:32:52 8148 > tests/test_verteiler.py::test_neues_origin_main_bricht_wiederfinden_nicht
+02:32:55 8148 < tests/test_verteiler.py::test_neues_origin_main_bricht_wiederfinden_nicht
+02:32:55 8148 > tests/test_verteiler.py::test_wiederfinden_nach_fingerabdruck
+02:32:59 8148 < tests/test_verteiler.py::test_wiederfinden_nach_fingerabdruck
+02:32:59 8148 > tests/test_verteiler.py::test_paket_enthaelt_nur_geaenderte_dateien[crlf]
