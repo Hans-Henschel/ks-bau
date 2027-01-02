@@ -99,9 +99,9 @@ def test_beispiel_1_razer_unveraendert(fern, capsys, monkeypatch, tmp_path):
     assert ot.main(["auf", "2700", "--rechner", "razer"], naht=welt) == 0
     creates = [c for c in calls() if c[:2] == ["terminal", "create"]]
     assert len(creates) == 3
-    assert creates[-1][creates[-1].index("--worktree") + 1] == r"path:C:\ks\Bau_System"
+    assert creates[-1][creates[-1].index("--worktree") + 1] == "path:" + importlib.import_module("test_orca_ticket").RAZER_KLON_DATEN
     command = creates[-1][creates[-1].index("--command") + 1]
-    assert r"Set-Location -LiteralPath 'C:\ks\Bau_System'" in command
+    assert "Set-Location -LiteralPath '%s'" % importlib.import_module("test_orca_ticket").RAZER_KLON_DATEN in command
     assert "D:/listen-klon" not in command
     capsys.readouterr()
 
@@ -150,7 +150,7 @@ def test_beispiel_4_orca_fehler_ersatz(fern, monkeypatch, capsys, rechner):
     assert "worktree list kaputt" in text
     assert "python scripts/orca_ticket.py" in text
     if rechner == "razer":
-        assert 'Ersatz: ssh hansh@razer "set KS_TICKET_WEG=%s&& cd C:\\ks\\Bau_System && python scripts/orca_ticket.py auf 2700 --starter orca_session_id:sess-mini-1 --ohne-start" und danach `orca agent launch --environment razer --surface chat ...` von Hand' % ot.fern_weg_wert() in text
+        assert 'Ersatz: ssh hansh@razer "set KS_TICKET_WEG=%s&& cd %s && python scripts/orca_ticket.py auf 2700 --starter orca_session_id:sess-mini-1 --ohne-start" und danach `orca agent launch --environment razer --surface chat ...` von Hand' % (ot.fern_weg_wert(), importlib.import_module("test_orca_ticket").RAZER_KLON_DATEN) in text
     else:
         assert "mini" in text.lower() and "ssh" not in text.lower()
 
