@@ -692,3 +692,5 @@
 02:30:57 7696 > tests/test_worker_schlange.py::test_e1_16_nachhol_lauf
 02:30:57 7696 < tests/test_worker_schlange.py::test_e1_16_nachhol_lauf
 02:30:57 7696 > tests/test_verteiler.py::test_halbes_uebernehmen_ohne_auftrag_in_der_liste[netzfehler-uebernehmen]
+02:31:07 7696 < tests/test_verteiler.py::test_halbes_uebernehmen_ohne_auftrag_in_der_liste[netzfehler-uebernehmen]
+02:31:07 7696 > tests/test_verteiler.py::test_halbes_uebernehmen_ohne_eingerichtete_liste
