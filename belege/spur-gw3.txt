@@ -1,2 +1,4 @@
 01:16:51 4396 start
 01:17:17 4396 > tests/test_verteiler.py::test_ordner_wird_zur_datei_und_umgekehrt[abbruch-ordner_datei]
+01:17:26 4396 < tests/test_verteiler.py::test_ordner_wird_zur_datei_und_umgekehrt[abbruch-ordner_datei]
+01:17:26 4396 > tests/test_verteiler.py::test_ordner_wird_zur_datei_und_umgekehrt[abbruch-datei_ordner]

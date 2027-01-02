@@ -138,3 +138,9 @@
 01:17:23 4532 > tests/test_sitzung_rolle_e1e_beispiele.py::test_beispiel_10_waechter_meldet_alte_zeile
 01:17:24 4532 < tests/test_sitzung_rolle_e1e_beispiele.py::test_beispiel_10_waechter_meldet_alte_zeile
 01:17:24 4532 > tests/test_verteiler.py::test_ohne_transport_server_wird_nichts_geschoben[None]
+01:17:27 4532 < tests/test_verteiler.py::test_ohne_transport_server_wird_nichts_geschoben[None]
+01:17:27 4532 > tests/test_verteiler.py::test_ohne_transport_server_wird_nichts_geschoben[]
+01:17:29 4532 < tests/test_verteiler.py::test_ohne_transport_server_wird_nichts_geschoben[]
+01:17:29 4532 > tests/test_verteiler.py::test_ohne_transport_server_wird_nichts_geschoben[  ]
+01:17:31 4532 < tests/test_verteiler.py::test_ohne_transport_server_wird_nichts_geschoben[  ]
+01:17:31 4532 > tests/test_verteiler.py::test_ohne_transport_server_wird_nichts_geschoben[7]
