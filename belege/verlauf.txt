@@ -38,3 +38,8 @@
 00:58:59 cpu=98.7 frei_mb=13110 swap%=0.0 n=164 runner={'Runner.Worker.exe': (3848, 'running', 4), 'Runner.Listener.exe': (4624, 'running', 1)}
    weg (6412, 2948, 'MoUsoCoreWorker.exe', 'running', 24, 0, 11)
    weg (4264, 948, 'svchost.exe', 'running', 23, 0, 8)
+00:59:06 cpu=99.5 frei_mb=13098 swap%=0.0 n=164 runner={'Runner.Worker.exe': (3848, 'running', 4), 'Runner.Listener.exe': (4624, 'running', 1)}
+   weg (4232, 6772, 'python.exe', 'running', 4, 0, 3)
+   weg (9724, 4248, 'python.exe', 'running', 4, 0, 3)
+   weg (6772, 9724, 'python.exe', 'running', 14, 0, 4)
+   weg (5732, 4232, 'python.exe', 'running', 31, 0, 4)
