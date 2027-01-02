@@ -1244,6 +1244,8 @@ def test_zweite_familie_fehlt_anders_reserve_wie_heute(monkeypatch, welt):
 
 # --- 6 — hinten bleibt waehlbar ----------------------------------------------
 def test_hinten_bleibt_waehlbar(monkeypatch, welt):
+    # Kontingent-Nachrang pruefen, nicht den temporaeren Familiennachrang (#6468).
+    monkeypatch.setattr(gc, "PRUEFER_NUR_ERSATZ", frozenset())
     _leser(monkeypatch, _stand(
         _zeile(anbieter="ChatGPT/Codex", prozent=100,
                stand_alter_h=25, reset_in_h=20),

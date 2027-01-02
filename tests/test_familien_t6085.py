@@ -283,8 +283,13 @@ def test_audit_quelle_ausfall_bleibt(monkeypatch, tmp_path):
     a = audit_code_review.AuditLauf.__new__(audit_code_review.AuditLauf)
     a.repo, a.daten, a.urteile, a.nummer = tmp_path, {"quellen": {}}, [], 0
     a._sichern, a.kennungen = lambda: None, {}
-    a.sichern({"verdict": None, "einwaende": [], "hinweise": []}, nummer="r0-s0-v0")
-    a.sichern({"verdict": "GO", "einwaende": [], "hinweise": []}, nummer="r0-s1-v0")
+    # __new__ umgeht __init__: den Versuchsspeicher und die schon von
+    # fremde_quelle verlangte Modellkennung in der Attrappe mitliefern.
+    a.versuch_urteile = {}
+    a.sichern({"cli": "opencode", "model": TERRA, "verdict": None,
+               "einwaende": [], "hinweise": []}, nummer="r0-s0-v0")
+    a.sichern({"cli": "opencode", "model": TERRA, "verdict": "GO",
+               "einwaende": [], "hinweise": []}, nummer="r0-s1-v0")
     q = a.daten["quellen"]["opencode/" + TERRA]
     assert (q["status"], q["grund"], q["akte"]) == ("ausfall", "weg", "akte")
     assert q["fund_ids"] == ["r0-s0-v0", "r0-s1-v0"]

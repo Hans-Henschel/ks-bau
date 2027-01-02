@@ -554,6 +554,11 @@ def _strip_provider(model):
     return str(model or "").split("/", 1)[-1].strip().lower()
 
 
+# Entscheid 2027-01-01, Ticket #6468, vorlaeufig: nur als Ersatz pruefen.
+# Einzige Schalt-Stelle; Zuruecknehmen heisst Menge leeren.
+PRUEFER_NUR_ERSATZ = frozenset({"deepseek", "zai"})
+
+
 def familie(model):
     """Nur model_registry.hersteller(): ohne Auskunft unbekannt und abgelehnt."""
     try:
@@ -952,6 +957,8 @@ def _override_wahl(pruefer_override, pruef_art, karte_fn):
         gruende[(cli, model)] = modellkarte.wahl_grund(
             rolle, cli, model, konto(model, cli=cli), stufe,
             freigabe="fester Wunsch", platz=1, gesamt=1, ausgeschlossen=())
+        if pruef_art != "smoke" and familie(model) in PRUEFER_NUR_ERSATZ:
+            gruende[(cli, model)] += "; nur als Ersatz"
     return gruende, None
 
 
@@ -1132,6 +1139,67 @@ def familien_zeile(gelockert):
     return "Gleiche Familie (familien=aus, %s): %s" % (
         gelockert["herkunft"],
         "; ".join("Platz %(platz)s %(modell)s: %(art)s" % p for p in gelockert["plaetze"]))
+
+
+def ersatz_zeile(ersatz):
+    """Klartext zum additiven Berichtsfeld `ersatz_pruefer`."""
+    return "Pruefer nur als Ersatz: " + "; ".join(
+        "Platz %(platz)s %(modell)s: %(grund)s" % p for p in ersatz)
+
+
+def ersatz_eintraege(findings, historie, overrides, ausgeschlossen, reserve=(), *, startpaar=None):
+    """Einsatz-Beleg je aktivem Ersatz-Platz, ohne die Wahl zu beeinflussen."""
+    eintraege = []
+    for platz, f in enumerate(findings):
+        if familie(f["model"]) not in PRUEFER_NUR_ERSATZ:
+            continue
+        paar = {"cli": f["cli"], "model": f["model"]}
+        gesetzt = overrides.get(platz) == (f["cli"], f["model"])
+        wechsel = [w for w in historie if w["slot"] == platz and w["ersatz"] == paar
+                   and (w["herkunft"] == "lauf" or (w["herkunft"] == "eskalation" and gesetzt))]
+        if wechsel:
+            import secret_scan
+            w = wechsel[-1]
+            # Anbietertext darf nicht ungeprueft in die oeffentliche Ticket-Spur.
+            ausfall = ("Pruefer-Ausfall" if secret_scan.scan_text(
+                w["grund"], immer_fenster=True) else w["grund"])
+            grund = "%s/%s ausgefallen: %s" % (
+                w["ersetzt"]["cli"], w["ersetzt"]["model"], ausfall)
+        elif gesetzt:
+            grund = "ausdrücklich gesetzt"
+        else:
+            fehlt = [(c, m, g) for c, m, g in ausgeschlossen
+                     if familie(m) not in PRUEFER_NUR_ERSATZ]
+            fehlt.extend((k["cli"], k["model"], "Konto laut Merker leer")
+                         for k in reserve if k.get("rang_sperre") == 2
+                         and familie(k["model"]) not in PRUEFER_NUR_ERSATZ)
+            # Auch ohne Ausschluesse kann die zweite Familie fehlen: die
+            # verfuegbaren Regel-Pruefer besetzen bereits den anderen Platz.
+            fehlt.extend((a["cli"], a["model"], "Familie %s bereits besetzt" % familie(a["model"]))
+                         for i, a in enumerate(findings if startpaar is None else startpaar) if i != platz
+                         and familie(a["model"]) not in PRUEFER_NUR_ERSATZ)
+            # Freigabe-Texte kommen aus eskalation.kandidaten/grund_dagegen
+            # und pruef_freigabe; "Familie ... bereits besetzt" entsteht oben
+            # bzw. bei der Paarwahl. Bei Textaenderungen diese Einordnung mitziehen.
+            freigaben = [e for e in fehlt if "Freigabe" in e[2]]
+            fehlt = [e for e in fehlt if "Freigabe" not in e[2]]
+            if not fehlt:
+                fehlt = freigaben
+            # Anlass vor Familienmangel; gleiche Gruende je Familie einmal.
+            fehlt.sort(key=lambda e: "Familie" in e[2])
+            gruppen = {}
+            for c, m, g in fehlt:
+                namen = gruppen.setdefault((familie(m), g), [])
+                name = "%s/%s" % (c, m)
+                if name not in namen:
+                    namen.append(name)
+            teile = ["%s: %s" % (", ".join(namen), g)
+                     for (_fam, g), namen in gruppen.items()]
+            grund = ("Andere Pruefer fehlen: " + "; ".join(teile) if teile else
+                     "Zugangsliste enthaelt keinen anderen freigegebenen Pruefer")
+        eintraege.append({"platz": platz, "modell": "%s/%s" % (f["cli"], f["model"]),
+                          "grund": grund})
+    return eintraege
 
 
 def familien_kandidaten(native_key, roh, zen=(), **wahl):
@@ -4562,8 +4630,13 @@ def _ersatz_kette(native_key, pairing, efforts, findings, reserve, runde_fn, arg
         konto_gebremst.difference_update(konto_gesperrt)
         # Lauf-lokale Bremsen gelten auch ohne schreibbaren Merker. Stabil:
         # freie vor gebremsten, diese vor gemerkt leeren Konten (rang_sperre).
-        frei.sort(key=lambda k: max(k.get("rang_sperre", 0),
-                                   int(k.get("konto") in konto_gebremst)))
+        frei.sort(key=lambda k: (
+            (2 if k.get("rang_sperre", 0) == 2 else
+             1 if k.get("familie") in PRUEFER_NUR_ERSATZ else 0)
+            if PRUEFER_NUR_ERSATZ and getattr(args, "pruef_art", None) != "smoke" else 0,
+            (k.get("familie") in PRUEFER_NUR_ERSATZ
+             if getattr(args, "pruef_art", None) != "smoke" else False),
+            max(k.get("rang_sperre", 0), int(k.get("konto") in konto_gebremst))))
         kandidat = None
         uebersprungen = []
         while frei:
@@ -5434,6 +5507,8 @@ def cmd_check(args, register=None):
     # keine Wahl stattfand (Registry-Ausfall).
     plaetze = statistik.get("plaetze", {})
     gruende = statistik.get("gruende", {})
+    wahl_ausschluesse = list(statistik.get("ausgeschlossen", ()))
+    start_reserve = list(reserve)
     zugaenge = statistik.get("roh", [])
     # Gesetzt, sobald `zugaenge` nicht leer ist: derselbe Stand wie bei der Wahl.
     stand = statistik.get("kontingent_stand")
@@ -6045,6 +6120,7 @@ def cmd_check(args, register=None):
         # aus `PRUEF_ART_VERHALTEN`, fuer Start-Paar und Ersatz gleich.
         _roh_voll = verhalten["rohtext_ungekuerzt"]
         findings = [_judge(r, rohtext_ungekuerzt=_roh_voll) for r in results]
+        start_findings = list(findings)
         findings, verworfen, wechsel_historie = _ersatz_kette(
             key, pairing, efforts, findings, reserve, _runde, args,
             rohtext_ungekuerzt=_roh_voll,
@@ -6135,6 +6211,14 @@ def cmd_check(args, register=None):
     if getattr(args, "pruef_art", None) in ("plan", "audit"):
         for finding in findings:
             schwelle_anwenden(finding, getattr(args, "pruef_stufe", None))
+    # #6468: derselbe Grund im Befund, Bericht und Ticket-Inventar, bevor
+    # Gegenpruefung/Abschluss das Inventar festhalten. Erstwahl liest das Startpaar.
+    ersatz = (ersatz_eintraege(findings, vorlauf_vermerke + wechsel_historie,
+                               gesetzt, wahl_ausschluesse, start_reserve,
+                               startpaar=start_findings)
+              if getattr(args, "pruef_art", None) != "smoke" else [])
+    for eintrag in ersatz:
+        findings[eintrag["platz"]]["ersatz_grund"] = eintrag["grund"]
     # W-AR-8: der /code-review-Lauf prueft jeden fremden Einwand nach, bevor
     # der Exit-Code entsteht. Nur im Audit; Fehler wie beim Abschluss (Exit 1).
     gegenpruefung_gescheitert = False
@@ -6148,6 +6232,8 @@ def cmd_check(args, register=None):
                 "\n\n## Papier %s\n\n%s" % (p["name"], p["text"])
                 for p in papier_fuer_ernte)
         try:
+            if ersatz:
+                audit_lauf.ersatz_nachtragen(findings)
             audit_lauf.gegenpruefen(
                 findings, auftrag,
                 stufe=getattr(args, "pruef_stufe", None),
@@ -6255,6 +6341,8 @@ def cmd_check(args, register=None):
         # E23 T5: war der Rueckverfolgungs-Zusatz im Auftrag? Immer vorhanden (true/false).
         "rueckverfolgung_zusatz": mit_rueckverfolgung,
     }
+    if ersatz:
+        report["ersatz_pruefer"] = ersatz
     if durchsicht_stoerung:
         report["abbruch_grund"] = durchsicht_stoerung
         sys.stderr.write("[gegencheck] Verteiler-Störung in der Code-Durchsicht (%s): "
@@ -6347,6 +6435,8 @@ def cmd_check(args, register=None):
         _befund("[PRUEFRUNDE] Hans-Go: %s\n" % runden_buch.eintrag["hans_go"])
     if "familien_gelockert" in report:
         _befund(familien_zeile(report["familien_gelockert"]) + "\n")
+    if "ersatz_pruefer" in report:
+        _befund(ersatz_zeile(report["ersatz_pruefer"]) + "\n")
     for f in findings:
         who = "%s/%s" % (f["cli"], f["model"])
         if f["adapter_exit"] != 0:

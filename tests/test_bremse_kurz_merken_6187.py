@@ -185,6 +185,8 @@ def test_uebergebener_ausschluss_nach_bremse_heisst_nicht_leer(
 def test_nachpruefung_behandelt_bremse_nicht_als_leeres_konto(
         welt, monkeypatch, capsys, freies_konto):
     import go_nachpruefung as gn
+    # Brems-Wiederwahl pruefen, nicht den temporaeren Familiennachrang (#6468).
+    monkeypatch.setattr(gc, "PRUEFER_NUR_ERSATZ", frozenset())
     # Fall-Schema: langstack_ernte_urteil.beispiel_bauen; echte Fall-Schleife,
     # Wahl und Merker, nur Stand-/Profil-/CLI-/Vermerk-Grenzen lokal ersetzt.
     fall = {"input": {"prompt": "Auftrag", "papier": []},
@@ -310,6 +312,8 @@ def test_nachpruefung_waehlt_frei_dann_gebremst_dann_gemerkt_leer(
 def test_nachpruefung_meidet_bremse_auch_ohne_schreibbaren_merker(
         welt, monkeypatch, capsys):
     import go_nachpruefung as gn
+    # Laufinterne Brems-Wiederwahl pruefen, nicht den Familiennachrang (#6468).
+    monkeypatch.setattr(gc, "PRUEFER_NUR_ERSATZ", frozenset())
     # Schema gelesen: langstack_ernte_urteil.beispiel_bauen().
     fall = {"input": {"prompt": "Auftrag", "papier": []},
             "expected": {"verdict": "GO", "begruendung": "BELEG: a.py:1",
