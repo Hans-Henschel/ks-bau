@@ -150,14 +150,15 @@ def test_datenbank_ausfall_meldet_wie_heute(tmp_path, monkeypatch, capsys, zusta
         sperre.execute("BEGIN EXCLUSIVE")
     try:
         with monkeypatch.context() as m:
+            # Nachbesserung Runde 2, Punkt 1: bei unlesbarer Datenbank meldet die AGY-Marke allein (vorher: still).
             m.setenv("KS_AGY_PRUEFER", "1")
             out, err = welt.hook(capsys, BLOCKER)
-            assert still(welt, out), err
-        out, err = welt.hook(capsys, BLOCKER)
+            assert out == "" and len(welt.sendungen()) == 1, err
+        out, err = welt.hook(capsys, BLOCKER + " Erneut.")          # anderer Text: sonst greift die Meldungs-Sperre
     finally:
         if sperre is not None:
             sperre.close()
-    assert out == "" and len(welt.sendungen()) == 1, err
+    assert out == "" and len(welt.sendungen()) == 2, err
     assert "Orca-Datenbank nicht lesbar" in err
     assert messzeilen(welt)[-1]["orca"] == "unlesbar"
 
@@ -176,3 +177,24 @@ def test_meldeweg_worker_sdk_cli_sendet(tmp_path, monkeypatch, capsys, meldeweg,
     out, err = welt.hook(capsys, BLOCKER, transcript=claude(tmp_path / "t.jsonl", "sdk-cli"))
     assert out == "", err
     assert bool(welt.sendungen() or welt.kommentare()) is gemeldet, err
+
+
+def test_datenbank_unlesbar_agy_marke_allein_meldet(tmp_path, monkeypatch, capsys):
+    welt = Welt(tmp_path, monkeypatch)
+    (welt.appdata / "orca" / "agent-session-domain.db").unlink()
+    monkeypatch.setenv("KS_AGY_PRUEFER", "1")                          # kann geerbt sein: allein meldet sie
+    welt.hook(capsys, BLOCKER)
+    assert len(welt.sendungen()) == 1
+    assert [(z["schritt"], z["orca"]) for z in messzeilen(welt)] == [(6, "unlesbar")]
+    monkeypatch.setenv("KS_SELBSTLAUF_STILL", "1")                     # macht schon heute still
+    out, err = welt.hook(capsys, BLOCKER)
+    assert out == "" and len(welt.sendungen()) == 1, err
+    zeile, = [z for z in err.splitlines() if "Marke KS_SELBSTLAUF_STILL" in z]
+    assert "Orca-Datenbank nicht lesbar (Datei fehlt)" in zeile
+
+
+def test_transcript_feld_zaehlt_den_schluessel(tmp_path, monkeypatch, capsys):
+    welt = Welt(tmp_path, monkeypatch)
+    welt.hook(capsys, BLOCKER, transcript="")                          # Schluessel da, Wert leer
+    welt.hook(capsys, BLOCKER)                                         # Schluessel fehlt
+    assert [z["transcript_feld"] for z in messzeilen(welt)] == ["ja", "nein"]

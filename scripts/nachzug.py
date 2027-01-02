@@ -848,11 +848,12 @@ def _orca_frage(sitzung, env_chat):
     return "unbekannt", "", umgebung, None
 
 
-def _stille_marke(daten):
-    """Name der Umgebungs-Marke eines Helfer-Laufs oder None. OpenCode reicht seine zusaetzlich als Feld herein."""
+def _stille_marke(daten, orca):
+    """Name der Umgebungs-Marke eines Helfer-Laufs oder None. OpenCode reicht seine zusaetzlich als Feld herein.
+    Bei `orca == "unlesbar"` zaehlt `KS_AGY_PRUEFER` nicht: die Marke kann geerbt sein, im Zweifel melden."""
     if os.environ.get(STILL_ENV) == "1":
         return STILL_ENV
-    if os.environ.get(AGY_PRUEFER_ENV):
+    if orca != "unlesbar" and os.environ.get(AGY_PRUEFER_ENV):
         return AGY_PRUEFER_ENV
     schluessel, wert = next(iter(oc_sitzung_art.OC_SUB_ENV.items()))
     if wert in (os.environ.get(schluessel), daten.get("oc_sitzung_art")):
@@ -884,36 +885,44 @@ def _transkript_herkunft(daten):
     return None
 
 
-def _helferlauf(daten):
+def _helferlauf(daten, *, protokoll=True):
     """Reihenfolge (Plan #5594 L1a), erster Treffer gilt: 1 sichere Zeichen des Gespraechs, 2 Orca kennt es
     (echter Chat), 3 Umgebungs-Marke, 4 Herkunft im Transkript, 5 Orca fuehrt den Chat der Umgebung mit einem anderen
-    Gespraech (nur gemessen), 6 melden. Helfer sind 1, 3 und 4."""
+    Gespraech (nur gemessen), 6 melden. Helfer sind 1, 3 und 4.
+    `protokoll=False` (`--fuellstand`): keine eigene stderr-Zeile, die Kontext-Melder werten jede als
+    Versandfehler; die Zeilen aus `_kindlauf()` standen dort schon vorher."""
     orca, anbieter, umgebung, grund = _orca_frage(
         _sitzung(daten), (os.environ.get(ORCA_SESSION_ENV) or "").strip())
 
     def urteil(schritt):
         return _Herkunft(schritt, orca, anbieter, umgebung)
 
+    def zeile(inhalt):
+        if protokoll:
+            _protokoll_zeile(inhalt)
+
+    ausfall = "; Orca-Datenbank nicht lesbar (%s)" % grund if orca == "unlesbar" else ""
+
     if "agent_id" in daten or _kindlauf(daten):
         return urteil(1)
     rolle = daten.get("agent_name")
     if isinstance(rolle, str) and rolle in oc_sitzung_art.OC_MASCHINEN_ROLLEN:
-        _protokoll_zeile(f"Maschinen-Rolle {rolle}: keine Meldung")
+        zeile(f"Maschinen-Rolle {rolle}: keine Meldung{ausfall}")
         return urteil(1)
     if orca == "bekannt":
         return urteil(2)
-    marke = _stille_marke(daten)
+    marke = _stille_marke(daten, orca)
     if marke:
-        _protokoll_zeile(f"Helfer-Lauf (Marke {marke}): keine Meldung")
+        zeile(f"Helfer-Lauf (Marke {marke}): keine Meldung{ausfall}")
         return urteil(3)
     quelle = _transkript_herkunft(daten)
     if quelle:
-        _protokoll_zeile(f"Helfer-Lauf (Transkript: {quelle}): keine Meldung")
+        zeile(f"Helfer-Lauf (Transkript: {quelle}): keine Meldung{ausfall}")
         return urteil(4)
     if umgebung == "anders":
         return urteil(5)
     if orca == "unlesbar":
-        _protokoll_zeile(f"Herkunft: Orca-Datenbank nicht lesbar ({grund}), Meldung wie bisher")
+        zeile(f"Herkunft: Orca-Datenbank nicht lesbar ({grund}), Meldung wie bisher")
     return urteil(6)
 
 
@@ -983,7 +992,7 @@ def _bericht(daten, *, start=None):
         return
     herkunft = _helferlauf(daten)
     _messung(cwd, _sitzung(daten), "herkunft", **herkunft._asdict(),    # vor jedem Ausstieg; keine Inhalte
-             transcript_feld="ja" if daten.get("transcript_path") else "nein",
+             transcript_feld="ja" if "transcript_path" in daten else "nein",
              werkzeug="codex" if os.environ.get(HAKEN_WERKZEUG_ENV) == "codex" else "")
     if herkunft.helfer:
         return
@@ -2240,7 +2249,7 @@ def _fuellstand_verarbeiten(daten, werte, start=None):
     if "agent_id" in daten:
         _protokoll_zeile("Füllstand: Unter-Agent, kein Versand")
         return
-    if _helferlauf(daten).helfer:
+    if _helferlauf(daten, protokoll=False).helfer:
         return
     cwd = _cwd(daten)
     ordner = _auftrag_ordner(cwd)

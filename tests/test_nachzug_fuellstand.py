@@ -364,3 +364,20 @@ def test_sperre_nicht_erhalten_merker_unveraendert(welt, monkeypatch, capsys):
         messen(welt, 20, 1100)
     assert "Sperre nicht erhalten" in capsys.readouterr().err
     assert stand(welt) == vorher and len(welt[1]) == 1
+
+
+def test_fuellstand_schreibt_keine_herkunft_auf_stderr(welt, monkeypatch, tmp_path, capsys):
+    # Die Kontext-Melder werten jede stderr-Zeile als Versandfehler.
+    monkeypatch.setenv("APPDATA", str(tmp_path / "ohne_orca"))         # Orca-Datenbank nicht lesbar
+    neu = ("Herkunft:", "Helfer-Lauf", "Maschinen-Rolle", "Orca-Datenbank")
+    sdk = tmp_path / "t.jsonl"
+    sdk.write_text(json.dumps({"type": "user", "entrypoint": "sdk-cli"}) + "\n", encoding="utf-8")
+    messen(welt)                                                       # echter Chat
+    assert len(welt[1]) == 1
+    messen(welt, zeit=1100, transcript_path=str(sdk))                  # Transkript-Herkunft
+    messen(welt, zeit=1200, agent_name=sorted(nachzug.oc_sitzung_art.OC_MASCHINEN_ROLLEN)[0])
+    monkeypatch.setenv(nachzug.STILL_ENV, "1")                         # Umgebungs-Marke
+    messen(welt, zeit=1300)
+    err = capsys.readouterr().err
+    assert not [z for z in err.splitlines() if any(wort in z for wort in neu)], err
+    assert len(fuellstand_zeilen()) == 1                               # die drei Helfer messen nicht
