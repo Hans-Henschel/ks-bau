@@ -162,3 +162,5 @@
 01:18:34 8504 > tests/test_verteiler.py::test_verlorene_einreich_antwort_erzeugt_keinen_zweiten_auftrag[True]
 01:18:45 8504 < tests/test_verteiler.py::test_verlorene_einreich_antwort_erzeugt_keinen_zweiten_auftrag[True]
 01:18:45 8504 > tests/test_verteiler.py::test_verlorene_einreich_antwort_erzeugt_keinen_zweiten_auftrag[False]
+01:18:55 8504 < tests/test_verteiler.py::test_verlorene_einreich_antwort_erzeugt_keinen_zweiten_auftrag[False]
+01:18:55 8504 > tests/test_verteiler.py::test_gewoehnliches_wort_ist_kein_ziel
