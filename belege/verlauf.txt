@@ -3,3 +3,4 @@
 00:57:48 cpu=14.6 frei_mb=13719 swap%=0.0 n=153 runner={'Runner.Worker.exe': (1484, 'running', 3), 'Runner.Listener.exe': (6260, 'running', 1)}
    weg (9916, 1484, 'powershell.exe', 'running', 104, 0, 20)
 00:57:55 cpu=99.5 frei_mb=13322 swap%=0.0 n=157 runner={'Runner.Worker.exe': (1484, 'running', 3), 'Runner.Listener.exe': (6260, 'running', 1)}
+00:58:03 cpu=99.9 frei_mb=12767 swap%=0.0 n=157 runner={'Runner.Worker.exe': (1484, 'running', 3), 'Runner.Listener.exe': (6260, 'running', 1)}
