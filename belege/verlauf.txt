@@ -125,3 +125,6 @@
    weg (3716, 944, 'svchost.exe', 'running', 57, 4, 30)
    weg (2484, 5060, 'python.exe', 'running', 4, 0, 3)
    weg (1492, 2484, 'python.exe', 'running', 14, 0, 3)
+02:33:35 cpu=99.8 frei_mb=12593 swap%=2.6 n=158 runner={'Runner.Listener.exe': (4592, 'running', 1), 'Runner.Worker.exe': (9212, 'running', 4)}
+   weg (6892, 3060, 'sh.exe', 'running', 11, 0, 7)
+   weg (6400, 6892, 'git-receive-pack.exe', 'running', 10, 0, 3)
