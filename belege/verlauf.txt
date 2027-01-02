@@ -138,3 +138,8 @@
    weg (1128, 4944, 'MpCmdRun.exe', 'running', 11, 0, 5)
    weg (5244, 3668, 'DefenderAiPlatformHost.exe', 'running', 7, 0, 2)
    weg (3668, 956, 'MpDefenderCoreService.exe', 'running', 33, 1, 11)
+02:36:00 cpu=99.3 frei_mb=13144 swap%=19.7 n=162 runner={'Runner.Worker.exe': (3580, 'running', 5), 'Runner.Listener.exe': (7540, 'running', 2)}
+   weg (1796, 6324, 'wuaucltcore.exe', 'running', 14, 0, 8)
+   weg (4216, 1796, 'UpdatePlatform.amd64fre.exe', 'running', 10, 2, 6)
+   weg (8588, 4216, 'MpSigStub.exe', 'running', 11, 0, 5)
+   weg (6192, 3916, 'MpCmdRun.exe', 'running', 16, 0, 7)
