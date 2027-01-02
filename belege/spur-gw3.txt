@@ -58,3 +58,5 @@
 01:21:40 968 > tests/test_verteiler.py::test_abbruch_vor_dem_einreichen_haelt[vor_der_pruefung]
 01:21:58 968 < tests/test_verteiler.py::test_abbruch_vor_dem_einreichen_haelt[vor_der_pruefung]
 01:21:58 968 > tests/test_verteiler.py::test_abbruch_vor_dem_einreichen_haelt[im_einreichen]
+01:22:15 968 < tests/test_verteiler.py::test_abbruch_vor_dem_einreichen_haelt[im_einreichen]
+01:22:15 968 > tests/test_verteiler.py::test_neustart_wartet_auf_ende_des_alten_laufs

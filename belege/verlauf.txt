@@ -135,3 +135,8 @@
    weg (7912, 4048, 'MpCmdRun.exe', 'running', 16, 0, 7)
    weg (8304, 7164, 'UpdatePlatform.amd64fre.exe', 'running', 10, 2, 6)
    weg (2304, 8304, 'MpSigStub.exe', 'running', 11, 0, 5)
+01:22:18 cpu=100.0 frei_mb=13162 swap%=18.7 n=156 runner={'Runner.Listener.exe': (3220, 'running', 2), 'Runner.Worker.exe': (4940, 'running', 6)}
+   weg (5900, 8120, 'python.exe', 'running', 31, 0, 4)
+   weg (5868, 968, 'python.exe', 'running', 4, 0, 3)
+   weg (7856, 5868, 'python.exe', 'running', 14, 0, 3)
+   weg (8120, 7856, 'python.exe', 'running', 4, 0, 3)
