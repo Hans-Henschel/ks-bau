@@ -184,3 +184,5 @@
 01:09:52 8956 > tests/test_verteiler.py::test_genannter_ignorierter_ordner_wird_gemeldet[absolut]
 01:09:57 8956 < tests/test_verteiler.py::test_genannter_ignorierter_ordner_wird_gemeldet[absolut]
 01:09:57 8956 > tests/test_verteiler.py::test_genannter_ignorierter_ordner_wird_gemeldet[relativ]
+01:10:02 8956 < tests/test_verteiler.py::test_genannter_ignorierter_ordner_wird_gemeldet[relativ]
+01:10:02 8956 > tests/test_verteiler.py::test_ordner_mit_versionierten_dateien_ohne_hinweis[True]

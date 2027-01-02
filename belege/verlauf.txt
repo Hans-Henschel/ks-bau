@@ -49,3 +49,9 @@
    weg (7484, 4564, 'python.exe', 'running', 4, 0, 3)
    weg (2608, 3148, 'sh.exe', 'running', 11, 0, 1)
    weg (2516, 9180, 'python.exe', 'running', 4, 0, 3)
+01:10:07 cpu=93.0 frei_mb=12797 swap%=0.0 n=165 runner={'Runner.Listener.exe': (4308, 'running', 1), 'Runner.Worker.exe': (5688, 'running', 4)}
+   weg (6464, 3920, 'DefenderSessionHelper.exe', 'running', 6, 0, 1)
+   weg (3920, 984, 'MsMpEng.exe', 'running', 83, 12, 14)
+   weg (7156, 4020, 'git-receive-pack.exe', 'running', 10, 0, 3)
+   weg (1608, 6992, 'git-receive-pack.exe', 'running', 8, 0, 4)
+   weg (4020, 7420, 'sh.exe', 'running', 11, 0, 7)
