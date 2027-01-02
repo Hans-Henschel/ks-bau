@@ -608,3 +608,5 @@
 02:32:54 4328 > tests/test_verteiler.py::test_geheimnis_in_eingabe_und_beigabe_wird_nicht_geschoben
 02:32:57 4328 < tests/test_verteiler.py::test_geheimnis_in_eingabe_und_beigabe_wird_nicht_geschoben
 02:32:57 4328 > tests/test_verteiler.py::test_geheimnis_beim_worker_laesst_kopie_liegen
+02:33:04 4328 < tests/test_verteiler.py::test_geheimnis_beim_worker_laesst_kopie_liegen
+02:33:04 4328 > tests/test_verteiler.py::test_kopie_nach_schieben_weg_sonst_noch_da

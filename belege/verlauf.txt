@@ -106,3 +106,12 @@
    weg (2812, 2860, 'git-receive-pack.exe', 'running', 9, 0, 4)
    weg (2768, 3876, 'MpCmdRun.exe', 'running', 8, 0, 5)
    weg (2860, 4376, 'sh.exe', 'running', 11, 0, 7)
+02:33:04 cpu=99.6 frei_mb=12552 swap%=0.0 n=157 runner={'Runner.Listener.exe': (4592, 'running', 1), 'Runner.Worker.exe': (9212, 'running', 4)}
+   weg (9032, 3876, 'MpCmdRun.exe', 'running', 16, 0, 9)
+   weg (9000, 3900, 'wuaucltcore.exe', 'running', 14, 0, 8)
+   weg (4972, 9000, 'UpdatePlatform.amd64fre.exe', 'running', 10, 1, 6)
+   weg (8876, 8088, 'python.exe', 'running', 31, 0, 5)
+   weg (6608, 6316, 'python.exe', 'running', 14, 0, 3)
+   weg (5104, 4972, 'MpSigStub.exe', 'running', 11, 0, 5)
+   weg (8088, 6608, 'python.exe', 'running', 4, 0, 3)
+   weg (6316, 5060, 'python.exe', 'running', 4, 0, 3)
