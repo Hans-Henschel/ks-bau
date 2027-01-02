@@ -52,3 +52,5 @@
 02:32:12 5060 > tests/test_verteiler.py::test_abbrechen_ticket_liste_nicht_erreichbar
 02:32:14 5060 < tests/test_verteiler.py::test_abbrechen_ticket_liste_nicht_erreichbar
 02:32:14 5060 > tests/test_verteiler.py::test_kontra_wiederholung_nach_abgeholtem_lauf_startet_neu
+02:32:27 5060 < tests/test_verteiler.py::test_kontra_wiederholung_nach_abgeholtem_lauf_startet_neu
+02:32:27 5060 > tests/test_verteiler.py::test_vertreten_packt_nach_abbruch_neu
