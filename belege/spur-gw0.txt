@@ -600,3 +600,5 @@
 01:11:10 8384 > tests/test_verteiler.py::test_git_status_in_der_kopie_wie_im_ticket
 01:11:24 8384 < tests/test_verteiler.py::test_git_status_in_der_kopie_wie_im_ticket
 01:11:24 8384 > tests/test_verteiler.py::test_konflikt_schreibt_nichts
+01:11:37 8384 < tests/test_verteiler.py::test_konflikt_schreibt_nichts
+01:11:37 8384 > tests/test_verteiler.py::test_uebernehmen_nach_abbruch_wiederholbar
