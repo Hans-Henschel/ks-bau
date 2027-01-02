@@ -1394,3 +1394,33 @@ def test_r2_bearer_uebliche_formen(text):
 
 def test_r2_bearer_marke_wird_nicht_doppelt_geklammert():
     assert rl._entschaerfen("Bearer sk-ant-oat01-AbC_123") == "Bearer <geheim>"
+
+
+# ---------------------------------------------------------------- verbrauchte Freigaben (Nachtest 2027-01-02)
+
+def _freigeben(welt_, monkeypatch):
+    """Ein Admin-Antrag wird freigegeben; gibt den Weg der Beleg-Datei zurück."""
+    schalter(welt_.w)
+    welt_.gh.antrag(4980, admin_antrag(welt_.w))
+    modell_stub(monkeypatch, welt_, frei())
+    assert rl.arbeiter(welt_.w, jetzt=JETZT) == 0
+    (welt_.w / "verbraucht").mkdir()
+    return welt_.w / "freigaben" / "4980-adm-1.json"
+
+
+def test_verbrauchte_freigabe_wird_nicht_neu_entschieden_und_weckt_nicht(welt, monkeypatch):
+    beleg = _freigeben(welt, monkeypatch)
+    beleg.rename(welt.w / "verbraucht" / beleg.name)  # so verschiebt der Wrapper, auch bei endgültiger Ablehnung
+    assert ra.offene_antraege() == []
+    prozesse = Prozesse(monkeypatch)
+    assert rl.tor(welt.w, jetzt=JETZT)[0] == 0 and prozesse.gestartet == []
+    modell_stub(monkeypatch, welt, AssertionError("kein zweiter Modell-Aufruf"))
+    assert rl.arbeiter(welt.w, jetzt=JETZT) == 0
+    assert len(welt.gh.entscheide(4980)) == 1 and len(welt.modell) == 1
+
+
+@pytest.mark.parametrize("name", ["4980-adm-1.abgelehnt.0a1b.json", "4980-adm-1.ergebnis.json"])
+def test_nur_nebendatei_in_verbraucht_zaehlt_nicht_als_beleg(welt, monkeypatch, name):
+    beleg = _freigeben(welt, monkeypatch)
+    beleg.rename(welt.w / "verbraucht" / name)
+    assert [a["antrag_id"] for a in ra.offene_antraege()] == ["4980-adm-1"]

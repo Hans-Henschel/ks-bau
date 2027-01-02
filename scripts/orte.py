@@ -34,6 +34,8 @@ RECHNER_DATEI = "orte_rechner.json"
 ZWECKE = ("temp", "test", "mess", "sicherung", "erzeugt")
 PROTOKOLL = "orte_protokoll.jsonl"
 ARTEN = ("warnung", "grund", "aufgehalten", "fehler")
+# Beginnt der `grund` eines Eintrags so, kennzeichnet der Start-Text den Namen.
+_ABGELOEST = "abgelöst, nicht benutzen"
 _FELDER = ("werkzeug", "sitzung", "helfer", "cwd", "regel", "grund")
 # Wert 0,5 s · Quelle: Bauplan „Gemeinsame Schnittstellen" (BAUCH) · Folge: unter Gedraenge fehlt
 # eine Protokoll-Zeile (mit Meldung), nie haengt ein Aufruf.
@@ -1636,7 +1638,9 @@ def start_text() -> str:
     for zone, eintraege in zonen(liste):
         if os.path.isdir(zone):
             namen = dict.fromkeys(e["name"] for e in eintraege)
-            zeilen.append("Oben in %s: %s" % (_anzeige(zone), ", ".join(namen)))
+            alt = {e["name"] for e in eintraege if e["grund"].startswith(_ABGELOEST)}
+            zeilen.append("Oben in %s: %s" % (_anzeige(zone), ", ".join(
+                "%s (%s)" % (n, _ABGELOEST) if n in alt else n for n in namen)))
     if len(zeilen) > TEXT_ZEILEN:
         zeilen = zeilen[:TEXT_ZEILEN - 1] + [_WEITERE]
     return "\n".join(zeilen)
