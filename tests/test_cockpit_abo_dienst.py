@@ -1289,3 +1289,41 @@ def test_w16_monatsname_mit_jahr(welt, monkeypatch):
         aktion='zuruecknehmen', zeit=aus['gespeichert']['zeit']))
     assert code == 200
     assert zurueck['meldung'] == 'Zurückgenommen: „Keine Aufladung“ für Command Code im November 2026'
+
+
+def test_e8c9_frage_und_hinweis(welt, monkeypatch):
+    # Nachbar: test_w16_konto_ohne_preis_nur_eine_aufgabe kennt nur laufende Abos. W13 Beispiele 58, 59.
+    _uhr_stellen(monkeypatch)
+    laufend = [_abo('Claude', 'Claude ' + n, 137) for n in 'ABC']
+    ende = [_abo('Claude', 'Claude D', 83, None, '2026-10-31'),
+            _abo('Claude', 'Claude D', 137, '2026-11-01', '2026-11-30')]  # Zwei Abschnitte, ein Abo.
+
+    def bei(konten, abos, monat=None):
+        _monatsliste(welt, abos)
+        h = json.loads(welt.pfad.read_text(encoding='utf-8'))
+        h['daten']['konten_orca'] = konten
+        ce.json_schreiben(welt.pfad, h)
+        st = (anfrage(welt) if monat is None else _im_monat(welt, monat))[2]
+        return [a['text'] for a in st['aufgaben'] if a['anbieter'] == 'Claude'], st['konten_hinweis']
+
+    hinweis = ('4 Claude-Konten in Orca, 3 Abos laufen. Nicht laufend: „Claude D“ (beendet am 30. November). '
+               'Ist doch ein Konto neu, trag es über „Neues Abo“ ein.')
+    assert bei(4, laufend + ende) == ([], hinweis)
+    assert bei(3, laufend + ende) == ([], None)
+    assert bei(None, laufend + ende) == ([], None)
+    frage = '{} Claude-Konten in Orca, 3 Preise in der Liste, dazu 1 Abo, das gerade nicht läuft. '
+    assert bei(5, laufend + ende) == ([frage.format(5) + 'Was kostet das fehlende?'], None)
+    assert bei(6, laufend + ende) == ([frage.format(6) + 'Was kosten die 2 fehlenden?'], None)
+    assert bei(4, laufend) == (['4 Claude-Konten in Orca, 3 Preise in der Liste. Was kostet das fehlende?'], None)
+    # Geplant und pausiert laufen heute ebenfalls nicht.
+    ruhend = [_abo('Claude', 'Claude E', 29, '2027-01-01'), _abo('Claude', 'Claude F', 17, None, '2026-12-14'),
+              _abo('Claude', 'Claude F', 17, '2027-01-05')]
+    fragen, text = bei(5, laufend + ruhend)
+    assert fragen == []
+    assert '„Claude E“ (geplant ab 1. Januar 2027), „Claude F“ (pausiert, wieder ab 5. Januar 2027)' in text
+    # Ein laufendes Abo ohne Preis behaelt seine Preis-Frage.
+    ohne_preis = laufend[:2] + [_abo('Claude', 'Claude C', None)]
+    assert bei(4, ohne_preis + ende) == (['Claude C: Was kostet es?'], hinweis)
+    # Ein anderer Monat hat weder Frage noch Satz.
+    for monat in ('2026-11', '2027-01'):
+        assert bei(4, laufend + ende, monat) == ([], None)

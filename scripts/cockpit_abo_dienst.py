@@ -20,6 +20,9 @@ GET /stand -> {merkmal, heute: ISO-Tag, monat, naechster, summe: Zahl|null,
  erstpreis traegt ab als Text (leer = Abschnitt ohne Beginn); die Aufgabe
  liefert ab/bis als ISO-Tag|null. Die Vorpruefung schuetzt fremde Preisnachtraege.
  liste_stand: ISO-Zeit|null, kosten: monatskosten(), konten_orca: int|null,
+ konten_hinweis: Text|null (nur laufender Monat: Orca zaehlt mehr Claude-Konten,
+ als Abos laufen, aber nicht mehr, als mit den nicht laufenden in der Liste
+ stehen; dann steht dieser Satz statt der Konto-Frage),
  uebersicht: {laeuft: bool,fehler: Text|null,meldung: Text},
  gezeigt: JJJJ-MM, gezeigt_name: Text, lage: vergangen|laufend|kommend,
  zurueck: JJJJ-MM|null, zurueck_name: Text|null, vor: JJJJ-MM|null,
@@ -371,6 +374,49 @@ def summe_oder_null(kosten):
     return kosten['bekannt_eur']
 
 
+def konten_vergleich(liste, konten, heute):
+    """Orcas Claude-Kontenzahl gegen die Liste: (Frage|None, Hinweis|None).
+
+    Nicht laufend ist eine Claude-Bezeichnung ohne Abschnitt am Tag `heute`
+    (beendet, pausiert oder erst geplant), je Bezeichnung einmal. Orca liefert
+    nur eine Zahl: Welches Konto zu welchem Abo gehoert, ist nicht belegt.
+    """
+    aktiv = rk._aktive_eintraege(liste, 'Claude', (heute, heute))
+    laufende = len(aktiv)
+    if konten is None or konten <= laufende:
+        return None, None
+    laufende_namen = {a['bezeichnung'] for a, _, _ in aktiv}
+    ruhend = {}
+    for a in liste['abos']:
+        if a['anbieter'] == 'Claude' and a['bezeichnung'] not in laufende_namen:
+            ruhend.setdefault(a['bezeichnung'], []).append(a)
+    fehlend = konten - laufende - len(ruhend)
+    if fehlend > 0:
+        text = rk.konten_preise_text(konten, rk.claude_preise(liste, heute))
+        if ruhend:
+            text += (', dazu 1 Abo, das gerade nicht läuft' if len(ruhend) == 1
+                     else f', dazu {len(ruhend)} Abos, die gerade nicht laufen')
+        frage = 'Was kostet das fehlende?' if fehlend == 1 else f'Was kosten die {fehlend} fehlenden?'
+        return text + '. ' + frage, None
+    iso = heute.isoformat()
+
+    def lage(reihe):
+        beginne = [a['ab'] for a in reihe if a['ab'] and a['ab'] > iso]
+        enden = [a['bis'] for a in reihe if a['bis'] and a['bis'] < iso]
+        if not enden:
+            return 'geplant ab ' + tag(min(beginne), heute)
+        if beginne:
+            return 'pausiert, wieder ab ' + tag(min(beginne), heute)
+        wann = tag(max(enden), heute)
+        return 'beendet ' + ('' if wann == 'gestern' else 'am ') + wann
+
+    namen = ', '.join(f'„{abo_name("Claude", n)}“ ({lage(reihe)})' for n, reihe in ruhend.items())
+    konto_wort = 'Claude-Konto' if konten == 1 else 'Claude-Konten'
+    abo_wort = 'Abo läuft' if laufende == 1 else 'Abos laufen'
+    return None, (f'{konten} {konto_wort} in Orca, {laufende} {abo_wort}. Nicht laufend: {namen}. '
+                  'Ist doch ein Konto neu, trag es über „Neues Abo“ ein.')
+
+
 def stand(ziel, nachzug, *, jetzt=None, monat=None):
     liste = rk.lade_preisliste_gesperrt()
     jetzt = datetime.now(rk.ANZEIGE_ZONE) if jetzt is None else jetzt.astimezone(rk.ANZEIGE_ZONE)
@@ -434,15 +480,15 @@ def stand(ziel, nachzug, *, jetzt=None, monat=None):
             nachtragbar=lage == 'vergangen' and auf and bool(namen or alle_lad), aufladungen=dict(zahl=len(lad), summe=rk._geld(w['aufladungen_eur']) + ' €',
             zuletzt=tag(max(z['datum'] for z in lad), h) if lad else '', keine=keine, erwartet=erwartet, eintraege=lad,
             letzter_betrag=None if not alle_lad else rk._geld(alle_lad[-1]['betrag']).replace('.', ''))))
-    laufende = len(rk._aktive_eintraege(liste, 'Claude', (h, h)))
-    preise = rk.claude_preise(liste, h)
-    if lage == 'laufend' and konten is not None and konten > laufende:
+    frage, konten_hinweis = konten_vergleich(liste, konten, h) if lage == 'laufend' else (None, None)
+    if frage is not None:
         aufgaben = [a for a in aufgaben if not (a['art'] == 'neu' and a['anbieter'] == 'Claude')]
-        aufgaben.append(dict(art='neu', anbieter='Claude', name='', text=rk.konten_preise_text(konten, preise) + '. Was kostet das fehlende?'))
+        aufgaben.append(dict(art='neu', anbieter='Claude', name='', text=frage))
     verlauf = verlauf_lesen(liste['journal'], h)
     return dict(heute=h.isoformat(), monat=MONATE[h.month - 1], naechster=MONATE[folge.month - 1],
         summe=summe_oder_null(kosten), abos_jetzt=abos_jetzt, abos_naechst=abos_naechst,
         anbieter=anbieter, aufgaben=aufgaben, verlauf=verlauf, kosten=kosten, konten_orca=konten,
+        konten_hinweis=konten_hinweis,
         liste_stand=liste['journal'][-1]['zeit'] if liste['journal'] else None, uebersicht=uebersicht,
         gezeigt=gezeigt, gezeigt_name=monat_name(gezeigt, h), lage=lage,
         zurueck=zurueck, zurueck_name=None if zurueck is None else monat_name(zurueck, h),
