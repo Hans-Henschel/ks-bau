@@ -330,7 +330,8 @@ def test_abnahme_zeigt_hans_wortlaut(gh, capsys, art):
         assert fund['id'] == 'E1' and fund['abnahme'] == 'E2'
         assert fund['abnahme_wortlaut'] == 'Erfundener Wortlaut'
         assert fund['abnahme_fundstelle'] == 'orca:probe#i1'
-        assert fund['abnahme_abgleich'] == 'ungeprüft'
+        # V7 (Nachbesserung Runde 4, Punkt 2): eine Abnahme wird nie abgeglichen, also „entfällt“.
+        assert fund['abnahme_abgleich'] == 'entfällt'
         assert not stand['offen']
     else:
         assert not stand['abgenommen']
@@ -527,3 +528,78 @@ def test_grund_und_altform_felder_bleiben_sichtbar(gh, capsys, art):
         else:
             assert 'Offen (Lesart Planer):' not in text
     assert gh.schreibungen == 0
+
+
+def test_abnahme_und_keine_deutung_sind_nicht_ungeprueft(gh, capsys):
+    """RED: Nie Abgeglichenes (Abnahme, „keine Deutung“) steht dauerhaft als ungeprueft im Stand."""
+    gh.kinder = [[{'number': 8, 'state': 'open', 'title': 'Probekind',
+                   'repository_url': 'https://api.github.com/repos/' + e._repo()}]]
+    gh.kommentare = [kommentar(ereignis()), kommentar(ereignis(2, lesart='Lesart Planer gilt (E1)'), 2),
+                     kommentar(ereignis(3, lesart='keine Deutung'), 3)]
+    code, stand, err = lauf(capsys)
+    assert code == 0 and not err
+    assert [x['abgleich'] for x in stand['ereignisse']] == ['ungeprüft', 'entfällt', 'entfällt']
+    assert [x['id'] for x in stand['ungeprueft']] == ['E1']
+    # „keine Deutung“ hat keine Lesart, der Wortlaut wird aber gegen das Kind-Ziel geprueft.
+    assert [x['id'] for x in stand['kinder_ungeprueft']] == ['E1', 'E3']
+    # Ein vorhandenes Urteil bleibt sichtbar.
+    gh.kommentare += [kommentar(abgleich(2), 4), kommentar(abgleich(3), 5)]
+    code, stand, err = lauf(capsys)
+    assert code == 0 and [x['abgleich'] for x in stand['ereignisse']] == ['ungeprüft', 'umgedeutet', 'umgedeutet']
+    assert [x['id'] for x in stand['offen']] == ['E2', 'E3']
+
+
+@pytest.mark.parametrize('fall', ['passt', 'anderes_ziel', 'ohne_pruefwert', 'ausfall', 'ohne_body',
+                                  'ohne_body_ausfall', 'abweichung_alt', 'unberuehrt_alt'])
+def test_kind_treu_zu_altem_ziel_ist_ungeprueft(gh, capsys, fall):
+    """RED: Ein „treu“ zu einem anderen Ziel oder vor einem Ausfall deckte das Kind weiter ab."""
+    kind = {'number': 8, 'state': 'open', 'title': 'Probekind', 'body': '## Ziel\nHeutiges Probeziel\n',
+            'repository_url': 'https://api.github.com/repos/' + e._repo()}
+    if fall.startswith('ohne_body'):
+        del kind['body']
+    gh.kinder = [[kind]]
+    urteil = {'abweichung_alt': 'umgedeutet', 'unberuehrt_alt': 'nicht berührt'}.get(fall, 'treu')
+    ziel = 'Heutiges Probeziel' if fall in ('passt', 'ausfall') else 'Altes Probeziel'
+    body = abgleich(gegenstand='Kind #8', urteil=urteil)
+    if fall != 'ohne_pruefwert':
+        body = body.replace('Gegenbeispiel', 'Gegenbeispiel · Ziel: ' + e.fingerabdruck(ziel))
+    gh.kommentare = [kommentar(ereignis()), kommentar(body, 2)]
+    if fall.endswith('ausfall'):
+        gh.kommentare.append(kommentar(abgleich(gegenstand='Kind #8', grund='Probeausfall'), 3))
+    code, stand, err = lauf(capsys)
+    assert code == 0 and not err
+    offen = [(x['kind'], x['id']) for x in stand['kinder_ungeprueft']]
+    assert offen == ([(8, 'E1')] if fall in ('anderes_ziel', 'ohne_pruefwert', 'ausfall', 'ohne_body_ausfall')
+                     else [])
+    if fall.endswith('ausfall'):
+        assert stand['kinder_ungeprueft'][0]['grund'] == 'Probeausfall'
+    elif offen:
+        assert 'Ziel-Stand' in stand['kinder_ungeprueft'][0]['grund']
+    assert bool(stand['offen']) == (fall == 'abweichung_alt')
+    assert bool(stand['nicht_beruehrt']) == (fall == 'unberuehrt_alt')
+
+
+@pytest.mark.parametrize('fall', ['passend', 'andere_rolle', 'davor', 'ersetzt', 'ungeklaert', 'mit_inhalt'])
+def test_blosse_zustimmung_ist_abnehmbar(gh, capsys, fall):
+    """RED: Zu blosser Zustimmung gibt es nie ein Urteil, sie blieb fuer immer ungeprueft."""
+    satz = 'Ja, aber nur lesen' if fall == 'mit_inhalt' else 'Ja zu allen.'
+    ziel = e.ereignis_bauen(1, '2026-12-30', 'Auftrag mit Deutung', {
+        'Hans (wörtlich)': satz, 'Fundstelle': 'orca:probe#i1', 'Chat-Auszug': satz,
+        'Lesart Planer': 'Probelesart', 'Gilt für': 'Vorhaben'})
+    rolle = 'Bauleiter' if fall == 'andere_rolle' else 'Planer'
+    bodies = [ziel, ereignis(2, rolle=rolle, lesart=f'Lesart {rolle} gilt (E1)')]
+    if fall == 'ersetzt':
+        bodies.append(ereignis(3, ersetzt='E2'))
+    if fall == 'ungeklaert':
+        bodies.append('Erfundene ungeklaerte Notiz')
+    gh.kommentare = [kommentar(b, i) for i, b in enumerate(bodies, 1)]
+    if fall == 'davor':
+        gh.kommentare[1]['created_at'] = gh.kommentare[1]['updated_at'] = '2026-12-01T00:00:00Z'
+    if fall == 'ungeklaert':
+        gh.kommentare[-1]['updated_at'] = '2026-12-31T12:00:00Z'
+    code, stand, _ = lauf(capsys)
+    assert code == 0 and not stand['formfehler']
+    ev = next(x for x in stand['ereignisse'] if x['id'] == 'E1')
+    assert ev['abgleich'] == 'ungeprüft'
+    assert ev['abnahme'] == ('E2' if fall == 'passend' else None)
+    assert any(x['id'] == 'E1' for x in stand['ungeprueft']) == (fall != 'passend')

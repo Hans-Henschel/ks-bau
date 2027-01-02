@@ -683,6 +683,16 @@ class Naht:
             raise Abbruch("orca im Sitzungs-PATH nicht auffindbar; kein Warte-Prozess gestartet")
         return pfad
 
+    def claude_pfad(self):
+        """Modell-Programm des Treue-Abgleichs; anders als orca_pfad nie ein Abbruch. None: der
+        Warte-Prozess sucht selbst und meldet sonst "nicht gelaufen"."""
+        try:
+            from ereignis import ABGLEICH_BIN_ENV
+            from weck_weiche import _programm
+            return _programm(ABGLEICH_BIN_ENV)[0]
+        except Exception:  # Systemgrenze Programmsuche: die Anmeldung haengt nicht daran.
+            return None
+
     def abgekoppelt_starten(self, argv, cwd):
         """WMI F33 (M55 Zug-Ende bestanden). Unbestimmte Antwort ist niemals ein Fehlstart."""
         # graph_starter setzt beim Import stdout/sys.path um. Seine Vorlage daher
@@ -830,6 +840,13 @@ class Naht:
         return "; ".join(warnungen)
 
     # --- nur fuer `auf` (E7.10d): duenne Huellen um Legacy-Bibliotheksfunktionen ---
+
+    def treue_abgleich(self, nr, body):
+        """KO-4b: (Warnungen, Stand-Zusatz). Liest die Vorfahren selbst; ohne Eltern kein Modell."""
+        import ereignis
+        from ticket_sitzung import GH_ZEITLIMIT
+        return ereignis.treue_abgleich_kind_start(nr, body, zeitlimit=GH_ZEITLIMIT,
+                                                  programm=getattr(self, "claude_programm", None))
 
     def marke_setzen(self, nr):
         from ticket_sitzung import LaeuftNachleseFehler, laeuft_setzen_geprueft
@@ -10217,12 +10234,7 @@ def sitzung_vorbereiten(naht, *, sitzung, nr, titel, ordner, zweig, issue, proje
         if not worker and vor_launch is None:
             laufend, beendet = sitzungen_teilen(naht, ordner, ignorieren)                   # (4)
         if laufend:
-            gefunden = ", ".join(
-                (f"Sitzung {a.get('orcaSessionId')} ist erreichbar ({a.get('state')})" if a.get("orcaSessionId")
-                 else f"Sitzung ohne Id ist erreichbar ({a.get('state')}; Chat-Zustand nicht prüfbar)")
-                for a in laufend)
-            return ((f"#{nr}: Ordner {ordner} · {stand} · {gefunden}; nichts gestartet — "
-                     f"Nachricht per `orca orchestration send` oder Hans öffnet sie"), warnungen, False)
+            return nichts_gestartet_text(nr, ordner, stand, laufend), warnungen, False
         if eltern_nachsetzen and not worker and not angelegt:
             # Orca-Grenze: fehlende Eltern nur beim echten Wiederholungs-Start ergaenzen.
             # Ein vorhandener Verweis (auch crossStoreLineage) wird niemals ueberschrieben.
@@ -10350,6 +10362,22 @@ def sitzung_vorbereiten(naht, *, sitzung, nr, titel, ordner, zweig, issue, proje
         meldung = naht.board()
         if meldung:
             warnungen.append(f"Board-Abgleich: {meldung}")
+        # KO-4b: Treue-Abgleich beim Kind-Start, Hinweis-Betrieb, nie eine Start-Sperre.
+        # Erst nach marke_setzen(): Modell-Laufzeit verzoegert die Marke nicht.
+        try:
+            # GitHub-/Modell-Grenze der Naht (wie marke_setzen/board): Naht-Attrappen ohne sie
+            # gleichen nicht ab.
+            abgleich = getattr(naht, 'treue_abgleich', None)
+            if abgleich is not None:
+                meldungen, zusatz = abgleich(nr, issue['body'])
+                warnungen.extend(meldungen)
+                stand += zusatz
+        except (Exception, SystemExit) as exc:
+            try:
+                grund = str(exc)
+            except Exception:
+                grund = type(exc).__name__
+            warnungen.append('Treue-Abgleich nicht gelaufen: ' + ' '.join(grund.splitlines()))
     except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
         if isinstance(exc, Abbruch) and exc.code == "ort-falsch":
             raise
@@ -10431,6 +10459,44 @@ def sitzung_launchen(naht, *, nr, titel, ordner, zweig, rolle, werkzeug, stand, 
     return text, warnungen
 
 
+def sitzungen_text(laufend):
+    return ", ".join(
+        (f"Sitzung {a.get('orcaSessionId')} ist erreichbar ({a.get('state')})" if a.get("orcaSessionId")
+         else f"Sitzung ohne Id ist erreichbar ({a.get('state')}; Chat-Zustand nicht prüfbar)")
+        for a in laufend)
+
+
+def nichts_gestartet_text(nr, ordner, stand, laufend):
+    return (f"#{nr}: Ordner {ordner} · {stand} · {sitzungen_text(laufend)}; nichts gestartet — "
+            f"Nachricht per `orca orchestration send` oder Hans öffnet sie")
+
+
+def sitzung_erneut_pruefen(naht, stand, warnungen, parameter):
+    """Nach der Vorbereitung: Meldung, falls inzwischen eine Sitzung laeuft, sonst None.
+
+    Worker-Anlage: wie bei der ersten Pruefung Beleg fuer den Koordinator und Abbruch.
+    """
+    nr, ordner = parameter["nr"], parameter["ordner"]
+    try:
+        laufend, _beendet = sitzungen_teilen(naht, ordner, parameter.get("ignorieren", ()))
+    except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
+        hinweis = "\nWARNUNG: " + "; ".join(warnungen) if warnungen else ""
+        raise Abbruch(f"{exc}\nZwischenstand: {stand}, Sitzung nicht gestartet. "
+                      f"{parameter['wiederholung']}{hinweis}") from exc
+    if not laufend:
+        return None
+    if not parameter.get("worker"):
+        return nichts_gestartet_text(nr, ordner, stand, laufend)
+    gefunden = sitzungen_text(laufend)
+    beleg = {"ordner": str(ordner), "sitzungen": gefunden}
+    if parameter.get("rolle_angegeben"):
+        # Die Vorbereitung hat die Rolle schon geschrieben; ohne Feld meldet der Koordinator "veralteter Klon".
+        beleg["rolle"] = parameter["rolle"]
+    print("KS_AUF_ERREICHBAR " + json.dumps(beleg))
+    hinweis = "\nWARNUNG: " + "; ".join(warnungen) if warnungen else ""
+    raise Abbruch(f"#{nr}: Ordner {ordner} · {gefunden}; nichts gestartet{hinweis}")
+
+
 def sitzung_starten(naht, *, modell=None, vor_launch=None, **parameter):
     """auf bereitet vor und startet nur bei freiem Ordner; Worker-Anlage startet keinen Agenten.
 
@@ -10438,6 +10504,12 @@ def sitzung_starten(naht, *, modell=None, vor_launch=None, **parameter):
     aber vor jeder Schreibung; eine bereits erreichbare Sitzung bleibt erreichbar.
     """
     stand, warnungen, bereit = sitzung_vorbereiten(naht, vor_launch=vor_launch, **parameter)
+    # KO-4b: der Treue-Abgleich dauert; in der Zeit kann eine Sitzung entstanden sein. Nur `auf`
+    # laeuft hier durch, `neustart` prueft selbst (`neustart_frisch()`).
+    if bereit and getattr(naht, "treue_abgleich", None) is not None:
+        belegt = sitzung_erneut_pruefen(naht, stand, warnungen, parameter)
+        if belegt is not None:
+            return belegt, warnungen
     if parameter.get("worker"):
         if not bereit:
             raise Abbruch(stand)
@@ -13767,7 +13839,8 @@ def selbst_anmelden_kern(naht, args, pfad, sitzung):
         daten = selbst_wechsel(pfad, zeichen, {"anmeldung"}, "anmeldung", nr=str(args.nr),
                                ordner=str(ordner), alt=sitzung, starter=starter[0] if starter else None,
                                rolle=rolle,
-                               agent=args.agent, model=args.model, orca_pfad=naht.orca_pfad())
+                               agent=args.agent, model=args.model, orca_pfad=naht.orca_pfad(),
+                               claude_pfad=naht.claude_pfad())
         if daten is None:
             raise Abbruch("Anmeldung zurueckgezogen; kein Warte-Prozess gestartet", code="anmeldung-zurueckgezogen")
     except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit):
@@ -13961,6 +14034,7 @@ def selbst_warten(naht, pfad, zeichen):
     # M53: im WMI-Kind fehlt orca im PATH. Nur dieser aufgeloeste Pfad,
     # keine Abhaengigkeit von ORCA_*/CLAUDE* oder dem Benutzer-PATH des Kindes.
     naht.orca_befehl = (daten["orca_pfad"],)
+    naht.claude_programm = daten.get("claude_pfad")  # fehlt bei alten Anmeldungen
     ruhig, vorher, ausfaelle = 0, None, 0
     while True:
         try:

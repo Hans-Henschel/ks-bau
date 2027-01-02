@@ -7526,7 +7526,8 @@ def _wieder_eltern_holen(erg, nr, planer, wurzel, kurz, ende):
 
 def _wieder_ereignisse_beginnen(nr, wurzel, kurz):
     """Liest `Planer:`/`Starter-Ticket:` und den Ordner-Start, holt die Vorfahren in einem Thread.
-    Gibt eine Funktion zurueck, die (Zeilen, Ereignis-Stellen) liefert; nie ein Wurf."""
+    Gibt eine Funktion zurueck, die zum heutigen Ziel dieses Tickets (None: nicht lesbar)
+    (Zeilen, Ereignis-Stellen) liefert; nie ein Wurf."""
     import threading
     hinweise, planer, starter = [], None, None
     try:
@@ -7559,12 +7560,12 @@ def _wieder_ereignisse_beginnen(nr, wurzel, kurz):
     faden = threading.Thread(target=lauf, daemon=True)
     faden.start()
 
-    def hole():
+    def hole(ziel):
         faden.join(max(0.0, ende - time.monotonic()) if kurz else None)
         if faden.is_alive():
             erg["fehler"] = "Zeit"
         try:
-            zeilen, stellen = _wieder_ereignis_zeilen(str(nr), erg, erg["start"])
+            zeilen, stellen = _wieder_ereignis_zeilen(str(nr), erg, erg["start"], ziel)
         except Exception as exc:                        # Systemgrenze: nur dieser Block faellt aus
             zeilen, stellen = ["Eltern-Ereignisse nicht lesbar (%s: %s): %s"
                                % (type(exc).__name__, exc, _wieder_nachlesen(nr, erg))], []
@@ -7584,7 +7585,46 @@ def _wieder_nachlesen(nr, erg):
     return befehle
 
 
-def _wieder_ereignis_zeilen(nr, erg, start):
+def _wieder_abgleiche(vorfahr, komm, events):
+    """(zaehlende Abgleiche, Ausfallgruende, nicht zaehlende "treu") aus derselben Ableitung wie `stand`."""
+    import ereignis
+    erstfassungen = {k["id"]: ereignis.graphql_erstfassung(k) for k in komm if k["updated_at"] != k["created_at"]}
+    laeufe, ausfaelle, entwertet = {}, {}, set()
+    # Ein Formfehler nimmt nur den betroffenen Kommentar aus, nie den ganzen Block.
+    ereignis.stand_ableiten(vorfahr, komm, events, [], erstfassungen, laeufe=laeufe, ausfaelle=ausfaelle,
+                            entwertet=entwertet, trotz_formfehler=True)
+    return laeufe, ausfaelle, entwertet
+
+
+def _wieder_abgleich_teil(abgleiche, nummer, nr, ziel):
+    """Je Gegenstand das zaehlende Urteil; ein spaeter ausgefallener Lauf steht dabei."""
+    import ereignis
+    laeufe, ausfaelle, entwertet = abgleiche
+    teile = []
+    for gegenstand in ("Kind #%s" % nr, "Lesart"):
+        key = (nummer, gegenstand)
+        if key in laeufe:
+            wert = laeufe[key][1]["Urteil"]
+            if gegenstand != "Lesart":                  # die Lesart hat kein Ziel, das sich aendern kann
+                gilt_noch, hinweis = ereignis.kind_urteil_gilt(
+                    laeufe[key][1], ausfaelle.get(key), key in entwertet, ziel)
+                if not gilt_noch:
+                    wert = "ungeprüft"
+                elif hinweis:
+                    wert += " (%s)" % hinweis
+            if key in ausfaelle and key not in entwertet:
+                wert += " (neuer Lauf nicht gelaufen)"
+        elif key in entwertet:
+            wert = "ungeprüft"
+        elif key in ausfaelle:
+            wert = "nicht gelaufen"
+        else:
+            continue
+        teile.append("%s %s" % (gegenstand, wert))
+    return "Abgleich: " + (", ".join(teile) or "keiner")
+
+
+def _wieder_ereignis_zeilen(nr, erg, start, ziel):
     """(Zeilen, [(Index, Anlagezeit, Vorfahr, Zahl der Warnungen)] der kappbaren Ereignis-Zeilen)."""
     import ereignis
     zeilen, stellen = [], []
@@ -7597,10 +7637,11 @@ def _wieder_ereignis_zeilen(nr, erg, start):
             continue
         komm = sorted(ebene["komm"], key=lambda k: (k["created_at"], k["id"]))
         je_id = {k["id"]: k for k in komm}
-        abgleich = {int(m[1]) for k in komm if (m := re.match(r"\s*## Abgleich zu E([1-9]\d*)\b", k["body"]))}
+        events = ereignis.ereignisse_lesen(vorfahr, komm, erstfassung=ereignis.graphql_erstfassung)
+        abgleiche = _wieder_abgleiche(vorfahr, komm, events)
         befehl = "python scripts/ereignis.py lesen %s" % vorfahr
         neu, alt, kaputt, altform, warnungen = [], 0, 0, 0, 0
-        for ev in ereignis.ereignisse_lesen(vorfahr, komm, erstfassung=ereignis.graphql_erstfassung):
+        for ev in events:
             kaputt += not ev["gueltig"]
             # Warnungen zaehlen zuerst als verdeckt; eine gezeigte Zeile traegt ihre eigenen selbst.
             warnungen += len(ev["warnungen"])
@@ -7625,7 +7666,7 @@ def _wieder_ereignis_zeilen(nr, erg, start):
                 teile.append("bearbeitet, gezeigt ist die Erstfassung")
             if ev["ersetzt_durch"]:
                 teile.append("ersetzt durch E%d" % ev["ersetzt_durch"])
-            teile.append("Abgleich: " + ("vorhanden" if ev["nummer"] in abgleich else "keiner"))
+            teile.append(_wieder_abgleich_teil(abgleiche, ev["nummer"], nr, ziel))
             for warnung in ev["warnungen"]:
                 # Bei ungelesenen Seiten ist "nicht auffindbar" kein Beleg fuer eine Loeschung.
                 if ebene["cursor"] is not None:
@@ -7731,7 +7772,9 @@ def _wieder_text(args, cwd):
                           % (len(seit), "seit der Notiz" if notiz is not None else "am Ticket", nr))
         else:
             zeilen += ["%s: %s" % (marke, _kommentar_zeile(k)) for k in seit]
-    block, stellen = eltern_ereignisse()
+    # Das heutige Ziel dieses Tickets steht in der Lesung oben: keine weitere Abfrage.
+    ziel = None if daten is None or "body" not in daten else _ziel_text(daten["body"] or "")
+    block, stellen = eltern_ereignisse(ziel)
     stellen = [(len(zeilen) + i, *rest) for i, *rest in stellen]
     zeilen.extend(block)
     zeilen.append(_wieder_tafel_zeile(tafel(), daten, grund))
