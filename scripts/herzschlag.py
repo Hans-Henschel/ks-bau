@@ -43,6 +43,7 @@ sys.path.insert(0, str(_SKRIPT_ORDNER))
 import ablage_zustand                      # noqa: E402
 import schliessen_gegenprobe               # noqa: E402
 import worker_start                        # noqa: E402
+from wartet_marke import bilanz_abtrennen     # noqa: E402  (schliessen_gegenprobe braucht die Datei schon)
 from start_hilfe import verborgen_kwargs   # noqa: E402
 
 # Test-Naehte fuer `orca`/`gh` (Bauart scripts/nachzug.py:831-843): Programmpfad ODER JSON-Liste.
@@ -817,6 +818,7 @@ def _direkt_zustellen(*, ticket, kommentar_id, url, erstellt, autor, text):
     und additiv protokolliert. Protokoll-Schreibfehler bleiben laute Ausnahmen.
     """
     text, marken_sitzung = marke_abtrennen(text)
+    text = bilanz_abtrennen(text)[0]  # AB-2: Erzaehltes der Bilanz weckt nicht
     felder = dict(ticket=ticket, kommentar_id=kommentar_id, url=url,
                   erstellt=erstellt, autor=autor, text=text)
     empfangen = _jetzt()
@@ -1718,6 +1720,8 @@ def _planer_zusatz(*, ticket, kommentar_id, url, erstellt, autor, text, trocken=
 
     def entscheiden():
         sachtext, marke = marke_abtrennen(text)
+        # AB-2: die Bilanz unter dem Abschluss-Stand ist Erzaehltes; sie weckt nicht und reist nicht mit.
+        sachtext = bilanz_abtrennen(sachtext)[0]
         grund = _filtergrund(sachtext, marke, ticket)
         if grund is not None:
             return "gefiltert", grund, False
@@ -1962,6 +1966,7 @@ def _direkt_trocken(args):
     del args
     felder = _ereignis_felder()
     felder["text"], marken_sitzung = marke_abtrennen(felder["text"])
+    felder["text"] = bilanz_abtrennen(felder["text"])[0]
     grund = _filtergrund(felder["text"], marken_sitzung, felder["ticket"])
     if grund is not None:
         print("trocken: Kommentar %s an #%s wuerde gefiltert (%s)"

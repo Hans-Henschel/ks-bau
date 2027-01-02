@@ -527,3 +527,15 @@ def test_pruefsumme_festwert_mit_repo_und_zweig():
                           ["#1 · OPEN · T"],
                           ("a", "b", "c"), kuerzung=(0, False, False, False, False, 0))
     assert summe == "9f06fa6e6d3591fd3b9b8bb0b4c7f7f7552fcc6d6316dd69589110a70d314b26"
+
+
+def test_ab1_vorschlag_pruefung_liest_bilanz_nicht():
+    """#6418: Erzaehltes in der Bilanz ist kein offener Halt und verbraucht kein Zeichen-Budget."""
+    import wartet_marke
+    stand = ("## Stand 2026-11-13 (ticket-1) — fertig gemeldet\nQuelle: FERTIG-Meldung (nachzug)\n"
+             "Fertig: gebaut\nWartet auf Hans: Nichts")
+    voll = wartet_marke.bilanz_anhaengen(stand, 1, "Offen: erzählt #77 bis 2099-01-01\n" + "x" * wv.KOM_EINZEL)
+    t = ticket(1, "Erfunden", kommentare=[kommentar(1, voll)])
+    b = wv.block_bauen(1, wv.ART_SCHLIESSEN, t, [], [], {}, HEUTE)
+    assert "Fertig: gebaut" in b["block"] and "erzählt" not in b["block"] and "2099-01-01" not in b["block"]
+    assert b["gekuerzt"] is False

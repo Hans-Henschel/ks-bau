@@ -273,7 +273,8 @@ def hook(tmp_path, monkeypatch):
             return _ECHT(args, **kw)
         assert args[0] == "fake-gh", args
         if args[1:3] == ["issue", "comment"]:
-            w.writes.append([*args, kw.get("input") or ""])
+            eingabe = kw.get("input") or ""          # Kommentar kommt seit #6418 AB-1 als Bytes
+            w.writes.append([*args, eingabe.decode("utf-8") if isinstance(eingabe, bytes) else eingabe])
             return subprocess.CompletedProcess(args, 0, "", "")
         assert args[1:3] == ["issue", "view"], args
         w.reads.append(args)

@@ -312,7 +312,11 @@ if sys.argv[1] == "gh":
     if sys.argv[2] == "api" and sys.argv[3].endswith("/parent"):
         print(json.dumps({"message": "No parent issue found", "status": "404"}))
         sys.exit(1)
-zeile_anhaengen(pathlib.Path(__file__).parent / (sys.argv[1] + ".jsonl"), json.dumps(sys.argv[2:]))
+# AB-1: Kommentar kommt ueber die Standard-Eingabe; die Spur haelt ihn wie bisher hinter `--body`.
+spur = sys.argv[2:]
+if spur[-2:] == ["--body-file", "-"]:
+    spur[-2:] = ["--body", sys.stdin.buffer.read().decode("utf-8")]
+zeile_anhaengen(pathlib.Path(__file__).parent / (sys.argv[1] + ".jsonl"), json.dumps(spur))
 '''
 
 
@@ -396,7 +400,9 @@ def test_echter_kern_selbstanklage_sendet_erst_nach_korrektur(echt):
     assert out["prompts"] == []
     assert "Selbstanklage erkannt" in out["stderr"]
     assert len(out["sends"]) == 1
-    assert len(out["gh"]) == 1                      # genau ein Auto-Stand (E1)
+    # #6418 AB-1: geaenderter FERTIG-Text = geaenderte Bilanz, sie wird neu abgelegt (Plan: es gilt der juengste Stand).
+    assert len(out["gh"]) == 2
+    assert "mein Fehler" in out["gh"][0][-1] and "mein Fehler" not in out["gh"][1][-1]
     assert out["sends"][0][-1] == FERTIG_KURZ
 
 

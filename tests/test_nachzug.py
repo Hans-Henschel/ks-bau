@@ -8,6 +8,7 @@ Echtes `git` in Temp-Repos, kein Netz: `origin` ist ein lokales Bare-Repo.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -1361,7 +1362,11 @@ if sys.argv[1:3] == ["issue", "view"] and sys.argv[-1] == "number,title,body,com
 if sys.argv[1] == "api" and sys.argv[2].endswith("/parent"):
     sys.stdout.write(json.dumps({"message": "No parent issue found", "status": "404"}))
     sys.exit(1)
-zeile_anhaengen(os.environ["KS_FAKE_GH_SPUR"], json.dumps(sys.argv[1:], ensure_ascii=False))
+# AB-1: der Kommentar kommt ueber die Standard-Eingabe; die Spur haelt ihn wie bisher hinter `--body`.
+spur = sys.argv[1:]
+if spur[-2:] == ["--body-file", "-"]:
+    spur[-2:] = ["--body", sys.stdin.buffer.read().decode("utf-8")]
+zeile_anhaengen(os.environ["KS_FAKE_GH_SPUR"], json.dumps(spur, ensure_ascii=False))
 if sys.argv[1:3] == ["repo", "view"]:
     sys.stdout.write(json.dumps({"nameWithOwner": "Hans-Henschel/kalter-stern"}))
     sys.exit(0)
@@ -1637,7 +1642,10 @@ def test_fertig_zitiertes_feld_ersetzt_eigenes_nicht(meldung, capsys, form, eige
     aus, err = meldung.bericht(capsys, text)
     if eigenes_feld:
         assert aus == "" and len(meldung.auto_staende()) == 1
-        assert "alter Stand" not in meldung.auto_staende()[0][-1]
+        # #6418 AB-1: unter der Trennzeile steht der ganze FERTIG-Text samt Zitat; die Zusicherung gilt den Feldern davor.
+        import wartet_marke
+        stand, bilanz = wartet_marke.bilanz_abtrennen(meldung.auto_staende()[0][-1])
+        assert "alter Stand" not in stand and bilanz == text
         assert "alter Stand" not in str(meldung.sendungen())
     else:
         assert set(json.loads(aus)) == {"systemMessage"}
@@ -2663,3 +2671,109 @@ def test_5442_ohne_ticketnummer_bleibt_starterweg(tmp_path, monkeypatch, starter
         assert (ziel, quelle, grund) == ("872", "Starter-Ticket", None)
     else:
         assert ziel is None and quelle == "Lesefehler" and "keine Ticket-Nummer" in grund
+
+
+# --- #6418 AB-1: volle Bilanz unter dem Abschluss-Stand -----------------------------------------------------------
+# Testgrenze: faengt Kuerzung/Veraenderung, Aufruf-Laenge und Doppel-Kommentare; nicht die echte GitHub-Annahme.
+
+def _ab1_text(meldung, stand):
+    return stand[stand.index("--body") + 1]
+
+
+def test_ab1_bilanz_zeichengleich_abgelegt_und_abgetrennt(meldung, capsys):
+    import wartet_marke
+    text = FERTIG + "\n\n  eingerückt  \n> Zitat\n\n- Punkt — ä\n"
+    meldung.bericht(capsys, text)
+    staende = meldung.auto_staende()
+    assert len(staende) == 1
+    koerper = _ab1_text(meldung, staende[0])
+    assert "\n<!-- ks-bilanz ticket-2678 -->\n> FERTIG: gebaut  \n" in koerper
+    stand, bilanz = wartet_marke.bilanz_abtrennen(koerper.replace("\n", "\r\n"))
+    assert bilanz == text
+    assert "ks-bilanz" not in stand and "Wartet auf Hans: Nichts" in stand
+
+
+def test_ab1_lange_bilanz_geht_durch_zu_lange_meldet_laut(meldung, capsys):
+    import wartet_marke
+    lang = FERTIG + "\n" + "x" * 40000
+    aus, _ = meldung.bericht(capsys, lang)
+    assert aus == ""
+    assert wartet_marke.bilanz_abtrennen(_ab1_text(meldung, meldung.auto_staende()[0]))[1] == lang
+    aus, err = meldung.bericht(capsys, FERTIG + "\n" + "y" * 70000, session_id="s-ab1-lang")
+    koerper = _ab1_text(meldung, meldung.auto_staende()[1])
+    assert "ks-bilanz" not in koerper and "yyyy" not in koerper
+    assert re.search(r"\nBilanz: fehlt hier, 7\d{4} Zeichen, eigene Obergrenze 65536", koerper)
+    block = json.loads(aus)
+    assert block["decision"] == "block" and "ohne Bilanz" in block["reason"]
+
+
+def test_ab1_merker_rechnet_ueber_stand_und_bilanz(meldung, capsys):
+    meldung.bericht(capsys, FERTIG + "\nerste Fassung")
+    meldung.bericht(capsys, FERTIG + "\nerste Fassung")
+    assert len(meldung.auto_staende()) == 1
+    meldung.bericht(capsys, FERTIG + "\nzweite Fassung")
+    assert len(meldung.auto_staende()) == 2
+
+
+def test_ab1_nachgereichte_marke_behaelt_volle_bilanz(meldung, capsys):
+    # Fehler: die wiederholte Marken-Zeile ohne oberen Text legt einen zweiten, kurzen Stand ab.
+    import wartet_marke
+    oben = "Erfundene volle Bilanz oben\n\n- Punkt eins — ä\n- Punkt zwei"
+    meldung.bericht(capsys, oben)
+    meldung.bericht(capsys, FERTIG, stop_hook_active=True)
+    meldung.bericht(capsys, FERTIG, stop_hook_active=True)
+    stand, = meldung.auto_staende()
+    assert oben in wartet_marke.bilanz_abtrennen(_ab1_text(meldung, stand))[1]
+    meldung.bericht(capsys, FERTIG + "\nneuer Satz", stop_hook_active=True)
+    assert len(meldung.auto_staende()) == 2
+
+
+@pytest.mark.parametrize("fall", ["stand", "stand_nur_verweis", "zustellung"])
+def test_ab1_schreibfehler_nach_nachreichen_behaelt_volle_bilanz(meldung, capsys, monkeypatch, fall):
+    # Fehler: der obere Text ist beim gescheiterten Versuch verbraucht und fehlt beim Wiederholen.
+    import wartet_marke
+    oben, nachricht = "Erfundene volle Bilanz oben\n\n- Punkt — ä", FERTIG
+    if fall == "stand_nur_verweis":                       # die Pflichtfelder stehen oben
+        oben, nachricht = oben + "\n" + FERTIG.split("\n", 1)[1], "FERTIG: siehe oben"
+    meldung.bericht(capsys, oben)
+    monkeypatch.setenv("KS_FAKE_GH_FEHLER", "HTTP 502")
+    if fall == "zustellung":                              # auch der Ersatz-Kommentar faellt aus: keine Sperre
+        monkeypatch.setenv("KS_FAKE_ORCA_FEHLER", "orca kaputt")
+    aus, err = meldung.bericht(capsys, nachricht, stop_hook_active=True)
+    assert "502" in aus + err
+    monkeypatch.delenv("KS_FAKE_GH_FEHLER")
+    monkeypatch.delenv("KS_FAKE_ORCA_FEHLER", raising=False)
+    meldung.gh_spur.unlink(missing_ok=True)               # die Spur haelt auch gescheiterte Aufrufe
+    meldung.bericht(capsys, nachricht, stop_hook_active=True)
+    meldung.bericht(capsys, nachricht, stop_hook_active=True)
+    stand, = meldung.auto_staende()
+    assert oben in wartet_marke.bilanz_abtrennen(_ab1_text(meldung, stand))[1]
+
+
+def test_ab1_obergrenze_zaehlt_utf16_einheiten(meldung, capsys):
+    # Fehler: Zeichen ausserhalb der BMP zaehlen bei GitHub doppelt; 40000 davon passen nicht in 65536.
+    aus, _ = meldung.bericht(capsys, FERTIG + "\n" + "\U0001F680" * 40000)
+    koerper = _ab1_text(meldung, meldung.auto_staende()[0])
+    assert "ks-bilanz" not in koerper and "\U0001F680" not in koerper
+    assert re.search(r"\nBilanz: fehlt hier, 8\d{4} Zeichen, eigene Obergrenze 65536", koerper)
+    assert "ohne Bilanz" in json.loads(aus)["reason"]
+
+
+def test_ab1_surrogat_bricht_hook_nach_zustellung_nicht_ab(meldung, capsys):
+    # Fehler: ein einzelnes Surrogat wirft beim Merker/Versand; der Hook meldet faelschlich "nicht gesendet".
+    import wartet_marke
+    aus, err = meldung.bericht(capsys, FERTIG + "\nkaputt \ud800 Ende")
+    staende = meldung.auto_staende()
+    assert len(staende) == 1
+    assert wartet_marke.bilanz_abtrennen(_ab1_text(meldung, staende[0]))[1].endswith("kaputt \\ud800 Ende")
+    assert "Surrogat" in aus + err and "nicht gesendet" not in aus + err
+
+
+def test_ab1_importfehler_nach_zustellung_meldet_nur_fehlenden_stand(meldung, capsys, monkeypatch):
+    """#6418: nach erfolgreicher Zustellung darf ein Importfehler nicht als "nicht gesendet" ankommen."""
+    monkeypatch.setitem(sys.modules, "ticket_sitzung", None)
+    aus, _ = meldung.bericht(capsys, FERTIG)
+    grund = json.loads(aus)["reason"]
+    assert "FERTIG zugestellt, aber Abschluss-Stand am Ticket nicht geschrieben" in grund
+    assert "nicht gesendet" not in grund
+    assert meldung.auto_staende() == []
