@@ -168,3 +168,7 @@
 02:31:35 3132 > tests/test_verteiler.py::test_langes_wort_im_auftrag_stoert_packen_nicht
 02:32:02 3132 < tests/test_verteiler.py::test_langes_wort_im_auftrag_stoert_packen_nicht
 02:32:02 3132 > tests/test_verteiler.py::test_transport_server_getrennt_von_origin
+02:32:15 3132 < tests/test_verteiler.py::test_transport_server_getrennt_von_origin
+02:32:15 3132 > tests/test_verteiler.py::test_geheimnis_in_commit_nachricht_sperrt[nachricht]
+02:32:19 3132 < tests/test_verteiler.py::test_geheimnis_in_commit_nachricht_sperrt[nachricht]
+02:32:19 3132 > tests/test_verteiler.py::test_geheimnis_in_commit_nachricht_sperrt[author]
