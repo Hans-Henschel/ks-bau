@@ -243,7 +243,7 @@ def test_pruefreihe_manifest_je_rolle_unveraendert(umgebung, monkeypatch):
                         lambda *a, **k: marken.append(a[2]) or [])
     monkeypatch.setattr(ts, "git", lambda *a, **k: SimpleNamespace(
         returncode=0, stdout="ba5e1234\n", stderr=""))
-    args = SimpleNamespace(beispiele_hans_go=None, tafel_gilt=False, tests=[])
+    args = SimpleNamespace(beispiele_hans_go=None, tafel_gilt=False, tests=[], worktrees_dir=None)
 
     def lauf(ordner, fremd):
         aufrufe.clear()

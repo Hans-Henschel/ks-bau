@@ -373,6 +373,17 @@ def test_e2_e5_echter_landen_weg_mit_gh_attrappe(welt):
     plan.parent.mkdir(parents=True)
     plan.write_text(papier(ticket=42), encoding="utf-8")
     commit(ordner, "Ticket #42: Plan")
+    # #5625: neuer Bauplan braucht beim Landen einen Kontra-Kommentar am Ticket.
+    import pruef_zeilen as pz
+    vermerk = pz.baue_kommentar(
+        station="kontra", pruef_kennung="k1", fingerabdruck="a" * 64,
+        plan_paare=[(rel, pz.inhalt_hash(plan.read_text(encoding="utf-8")))],
+        urteile=[("claude/m", "GO")], fundstelle="k.log", einwaende=[], fuellstand="10 % · test")
+    stand = (json.loads(w["state"].read_text(encoding="utf-8")) if w["state"].exists()
+             else {"prs": [], "calls": [], "merges": []})
+    stand.setdefault("issues", {}).setdefault("42", {})["comments"] = [
+        {"url": "https://github.com/o/r/issues/42#issuecomment-1", "body": vermerk}]
+    w["state"].write_text(json.dumps(stand), encoding="utf-8")
     vorher = plan.read_bytes()
     kopf = git(ordner, "rev-parse", "HEAD")
     vorschau = tool(w, "landen", "42", "--nur-pruefen", "--zustand", rel + "=gebaut", echt=True)
