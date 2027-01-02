@@ -245,11 +245,12 @@ def test_ab2_zurueckstellen_auf_offen(gh, von):
     assert eintragen(5) == 0
     if von == "abgenommen":
         assert abnehmen(5) == 0
-    vorher = gh.dateien["10.md"]
-    if von == "abgenommen":                                       # AB-P2: die Abnahme wird nie still geloescht
+    if von == "abgenommen":                                       # AB-P2: geschlossen bleibt die Abnahme stehen
+        gh.tickets[5]["state"] = "CLOSED"
+        vorher = gh.dateien["10.md"]
         assert ab.main(["eintragen", "5", "--seite", "10", "--zustand", "offen"]) == 1
         assert gh.dateien["10.md"] == vorher
-        return
+        gh.tickets[5]["state"] = "OPEN"
     assert ab.main(["eintragen", "5", "--seite", "10", "--zustand", "offen"]) == 0
     seite = gh.seite()
     assert seite.zeile(5).zustand == "offen" and seite.zeile(5).satz == "Neu gebaut" and not seite.bilanzen
@@ -540,6 +541,7 @@ def test_abp2_abgenommen_wird_nie_still_entfernt(gh, capsys):
     assert eintragen(5) == 0 and abnehmen(5) == 0
     gh.ticket(20, "Erfundener Planer")
     assert ab.main(["text", "20", "--text", "Kopf"]) == 0
+    gh.tickets[5].update(state="CLOSED", closedAt="2027-01-02T00:00:00Z")
     vorher = dict(gh.dateien)
     gh.schreibaufrufe.clear()
     for mehr in (["--seite", "10", "--zustand", "offen"], ["--seite", "10", "--zustand", "geparkt"],
@@ -549,6 +551,27 @@ def test_abp2_abgenommen_wird_nie_still_entfernt(gh, capsys):
         err = capsys.readouterr().err
         assert "passt so" in err and "Nächster Schritt" in err and "eintragen 5" in err
     assert gh.schreibaufrufe == [] and gh.dateien == vorher
+
+
+@pytest.mark.parametrize("fall", ["offen", "geparkt", "umzug"])
+def test_abp2_wieder_geoeffnet_nimmt_abnahme_laut_zurueck(gh, capsys, fall):
+    # Fehler: ein wieder geoeffnetes Ticket bleibt fuer immer "abgenommen" oder verliert Hans' Satz ohne Meldung.
+    assert eintragen(5) == 0 and abnehmen(5) == 0              # Ticket 5 ist auf GitHub offen
+    wort = gh.seite().bilanzen[5].wort
+    ziel, zustand, mehr = 10, "geparkt" if fall == "geparkt" else "offen", []
+    if fall == "umzug":
+        gh.ticket(20, "Erfundener Planer")
+        assert ab.main(["text", "20", "--text", "Kopf"]) == 0
+        ziel, mehr = 20, ["--umziehen"]
+    gh.nachrichten.clear()
+    capsys.readouterr()
+    assert ab.main(["eintragen", "5", "--seite", str(ziel), "--zustand", zustand, *mehr]) == 0
+    aus = capsys.readouterr().out
+    assert "Abnahme von #5 (10.md) entfällt" in aus and wort in aus and "Neuere Bilanz" not in aus
+    assert any(wort in n for n in gh.nachrichten)
+    assert gh.seite(ziel).zeile(5).zustand == zustand and 5 not in gh.seite(ziel).bilanzen
+    assert "passt so" not in gh.dateien["10.md"]
+    assert ab.main(["pruefen", str(ziel)]) == 0
 
 
 def test_abp2_ticket_steht_nur_auf_einer_seite(gh, capsys):

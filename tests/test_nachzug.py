@@ -2782,6 +2782,26 @@ def test_abp2_versandfehler_bilanz_bleibt_im_naechsten_zug(meldung, capsys, monk
     assert oben in wartet_marke.bilanz_abtrennen(_ab1_text(meldung, stand))[1]
 
 
+def test_abp2_neu_geschriebene_antwort_steht_allein(meldung, capsys, monkeypatch):
+    # Fehler: nach einem Block mit Neuschreib-Auftrag haengt die neue Antwort hinter dem beanstandeten Text.
+    import wartet_marke
+    oben = "Erfundene beanstandete Bilanz oben\n\n- Punkt"
+    meldung.bericht(capsys, oben)
+    monkeypatch.setenv("KS_FAKE_GH_FEHLER", "HTTP 502")
+    meldung.bericht(capsys, FERTIG, stop_hook_active=True)
+    monkeypatch.delenv("KS_FAKE_GH_FEHLER")
+    meldung.gh_spur.unlink(missing_ok=True)
+    with monkeypatch.context() as m:
+        m.setattr(nachzug, "_abnahme_pruefen", lambda cwd: ("Erfundener Fund", None))
+        aus, _ = meldung.bericht(capsys, FERTIG)
+    assert json.loads(aus)["decision"] == "block"
+    neu = FERTIG + "\nneu geschrieben"
+    meldung.bericht(capsys, neu, stop_hook_active=True)
+    stand, = meldung.auto_staende()
+    assert wartet_marke.bilanz_abtrennen(_ab1_text(meldung, stand))[1] == neu
+    assert oben not in meldung.orca_spur.read_text(encoding="utf-8").splitlines()[-1]
+
+
 def test_ab1_obergrenze_zaehlt_utf16_einheiten(meldung, capsys):
     # Fehler: Zeichen ausserhalb der BMP zaehlen bei GitHub doppelt; 40000 davon passen nicht in 65536.
     aus, _ = meldung.bericht(capsys, FERTIG + "\n" + "\U0001F680" * 40000)

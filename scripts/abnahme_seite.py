@@ -20,6 +20,7 @@ import subprocess
 import sys
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from functools import partial
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import welle_merge
@@ -448,7 +449,8 @@ def datei_schreiben(datei, text, kennung, nachricht):
 
 
 def aendern(datei, aenderung, nachricht):
-    """Lesen, `aenderung(alter Text|None) -> neuer Text`, mit der gelesenen Kennung schreiben; bei Konflikt neu."""
+    """Lesen, `aenderung(alter Text|None) -> neuer Text`, mit der gelesenen Kennung schreiben; bei Konflikt neu.
+    `nachricht` darf eine Funktion sein: sie wird erst nach `aenderung` gerufen."""
     for _ in range(VERSUCHE):
         alt, kennung = datei_lesen(datei)
         neu = aenderung(alt)
@@ -460,7 +462,7 @@ def aendern(datei, aenderung, nachricht):
                          "Byte nicht mehr lesbar. Nächster Schritt: Router melden (Auslagerung AB-P1, geparkt)."
                          % (datei, groesse, LESE_GRENZE))
         try:
-            datei_schreiben(datei, neu, kennung, nachricht)
+            datei_schreiben(datei, neu, kennung, nachricht() if callable(nachricht) else nachricht)
             return neu
         except Konflikt:
             continue
@@ -573,14 +575,17 @@ def jetzt():
     return datetime.now(berlin()).replace(microsecond=0)
 
 
-def _seite_und_uebersicht(nr, aenderung, nachricht):
-    """Erst die Seite, dann die Uebersicht. `aenderung(Seite|None) -> Seite`."""
+def _seite_und_uebersicht(nr, aenderung, nachricht, nach_seite=None):
+    """Erst die Seite, dann die Uebersicht. `aenderung(Seite|None) -> Seite`; `nach_seite()` laeuft, sobald die Seite
+    geschrieben ist, auch wenn danach die Uebersicht scheitert."""
     def neuer_text(alt):
         seite = einlesen_datei(nr, alt) if alt is not None else None
         return ausgeben(aenderung(seite))
 
     zeit = jetzt()   # vor dem ersten Schreiben: fehlt die Zeitzone, bleibt nichts halb geschrieben
     aendern("%d.md" % nr, neuer_text, nachricht)
+    if nach_seite:
+        nach_seite()
     try:
         # Die Seite erst NACH der Uebersicht lesen: so ueberschreibt kein Schreiber neuere Zahlen.
         aendern(UEBERSICHT, lambda alt: uebersicht_setzen(alt, seite_lesen(nr), zeit),
@@ -636,6 +641,7 @@ def befehl_eintragen(a):
         raise Aufruffehler("Für „neu“ sind --bereich, --satz und --ziel Pflicht.")
     zeit = jetzt()
     abnahme = []   # "bleibt", "nachgezogen" oder "entfaellt", je Schreibversuch neu
+    zurueck = {}   # Seiten-Nummer -> Hans' Wort, das dort wegen des wieder offenen Tickets entfaellt
     # Die anderen Seiten einmal je Lauf; die Zielseite liest erst der Schreibversuch.
     seiten, unlesbar = seiten_lesen(ohne=a.seite)
     for meldung in unlesbar:
@@ -643,15 +649,6 @@ def befehl_eintragen(a):
     anderswo = {n: (s.zeile(a.nr), s.bilanzen.get(a.nr), next(b.name for b in s.bereiche if s.zeile(a.nr) in b.zeilen))
                 for n, s in seiten.items() if s.zeile(a.nr)}
 
-    def abnahme_schuetzen(n, z, b):
-        if zustand != NEU and z.zustand == ABGENOMMEN:
-            raise Fehler("#%d ist auf Seite %d.md „abgenommen“: %s Nichts geschrieben. Nächster Schritt: die Abnahme "
-                         "bleibt stehen; nach neuer Arbeit die neue FERTIG-Meldung mit `eintragen %d --seite %d "
-                         "--bereich … --satz … --ziel …` eintragen (geänderte Bilanz: wieder „neu“)."
-                         % (a.nr, n, b.wort, a.nr, n))
-
-    for n, (z, b, _) in anderswo.items():
-        abnahme_schuetzen(n, z, b)
     if anderswo and not a.umziehen:
         raise Fehler("#%d steht schon auf %s. Nichts geschrieben. Nächster Schritt: dort eintragen oder mit "
                      "`--umziehen` nach %d.md holen." % (a.nr, ", ".join("%d.md" % n for n in anderswo), a.seite))
@@ -661,6 +658,7 @@ def befehl_eintragen(a):
             raise Fehler("Seite %d.md fehlt. Nächster Schritt: `text %d --text \"…\"`." % (a.seite, a.seite))
         alt = seite.zeile(a.nr)
         abnahme.clear()
+        zurueck.clear()
         # Erst NACH der Seite und je Schreibversuch: ein Stand von vorher ersetzt sonst eine neuere Bilanz.
         ticket = ticket_lesen(a.nr)
         bilanz = bilanz_lesen(a.nr, ticket) if zustand == NEU else None
@@ -671,8 +669,16 @@ def befehl_eintragen(a):
                                       for _, _, b in vorhanden):
             raise Fehler("#%d: Eine Seite zeigt schon einen neueren Kommentar als der gelesene Abschluss-Stand. "
                          "Nichts geschrieben. Nächster Schritt: denselben Befehl noch einmal." % a.nr)
-        for n, z, b in vorhanden:
-            abnahme_schuetzen(n, z, b)
+        if zustand != NEU:
+            for n, z, b in vorhanden:
+                if z.zustand != ABGENOMMEN:
+                    continue
+                if ticket["state"] != "OPEN":
+                    raise Fehler("#%d ist auf Seite %d.md „abgenommen“: %s Nichts geschrieben. Nächster Schritt: die "
+                                 "Abnahme bleibt stehen, solange das Ticket geschlossen ist; nach neuer Arbeit die neue "
+                                 "FERTIG-Meldung mit `eintragen %d --seite %d --bereich … --satz … --ziel …` eintragen "
+                                 "(geänderte Bilanz: wieder „neu“)." % (a.nr, n, b.wort, a.nr, n))
+                zurueck[n] = b.wort
         abgenommen = [(n, z, b) for n, z, b in vorhanden if z.zustand == ABGENOMMEN]
         gleich = next(((n, z, b) for n, z, b in abgenommen if bilanz is not None and b.text == bilanz.text), None)
         if gleich:
@@ -686,7 +692,7 @@ def befehl_eintragen(a):
                 seite.bereich(bereich).zeilen.append(replace(z))
                 seite.bilanzen[a.nr] = replace(bilanz, wort=b.wort)
             return seite
-        if abgenommen:
+        if abgenommen and zustand == NEU:
             abnahme.append("entfaellt")
         if alt is not None:
             vorlage, alt_bereich = alt, next(b.name for b in seite.bereiche if alt in b.zeilen)
@@ -703,12 +709,24 @@ def befehl_eintragen(a):
             seite.bilanzen[a.nr] = bilanz
         return seite
 
-    _seite_und_uebersicht(a.seite, aenderung, "Abnahme-Seite %d: #%d %s" % (a.seite, a.nr, zustand))
+    def nachricht(n, betreff):
+        """Commit-Nachricht fuer Seite `n`; eine dort entfallende Abnahme steht mit Hans' Wort darin."""
+        return lambda: betreff + ("\n\nAbnahme entfällt (Ticket wieder offen): %s" % zurueck[n] if n in zurueck else "")
+
+    def melden(n):
+        if n in zurueck:
+            print("ACHTUNG: Die Abnahme von #%d (%d.md) entfällt, das Ticket ist wieder offen: %s"
+                  % (a.nr, n, zurueck[n]))
+
+    _seite_und_uebersicht(a.seite, aenderung,
+                          nachricht(a.seite, "Abnahme-Seite %d: #%d %s" % (a.seite, a.nr, zustand)),
+                          partial(melden, a.seite))
     # Erst jetzt die alten Zeilen: ein Abbruch dazwischen laesst hoechstens doppelt stehen.
     for n, (z, b, _) in anderswo.items():
         try:
             _seite_und_uebersicht(n, _alte_zeile_raus(n, a.nr, z, b),
-                                  "Abnahme-Seite %d: #%d umgezogen nach %d" % (n, a.nr, a.seite))
+                                  nachricht(n, "Abnahme-Seite %d: #%d umgezogen nach %d" % (n, a.nr, a.seite)),
+                                  partial(melden, n))
         except Fehler as exc:
             raise Fehler("#%d steht auf %d.md; der Umzug von %d.md ist nicht fertig: %s"
                          % (a.nr, a.seite, n, exc)) from exc

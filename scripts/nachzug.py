@@ -1437,9 +1437,7 @@ def _bericht_hinweis(text, *, nur_stderr=False):
 
 
 def _bericht_block(daten, grund, *, auftrag=" Schreibe die Antwort neu, die Marke zuerst."):
-    """Block, Vorgabe mit Neuschreib-Auftrag; nur im ersten Durchlauf gerufen (Schleifen-Schutz).
-    Blockt er nach einem weitergeltenden oberen Text, bleibt dieser fuer die neue Antwort liegen."""
-    _oben_zurueck(daten)
+    """Block, Vorgabe mit Neuschreib-Auftrag; nur im ersten Durchlauf gerufen (Schleifen-Schutz)."""
     _bericht_json({"decision": "block", "reason": grund + auftrag})
 
 
