@@ -42,3 +42,5 @@
 01:00:34 5548 > tests/test_verteiler.py::test_gleichzeitige_auftraege_holen_origin_ohne_stoerung
 01:00:40 5548 < tests/test_verteiler.py::test_gleichzeitige_auftraege_holen_origin_ohne_stoerung
 01:00:40 5548 > tests/test_verteiler.py::test_gleichzeitiges_packen_schreibt_nacheinander
+01:00:47 5548 < tests/test_verteiler.py::test_gleichzeitiges_packen_schreibt_nacheinander
+01:00:47 5548 > tests/test_verteiler.py::test_genannter_ignorierter_ordner_wird_gemeldet[absolut]
