@@ -121,3 +121,7 @@
    weg (10236, 7928, 'python.exe', 'running', 251, 46, 7)
 02:33:24 cpu=2.2 frei_mb=14037 swap%=11.2 n=146 runner={'Runner.Listener.exe': (4388, 'running', 1), 'Runner.Worker.exe': (6660, 'running', 3)}
 02:33:31 cpu=1.8 frei_mb=14044 swap%=11.2 n=146 runner={'Runner.Listener.exe': (4388, 'running', 1), 'Runner.Worker.exe': (6660, 'running', 3)}
+02:33:38 cpu=6.6 frei_mb=13979 swap%=11.2 n=145 runner={'Runner.Listener.exe': (4388, 'running', 1), 'Runner.Worker.exe': (6660, 'running', 4)}
+   weg (7400, 6152, 'bash.exe', 'running', 11, 0, 5)
+   weg (6152, 6660, 'bash.exe', 'running', 7, 0, 2)
+   weg (9400, 5184, 'sleep.exe', 'running', 5, 0, 5)
