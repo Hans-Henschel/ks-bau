@@ -18,12 +18,16 @@ import ticket_sitzung as ts
 import wartet_marke
 import test_schlank_w3_landen as _landen
 import test_wksbau6_b4_papier_ordner as _b4
+from _ort_hilfe import wurzeln as _ort_wurzeln
 from _pruef_ticket import pruef_ticket_attrappe
 from start_hilfe import verborgen_kwargs
 from test_e5_uebergabe_graph import _plan_im_ticket, pruefe_zeile
 from test_graph_prototype_w_graph2 import (
     WB2_PLAN_DOC, FakeCompletedProcess, _wb2_fp, _wb2_state, _wb2_worktree,
 )
+
+VORHABEN = _ort_wurzeln.REL_VORHABEN
+ARCHIV = _ort_wurzeln.ARCHIV_ORDNER
 
 pytestmark = pytest.mark.schwer(
     warum_nicht_leichter="Die echten Graph-Stationswege werden an der Kindprozess-Naht mit lokalen Pruefer-Attrappen geprueft; reine Texttests decken Versand und Planbindung nicht ab.",
@@ -755,7 +759,7 @@ def test_landen_marke_nachtrag_kaputter_kommentar_liste_und_altzeile(welt):
 
 # --- Lande-Sperre kontra (#5625 W12-C1) -------------------------------------------------------
 
-PLAN = "docs/vorhaben/BAUPLAN_K.md"
+PLAN = VORHABEN + "/BAUPLAN_K.md"
 GEMESSEN = "10 % · test"
 
 
@@ -835,7 +839,7 @@ def test_kontra_station_neuer_plan_ohne_kommentar_ist_mangel(tmp_path, reihe):
 
 
 def test_kontra_station_liste_deckt_umformulieren_und_streichen(tmp_path, reihe):
-    alt = "docs/vorhaben/BAUPLAN_ALT.md"
+    alt = VORHABEN + "/BAUPLAN_ALT.md"
     r = _repo(tmp_path, {alt: _plan(E1, E2)})
     geprueft = _plan(E1, E2)
     _commit(r, PLAN, _plan(("Liste neu gesagt (E1)", "muss", "erledigt"), satz="Anders."))
@@ -903,7 +907,7 @@ def test_kontra_station_ausfall_zaehlt_nicht_nogo_zaehlt(tmp_path, reihe):
 
 
 def test_kontra_station_alter_kommentar_ohne_liste(tmp_path, reihe):
-    alt = "docs/vorhaben/BAUPLAN_ALT.md"
+    alt = VORHABEN + "/BAUPLAN_ALT.md"
     r = _repo(tmp_path, {alt: _plan(E1)})
     _commit(r, PLAN, _plan(E1, E2))
     zahl, err, out = reihe(r, [_kontra(_plan(E1))])
@@ -914,7 +918,7 @@ def test_kontra_station_alter_kommentar_ohne_liste(tmp_path, reihe):
 
 
 def test_kontra_station_plan_ticket_und_unlesbares_ticket(tmp_path, reihe, monkeypatch):
-    zweiter = "docs/vorhaben/BAUPLAN_L.md"
+    zweiter = VORHABEN + "/BAUPLAN_L.md"
     r = _repo(tmp_path, {})
     text = _plan(E1, ticket="77")
     _commit(r, PLAN, text)
@@ -952,7 +956,7 @@ def test_kontra_station_plan_ticket_und_unlesbares_ticket(tmp_path, reihe, monke
 
 
 def test_kontra_station_umbenannter_plan(tmp_path, reihe):
-    neu = "docs/vorhaben/bau-system/1-neu/BAUPLAN_K.md"
+    neu = VORHABEN + "/bau-system/1-neu/BAUPLAN_K.md"
     text = _plan(E1, E2, satz="\n".join("Zeile %d bleibt." % i for i in range(20)))
     r = _repo(tmp_path, {PLAN: text})
     (r / neu).parent.mkdir(parents=True)
@@ -971,7 +975,7 @@ def test_kontra_station_umbenannter_plan(tmp_path, reihe):
 def test_kontra_station_zwei_ordner(umgebung, monkeypatch, capsys):
     """Echter Ablauf `landen --nur-pruefen`: Ordner- und Rollenwahl laufen ungeaendert."""
     code, papier = _b4._paar(umgebung, monkeypatch)
-    plan = "docs/vorhaben/bau-system/9201-probe/BAUPLAN_B4_Probe.md"    # gueltiger Vorhaben-Ordner
+    plan = VORHABEN + "/bau-system/9201-probe/BAUPLAN_B4_Probe.md"    # gueltiger Vorhaben-Ordner
     _commit(papier, plan, _plan(E1, ticket=_b4.NR))
     _ohne_nebenwege(monkeypatch)
     monkeypatch.setattr(ts, "_ticket_lage", lambda wm, ordner, nr, stand: (
@@ -1060,7 +1064,7 @@ def test_bauteile_tabellenformen(text, schluessel):
 
 def test_kontra_station_vorgaenger_und_dateiname(tmp_path, reihe, monkeypatch):
     monkeypatch.setattr(ts, "_gh", lambda *a, **k: json.dumps({"comments": []}))
-    alt, neu = "docs/vorhaben/BAUPLAN_ALT.md", "docs/vorhaben/BAUPLAN_NEU.md"
+    alt, neu = VORHABEN + "/BAUPLAN_ALT.md", VORHABEN + "/BAUPLAN_NEU.md"
     satz = "\n".join("Zeile %d bleibt." % i for i in range(20))
 
     def umzug(ordner, ticket):
@@ -1094,9 +1098,9 @@ def test_kontra_station_vorgaenger_und_dateiname(tmp_path, reihe, monkeypatch):
     r = _repo(tmp_path / "name", {})
     text = _plan(E1)
     _commit(r, PLAN, text)
-    assert reihe(r, [_kontra(text, ["E9"], pfad="docs/vorhaben/BAUPLAN_ENTWURF.md")])[0] == 0   # gleiche Fassung
-    assert reihe(r, [_kontra(_plan(E2), ["E1"], pfad="docs/vorhaben/BAUPLAN_ENTWURF.md")])[0] == 1
-    assert reihe(r, [_kontra(_plan(E2), ["E1"], pfad="docs/vorhaben/bauplan_k.md")])[0] == 0    # Schreibweise
+    assert reihe(r, [_kontra(text, ["E9"], pfad=VORHABEN + "/BAUPLAN_ENTWURF.md")])[0] == 0   # gleiche Fassung
+    assert reihe(r, [_kontra(_plan(E2), ["E1"], pfad=VORHABEN + "/BAUPLAN_ENTWURF.md")])[0] == 1
+    assert reihe(r, [_kontra(_plan(E2), ["E1"], pfad=VORHABEN + "/bauplan_k.md")])[0] == 0    # Schreibweise
 
     # Im Ticket umbenannt, dann geaendert: der fruehere Name zaehlt, ein fremder Vorgaenger nicht.
     for ordner, ticket, erwartet in (("kette", "42", 0), ("kette_fremd", "99", 1)):
@@ -1110,7 +1114,7 @@ def test_kontra_station_vorgaenger_und_dateiname(tmp_path, reihe, monkeypatch):
         assert zahl == erwartet, (ordner, err)
 
     # Zwei Vorgaenger: netto paart Git den fremden (aehnlicher), die Kette des Zweigs den eigenen.
-    fremd = "docs/vorhaben/BAUPLAN_FREMD.md"
+    fremd = VORHABEN + "/BAUPLAN_FREMD.md"
     anders = "\n".join("Anderer Satz %d." % i for i in range(20))
     (tmp_path / "zwei").mkdir()
     r = _repo(tmp_path / "zwei", {alt: _plan(E1, satz=anders), fremd: _plan(E1, satz=satz, ticket="99")})
@@ -1124,11 +1128,11 @@ def test_kontra_station_vorgaenger_und_dateiname(tmp_path, reihe, monkeypatch):
     assert zahl == 0, err
 
     # Testdaten und Archiv sind keine Plaene; der Rueckzug aus dem Archiv wird verglichen.
-    archiv = "_archive/BAUPLAN_ALT.md"
+    archiv = ARCHIV + "/BAUPLAN_ALT.md"
     (tmp_path / "archiv").mkdir()
     r = _repo(tmp_path / "archiv", {archiv: _plan(E1, satz=satz)})
     _commit(r, "tests/fixtures/x/BAUPLAN_F.md", _plan(E3))
-    _commit(r, "_archive/BAUPLAN_WEG.md", _plan(E3))
+    _commit(r, ARCHIV + "/BAUPLAN_WEG.md", _plan(E3))
     zahl, err, _out = reihe(r, [])
     assert zahl == 0, err
     (r / alt).parent.mkdir(parents=True, exist_ok=True)
