@@ -15,3 +15,5 @@
 01:17:29 cpu=3.6 frei_mb=13859 swap%=0.0 n=144 runner={'Runner.Worker.exe': (5368, 'running', 5), 'Runner.Listener.exe': (8600, 'running', 1)}
    weg (4160, 1896, 'WMIADAP.exe', 'running', 12, 0, 3)
 01:17:37 cpu=3.9 frei_mb=13864 swap%=0.0 n=144 runner={'Runner.Worker.exe': (5368, 'running', 5), 'Runner.Listener.exe': (8600, 'running', 1)}
+01:17:44 cpu=3.1 frei_mb=13881 swap%=0.0 n=143 runner={'Runner.Worker.exe': (5368, 'running', 5), 'Runner.Listener.exe': (8600, 'running', 1)}
+   weg (6452, 952, 'svchost.exe', 'running', 28, 1, 11)
