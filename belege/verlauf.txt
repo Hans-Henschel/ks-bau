@@ -179,3 +179,7 @@
    weg (6228, 9684, 'python.exe', 'running', 30, 0, 6)
    weg (9684, 6360, 'python.exe', 'running', 4, 0, 3)
 01:23:33 cpu=100.0 frei_mb=13234 swap%=22.9 n=157 runner={'Runner.Worker.exe': (1412, 'running', 6), 'Runner.Listener.exe': (2020, 'running', 2)}
+01:23:40 cpu=99.9 frei_mb=13190 swap%=22.2 n=160 runner={'Runner.Worker.exe': (1412, 'running', 6), 'Runner.Listener.exe': (2020, 'running', 2)}
+   weg (7276, 952, 'svchost.exe', 'running', 23, 0, 8)
+   weg (9224, 2584, 'provtool.exe', 'running', 17, 1, 5)
+   weg (10088, 7080, 'MoUsoCoreWorker.exe', 'running', 24, 0, 10)
