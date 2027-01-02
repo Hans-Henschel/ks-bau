@@ -62,3 +62,7 @@
 01:02:23 6060 > tests/test_verteiler.py::test_geloeschte_datei_ist_nicht_sauber[False]
 01:02:33 6060 < tests/test_verteiler.py::test_geloeschte_datei_ist_nicht_sauber[False]
 01:02:33 6060 > tests/test_verteiler.py::test_geloeschte_datei_ist_nicht_sauber[True]
+01:02:43 6060 < tests/test_verteiler.py::test_geloeschte_datei_ist_nicht_sauber[True]
+01:02:43 6060 > tests/test_verteiler.py::test_genannte_ablage_und_git_reisen_nicht_mit[_runtime/verteiler]
+01:02:46 6060 < tests/test_verteiler.py::test_genannte_ablage_und_git_reisen_nicht_mit[_runtime/verteiler]
+01:02:46 6060 > tests/test_verteiler.py::test_genannte_ablage_und_git_reisen_nicht_mit[_runtime/verteiler/status/lauf.json]
