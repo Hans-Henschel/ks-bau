@@ -25,6 +25,9 @@
   const low = s => (s || '').toLocaleLowerCase('de');
   const pl = (n, ein, mehr) => n + ' ' + (n === 1 ? ein : mehr);
   const dm = s => s ? s.slice(8, 10) + '.' + s.slice(5, 7) + '.' : '–';
+  // Nur für UTC-Zeitstempel (angelegt, geändert); reine Tagesfelder gehen direkt durch dm().
+  const BERLIN_TAG = new Intl.DateTimeFormat('de-DE', {timeZone: 'Europe/Berlin', day: '2-digit', month: '2-digit'});
+  const dmBerlin = s => s ? BERLIN_TAG.format(new Date(s)) : '–';
   const tagZahl = s => Date.parse(s.slice(0, 10) + 'T00:00:00Z');
   const stufe = n => !n ? 0 : n < 3 ? 1 : n < 6 ? 2 : n < 12 ? 3 : 4;
   const summe = (liste, f) => liste.reduce((s, x) => s + f(x), 0);
@@ -383,7 +386,7 @@
           ticket(i.nr), wartPillen(i), element('div', {class: 'r'}, marken(i))),
         element('div', {class: 'pad'},
           element('h2', {class: 'dtitel'}, markiert(i.titel)),
-          element('p', {class: 'muted'}, [i.rolle, i.dringlichkeit || 'ohne Dringlichkeit', i.bereich, 'angelegt ' + dm(i.angelegt), 'geändert ' + dm(i.geaendert)].filter(Boolean).join(' · ')),
+          element('p', {class: 'muted'}, [i.rolle, i.dringlichkeit || 'ohne Dringlichkeit', i.bereich, 'angelegt ' + dmBerlin(i.angelegt), 'geändert ' + dmBerlin(i.geaendert)].filter(Boolean).join(' · ')),
           element('p', {class: 'abnahme'}, 'Für diese Initiative gibt es noch keine Abnahme-Seite. ',
             element('a', {href: ISSUE + i.nr, target: '_blank', rel: 'noopener'}, 'Ticket #' + i.nr + ' auf GitHub öffnen ↗')),
           element('p', {class: 'muted'}, 'Textanfang des Tickets'),

@@ -78,7 +78,8 @@
       });
       n.querySelectorAll('.ks-alter').forEach(function (a) { a.textContent = alterText(ms); });
     });
-    bereichKoepfe();
+    // W18 E2: die Abschnitte der Leitstand-Seite sind keine Startseiten-Bereiche (kein Bereichs-Kopf).
+    if (!istLeitstand()) bereichKoepfe();
     // V19: nie erfolgreich gelaufene Quellen sind rot, aber ohne Alter.
     d.querySelectorAll('[data-zustand="ausgefallen"]:not([data-erzeugt])').forEach(function (n) {
       n.classList.add('ks-rot');
@@ -404,8 +405,6 @@
   }
 
   function bereichKoepfe() {
-    // W18 E2: die Abschnitte der Leitstand-Seite sind keine Startseiten-Bereiche (kein Bereichs-Kopf).
-    if (istLeitstand()) return;
     d.querySelectorAll('.ber').forEach(function (gruppe) {
       const teile = Array.from(gruppe.querySelectorAll('.teil'));
       const kopf = gruppe.querySelector('summary');

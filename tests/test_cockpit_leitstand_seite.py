@@ -402,6 +402,22 @@ def test_detail_ohne_abnahme_seite(seite, blatt):
     assert '#20' in link.inner_text()
 
 
+def test_detail_datum_berliner_tag(seite, blatt):
+    offen, unter = b._familie({10: [11], 20: [21]})
+    # Kurz nach Mitternacht in Berlin ist in UTC noch der Vortag: Winter UTC+1, Sommer UTC+2.
+    winter, sommer = '2026-01-14T23:30:00Z', '2026-07-14T22:30:00Z'
+    offen[10].update(angelegt=winter, geaendert=sommer)
+    offen[20].update(angelegt=sommer, geaendert=winter)
+    b._oeffnen(seite, blatt, b._stand(seite, offen, unter, b._datei(Alpha=(80, 10), Beta=(40, 20))))
+    for nr, angelegt, geaendert in ((10, '15.01.', '15.07.'), (20, '15.07.', '15.01.')):
+        blatt.locator(f'#ls-k-{nr}').dispatch_event('click')
+        zeile = blatt.locator(f'#ls-detail[data-nr="{nr}"] h2.dtitel + p')
+        zeile.wait_for()
+        text = zeile.inner_text()
+        assert f'angelegt {angelegt}' in text and f'geändert {geaendert}' in text, text
+        blatt.locator('#ls-zurueck').click()
+
+
 def test_aufbau_fehler_wird_gemeldet(seite, blatt):
     offen, unter = b._familie({10: [11]})
     b._oeffnen(seite, blatt, b._stand(seite, offen, unter, b._datei(Alpha=(80, 10))))
