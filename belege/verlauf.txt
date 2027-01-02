@@ -17,3 +17,7 @@
    weg (10220, 5992, 'MoUsoCoreWorker.exe', 'running', 24, 0, 10)
    weg (8788, 1616, 'node.exe', 'running', 40, 0, 13)
    weg (6368, 956, 'sppsvc.exe', 'running', 17, 1, 10)
+00:47:21 cpu=97.8 frei_mb=12646 swap%=0.0 n=158 runner={'Runner.Listener.exe': (5784, 'running', 2), 'Runner.Worker.exe': (9972, 'running', 4)}
+   weg (5980, 956, 'svchost.exe', 'running', 12, 0, 2)
+   weg (8720, 9292, 'python.exe', 'running', 30, 0, 5)
+   weg (9292, 6236, 'python.exe', 'running', 4, 0, 3)
