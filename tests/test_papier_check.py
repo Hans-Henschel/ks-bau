@@ -19,6 +19,29 @@ _REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(_REPO, "scripts"))
 
 import papier_check as rdc  # noqa: E402
+from test_t2304_beispiele import repo as _utf8_repo_vorlage  # noqa: E402
+
+utf8_repo = _utf8_repo_vorlage
+
+
+def test_nicht_utf8_papier_haelt_an(utf8_repo, monkeypatch):
+    """#6065 Runde 13.3: cp1252-Plan darf nicht als Ausfall durch den Haken.
+
+    Naechster Test: test_kernanker_fund_neben_lesefehler (kein Plan/Gate/Haken).
+    Rueckverfolgung: Auftrag Runde 13.1/3, Datei-Mangel ist Fund mit Ausweg.
+    V1: ein Haken-Kind prueft auch dessen echte Prozess-/Baum-Grenze.
+    """
+    from test_papier_pruefung_von_aussen import _prozess, _hook
+    from test_t2304_beispiele import _aendern, _ok
+    rel = f"{_ort_wurzeln.REL_VORHABEN}/BAUPLAN_UTF8.md"
+    _aendern(utf8_repo, {rel: "# Bauplan\n\n## Hans-Übersicht\nPrüfung ohne Vision-Anker\n"})
+    (utf8_repo / rel).write_bytes((utf8_repo / rel).read_text(encoding="utf-8").encode("cp1252"))
+    _ok(utf8_repo, "add", "-A")
+    _ok(utf8_repo, "commit", "-qm", "cp1252")
+    for code, text in (_prozess(utf8_repo, "papier_check.py", "--gate", "--files", rel),
+                       _hook(utf8_repo, "papier-check", monkeypatch)):
+        assert code == 2, text
+        assert "BAUPLAN_UTF8.md" in text and "als UTF-8 speichern" in text
 
 
 def test_link_re_dateinamen_grenze_negativ():
@@ -386,9 +409,79 @@ def test_o6_archiv_ordner_ausgenommen(tmp_path):
 
 
 def test_o6_ohne_kerndatei_laut(tmp_path):
-    """Faengt: fehlende Kern-Datei darf nie ein stilles Gruen sein (Werkzeug-Fehler)."""
-    with pytest.raises(RuntimeError):
-        rdc.run_kernanker(root=str(tmp_path))
+    """#6065 Runde 10: fehlende Kern-Datei ist ein harter Strukturfund."""
+    _, befunde = rdc.run_kernanker(root=str(tmp_path))
+    assert any(b["check"] == "O6" and "AGENTS.md" in b["detail"] for b in befunde)
+
+
+@pytest.mark.parametrize("kern", [None, "ohne Ueberschrift\n", b"\xff", "systemfehler"])
+def test_kern_datei_teil_a_bleibt_pruefbar(tmp_path, monkeypatch, capsys, kern):
+    """#6065 Runde 10: Teil A braucht keine Abschnittsnamen; nur Lesen ist Ausfall."""
+    root = _kern_baum(tmp_path, "`AGENTS.md:83`\n")
+    agents = root / "AGENTS.md"
+    if kern is None:
+        monkeypatch.setattr(rdc.os.path, "isfile", lambda p: False)
+    elif kern == "systemfehler":
+        import builtins
+        echt = builtins.open
+        def lesen(path, *args, **kwargs):
+            if str(path) == str(agents):
+                raise OSError("Probe Kern gesperrt")
+            return echt(path, *args, **kwargs)
+        monkeypatch.setattr(builtins, "open", lesen)
+    elif isinstance(kern, bytes):
+        agents.write_bytes(kern)
+    else:
+        agents.write_text(kern, encoding="utf-8")
+    monkeypatch.setattr(rdc, "WORKSPACE_ROOT", str(root))
+    assert rdc.main(["--kernanker"]) == 2
+    aus = capsys.readouterr()
+    assert "Zeilen-Anker" in aus.out
+    (root / "regeln" / "regel_x.md").write_text("sauber\n", encoding="utf-8")
+    assert rdc.main(["--kernanker"]) == (3 if kern == "systemfehler" else 2)
+
+
+@pytest.mark.parametrize("modus", ["--gate", "--kernanker", "--gate-main"])
+def test_selftest_mit_tor_ist_aufruffehler(monkeypatch, modus):
+    """#6065 Runde 13.4: Selbsttest darf kein Tor umgehen.
+
+    Naechster Test: test_listen_schalter_sind_aufruffehler; andere CLI-Kollision.
+    Rueckverfolgung: Auftrag Runde 13.4, vor Setzen der Sammelstelle ablehnen.
+    """
+    monkeypatch.setattr(rdc, "_selftest", lambda: 0)
+    from types import SimpleNamespace
+    monkeypatch.setattr(rdc, "_sammlung", SimpleNamespace(
+        set=lambda _: pytest.fail("Sammlung gesetzt")))
+    assert rdc.main([modus, "--selftest"]) == 1
+
+
+@pytest.mark.parametrize("modus", ["--gate", "--kernanker"])
+def test_listen_schalter_sind_aufruffehler(tmp_path, capsys, modus):
+    """#6065 Runde 10: unvereinbare Listen-Flags sind kein durchgelassener Ausfall."""
+    liste = tmp_path / "liste.txt"
+    liste.write_text("", encoding="utf-8")
+    assert rdc.main([modus, "--files", "probe.md", "--files-from", str(liste)]) == 1
+    assert "--files" in capsys.readouterr().err
+
+
+def test_kernanker_urteil_ohne_woertlichen_schalter(tmp_path, monkeypatch, capsys):
+    """#6065 Runde 11: nur geparste, eindeutige Modi bestimmen das Urteil.
+
+    Naechster Test: test_o6_cli_exit_2_bei_befund_0_ohne; keine Abkuerzung/Modus-Kollision.
+    Rueckverfolgung: Auftrag Runde 11.1: allow_abbrev=False, Modi schliessen sich aus.
+    """
+    root = _kern_baum(tmp_path, f"`{_KERN}:83`\n")
+    monkeypatch.setattr(rdc, "WORKSPACE_ROOT", str(root))
+    with pytest.raises(SystemExit) as exc:
+        rdc.main(["--kern"])
+    assert exc.value.code == 1
+    assert rdc.main(["--kernanker"]) == 2
+    assert "Zeilen-Anker" in capsys.readouterr().out
+    for modi in (("--gate", "--kernanker"), ("--gate", "--gate-main"),
+                 ("--kernanker", "--gate-main")):
+        with pytest.raises(SystemExit) as exc:
+            rdc.main(list(modi))
+        assert exc.value.code == 1
 
 
 def test_o6_cli_exit_2_bei_befund_0_ohne(tmp_path, monkeypatch):
@@ -404,11 +497,15 @@ def test_o6_unlesbare_datei_werkzeugfehler(tmp_path, monkeypatch, capsys):
     """Faengt: eine nicht-UTF-8-Datei im lebenden Bereich wurde still uebersprungen und als geprueft gezaehlt."""
     root = _kern_baum(tmp_path, "sauber\n")
     (root / "regeln" / "kaputt.md").write_bytes(b"\xff\xfe\x80 kaputt")
-    with pytest.raises(RuntimeError, match="kaputt.md"):
-        rdc.run_kernanker(root=str(root))
+    anzahl, befunde = rdc.run_kernanker(root=str(root))
+    assert anzahl == 3  # Encoding-Mangel wurde geprueft, nicht als Ausfall ausgelassen
+    assert len(befunde) == 1 and befunde[0]["check"] == "O6"
+    assert "als UTF-8 speichern" in befunde[0]["detail"]
+    assert "kaputt.md" in befunde[0]["detail"]
     monkeypatch.setattr(rdc, "WORKSPACE_ROOT", str(root))
-    assert rdc.main(["--kernanker"]) == 1
-    assert "kaputt.md" in capsys.readouterr().err
+    # #6065 Runde 13: falsches Encoding ist ein Mangel der Datei.
+    assert rdc.main(["--kernanker"]) == 2
+    assert "kaputt.md" in capsys.readouterr().out
 
 
 def test_o6_wortgrenze_links(tmp_path):
@@ -435,8 +532,211 @@ def test_o6_pin_grossbuchstaben_hex(tmp_path):
     assert befunde == []
 
 
+def test_gate_ausfall_eigener_code_fund_geht_vor(tmp_path, monkeypatch, capsys):
+    """W13-C2: D-Prueferausfall ist kein Fund; echte Funde haben Vorrang."""
+    import json
+    import gate_vorflug
+    plan = tmp_path / "BAUPLAN_X.md"
+    text = "## Hans-Übersicht\n## Vision-Anker\n"
+    monkeypatch.setattr(rdc, "DOCS", str(tmp_path))
+    monkeypatch.setattr(rdc, "aktive_docs", lambda files=None: [str(plan)])
+    monkeypatch.setattr(rdc, "check_f6", lambda: ("ok", "Probe", []))
+    monkeypatch.setattr(rdc, "_abs_to_repo_rel", lambda *a, **k: f"{_ort_wurzeln.REL_VORHABEN}/bau-system/1500-t/BAUPLAN_X.md")
+    monkeypatch.setattr(gate_vorflug, "zielfaden_tor_defekte", lambda *a: (["Ziel-Karte"], "git kaputt"))
+    monkeypatch.setattr(gate_vorflug, "planform_tor_defekte", lambda *a: ([], None))
+    plan.write_text(text, encoding="utf-8")
+    # Pruefung selbst laeuft; nur Git-Antwort und der Pfad zur Papierablage sind ersetzt.
+    for json_flag in ([], ["--json"]):
+        assert rdc.main(["--gate", *json_flag]) == 3
+        aus = capsys.readouterr()
+        assert "git kaputt" in aus.out + aus.err and "Ziel-Karte" in aus.out + aus.err
+        if json_flag:
+            assert any(b["check"] == "Ausfall" for b in json.loads(aus.out))
+        plan.write_text(text.replace("## Vision-Anker\n", ""), encoding="utf-8")
+        assert rdc.main(["--gate", *json_flag]) == 2
+        aus = capsys.readouterr()
+        assert "git kaputt" in aus.out + aus.err and "Vision-Anker" in aus.out
+        plan.write_text(text, encoding="utf-8")
+    assert rdc.main(["--gate", "--files-from", str(tmp_path / "fehlt")]) == 3
+    capsys.readouterr()
+    def kaputt(**kwargs):
+        raise RuntimeError("Pruefer kaputt")
+    monkeypatch.setattr(rdc, "run", kaputt)
+    assert rdc.main(["--gate"]) == 3
+    assert "Pruefer kaputt" in capsys.readouterr().err
+
+
+def test_ausfall_text_und_default_vertrag(tmp_path, monkeypatch, capsys):
+    """W13-C2 Runde 2: Ausfall ist keine objektive A/D/H-Zahl; Melder bleibt main-treu."""
+    ausfall = rdc._befund("Ausfall", "probe.md", None, "git kaputt")
+    text = rdc.render_text(["probe.md"], [ausfall], [ausfall], [])
+    assert "Ausfall" in text and "git kaputt" in text
+    assert "objektive(r) Befund(e)" not in text
+    assert "OK" not in text and "keine Befunde" not in text
+    assert "0 Befund(e)" in text
+    assert rdc.main(["--files-from", str(tmp_path / "fehlt")]) == 1
+    capsys.readouterr()
+    def kaputt(argv):
+        raise RuntimeError("unerwartet kaputt")
+    monkeypatch.setattr(rdc, "_main", kaputt)
+    for argv in ([], ["--selftest"], ["--disziplin-drift"]):
+        with pytest.raises(RuntimeError, match="unerwartet kaputt"):
+            rdc.main(argv)
+    for argv, code in ((["--gate"], 3), (["--kernanker"], 3), (["--gate-main"], 1)):
+        assert rdc.main(argv) == code
+        assert "Traceback" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("json_flag", [[], ["--json"]])
+@pytest.mark.parametrize("mit_fund", [False, True])
+@pytest.mark.parametrize("systemfehler", [False, True])
+def test_kernanker_fund_neben_lesefehler(tmp_path, monkeypatch, capsys, json_flag, mit_fund, systemfehler):
+    """W13-C2 E4: Lesefehler darf bewiesene Anker nicht verdecken, auch in JSON."""
+    import json
+    root = _kern_baum(tmp_path, f"`{_KERN}:83`\n" if mit_fund else "sauber\n")
+    kaputt = root / "regeln" / "kaputt.md"
+    kaputt.write_bytes(b"\xff")
+    if systemfehler:
+        import builtins
+        echt = builtins.open
+        def lesen(path, *args, **kwargs):
+            if str(path) == str(kaputt):
+                raise OSError("Probe Zugriff gesperrt")
+            return echt(path, *args, **kwargs)
+        monkeypatch.setattr(builtins, "open", lesen)
+    monkeypatch.setattr(rdc, "WORKSPACE_ROOT", str(root))
+    assert rdc.main(["--kernanker", *json_flag]) == (3 if systemfehler and not mit_fund else 2)
+    aus = capsys.readouterr()
+    assert "kaputt.md" in aus.out
+    if json_flag:
+        befunde = json.loads(aus.out)
+        assert any(b["check"] == "Ausfall" for b in befunde) is systemfehler
+        assert any(b["check"] == "O6" for b in befunde) is (mit_fund or not systemfehler)
+    else:
+        assert ("Ausfall" in aus.out) is systemfehler
+        assert ("Reparatur" in aus.out) is mit_fund
+        assert "🟢" not in aus.out
+
+
+@pytest.mark.parametrize("json_flag", [[], ["--json"]])
+@pytest.mark.parametrize("fall", ["papier", "f6"])
+@pytest.mark.parametrize("mit_fund", [False, True])
+def test_gate_fund_neben_ausnahme_im_zweiten_papier(
+        tmp_path, monkeypatch, capsys, json_flag, fall, mit_fund):
+    """W13-C2 E4: Gate sammelt Ausnahmen, Default wirft sie unveraendert."""
+    import json
+    gut = tmp_path / "BAUPLAN_Gut.md"
+    kaputt = tmp_path / "BAUPLAN_Kaputt.md"
+    gut.write_text("## Hans-Übersicht\n## Vision-Anker\n" +
+                   ("[toter Link](fehlt.md)\n" if mit_fund else ""), encoding="utf-8")
+    kaputt.write_text("## Hans-Übersicht\n## Vision-Anker\n", encoding="utf-8")
+    monkeypatch.setattr(rdc, "DOCS", str(tmp_path))
+    monkeypatch.setattr(rdc, "aktive_docs", lambda files=None: [str(kaputt), str(gut)])
+    echt = rdc.check_a
+    def pruefen(path, text):
+        if fall == "papier" and path == str(kaputt):
+            raise RuntimeError("Probe Papier kaputt")
+        return echt(path, text)
+    def f6():
+        if fall == "f6":
+            raise RuntimeError("Probe F6 kaputt")
+        return "ok", "Probe", []
+    monkeypatch.setattr(rdc, "check_a", pruefen)
+    monkeypatch.setattr(rdc, "check_f6", f6)
+    assert rdc.main(["--gate", *json_flag]) == (2 if mit_fund else 3)
+    aus = capsys.readouterr()
+    assert "Traceback" in aus.err and "kaputt" in aus.err
+    assert "Ausfall" in aus.out
+    if json_flag:
+        befunde = json.loads(aus.out)
+        assert any(b["check"] == "Ausfall" for b in befunde)
+        assert any(b["check"] == "A" for b in befunde) is mit_fund
+    else:
+        assert ("fehlt.md" in aus.out) is mit_fund
+    with pytest.raises(RuntimeError, match="Probe .* kaputt"):
+        rdc.main([])
+
+
+@pytest.mark.parametrize("station", ["a", "ersatz", "h", "zielfaden", "planform", "hans", "vision"])
+def test_gate_pruefungen_eines_papiers_einzeln(tmp_path, monkeypatch, capsys, station):
+    """#6065 Runde 9: ein ausgefallener Teil verdeckt keinen anderen D-Fund."""
+    import docwacht_bauplan_waechter as w
+    import gate_vorflug
+    plan = tmp_path / "BAUPLAN_Probe.md"
+    plan.write_text("Kein Pflicht-Kopf\n", encoding="utf-8")
+    monkeypatch.setattr(rdc, "DOCS", str(tmp_path))
+    monkeypatch.setattr(rdc, "aktive_docs", lambda files=None: [str(plan)])
+    monkeypatch.setattr(rdc, "_abs_to_repo_rel", lambda *a, **k:
+                        f"{_ort_wurzeln.REL_VORHABEN}/bau-system/1500-t/BAUPLAN_Probe.md")
+    monkeypatch.setattr(rdc, "check_f6", lambda: ("ok", "Probe", []))
+    monkeypatch.setattr(gate_vorflug, "zielfaden_tor_defekte", lambda *a: ([], None))
+    monkeypatch.setattr(gate_vorflug, "planform_tor_defekte", lambda *a: ([], None))
+    def kaputt(*a, **k):
+        raise IndexError("Probe Teil " + station)
+    if station in ("a", "h"):
+        monkeypatch.setattr(rdc, "check_" + station, kaputt)
+    elif station == "ersatz":
+        monkeypatch.setattr(w, "nur_ersatz_hinweis", kaputt)
+    elif station in ("zielfaden", "planform"):
+        monkeypatch.setattr(rdc, "_check_d_" + station, kaputt)
+    else:
+        echt = rdc._has_marker
+        def marker(regex, text):
+            if regex is (rdc.HANS_UEBERSICHT_RE if station == "hans" else rdc.VISION_ANKER_RE):
+                return kaputt()
+            return echt(regex, text)
+        monkeypatch.setattr(rdc, "_has_marker", marker)
+    assert rdc.main(["--gate", "--files", str(plan)]) == 2
+    aus = capsys.readouterr()
+    assert "Probe Teil " + station in aus.out + aus.err
+    assert "Traceback" in aus.err and "Ausfall" in aus.out
+    assert ("Hans-Übersicht" if station == "vision" else "Vision-Anker") in aus.out
+    with pytest.raises(IndexError, match="Probe Teil"):
+        rdc.run([str(plan)])
+
+
 def test_o6_lebende_dateien_ohne_zeilenanker():
-    """Abnahme A-O6: im echten Arbeitsbaum meldet die Pruefung 0 (neue Zeilen-Anker fallen im PR auf)."""
+    """#6065 C18: Funde bleiben hart; nur Ausfall ohne Fund warnt."""
+    import warnings
+    from ci_meldung import ausfall_warnung
     anzahl, befunde = rdc.run_kernanker(root=_REPO)
-    assert anzahl > 50
-    assert befunde == [], "\n".join(f"{b['datei']}:{b['zeile']} {b['detail']}" for b in befunde[:20])
+    if any(b["check"] != "Ausfall" for b in befunde):
+        assert befunde == [], "\n".join(f"{b['datei']}:{b['zeile']} {b['detail']}" for b in befunde)
+    ausfaelle = [b for b in befunde if b["check"] == "Ausfall"]
+    if not ausfaelle:
+        assert befunde == [], befunde
+        assert anzahl > 50
+        return
+    text = "Kern-Anker nicht pruefbar: " + "\n".join(
+        f"{b['datei']}:{b['zeile']} {b['detail']}" for b in ausfaelle) + "; haelt nicht an"
+    meldung = ausfall_warnung(text, annotation=False)
+    warnings.warn(text + "\n" + meldung, UserWarning, stacklevel=2)
+
+
+@pytest.mark.parametrize("mit_fund", [False, True])
+def test_o6_trennt_fund_und_ausfall(tmp_path, monkeypatch, capsys, mit_fund):
+    """#6065 C18: Fund bleibt rot neben Ausfall; nur Ausfall warnt."""
+    root = _kern_baum(tmp_path, f"`{_KERN}:83`\n" if mit_fund else "sauber\n")
+    for nr in range(51):  # Gegenprobe fuer die stehende Mindestmenge > 50
+        (root / "regeln" / f"sauber_{nr}.md").write_text("sauber\n", encoding="utf-8")
+    kaputt = root / "regeln" / "kaputt.md"
+    kaputt.write_text("sauber\n", encoding="utf-8")
+    import builtins
+    echt = builtins.open
+    def lesen(path, *args, **kwargs):
+        if str(path) == str(kaputt):
+            raise OSError("Probe System-Lesefehler")
+        return echt(path, *args, **kwargs)
+    monkeypatch.setattr(builtins, "open", lesen)
+    monkeypatch.setitem(globals(), "_REPO", str(root))
+    if mit_fund:
+        with pytest.raises(AssertionError) as fehler:
+            test_o6_lebende_dateien_ohne_zeilenanker()
+        text = str(fehler.value)
+        assert "Reparatur" in text and "kaputt.md" in text
+    else:
+        with pytest.warns(UserWarning) as warnungen:
+            test_o6_lebende_dateien_ohne_zeilenanker()
+        text = "\n".join(str(w.message) for w in warnungen)
+        assert "kaputt.md" in text
+    assert "::warning::" not in capsys.readouterr().out

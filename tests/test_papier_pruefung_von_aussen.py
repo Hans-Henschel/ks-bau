@@ -19,6 +19,7 @@ import pytest
 import befunde_schutz
 import ci_nur_docs
 import vortest_hook
+from start_hilfe import verborgen_kwargs
 from test_t2304_beispiele import _aendern, _ok, repo as _repo_vorlage
 from _ort_hilfe import wurzeln as _ort_wurzeln
 
@@ -52,8 +53,47 @@ def _prozess(repo, skript, *args):
     env.pop("PYTEST_ADDOPTS", None)
     p = subprocess.run([sys.executable, "-X", "utf8", str(ROOT / "scripts" / skript), *args],
                        cwd=repo, env=env, stdin=subprocess.DEVNULL, capture_output=True,
-                       text=True, encoding="utf-8", errors="replace", timeout=120)
+                       text=True, encoding="utf-8", errors="replace", timeout=120, **verborgen_kwargs())
     return p.returncode, p.stdout + p.stderr
+
+
+def _system_lesefehler(monkeypatch, pfad):
+    """V4: OS-Lesefehler im echten Kind erzwingen, nicht den Pruefer ersetzen."""
+    echt = subprocess.run
+    def starten(befehl, **kwargs):
+        if befehl[0] == sys.executable and str(befehl[-1]) != "--version":
+            index = next((i for i, a in enumerate(befehl)
+                          if a == "-c" or str(a).endswith(".py")), None)
+            if index is not None:
+                code = (
+                    "import builtins, io, os, runpy, sys, subprocess\n"
+                    "bootstrap = sys.argv.pop(1)\n"
+                    f"ziel = os.path.normcase(os.path.abspath({str(pfad)!r}))\n"
+                    "def sperre(echt):\n"
+                    " def lesen(p, *a, **k):\n"
+                    "  if isinstance(p, (str, os.PathLike)) and os.path.normcase(os.path.abspath(p)) == ziel:\n"
+                    "   raise OSError('Probe System-Lesefehler')\n"
+                    "  return echt(p, *a, **k)\n"
+                    " return lesen\n"
+                    "builtins.open = sperre(builtins.open)\n"
+                    "io.open = sperre(io.open)\n"
+                    "run = subprocess.run\n"
+                    "def kind(cmd, **kwargs):\n"
+                    " if cmd[0] == sys.executable:\n"
+                    "  i = next((i for i, a in enumerate(cmd) if a == '-c' or str(a).endswith('.py')), None)\n"
+                    "  if i is not None: cmd = [*cmd[:i], '-c', bootstrap, bootstrap, *cmd[i:]]\n"
+                    " return run(cmd, **kwargs)\n"
+                    "subprocess.run = kind\n"
+                    f"sys.path.insert(0, {str(ROOT / 'scripts')!r})\n"
+                    "sys.argv = sys.argv[1:]\n"
+                    "if sys.argv[0] == '-c':\n"
+                    " source = sys.argv.pop(1)\n"
+                    " exec(compile(source, '<probe>', 'exec'))\n"
+                    "else:\n"
+                    " runpy.run_path(sys.argv[0], run_name='__main__')\n")
+                befehl = [*befehl[:index], "-c", code, code, *befehl[index:]]
+        return echt(befehl, **kwargs)
+    monkeypatch.setattr(subprocess, "run", starten)
 
 
 def _gitleaks(repo, monkeypatch):
@@ -181,7 +221,11 @@ def test_kernanker_nur_mit_baum(repo, monkeypatch):
     assert rc == 2, text
     (repo / "docs/tech/x.md").write_bytes(b"\xff")
     rc, text = _prozess(repo, "vortest_hook.py", "kernanker", "--baum", str(repo))
-    assert rc == 1, text
+    # #6065 Runde 13: Encoding-Mangel haelt an; System-Lesefehler warnt.
+    assert rc == 2 and "als UTF-8 speichern" in text, text
+    _system_lesefehler(monkeypatch, repo / "docs/tech/x.md")
+    rc, text = _prozess(repo, "vortest_hook.py", "kernanker", "--baum", str(repo))
+    assert rc == 0 and "::warning::" in text and "Probe System-Lesefehler" in text, text
 
 
 @pytest.mark.parametrize("name", ["docwacht", "papier-check", "kernanker", "befund-schutz", "secret", "schrumpf", "gitleaks"])
@@ -196,7 +240,9 @@ def test_exit_codes_unveraendert(repo, monkeypatch, name, code):
     monkeypatch.setattr(vortest_hook.subprocess, "run", lambda befehl, **k: (
         echt(befehl, **k) if befehl[0] == "git" else SimpleNamespace(
             returncode=code, stdout="", stderr="")))
-    erwartet = 0 if name == "secret" and code == 3 else code  # vorhandene Budget-Ausfall-Regel
+    # #6065: nur Papier-Ausfaelle und Docwacht-Meldefunde werden gruen; secret unveraendert.
+    erwartet = 0 if ((name in ("secret", "docwacht", "papier-check", "kernanker", "befund-schutz") and code == 3)
+                     or (name == "docwacht" and code == 4)) else code
     assert vortest_hook.main([name, "--baum", str(repo)]) == erwartet
     if name == "befund-schutz":
         assert vortest_hook.main([name, "--baum", str(repo), "--mit-tests"]) == erwartet
@@ -474,16 +520,96 @@ def test_geerbte_umgebung_wirkt_nicht(repo, monkeypatch, variable, capsys):
     assert all(env["KS_PAPIER_ROOT"] == str(repo.resolve()) for env in kinder)
 
 
-def test_unlesbare_akte_ist_werkzeugfehler(repo):
+@pytest.mark.parametrize("name", ["docwacht", "papier-check", "kernanker", "befund-schutz"])
+@pytest.mark.parametrize("systemfehler", [False, True])
+def test_ausfall_im_fremden_baum_warnt(repo, monkeypatch, tmp_path, capfd, name, systemfehler):
+    """#6065: echte Pruefer, Fund gewinnt; bei Ausfall laufen Befund-Tests hart."""
+    import test_docwacht_bauplan_waechter as tw
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    plan = f"{_REL_VORHABEN}/BAUPLAN_X.md"
+    memo = f"{_REL_VORHABEN}/MEMO_X.md"
+    if name == "befund-schutz":
+        _akten_sauber(repo)
+        kaputt = f"{_REL_BEFUNDE}/MEMO_Pruefer-Ausfaelle.md"
+    elif name == "kernanker":
+        kaputt = "docs/tech/kaputt.md"
+    elif name == "docwacht":
+        kaputt = plan
+    else:
+        kaputt = memo
+    _aendern(repo, {"AGENTS.md": "# Kern\n## Abschnitt\n", kaputt: "sauber\n"})
+    (repo / kaputt).write_bytes(b"\xff")
+    if systemfehler:
+        _system_lesefehler(monkeypatch, repo / kaputt)
+    rc, text = _hook(repo, name, monkeypatch)
+    if systemfehler or name == "docwacht":
+        assert rc == 0 and text.count("::warning::") == 1, text
+    else:
+        assert rc == 2 and "als UTF-8 speichern" in text, text
+    # Docwacht behaelt den Einzelpapier-Vertrag ohne Pfad im Fehlertext.
+    detail = (("OSError" if systemfehler else "UnicodeDecodeError")
+              if name == "docwacht" else Path(kaputt).name)
+    assert detail in text
+    if systemfehler or name == "docwacht":
+        assert detail in summary.read_text(encoding="utf-8")
+    fund = {
+        "docwacht": {f"{_REL_VORHABEN}/BAUPLAN_Fund.md": tw.HALT_TEXT},
+        "papier-check": {f"{_REL_VORHABEN}/MEMO_Fund.md": "# Memo\n[Fehlt](fehlt.md)\n"},
+        "kernanker": {"docs/tech/fund.md": "`AGENTS.md:83`\n"},
+        "befund-schutz": {f"{_REL_BEFUNDE}/MEMO_Fund.md": "# X\n<!-- befunde:graph -->\n"},
+    }[name]
+    # Geaenderte Pfade committen, einschliesslich unlesbarer Datei; keine Fremdakte anfassen.
+    _schreiben(repo, fund)
+    _ok(repo, "add", "-A")
+    _ok(repo, "commit", "-qm", "fund-neben-ausfall")
+    monkeypatch.setenv("PRE_COMMIT_FROM_REF", "HEAD~2")
+    rc, text = _prozess(repo, "vortest_hook.py", name, "--baum", str(repo))
+    assert rc == 2, text
+    assert detail in text and next(iter(fund)).split("/")[-1] in text
+    if name != "befund-schutz" or not systemfehler:
+        return
+    # Nur die Testauswahl der Kindgrenze kuerzen, echte Tests und pytest bleiben hart.
+    for rel in fund:
+        (repo / rel).write_text("# Kein Marker\n", encoding="utf-8")
+    _schreiben(repo, {".gitattributes": f"{_REL_BEFUNDE}/*.md merge=union\n"})
+    echt = subprocess.run
+    node = "tests/test_t2304_beispiele.py::test_beispiel_3_keine_der_fuenf_akten_hat_union"
+    def prozess(befehl, **kwargs):
+        if any(Path(str(a)).name == "befunde_schutz.py" for a in befehl):
+            index = next(i for i, a in enumerate(befehl) if Path(str(a)).name == "befunde_schutz.py")
+            code = (f"import sys; sys.path.insert(0, {str(ROOT / 'scripts')!r}); "
+                    f"import befunde_schutz as b; b.TESTDATEIEN=({node!r},); "
+                    "sys.exit(b.main(sys.argv[1:]))")
+            befehl = [sys.executable, "-P", "-X", "utf8", "-c", code, *befehl[index + 1:]]
+        kwargs.setdefault("timeout", 120)
+        kwargs.update(verborgen_kwargs())
+        return echt(befehl, **kwargs)
+    monkeypatch.setattr(subprocess, "run", prozess)
+    assert vortest_hook.main([name, "--baum", str(repo), "--mit-tests"]) == 2
+    text = capfd.readouterr().out
+    assert "befunde_schutz=rot: Tests" in text and "1 failed" in text
+    node = "tests/test_t2304_beispiele.py::test_nicht_vorhanden_6065"
+    rc = vortest_hook.main([name, "--baum", str(repo), "--mit-tests"])
+    text = capfd.readouterr().out
+    assert rc == 1 and "Sammelfehler" in text, text
+
+
+@pytest.mark.parametrize("systemfehler", [False, True])
+def test_unlesbare_akte_ist_werkzeugfehler(repo, monkeypatch, systemfehler):
     _akten_sauber(repo)
     (repo / f"{_REL_BEFUNDE}/MEMO_Pruefer-Ausfaelle.md").write_bytes(b"\xff")
     liste = repo.parent / "pfade.txt"
     liste.write_text(f"{_REL_BEFUNDE}/MEMO_Pruefer-Ausfaelle.md\n", encoding="utf-8")
+    if systemfehler:
+        _system_lesefehler(monkeypatch, repo / f"{_REL_BEFUNDE}/MEMO_Pruefer-Ausfaelle.md")
     rc, text = _prozess(repo, "befunde_schutz.py", "--repo", str(repo),
                         "--dateien", str(liste), "--ohne-tests")
-    assert rc == 1, text
-    assert "befunde_schutz=fehler" in text
-    assert "befunde_schutz=rot" not in text
+    # #6065 Runde 13: Datei-Mangel 2, OS-Lesefehler weiterhin 3.
+    assert rc == (3 if systemfehler else 2), text
+    assert ("befunde_schutz=ausfall" in text) is systemfehler
+    assert ("befunde_schutz=rot" in text) is not systemfehler
+    assert ("als UTF-8 speichern" in text) is not systemfehler
 
 
 def test_ohne_baum_laedt_keine_wurzeln(repo):

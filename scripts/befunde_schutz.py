@@ -28,9 +28,19 @@ Die Ausgabe nennt befunde.py und die tatsaechlich gestarteten Testdateien.
 Ausgabe (letzte Zeile `befunde_schutz=...`) und Exit:
   befunde_schutz=entfaellt          Exit 0  kein Befund-Pfad geaendert
   befunde_schutz=gruen              Exit 0  check und Befund-Tests gruen
-  befunde_schutz=rot: <Grund>       Exit 2  check meldet Formfehler/Marker oder Befund-Tests rot
-  befunde_schutz=fehler: <Grund>    Exit 1  Werkzeug-/Aufruf-Fehler (git, Start, check Exit 3, Pytest-Fehler)
+  befunde_schutz=rot: <Grund>       Exit 2  Formfund (check Exit 2) oder Befund-Tests rot
+  befunde_schutz=fehler: <Grund>    Exit 1  Aufruf-/Start-/Sammelfehler der Befund-Tests
+  befunde_schutz=ausfall            Exit 3  Form-Pruefung oder Pfad-Ermittlung ausgefallen
+Strukturmaengel (auch fehlende Akte/Abschnitt/Tabelle, leerer Katalog/Register,
+verwaister Marker, unbekannte Bauart) und nicht UTF-8 kodierte Akten sind
+Formfunde (2, Datei und Ausweg: als UTF-8 speichern); nur System-Lesefehler,
+Papier-Ort oder Pruefer-Absturz sind Ausfaelle. Die aeussere Sammlung behaelt
+bewiesene Funde vor jeder spaeteren Diagnose/Ausgabe; check sammelt je Schritt.
+Nach Formfund starten keine Tests, auch neben Pfad-Ausfall (Exit 2 gewinnt).
+Nach Pruefer-/Pfad-Ausfall laufen die Tests; ihre Codes 1/2 gehen vor 3.
+Das gilt auch mit --repo und dessen bereinigter Umgebung.
   befunde_schutz=gruen-ohne-tests   Exit 0  nur mit --ohne-tests: check gruen, Befund-Tests bewusst nicht gestartet
+  befunde_schutz=ausfall-ohne-tests Exit 3  nur mit --ohne-tests: Form-/Pfad-Pruefung ausgefallen
 Zwischenzeile `befunde_schutz=noetig` steht vor dem Lauf von check und Tests.
 Kein stiller Fallback: jeder Fehlerweg ist laut.
 """
@@ -48,6 +58,7 @@ if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import wurzeln  # noqa: E402  (die EINE Quelle der Papier-Namen)
+from pruef_sammlung import PruefSammlung  # noqa: E402
 
 BEFUND_PRAEFIX = wurzeln.REL_BEFUNDE + "/"
 # Auswahl und Begruendung: Bauplan SYS-MERGE-RUND-01 W1, Richtungs-Wahl 2.
@@ -107,13 +118,17 @@ def _check_standard() -> int:
     return int(befunde.main(["check"]))
 
 
-def _pytest_standard(dateien: Sequence[str], *, repo: Path = REPO, env=None) -> int:
+def _pytest_standard(dateien: Sequence[str], *, repo: Path = REPO, env=None, _sammlung=None) -> int:
     kommando = ([sys.executable, "-P", "-m", "pytest", *(str(REPO / d) for d in dateien)]
                 if env is not None else [sys.executable, "-m", "pytest", *dateien])
     kommando += ["-q", "-p", "no:cacheprovider"]
     if env is not None:
         for datei in dateien:
-            _ausgabe("Prüf-Programm: %s" % (REPO / datei))
+            zeile = "Prüf-Programm: %s" % (REPO / datei)
+            if _sammlung is None:
+                _ausgabe(zeile)
+            else:
+                _status(_sammlung, zeile)
     return subprocess.run(kommando, cwd=repo, env=env, stdin=subprocess.DEVNULL, check=False).returncode
 
 
@@ -129,44 +144,85 @@ def _ausgabe(zeile: str) -> None:
     print(zeile, flush=True)
 
 
+def _status(sammlung, zeile):
+    """Ausgabe-Systemgrenze: Statusfehler sammeln, Pruefungen trotzdem starten."""
+    try:
+        _ausgabe(zeile)
+    except Exception as exc:
+        ausfall = sammlung.ausfall("Befund-Schutz/Statusausgabe", exc)
+        sammlung.notzeilen([zeile, "Pruefer-Ausfall: " + ausfall], fehler=True)
+
+
 def lauf(pfade: Iterable[str], *, check_fn: Callable[[], int] | None = None,
-         pytest_fn: Callable[[Sequence[str]], int] | None = None, ohne_tests: bool = False) -> int:
-    """Entscheidet und fuehrt den Befund-Schutz aus; Rueckgabe = Exit-Code (0, 1 Fehler, 2 rot).
-    `ohne_tests`: nach gruenem check keine Testdatei starten (Ausgabe `befunde_schutz=gruen-ohne-tests`)."""
+         pytest_fn: Callable[[Sequence[str]], int] | None = None, ohne_tests: bool = False,
+         pfad_ausfall: bool = False, _sammlung=None) -> int:
+    """Formfund haelt mit 2 vor den Tests; Ausfall 3 laesst Tests laufen.
+    Test-Rot/Start-/Sammelfehler gehen vor Ausfall. Pfad-Ausfall gilt als betroffen.
+    `ohne_tests`: nie Testdateien starten. Statusfehler unterbrechen keinen Lauf;
+    verlangte, nicht abgeschlossene Tests enden unabhaengig vom Grund mit 1."""
+    sammlung = PruefSammlung() if _sammlung is None else _sammlung
+    test_fehler = []
+    test_stand = {"verlangt": False, "gelaufen": False}
+    try:
+        _lauf(pfade, check_fn, pytest_fn, ohne_tests, pfad_ausfall, sammlung, test_fehler, test_stand)
+    except Exception as exc:
+        ausfall = sammlung.ausfall("Befund-Schutz/Ausgabe", exc)
+        sammlung.notzeilen([ausfall], fehler=True)
+        sammlung.notzeilen(sammlung.funde + test_fehler)
+    if test_stand["verlangt"] and not test_stand["gelaufen"]:
+        test_fehler.append("befunde_schutz=fehler: verlangte Tests nicht gelaufen")
+        sammlung.notzeilen(test_fehler, fehler=True)
+    return 1 if test_fehler else sammlung.code()
+
+
+def _lauf(pfade, check_fn, pytest_fn, ohne_tests, pfad_ausfall, sammlung, test_fehler, test_stand):
+    def ausgabe(zeile):
+        _status(sammlung, zeile)
     pfade = list(pfade)
-    if not betrifft_befunde(pfade):
-        _ausgabe("befunde_schutz=entfaellt")
-        return 0
-    _ausgabe("befunde_schutz=noetig")
+    if pfad_ausfall:
+        sammlung.ausfaelle.append("Pfad-Ermittlung ausgefallen")
+    if not pfad_ausfall and not betrifft_befunde(pfade):
+        ausgabe("befunde_schutz=entfaellt")
+        return
+    test_stand["verlangt"] = not ohne_tests
+    ausgabe("befunde_schutz=noetig")
     try:
         check_code = (check_fn or _check_standard)()
     except SystemExit as exc:
         check_code = exc.code if isinstance(exc.code, int) else 3
     except Exception as exc:  # noqa: BLE001 - jeder Absturz von check ist ein lauter Werkzeugfehler
-        _ausgabe("befunde_schutz=fehler: check nicht ausfuehrbar: %s: %s" % (type(exc).__name__, exc))
-        return 1
-    if check_code == 3:
-        _ausgabe("befunde_schutz=fehler: check Exit 3 (Werkzeug kann nicht urteilen)")
-        return 1
+        ausgabe("befunde_schutz=ausfall: check nicht ausfuehrbar: %s: %s" % (type(exc).__name__, exc))
+        check_code = 3
+    if check_code == 2:
+        sammlung.fund("befunde_schutz=rot: check Exit 2")
+        test_stand["verlangt"] = False
+        ausgabe("befunde_schutz=rot: check Exit 2")
+        return
+    form_code = 3 if pfad_ausfall or check_code != 0 else 0
     if check_code != 0:
-        _ausgabe("befunde_schutz=rot: check Exit %s" % check_code)
-        return 2
+        sammlung.ausfaelle.append("check Exit %s" % check_code)
+        ausgabe("befunde_schutz=ausfall: check Exit %s; haelt nicht an" % check_code)
     if ohne_tests:
-        _ausgabe("befunde_schutz=gruen-ohne-tests")
-        return 0
+        ausgabe("befunde_schutz=%s-ohne-tests" % {0: "gruen", 3: "ausfall"}[form_code])
+        return
     try:
         pytest_code = (pytest_fn or _pytest_standard)(TESTDATEIEN)
-    except Exception as exc:  # noqa: BLE001 - Startfehler laut melden
-        _ausgabe("befunde_schutz=fehler: Tests nicht startbar: %s: %s" % (type(exc).__name__, exc))
-        return 1
+        test_stand["gelaufen"] = True
+    except (Exception, SystemExit) as exc:  # noqa: BLE001 - Startfehler laut melden
+        test_fehler.append("befunde_schutz=fehler: Tests nicht startbar")
+        sammlung.ausfall("Befund-Tests", exc)
+        ausgabe("befunde_schutz=fehler: Tests nicht startbar: %s: %s" % (type(exc).__name__, exc))
+        return
     if pytest_code == 0:
-        _ausgabe("befunde_schutz=gruen")
-        return 0
+        ausgabe("befunde_schutz=%s" % {0: "gruen", 3: "ausfall"}[form_code])
+        return
     if pytest_code == 1:
-        _ausgabe("befunde_schutz=rot: Tests")
-        return 2
-    _ausgabe("befunde_schutz=fehler: pytest Exit %s (Aufruf-/Sammelfehler)" % pytest_code)
-    return 1
+        sammlung.fund("befunde_schutz=rot: Tests")
+        ausgabe("befunde_schutz=rot: Tests")
+        return
+    test_fehler.append("befunde_schutz=fehler: pytest Exit %s (Aufruf-/Sammelfehler)" % pytest_code)
+    ausgabe(test_fehler[-1])
+    return
 
 
 class _Parser(argparse.ArgumentParser):
@@ -184,6 +240,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--ohne-tests", action="store_true",
                    help="nur befunde.py check, keine Befund-Testdateien (Vortest-Pruefreihe)")
     a = p.parse_args(argv)
+    sammlung = PruefSammlung()
     try:
         repo = pruef_repo(a.repo) if a.repo is not None else REPO
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
@@ -194,7 +251,7 @@ def main(argv: list[str] | None = None) -> int:
                 PYTHONPATH=os.pathsep.join((str(REPO / "scripts"), str(REPO))))
            if a.repo is not None else None)
     if a.repo is not None:
-        _ausgabe("Prüf-Programm: %s" % (REPO / "scripts/befunde.py"))
+        _status(sammlung, "Prüf-Programm: %s" % (REPO / "scripts/befunde.py"))
         # Ein fremder Baum ist ausdruecklich gewaehlt: keine geerbte Akten-Sandbox.
         for name in ("KS_BEFUNDE_DIR", "PYTEST_ADDOPTS", "PYTEST_PLUGINS"):
             env.pop(name, None)
@@ -212,13 +269,17 @@ def main(argv: list[str] | None = None) -> int:
         else:
             pfade = geaenderte_pfade(a.basis, a.kopf, repo=str(repo), **({"env": env} if env is not None else {}))
     except (RuntimeError, OSError, UnicodeDecodeError) as exc:
-        _ausgabe("befunde_schutz=fehler: %s" % exc)
-        return 1
+        folge = "ohne Befund-Tests (--ohne-tests)" if a.ohne_tests else "Befund-Tests laufen"
+        _status(sammlung, "befunde_schutz=ausfall: %s; Pfade unbestimmt, %s" % (exc, folge))
+        pfade, pfad_ausfall = [], True
+    else:
+        pfad_ausfall = False
     if a.repo is not None:
-        return lauf(pfade, ohne_tests=a.ohne_tests,
+        return lauf(pfade, ohne_tests=a.ohne_tests, pfad_ausfall=pfad_ausfall, _sammlung=sammlung,
                     check_fn=lambda: _fremder_check(repo, env),
-                    pytest_fn=lambda dateien: _pytest_standard(dateien, repo=repo, env=env))
-    return lauf(pfade, ohne_tests=a.ohne_tests)
+                    pytest_fn=lambda dateien: _pytest_standard(dateien, repo=repo, env=env,
+                                                              _sammlung=sammlung))
+    return lauf(pfade, ohne_tests=a.ohne_tests, pfad_ausfall=pfad_ausfall, _sammlung=sammlung)
 
 
 if __name__ == "__main__":
