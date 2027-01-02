@@ -484,3 +484,5 @@
 02:30:04 8148 > tests/test_verteiler.py::test_fehler_beim_warten_bricht_den_fern_auftrag_ab[schreibfehler]
 02:30:09 8148 < tests/test_verteiler.py::test_fehler_beim_warten_bricht_den_fern_auftrag_ab[schreibfehler]
 02:30:09 8148 > tests/test_verteiler.py::test_fehler_beim_warten_bricht_den_fern_auftrag_ab[http_fehler]
+02:30:14 8148 < tests/test_verteiler.py::test_fehler_beim_warten_bricht_den_fern_auftrag_ab[http_fehler]
+02:30:14 8148 > tests/test_verteiler.py::test_fehler_beim_warten_bricht_den_fern_auftrag_ab[abbruch_offen]
