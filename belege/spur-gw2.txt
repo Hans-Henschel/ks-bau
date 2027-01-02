@@ -14,3 +14,5 @@
 00:59:18 8308 > tests/test_verteiler.py::test_geheimnis_in_ungeschobenem_commit
 00:59:24 8308 < tests/test_verteiler.py::test_geheimnis_in_ungeschobenem_commit
 00:59:24 8308 > tests/test_verteiler.py::test_atomare_akten_wiederholen_windows_sperren
+00:59:30 8308 < tests/test_verteiler.py::test_atomare_akten_wiederholen_windows_sperren
+00:59:30 8308 > tests/test_verteiler.py::test_git_repo_im_ignorierten_ordner_sperrt_das_packen_nicht[runtime]
