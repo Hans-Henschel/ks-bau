@@ -748,18 +748,21 @@ class Naht:
                 or bool(CACHE_KOMPONENTEN.intersection(teile))
                 or p.endswith(CACHE_ENDUNGEN))
 
-    # #6418 AB-3: True nur, waehrend `abschluss_stellung()` fuer einen wirkenden Lauf ohne Hans' Wort liest.
-    mit_planer = False
+    def stellung(self, nr, *, planer=False):
+        return self.halte_stellung(nr, "abschluss", planer=planer)
 
-    def stellung(self, nr):
-        return self.halte_stellung(nr, "abschluss")
-
-    def halte_stellung(self, nr, schluessel):
+    def halte_stellung(self, nr, schluessel, *, planer=False):
         """Stellung einer Halte-Tafel-Zeile; `abschluss` fuer `ende`, `h7` fuer `neustart`
-        (E7.11h). Dieselbe Lesung und dieselben Meldungen wie bisher."""
-        ohne_planer = {"planer": False} if schluessel == "abschluss" and not self.mit_planer else {}
+        (E7.11h). Dieselbe Lesung und dieselben Meldungen wie bisher. `planer=True` (#6418 AB-3) liest bei
+        `abschluss` auch die Zeile am Planer; ihre nicht sperrenden Warnungen stoppen den Lauf nicht."""
+        zusatz, warnungen = {}, []
+        if schluessel == "abschluss":
+            zusatz = {"planer": True, "warnungen": warnungen} if planer else {"planer": False}
         with self.gebunden():
-            st, herkunft, meldungen = self.tafel.stellung(str(nr), schluessel, **ohne_planer)
+            st, herkunft, meldungen = self.tafel.stellung(str(nr), schluessel, **zusatz)
+        # Erst nach `gebunden()`: darin ist jede stderr-Ausgabe ein Abbruch.
+        for warnung in warnungen:
+            print(warnung, file=sys.stderr)
         if meldungen:
             raise Abbruch("Halte-Tafel: " + "; ".join(meldungen))
         if st not in ("an", "semi", "aus"):
@@ -2812,13 +2815,18 @@ def loeschfreigabe(stellung, ignoriert, wort, sammel, zustand="OPEN"):
 
     Ein Sammel-Wort ersetzt bei aus/unbekannt niemals das Einzelwort.
 
-    Ohne Wort bei schon geschlossenem Ticket (S1) und Tafel an/semi: nur wenn alle ignorierten
+    `semi` ohne Hans' Wort raeumt nie (#6418): weder Ordner noch Orca-Rest noch Zweige, gleich ob das Ticket vorher
+    offen oder geschlossen war und woher `semi` kommt. Auch `ende` ohne Ordner fragt diese Funktion.
+
+    Ohne Wort bei schon geschlossenem Ticket (S1) und Tafel an: nur wenn alle ignorierten
     Dateien bekannt sind (S4), der Kern-Einbau B1 steht und O1 in der lesbaren Raeum-Liste
     auf raeumen steht; bei `aus` bleibt der Bestand ohne Gate.
 
     Dieselbe Entscheidung traegt Vorschau und Wirkung, damit eine Liste keine
     Loeschung verspricht, die Entscheidung 9 ohne Einzelwort nicht erlaubt.
     """
+    if stellung == "semi" and not wort:
+        return False
     if stellung != "aus" and zu_ohne_wort(zustand, wort):
         return (all(bekannt for _, _, bekannt in ignoriert) and kern_raeum_orte_eingebaut()
                 and o1_raeumen_freigegeben())
@@ -3439,7 +3447,7 @@ def ohne_wort_pruefen(naht, nr, herkunft):
     if grund is not None:
         raise Abbruch(f"#{nr} ist eine Initiative: {grund}. Schließen braucht Hans' Wort; nichts geschlossen oder "
                       f"geraeumt. Nächster Schritt: {mit_wort}")
-    if herkunft == "Ticket" or (eintrag is not None and eintrag["herkunft_aktuell"]):
+    if herkunft == "Ticket" or (eintrag is not None and eintrag["herkunft_aktuell"] and eintrag["bilanz_gleich"]):
         return
     seite = herkunft.removeprefix("Planer #") if herkunft.startswith("Planer #") else "<seite>"
     lage = ("steht auf keiner Abnahme-Seite als „neu“ oder „abgenommen“" if eintrag is None else
@@ -3453,19 +3461,11 @@ def abschluss_stellung(naht, nr):
     """(stellung, herkunft) von `abschluss` MIT der Planer-Stufe (#6418 AB-3) fuer einen wirkenden Lauf ohne Hans' Wort,
     offen wie geschlossen: Fortsetzen gilt dieselbe Stellung wie Schliessen. Alle anderen Wege (`naht.stellung`) lesen
     wie zuvor Ticket und Tafel; ein Lesefehler der Eltern-Kette haelt sie nicht auf. Hier haelt er alles an."""
-    naht.mit_planer = True
     try:
-        return naht.stellung(nr)
+        return naht.stellung(nr, planer=True)
     except Abbruch as exc:
         raise Abbruch(f"#{nr}: {exc}; nichts geschlossen oder geraeumt. Nächster Schritt: Lesefehler beheben und "
                       f'wiederholen, oder mit Hans\' Wort `ende --ticket {nr} --hans-wort "<Wortlaut>"`') from exc
-    finally:
-        naht.mit_planer = False
-
-
-def planer_semi_haelt(stellung, herkunft, wort, zustand):
-    """#6418 AB-3: ein geschlossenes Ticket unter `semi` vom Planer raeumt ohne Hans' Wort nichts."""
-    return zustand == "CLOSED" and not wort and stellung == "semi" and herkunft.startswith("Planer #")
 
 
 def pruefen(naht, ziel, wort, lesend, *, sammel=False, repo_wurzeln=None):
@@ -8315,8 +8315,7 @@ def _beenden(naht, b, wort, *, raeumwirkungen, hinweise_ausgegeben, sammel=False
         if not praxis.frei and not praxis.ausfall:
             raise Abbruch(f"{praxis.ohne_hinweise}; nichts geschlossen, nichts geraeumt")
     unbekannt = any(not bekannt for _, _, bekannt in b.ignoriert)
-    planer_semi = planer_semi_haelt(b.stellung, b.herkunft, wort, b.zustand)
-    loeschen = (not sperre and not (praxis is not None and praxis.ausfall) and not planer_semi
+    loeschen = (not sperre and not (praxis is not None and praxis.ausfall)
                 and loeschfreigabe(b.stellung, b.ignoriert, wort, sammel, b.zustand)
                 and all(loeschfreigabe(b.stellung, w.ignoriert, wort, sammel, b.zustand)
                         for w in b.werkstuecke))
@@ -8543,7 +8542,7 @@ def _beenden(naht, b, wort, *, raeumwirkungen, hinweise_ausgegeben, sammel=False
         else:
             if unbekannt:
                 grund = "Unbekannte ignorierte Dateien; Liste an Hans, Loeschen erst mit --hans-wort"
-            elif not planer_semi and b.stellung != "aus" and zu_ohne_wort(b.zustand, wort):
+            elif b.stellung == "an" and zu_ohne_wort(b.zustand, wort):
                 warte = KERN_WARTET if not kern_raeum_orte_eingebaut() else LISTE_BLOCKT
                 grund = f"{warte}; Loeschen erst danach oder mit --hans-wort"
             else:
@@ -8856,9 +8855,17 @@ def _ohne_ordner_beenden_markiert(naht, nr, wort, lesend, ort=None, verworfen=Fa
             handgriffe_wirken(naht, nr, plan, erzwingen=not semi_wartet and st in ("semi", "aus"))
         return "; ".join(filter(None, (f"#{nr}: Ticket zu, {sperre}", hinweis,
                                       abschluss_nachziehen(naht, nr))))
-    if not lesend and planer_semi_haelt(st, herkunft, wort, zustand):
-        return "; ".join(filter(None, (f"#{nr}: Ticket zu; {herkunft} semi: Loeschen braucht --hans-wort; nichts geraeumt",
-                                      hinweis, abschluss_nachziehen(naht, nr))))
+    # Dieselbe Loeschfreigabe wie im Ordner-Weg (#6418): ohne sie bleiben Orca-Rest und lokale Zweige stehen.
+    bleibt = ""
+    if not lesend and (zweige or klon_zweige or eintrag is not None) and not loeschfreigabe(st, [], wort, False, zustand):
+        if st == "semi":
+            grund = f"{herkunft} semi: Loeschen braucht --hans-wort"
+        else:
+            warte = KERN_WARTET if not kern_raeum_orte_eingebaut() else LISTE_BLOCKT
+            grund = f"{warte}; Loeschen erst danach oder mit --hans-wort"
+        bleibt = f"#{nr}: Ticket zu; {grund}; nichts geraeumt"
+    if bleibt and zustand == "CLOSED":
+        return "; ".join(filter(None, (bleibt, hinweis, abschluss_nachziehen(naht, nr))))
     tor = ""
     weg = None
     praxis = None
@@ -8943,6 +8950,8 @@ def _ohne_ordner_beenden_markiert(naht, nr, wort, lesend, ort=None, verworfen=Fa
             if praxis is not None and praxis.ausfall:
                 return "; ".join(filter(None, (f"#{nr}: Ticket zu, Räumen ausgesetzt: {praxis.ohne_hinweise}",
                                                abschluss_nachziehen(naht, nr))))
+            if bleibt:
+                return "; ".join(filter(None, (bleibt, hinweis, abschluss_nachziehen(naht, nr))))
         if eintrag is not None:
             # Nach dem Schliessen frisch lesen: ein inzwischen angelegter Pfad
             # oder eine wieder arbeitende Sitzung darf nicht mitgeraeumt werden.

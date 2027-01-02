@@ -90,7 +90,8 @@ def test_ohne_wort_liste_und_kern_raeumt(tmp_path, monkeypatch, stellung):
     p = tmp_path / "liste.json"
     p.write_bytes(ot.RAEUM_LISTE_PFAD.read_bytes())
     monkeypatch.setattr(ot, "RAEUM_LISTE_PFAD", p)
-    assert ot.loeschfreigabe(stellung, [], False, False, "CLOSED")
+    # V7-Begruendung (#6418 Runde 4, Punkt 2): `semi` raeumt ohne Hans' Wort nie, auch nicht geschlossene Tickets.
+    assert ot.loeschfreigabe(stellung, [], False, False, "CLOSED") is (stellung == "an")
 
 
 def _kein_rm(welt):
@@ -107,7 +108,9 @@ def test_ende_ohne_wort_liste_blockt_meldet_liste(welt, monkeypatch, tmp_path, s
     ot.main(["ende", "--ticket", "2118"], naht=welt)
     kommentare = [e for e in welt.effects if e[:3] == ("gh", "issue", "comment")]
     text = " ".join(str(x) for e in kommentare for x in e)
-    assert "Raeum-Liste fehlt/unlesbar" in text and "Kern-Einbau" not in text
+    # V7-Begruendung (#6418 Runde 4, Punkt 2): `semi` raeumt ohne Hans' Wort nie, auch nicht geschlossene Tickets.
+    erwartet = "Raeum-Liste fehlt/unlesbar" if stellung == "an" else "semi: Loeschen braucht --hans-wort"
+    assert erwartet in text and "Kern-Einbau" not in text
     assert welt.target.is_dir()
     _kein_rm(welt)
 
@@ -118,8 +121,10 @@ def test_b2_zu_an_ohne_wort_sauber_raeumt(welt, monkeypatch, stellung):
     welt.state, welt.st = "CLOSED", stellung
     _gate(monkeypatch, True)
     assert ot.main(["ende", "--ticket", "2118"], naht=welt) == 0
-    assert welt.state == "CLOSED" and not welt.target.is_dir()
-    assert any(e[:3] == ("orca", "worktree", "rm") for e in welt.effects)
+    # V7-Begruendung (#6418 Runde 4, Punkt 2): `semi` raeumt ohne Hans' Wort nie, auch nicht geschlossene Tickets.
+    raeumt = stellung != "semi"
+    assert welt.state == "CLOSED" and welt.target.is_dir() is not raeumt
+    assert any(e[:3] == ("orca", "worktree", "rm") for e in welt.effects) is raeumt
     assert not any(e[:3] == ("gh", "issue", "close") for e in welt.effects)
 
 
@@ -130,7 +135,9 @@ def test_b2_zu_an_ohne_wort_ohne_kern_raeumt_nicht(welt, monkeypatch, capsys, st
     _gate(monkeypatch, False)
     ot.main(["ende", "--ticket", "2118"], naht=welt)
     ausgabe = capsys.readouterr()
-    assert "Kern-Einbau" in ausgabe.out + ausgabe.err
+    # V7-Begruendung (#6418 Runde 4, Punkt 2): `semi` raeumt ohne Hans' Wort nie, auch nicht geschlossene Tickets.
+    erwartet = "Kern-Einbau" if stellung == "an" else "semi: Loeschen braucht --hans-wort"
+    assert erwartet in ausgabe.out + ausgabe.err
     assert welt.state == "CLOSED" and welt.target.is_dir()
     _kein_rm(welt)
 

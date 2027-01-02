@@ -471,7 +471,27 @@ def seite_lesen(nr):
     text, _ = datei_lesen("%d.md" % nr)
     if text is None:
         raise Fehler("Seite %d.md fehlt. Nächster Schritt: `text %d --text \"…\"`." % (nr, nr))
-    return einlesen(text)
+    return einlesen_datei(nr, text)
+
+
+def einlesen_datei(nr, text):
+    """`einlesen` mit dem Datei-Namen in der Meldung."""
+    try:
+        return einlesen(text)
+    except Fehler as exc:
+        raise Fehler("%d.md: %s" % (nr, exc)) from exc
+
+
+def seiten_lesen():
+    """({nr: Seite}, [Meldung je unlesbarer Seite]) ueber alle Seiten des Zweigs: eine kaputte Seite sperrt nicht
+    die Eintraege der anderen."""
+    seiten, unlesbar = {}, []
+    for n in seiten_nummern():
+        try:
+            seiten[n] = seite_lesen(n)
+        except Fehler as exc:
+            unlesbar.append(str(exc))
+    return seiten, unlesbar
 
 
 def ticket_lesen(nr):
@@ -506,22 +526,27 @@ def fertig_eintrag(nr, *, seiten=None, ticket=None):
 
     `seiten`: {Seiten-Nummer: Seite}, sonst alle Seiten des Zweigs; `ticket`: Daten von `ticket_lesen`.
     None: steht nirgends so. Sonst {"seite", "zustand", "url", "herkunft_aktuell", "bilanz_gleich"}; ein Eintrag,
-    der auf den juengsten Abschluss-Stand zeigt und ihm gleicht, geht vor. Lesefehler: `Fehler`.
+    der auf den juengsten Abschluss-Stand zeigt und ihm gleicht, geht vor. Lesefehler: `Fehler`; eine unlesbare Seite
+    ist nur dann keiner, wenn eine lesbare genau so einen Eintrag traegt (Warnung auf stderr).
     """
+    unlesbar = []
     if seiten is None:
-        seiten = {n: seite_lesen(n) for n in seiten_nummern()}
+        seiten, unlesbar = seiten_lesen()
     funde = [(n, s, s.zeile(nr)) for n, s in seiten.items()]
     funde = [(n, s, z) for n, s, z in funde if z is not None and z.zustand in MIT_BILANZ]
-    if not funde:
-        return None
-    stand = juengster_stand((ticket or ticket_lesen(nr))["comments"])
+    stand = juengster_stand((ticket or ticket_lesen(nr))["comments"]) if funde else None
     ergebnisse = []
     for n, s, z in funde:
         bilanz = s.bilanzen[nr]
         ergebnisse.append({"seite": n, "zustand": z.zustand, "url": bilanz.url,
                            "herkunft_aktuell": stand is not None and bilanz.url == stand[0],
                            "bilanz_gleich": stand is not None and bilanz.text == stand[1]})
-    return next((e for e in ergebnisse if e["herkunft_aktuell"] and e["bilanz_gleich"]), ergebnisse[0])
+    gueltig = next((e for e in ergebnisse if e["herkunft_aktuell"] and e["bilanz_gleich"]), None)
+    if gueltig is None and unlesbar:
+        raise Fehler(" ".join(unlesbar))
+    for meldung in unlesbar:
+        print("WARNUNG Abnahme-Seite: %s" % meldung, file=sys.stderr)
+    return gueltig or (ergebnisse[0] if ergebnisse else None)
 
 
 # --------------------------------------------------------------------------- #
@@ -543,7 +568,7 @@ def jetzt():
 def _seite_und_uebersicht(nr, aenderung, nachricht):
     """Erst die Seite, dann die Uebersicht. `aenderung(Seite|None) -> Seite`."""
     def neuer_text(alt):
-        seite = einlesen(alt) if alt is not None else None
+        seite = einlesen_datei(nr, alt) if alt is not None else None
         return ausgeben(aenderung(seite))
 
     zeit = jetzt()   # vor dem ersten Schreiben: fehlt die Zeitzone, bleibt nichts halb geschrieben
@@ -657,10 +682,13 @@ def befehl_abnehmen(a):
         return z is not None and (z.zustand == NEU or (
             z.zustand == ABGENOMMEN and seite.bilanzen[nr].wort.endswith(schluss)))
 
-    seiten = {n: seite_lesen(n) for n in seiten_nummern()}
+    seiten, unlesbar = seiten_lesen()
     je_seite, gelesen = {}, {}
     for nr in dict.fromkeys(a.nrn):
         treffer = [n for n, s in seiten.items() if abnehmbar(s, nr)]
+        if not treffer and unlesbar:
+            raise Fehler("#%d steht auf keiner lesbaren Seite als „neu“. Nichts geschrieben. %s"
+                         % (nr, " ".join(unlesbar)))
         if not treffer:
             lage = ", ".join("%d.md: %s" % (n, s.zeile(nr).zustand) for n, s in seiten.items() if s.zeile(nr))
             raise Fehler("#%d steht auf keiner Seite als „neu“ (%s). Nichts geschrieben. Nächster Schritt: erst "
@@ -668,6 +696,8 @@ def befehl_abnehmen(a):
         for n in treffer:
             je_seite.setdefault(n, []).append(nr)
             gelesen[n, nr] = (seiten[n].bilanzen[nr].url, seiten[n].bilanzen[nr].text)
+    for meldung in unlesbar:
+        print("WARNUNG Abnahme-Seite: %s" % meldung, file=sys.stderr)
 
     for n, nrn in je_seite.items():
         def aenderung(seite, n=n, nrn=nrn):
@@ -697,7 +727,7 @@ def luecken(nr):
     if text is None:
         raise Fehler("Seite %d.md fehlt. Nächster Schritt: `text %d --text \"…\"`." % (nr, nr))
     baum = unterbaum(nr)
-    seiten = {nr: einlesen(text)}
+    seiten = {nr: einlesen_datei(nr, text)}
     seiten.update((k, seite_lesen(k)) for k in sorted(set(baum) & set(vorhanden) - {nr}))   # Initiativ-Seiten
     gedeckt = {z.nr for s in seiten.values() for b in s.bereiche for z in b.zeilen}
 
