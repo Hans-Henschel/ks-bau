@@ -8,6 +8,7 @@
   let gebremst = null, letztesZiel = [];
   // Der Auftrag, der gerade gespeichert wird: Derselbe noch einmal (Doppelklick) ist keine zweite Eingabe.
   let unterwegs = null;
+  const NOCH = 'Speichern läuft noch.';
   // Gezeigter Monat JJJJ-MM, null = laufender. `gesucht` ist nur waehrend eines
   // Wechsels gesetzt: erst die Antwort entscheidet, was gezeigt wird.
   let gezeigt = null, gesucht, rueckfall = '';
@@ -415,7 +416,12 @@
       neu: () => feld(K('preis', koerper.anbieter, koerper.name), 'betrag'), ende: () => knopf(k, 'weiter')}[art];
     senden(x.hochJa ? {...koerper, betrag_bestaetigt: 'ja'} : koerper, k, [feld(k, 'betrag'), knopf(k, 'auf'), ...(weiter ? [weiter()] : [])]);
   }
-  function freigeben() { laeuft = false; schutz(); host.removeAttribute('aria-busy'); }
+  function freigeben() {
+    laeuft = false; unterwegs = null; schutz(); host.removeAttribute('aria-busy');
+    // Ab hier stimmt NOCH nicht mehr; nicht jeder Ausgang meldet danach etwas Neues.
+    const m = d.getElementById('ae-meldung');
+    if (m.firstElementChild.textContent === NOCH) { m.hidden = true; d.getElementById('ae-ansage').textContent = ''; }
+  }
   // laeuft bleibt waehrend des Lesens gesetzt: weder Takt noch Sichtbarwerden
   // brechen es ab, und nichts schreibt dazwischen. Ohne Stand bleibt ohneStand.
   async function nachlesen() {
@@ -426,7 +432,7 @@
   }
   async function senden(koerper, k, ziel = [], nochmal = true, ruecktext = null) {
     const auftrag = JSON.stringify(koerper);
-    if (laeuft && auftrag === unterwegs) return;
+    if (laeuft && auftrag === unterwegs) { melde(NOCH); return; }
     if (laeuft) { gebremst = k ?? ''; melde('Speichern läuft noch. Deine neue Eingabe bleibt stehen; bitte danach nochmals speichern.'); return; }
     if (ohneStand) { melde(SPERRSATZ); return; }
     if (gesucht !== undefined) { melde(WECHSELT); return; }

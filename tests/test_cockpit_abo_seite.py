@@ -1181,6 +1181,47 @@ def test_e8c9_doppelklick_mit_merkmal_wiederholung(welt, monkeypatch):
     assert welt.preise()['keine_aufladung'] == [dict(anbieter='Command Code', monat='2026-12')]
 
 
+@pytest.mark.parametrize('ausgang', ['gespeichert', 'fehler', 'hoch', 'doppelt'])
+def test_e8c9_laeuft_noch_bleibt_nicht_stehen(welt, monkeypatch, ausgang):
+    # Nachbar: test_w16_doppelklick_speichert_einmal; hier zaehlt die Antwort auf den
+    # zweiten Druck und dass sie das Ende nicht ueberlebt. W13 Beispiel 60.
+    p = oeffne(welt)
+    if ausgang == 'doppelt':
+        aufladen(p, '29')
+        gespeichert(p)
+    elif ausgang == 'fehler':
+        monkeypatch.setattr(rk, 'ausfuehren', lambda *a, **kw: (rk.ABWEISUNG, [], ['Nicht geschrieben: Test']))
+    elif ausgang == 'hoch':
+        monkeypatch.setattr(ad, 'RUECKFRAGE_AB_EUR', 17)
+    p.get_by_role('button', name='Command Code aufgeladen', exact=True).click()
+    f = p.get_by_label('Command Code aufgeladen mit', exact=True)
+    f.fill('29')
+    posts = []
+    p.on('request', lambda r: posts.append(r.url) if r.method == 'POST' else None)
+    erreicht, frei_ = antwort_halten(monkeypatch)
+    meldung = p.locator('#ae-meldung')
+    try:
+        f.press('Enter')
+        warte_bis(erreicht.is_set, DECKEL, 'Speichern hat Antwortgrenze nicht erreicht')
+        f.press('Enter')
+        expect(meldung).to_contain_text('Speichern läuft noch.')
+    finally:
+        frei_.set()
+    expect(p.locator('.ae[aria-busy]')).to_have_count(0)
+    # Sofort geprueft: ein wartendes expect saehe die Meldung auch von selbst verschwinden.
+    assert not p.locator('#ae-meldung', has_text='Speichern läuft noch.').is_visible()
+    expect(p.locator('#ae-ansage')).not_to_contain_text('Speichern läuft noch.')
+    if ausgang == 'gespeichert':
+        expect(meldung).to_contain_text('Gespeichert')
+        expect(meldung).not_to_contain_text('zweite Eingabe')
+    elif ausgang == 'fehler':
+        expect(p.get_by_role('alert')).to_contain_text('Nicht gespeichert')
+    else:
+        ja = 'Ja, zweite Aufladung' if ausgang == 'doppelt' else 'Ja, stimmt'
+        expect(p.get_by_role('button', name=ja, exact=True)).to_be_visible()
+    assert len(posts) == 1, posts
+
+
 @pytest.mark.parametrize('bedienung', ['maus', 'leertaste'])
 @pytest.mark.parametrize('ziel', ['gestern', 'haken'])
 def test_w16_auswahl_ueberlebt_neuzeichnen(welt, ziel, bedienung):
