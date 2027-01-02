@@ -28,7 +28,7 @@ Tafel: Radius 12px, Rand 1px; Eingabebereich: Radius 10px, innen 14px/16px.
 - Liste: Suche, Reihenfolge, Ansicht; Gruppen offen; Volltexte einzeln/alle auf/zu; Sortieren erhält Suche/offene Einträge.
 - Kurzzeile: aktuelle Kurzfassung, sonst Rohtext mit „Rohtext“/„Kurzfassung veraltet“; Volltext auf Klick.
 - Volltext: klappbar oder `fenster-rahmen`: Titel, Kurztext, klappbarer Langtext, Schließen.
-- Tafelzeile `.zeile`: Name/Balken/Wert/Aktion, `200px 1fr 116px 112px`, Spalt 18px, ≥44px hoch; 8px-Balken; Eingabe darunter.
+- Tafelzeile `.zeile`: Name/Balken/Aktion/Wert, `200px 1fr 116px 112px`, Spalt 18px, ≥44px hoch; 8px-Balken; Eingabe darunter.
 - Schmal: ≤820px Kopfzone einspaltig, Spalt 24px; ≤600px Zeile `1fr auto 104px`, Spalt 8px, Balken darunter über volle Breite.
 - Knöpfe Haupt/leise: blau/Nebenfarbe, ≥36px/≥32px hoch; innen 6px/14px und 4px/8px; Radien 8px/6px.
 - Feld: 36px hoch, Radius 8px, Rand 1px; Zahlen rechts, Breite 112px (≤600px: 104px); Fokus blau, Fehler rot mit Text.
@@ -38,4 +38,4 @@ Tafel: Radius 12px, Rand 1px; Eingabebereich: Radius 10px, innen 14px/16px.
 Keine Textwand oder Kürzung ohne Volltext.
 
 ## Herkunft der Wahl
-Bauherr: A, 2026-12-31. Quellen: Bild im Papier-Ordner, W16 A, W14 E2/Kurzzeile, Cockpit-Dateien.
+Bauherr: A, 2026-12-31. Quellen: `ENTWURF_W16_abo_eingabe.html` (Ansicht A), `ENTWURF_W16_abo_eingabe_a.png` im Papier-Ordner des Vorhabens; W14 E2/Kurzzeile, Cockpit-Dateien.
