@@ -23,6 +23,14 @@ pytestmark = pytest.mark.schwer(
 
 
 # _FernNaht beantwortet auch hier die neue Planer-Lesung vor der Fern-Anlage.
+@pytest.fixture(autouse=True)
+def _repo_name_nicht_gemerkt():
+    """#6506: gemerkte Repo-Namen gelten je Test."""
+    ot.wurzeln._REPO_GEMERKT.clear()
+    yield
+    ot.wurzeln._REPO_GEMERKT.clear()
+
+
 class _FernAufEndeFehler(_FernNaht):
     """Terminal-Anlage gelingt; die erste Lesung liefert den laut gemeldeten Abbruch des Ziel-Klons und
     `KS_AUF_ENDE 1` (T7-87). Ein Launch wuerde gegen die Absicherung verstossen und wird gezählt."""
@@ -257,6 +265,8 @@ def test_fern_ende_pruefen_nutzt_das_ks_bau_tor(tmp_path, monkeypatch):
             return "an", "Test-Tafel"
 
         def gh(self, *args):
+            if args[:2] == ("repo", "view"):                      # #6506: Namensabfrage vor der PR-Suche
+                return json.dumps({"nameWithOwner": args[2] if args[2] != "--json" else "Hans-Henschel/kalter-stern"})
             aufrufe["gh"].append(args)
             if args[:2] == ("pr", "list"):
                 repo = args[args.index("--repo") + 1] if "--repo" in args else None

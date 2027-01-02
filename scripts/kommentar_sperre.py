@@ -20,8 +20,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from start_hilfe import verborgen_kwargs
+import wurzeln
 
-PFAD = "repos/Hans-Henschel/ks-bau/interaction-limits"
+PFAD = "repos/%s/interaction-limits" % wurzeln.CODE_REPO
 LIMIT = "collaborators_only"
 # Schwelle 150 Tage · Quelle: Plan FS-6 (sechs Monate sind rund 180 Tage, also etwa monatlich eine Erneuerung)
 # · Folge: fuenf Monate Luft, wenn die Routine ausfaellt.

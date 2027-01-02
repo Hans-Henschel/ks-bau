@@ -114,10 +114,10 @@ def montag(tag):
 def _pr_liste(gh, suche, limit, basis, repo, state="merged", felder=FELDER):
     """Genau ein `gh pr list`; Rueckgabe ist die unveraenderte Liste. Der Aufrufer fragt limit+1 ab
     und erkennt den Beleg fuer weitere Treffer an len(roh) > limit."""
+    # #6506: ohne `repo` gilt das Repo der Arbeitskopie, in der `_gh` laeuft.
+    repo = wurzeln.repo_name_aktuell(repo or None, gh, ordner=WURZEL, fehler=MessFehler)
     args = ["pr", "list", "--state", state, "--base", basis, "--limit", str(limit),
-            "--search", suche, "--json", felder]
-    if repo:
-        args += ["--repo", repo]
+            "--search", suche, "--json", felder, "--repo", repo]
     try:
         roh = json.loads(gh(args))
     except ValueError as exc:

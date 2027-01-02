@@ -31,6 +31,14 @@ pytestmark = pytest.mark.schwer(
 )
 
 
+@pytest.fixture(autouse=True)
+def _repo_name_nicht_gemerkt():
+    """#6506: gemerkte Repo-Namen gelten je Test."""
+    ot.wurzeln._REPO_GEMERKT.clear()
+    yield
+    ot.wurzeln._REPO_GEMERKT.clear()
+
+
 def _g(cwd, *args):
     p = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
                        cwd=str(cwd), capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL, check=False, **verborgen_kwargs())
@@ -309,6 +317,8 @@ class _FakeEnde(FakeKsBauEnde):
         return self.papier if os.path.lexists(self.papier) else None
 
     def gh(self, *args):
+        if args[:2] == ("repo", "view"):                      # #6506: Namensabfrage vor der PR-Suche
+            return json.dumps({"nameWithOwner": args[2] if args[2] != "--json" else "Hans-Henschel/kalter-stern"})
         if args[:2] == ("issue", "view") and "labels,comments" in args:
             return json.dumps({"labels": [{"name": m} for m in self.marken],
                                "comments": [{"body": b, "createdAt": "2026-12-16T10:00:00Z"} for b in self.kommentare]})
@@ -821,6 +831,8 @@ class _FakeTor(_FakeEnde):
         return super().git(*args, **kw)
 
     def gh(self, *args):
+        if args[:2] == ("repo", "view"):                      # #6506: Namensabfrage vor der PR-Suche
+            return json.dumps({"nameWithOwner": args[2] if args[2] != "--json" else "Hans-Henschel/kalter-stern"})
         # V7 W13-D4: Fake-GitHub speichert den Vermerk fuer die echte Gegenlesung.
         if args[:2] == ("issue", "comment") and "--body" in args:
             self.praxis.append({"body": args[args.index("--body") + 1], "createdAt": "2026-12-28T12:00:00Z"})
@@ -1722,6 +1734,8 @@ class _EchtNaht(ot.Naht):
         return self._haupt if projekt == ts.PAPIER_PROJEKT else self._klon
 
     def gh(self, *args, zeit=None):
+        if args[:2] == ("repo", "view"):                      # #6506: Namensabfrage vor der PR-Suche
+            return json.dumps({"nameWithOwner": args[2] if args[2] != "--json" else "Hans-Henschel/kalter-stern"})
         if args[:2] == ("issue", "view"):
             return json.dumps({"labels": [], "comments": [{"body": b, "createdAt": "2026-12-16T10:00:00Z"} for b in self.kommentare]})
         if args[:2] == ("pr", "list"):

@@ -271,8 +271,8 @@ _LAUFWERK = re.compile(r"^[A-Za-z]:(?![^/])")
 
 
 def _weg_herkunft(adresse):
-    """`ks-bau` oder `alt`, wenn der Pfad der origin-Adresse auf `<eigentuemer>/ks-bau[.git]` oder
-    `<eigentuemer>/kalter-stern[.git]` endet (ohne Gross-/Kleinschreibung); Host und Port zaehlen nicht als
+    """`ks-bau` oder `alt`, wenn der Pfad der origin-Adresse auf `<eigentuemer>/ks-bau[.git]` (auch unter dem
+    zweiten Namen aus `wurzeln.CODE_REPO_NAMEN`) oder `<eigentuemer>/kalter-stern[.git]` endet (ohne Gross-/Kleinschreibung); Host und Port zaehlen nicht als
     Eigentuemer-Segment (Runde 7, gc-s1-v0-3). Sonst None."""
     text = adresse.strip().replace("\\", "/")
     if _URL_FORM.match(text):
@@ -289,7 +289,9 @@ def _weg_herkunft(adresse):
     name = teile[-1].lower()
     if name.endswith(".git"):
         name = name[:-4]
-    return {"ks-bau": "ks-bau", "kalter-stern": "alt"}.get(name)
+    if name in wurzeln.CODE_REPO_NAMEN:
+        return "ks-bau"
+    return "alt" if name == "kalter-stern" else None
 
 
 class WegGemischt(SystemExit):
@@ -436,7 +438,7 @@ def ks_bau_klon():
         if kopf.returncode == 0 and kopf.stdout.strip() == "main":
             return haupt
     sys.exit("ABBRUCH: ks-bau-Klon fehlt oder ist unbrauchbar (kein Git-Ordner auf main): %s; "
-             "Handgriff: gh repo clone Hans-Henschel/ks-bau \"%s\"" % (haupt, haupt))
+             "Handgriff: gh repo clone %s \"%s\"" % (haupt, wurzeln.CODE_REPO, haupt))
 
 
 def nr_pruefen(nr):
@@ -1083,7 +1085,7 @@ def _spiele_abschnitt(projekt, nr, verweis):
         return ""
     return ("## Spiele-Wissen\n"
             "Dieses Projekt ist ein Spiel. Wissens-Sammlung (Einstieg): %s\n"
-            "Lesen aus jedem Ordner: `gh api repos/Hans-Henschel/ks-bau/contents/docs/referenz/"
+            "Lesen aus jedem Ordner: `gh api repos/%s/contents/docs/referenz/"
             "REFERENZ_Spiele-Wissen.md -H \"Accept: application/vnd.github.raw\"`\n"
             "Schritt vor dem Plan: Basis-Abgleich mit dem Vorhaben (dem Plan, falls einer da ist, sonst Ziel und "
             "Rahmen aus diesem Auftrag bzw. dem Ticket-Text), nach `%s`. Legt ein späterer Plan wesentlich mehr "
@@ -1092,7 +1094,7 @@ def _spiele_abschnitt(projekt, nr, verweis):
             "ergänzt: <Kennungen|keine> · verworfen: <Kennung mit Grund|keine> · Showcase zuerst: "
             "<Vorschlag|keiner, weil …>`\n"
             "Die Einträge sind Angebot, keine Sperre.\n"
-            "(%s)\n\n" % (SPIELE_SAMMLUNG, SPIELE_REGEL, verweis))
+            "(%s)\n\n" % (SPIELE_SAMMLUNG, wurzeln.CODE_REPO, SPIELE_REGEL, verweis))
 
 
 def _wieder_spiele_zeilen(nr):
@@ -7931,7 +7933,7 @@ def cmd_einordnung(args):
     try:
         nr, pr = str(args.nr), str(args.pr)
         antrag = json.loads(_gh(
-            "pr", "view", pr, "--repo", "Hans-Henschel/ks-bau", "--json",
+            "pr", "view", pr, "--repo", wurzeln.CODE_REPO, "--json",
             "headRefOid,headRefName,body,state,isCrossRepository"))
         if antrag["state"] != "OPEN":
             raise ValueError("Antrag ist nicht offen")
@@ -7955,13 +7957,15 @@ def cmd_einordnung(args):
         if not origin_pfad.is_absolute():
             origin_pfad = ordner / origin_pfad
         origin_norm = origin.casefold().removesuffix(".git")
+        code_repos = "(?:%s)" % "|".join(
+            re.escape(r.casefold()) for r in wurzeln.code_repo_varianten(wurzeln.CODE_REPO))
         github = re.fullmatch(
             r"(?:https://(?:[^/@:]+@)?github\.com/|ssh://git@github\.com/|git@github\.com:)"
-            r"hans-henschel/ks-bau", origin_norm)
-        lokal = (re.search(r"(?:^|/)hans-henschel/ks-bau$", origin_norm) is not None
+            + code_repos, origin_norm)
+        lokal = (re.search(r"(?:^|/)" + code_repos + "$", origin_norm) is not None
                  and origin_pfad.is_dir())
         if not github and not lokal:
-            raise ValueError("origin des Ordners ist nicht Hans-Henschel/ks-bau")
+            raise ValueError("origin des Ordners ist nicht " + wurzeln.CODE_REPO)
         head = git("rev-parse", "HEAD", cwd=str(ordner)).stdout.strip()
         if head != kopf:
             raise ValueError(f"HEAD des Ordners {head[:12]} ist nicht der Antrags-Kopf {kopf[:12]}")
@@ -7975,14 +7979,14 @@ def cmd_einordnung(args):
             for mangel in maengel:
                 print(mangel, file=sys.stderr)
             status = json.loads(_gh(
-                "api", "repos/Hans-Henschel/ks-bau/commits/" + kopf + "/status?per_page=100"))
+                "api", "repos/" + wurzeln.CODE_REPO + "/commits/" + kopf + "/status?per_page=100"))
             if any(s["context"] == "ks-einordnung" and s["state"] == "success"
                    for s in status["statuses"]):
-                _gh("api", "-X", "POST", "repos/Hans-Henschel/ks-bau/statuses/" + kopf,
+                _gh("api", "-X", "POST", "repos/" + wurzeln.CODE_REPO + "/statuses/" + kopf,
                     "-f", "state=failure", "-f", "context=ks-einordnung",
                     "-f", f"description=Ticket #{nr}: Pruef-Funde nicht vollstaendig eingeordnet")
             return 2
-        _gh("api", "-X", "POST", "repos/Hans-Henschel/ks-bau/statuses/" + kopf,
+        _gh("api", "-X", "POST", "repos/" + wurzeln.CODE_REPO + "/statuses/" + kopf,
             "-f", "state=success", "-f", "context=ks-einordnung",
             "-f", f"description=Ticket #{nr}: Pruef-Funde eingeordnet")
     except (SystemExit, OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired,

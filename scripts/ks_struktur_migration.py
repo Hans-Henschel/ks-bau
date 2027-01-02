@@ -1453,7 +1453,7 @@ def verschieben(naht, tickets, nach, ja_echt):
 UMZUG_SCHRITTE = ("ordner", "verweise", "verlauf", "orca")
 FERTIG = {"neu": "geprueft", "alt": "zurueck"}
 SCHRITT_ZUSTAENDE = ("geplant", "begonnen", "erledigt", "geprueft", "zurueck-begonnen", "zurueck")
-GITHUB_REPO = {wurzeln.CODE_ORDNERNAME: ot.KS_BAU_KENNUNG.removeprefix("github.com/"),
+GITHUB_REPO = {wurzeln.CODE_ORDNERNAME: wurzeln.CODE_REPO,
                wurzeln.PAPIER_ORDNERNAME: ot.KS_KENNUNG.removeprefix("github.com/")}
 # Wert 1000 | Quelle: `gh pr list` liefert ohne Angabe nur 30 | Folge: ist die Liste voll, gilt sie als
 # nicht messbar (Abbruch) statt still gekuerzt.

@@ -23,6 +23,7 @@ if str(_SKRIPTE) not in sys.path:
     sys.path.insert(0, str(_SKRIPTE))
 import ablage_zustand  # noqa: E402
 import herzschlag as hz  # noqa: E402
+import wurzeln  # noqa: E402
 
 LISTE_NAME = "weck_warteliste.json"
 # Wert: 300 s, BAUCH (wie PROBE_WIEDERHOLEN_S). Folge: Wecken bis rund 5 min nach dem Ereignis;
@@ -81,6 +82,7 @@ def _pr_pruefen(pr):
 
 def _pr_liste(repo, nr, *filter_args):
     """{Nummer: (Zustand, Austritts-Label)} der PRs `ticket/<nr>-`; eine volle Antwort ist unbekannt."""
+    repo = wurzeln.repo_name_aktuell(repo, _gh, fehler=ValueError)
     daten = _gh(["pr", "list", "--repo", repo, *filter_args,
                  "--limit", str(PR_LIMIT), "--json", "number,state,labels,headRefName"])
     if not isinstance(daten, list) or len(daten) >= PR_LIMIT:
