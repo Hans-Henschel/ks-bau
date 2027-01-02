@@ -24,3 +24,5 @@
 01:08:51 4944 > tests/test_verteiler.py::test_git_repo_im_ignorierten_ordner_sperrt_das_packen_nicht[gitlink]
 01:08:53 4944 < tests/test_verteiler.py::test_git_repo_im_ignorierten_ordner_sperrt_das_packen_nicht[gitlink]
 01:08:53 4944 > tests/test_verteiler.py::test_git_ordner_in_den_ergebnissen[fremd-False]
+01:09:02 4944 < tests/test_verteiler.py::test_git_ordner_in_den_ergebnissen[fremd-False]
+01:09:02 4944 > tests/test_verteiler.py::test_git_ordner_in_den_ergebnissen[fremd-True]
