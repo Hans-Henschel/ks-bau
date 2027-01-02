@@ -25,3 +25,6 @@
    weg (5724, 10008, 'git-receive-pack.exe', 'running', 10, 0, 3)
 00:47:57 cpu=98.8 frei_mb=12657 swap%=0.0 n=154 runner={'Runner.Listener.exe': (5784, 'running', 2), 'Runner.Worker.exe': (9972, 'running', 4)}
 00:48:14 cpu=99.7 frei_mb=12671 swap%=0.0 n=155 runner={'Runner.Listener.exe': (5784, 'running', 2), 'Runner.Worker.exe': (9972, 'running', 4)}
+00:48:32 cpu=97.0 frei_mb=12610 swap%=0.0 n=164 runner={'Runner.Listener.exe': (5784, 'running', 2), 'Runner.Worker.exe': (9972, 'running', 4)}
+   weg (7412, 956, 'TrustedInstaller.exe', 'running', 10, 0, 8)
+   weg (5280, 816, 'TiWorker.exe', 'running', 22, 8, 12)
