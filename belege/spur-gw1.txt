@@ -612,3 +612,7 @@
 01:22:18 2860 > tests/test_verteiler.py::test_kopie_nach_schieben_weg_sonst_noch_da
 01:22:29 2860 < tests/test_verteiler.py::test_kopie_nach_schieben_weg_sonst_noch_da
 01:22:29 2860 > tests/test_verteiler.py::test_workerfehler_nach_modelllauf_endet_mit_null
+01:22:42 2860 < tests/test_verteiler.py::test_workerfehler_nach_modelllauf_endet_mit_null
+01:22:42 2860 > tests/test_verteiler.py::test_holen_scheitert_ist_ablehnung
+01:22:46 2860 < tests/test_verteiler.py::test_holen_scheitert_ist_ablehnung
+01:22:46 2860 > tests/test_verteiler.py::test_beendet_ohne_ergebnis_ist_eigener_fehler
