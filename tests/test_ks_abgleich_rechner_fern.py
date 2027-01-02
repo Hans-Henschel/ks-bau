@@ -777,6 +777,8 @@ def test_fern_befehl_unter_windows_grenze():
 
 
 def test_fern_befehl_gepackt_laeuft(tmp_path):
+    import site
+
     # Faengt: kaputte Huelle (Packen und Entpacken passen nicht) oder ein mitgesendeter Text, dem am Ziel ein Name
     # der Haken-Pruefung fehlt (codex_dateien, _haken_teile). Alle gelesenen Dateien liegen unter tmp_path.
     system = tmp_path / "system" / "hooks.json"
@@ -790,7 +792,10 @@ def test_fern_befehl_gepackt_laeuft(tmp_path):
     benutzer.parent.mkdir(parents=True)
     benutzer.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [
         {"command": 'python "x/scripts/hooks/codex_user_einstieg.py" gate'}]}]}}), encoding="utf-8")
+    # Das Test-Home darf installierte Python-Abhaengigkeiten (z.B. psutil) nicht verstecken.
+    # Nur die Paketbasis bleibt echt; Codex-Dateien und Fremd-Ablage bleiben unter tmp_path.
     umgebung = dict(os.environ, USERPROFILE=str(tmp_path / "heim"), HOME=str(tmp_path / "heim"),
+                    PYTHONUSERBASE=site.getuserbase(),
                     APPDATA=str(tmp_path / "appdata"), KS_FREMD_ABLAGE=str(tmp_path / "fremd"))
     lauf_ = subprocess.run([sys.executable, "-c", python], cwd=WURZEL, env=umgebung, capture_output=True,
                            stdin=subprocess.DEVNULL, timeout=120, **verborgen_kwargs())  # H6
