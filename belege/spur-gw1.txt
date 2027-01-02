@@ -714,3 +714,5 @@
 01:18:10 8536 > tests/test_verteiler.py::test_scharfes_s_im_pfad_wird_uebersetzt[\\\\-C:/ks/\ufb05/ticket]
 01:18:10 8536 < tests/test_verteiler.py::test_scharfes_s_im_pfad_wird_uebersetzt[\\\\-C:/ks/\ufb05/ticket]
 01:18:10 8536 > tests/test_verteiler.py::test_grosse_ergebnisse_reisen_als_dateien[datei]
+01:18:19 8536 < tests/test_verteiler.py::test_grosse_ergebnisse_reisen_als_dateien[datei]
+01:18:19 8536 > tests/test_verteiler.py::test_grosse_ergebnisse_reisen_als_dateien[ueber_100_mib]
