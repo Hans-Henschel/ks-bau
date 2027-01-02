@@ -104,6 +104,7 @@ class Rechner:
             ordner(haupt / "_runtime")
             (haupt / "_runtime" / "merk.txt").write_text("ignoriert", encoding="utf-8")
             (haupt / "frei.txt").write_text("unversioniert", encoding="utf-8")
+        self.anfangs = {sm.ot.norm(b) for p in PROJEKTE for b in self.baeume[p]}
         self.repos = [{"id": "id-" + p, "path": str(self.alt[p]), "externalWorktreeVisibility": "show"}
                       for p in PROJEKTE]
         self.versteckt, self.basis, self.vergeben = set(), {}, 0
@@ -247,6 +248,12 @@ class Rechner:
             for p in PROJEKTE:
                 if gleich(r["path"], self.alt[p]) or gleich(r["path"], self.neu[p]):
                     pfade += [str(b) for b in self.baeume[p]]
+            # Wie die App: auch ein Baum, den ein Test erst spaeter anlegt, steht in der Liste.
+            for verweis in Path(r["path"]).glob(".git/worktrees/*/gitdir"):
+                baum = os.path.dirname(os.path.normpath(os.path.join(
+                    verweis.parent, verweis.read_text(encoding="utf-8").strip())))
+                if os.path.isdir(baum) and sm.ot.norm(baum) not in self.anfangs:
+                    pfade.append(baum)
             for pfad in pfade:
                 e = {"id": r["id"] + "::" + pfad, "path": pfad, "hostId": "local", "linkedIssue": None,
                      "displayName": os.path.basename(pfad), "displayNameMode": "automatic", "parentWorktreeId": None}
@@ -1362,15 +1369,6 @@ def test_spaet_gelesene_eintraege_verlieren_keinen_verweis(umgebung, monkeypatch
     assert zieh(r, "ks-bau", "alt") == 0
     assert verweise(code)
 
-    # Dieselbe Luecke vor dem Umzug: nie gelesen bricht vor der ersten Wirkung ab, spaet gelesen bleibt.
-    spaet[("id-ks-bau", sm.ot.norm(acht))] = float("inf")
-    capsys.readouterr()
-    assert zieh(r, "ks-bau") == 2
-    assert acht.as_posix() in text(capsys) and (code / ".git").is_dir()
-    spaet[("id-ks-bau", sm.ot.norm(acht))] = uhr[0] + 10
-    assert zieh(r, "ks-bau") == 0
-    assert verweise(neu)
-
 
 def test_neu_angemeldetes_repo_behaelt_den_verweis(umgebung, monkeypatch):
     welt = umgebung
@@ -1395,6 +1393,105 @@ def test_neu_angemeldetes_repo_behaelt_den_verweis(umgebung, monkeypatch):
     r.versteckt.add("id-b")                               # ein ausgeblendetes zaehlt nicht
     assert zieh(r, "ks-bau") == 0
     assert eltern("id-a") == r.eintrag(neu, sieben)["id"]
+
+
+def test_umzug_beginnt_nur_mit_vollstaendiger_orca_liste(umgebung, monkeypatch, capsys):
+    welt = umgebung
+    r = Rechner(welt)
+    uhr, spaet = orca_liest_spaet(monkeypatch, r)
+    code, neu, papier = r.alt["ks-bau"], r.neu["ks-bau"], r.alt["kalter-stern"]
+    acht, kind = r.baeume["ks-bau"][1], r.baeume["kalter-stern"][0]
+    r.setze_angaben(code, acht, linkedIssue=8)
+    # Je ein Baum des bewegten und eines anderen Repos fehlt noch in Orca.
+    spaet.update({("id-ks-bau", sm.ot.norm(acht)): float("inf"),
+                  ("id-kalter-stern", sm.ot.norm(kind)): float("inf")})
+
+    vorher = stand(welt)
+    for argv in (("--nach", "neu"), ("--nach", "neu", "--ja-echt")):        # Vorschau und Lauf
+        capsys.readouterr()
+        assert lauf(r, "ks-bau", *argv) == 2, argv
+        ausgabe = text(capsys)
+        assert acht.as_posix() in ausgabe and kind.as_posix() in ausgabe
+    assert stand(welt) == vorher and uhr[0] == 0              # nichts geschrieben, nicht gewartet
+
+    # Genau der genannte Pfad ist ausgenommen.
+    assert lauf(r, "ks-bau", "--bekannt", str(acht)) == 2
+    capsys.readouterr()
+    assert lauf(r, "ks-bau", "--bekannt", str(acht), str(kind)) == 0
+    ausgabe = text(capsys)
+    assert acht.as_posix() in ausgabe and kind.as_posix() in ausgabe
+
+    # Ein Repo, dessen Baeume Git nicht nennen kann, ist ein Grund; ein ausgeblendetes oder ohne Git nicht.
+    spaet.clear()
+    kaputt = ordner(welt.ort / "kaputt")
+    ordner(kaputt / ".git")
+    r.repos.append({"id": "id-kaputt", "path": str(kaputt)})
+    assert lauf(r, "ks-bau") == 2
+    r.versteckt.add("id-kaputt")
+    r.repos.append({"id": "id-ohne-git", "path": str(ordner(welt.ort / "ohne-git"))})
+    assert zieh(r, "ks-bau") == 0
+    assert r.eintrag(neu, acht)["linkedIssue"] == 8 and (papier / ".git").is_dir()
+
+
+def test_rest_ordner_ohne_git_haelt_den_umzug_nicht_auf(umgebung, monkeypatch, capsys):
+    welt = umgebung
+    r = Rechner(welt)
+    uhr, _ = orca_liest_spaet(monkeypatch, r)
+    code, neu, papier = r.alt["ks-bau"], r.neu["ks-bau"], r.alt["kalter-stern"]
+    sieben, kind = r.baeume["ks-bau"][0], r.baeume["kalter-stern"][1]      # nicht unter einem alten Dach
+    r.setze_angaben(code, sieben, linkedIssue=7, parentWorktreeId=r.eintrag(papier, kind)["id"])
+    r.orca_aus = ("repo", "add")
+    assert zieh(r, "ks-bau") == 1
+    r.orca_aus = None
+
+    # Der Eltern-Baum ist in Git entfernt, sein Ordner bleibt mit einem Rest; Orca fuehrt sein Repo nicht mehr.
+    (kind / "frei.txt").unlink()
+    git(papier, "worktree", "remove", str(kind))
+    (ordner(kind) / "rest.log").write_text("rest", encoding="utf-8")
+    r.baeume["kalter-stern"].remove(kind)
+    r.repos = [x for x in r.repos if x["id"] != "id-kalter-stern"]
+    capsys.readouterr()
+    assert zieh(r, "ks-bau") == 0
+    assert kind.as_posix() in text(capsys) and uhr[0] < 90
+    assert r.eintrag(neu, sieben)["linkedIssue"] == 7
+    assert journal(welt)["schritte"]["orca"] == "geprueft"
+
+
+def test_verweis_landet_nicht_am_eintrag_eines_anderen_repos(umgebung, monkeypatch, capsys):
+    welt = umgebung
+    r = Rechner(welt)
+    uhr, spaet = orca_liest_spaet(monkeypatch, r)
+    code, neu, papier = r.alt["ks-bau"], r.neu["ks-bau"], r.alt["kalter-stern"]
+    sieben, kind = r.baeume["ks-bau"][0], r.baeume["kalter-stern"][0]
+    richtig = r.eintrag(papier, kind)["id"]
+    r.setze_angaben(code, sieben, linkedIssue=7, parentWorktreeId=richtig)
+    r.repos.append({"id": "id-zweit", "path": str(papier), "externalWorktreeVisibility": "show"})
+    r.orca_aus = ("repo", "add")
+    assert zieh(r, "ks-bau") == 1
+    r.orca_aus = None
+
+    def eltern(ort):
+        return r.eintrag(ort, sieben)["parentWorktreeId"]
+
+    # Das gemerkte Repo liest den Eltern-Eintrag noch ein: nach der Grenze offen, die Nummer steht schon.
+    spaet[("id-kalter-stern", sm.ot.norm(kind))] = float("inf")
+    capsys.readouterr()
+    assert zieh(r, "ks-bau") == 1
+    assert kind.as_posix() in text(capsys)
+    assert eltern(neu) is None and r.eintrag(neu, sieben)["linkedIssue"] == 7
+    spaet[("id-kalter-stern", sm.ot.norm(kind))] = uhr[0] + 10
+    assert zieh(r, "ks-bau") == 0
+    assert eltern(neu) == richtig
+
+    # Bewusst aufgegeben: der Schritt wird fertig, der Verweis nicht ersatzweise umgehaengt.
+    r.orca_aus = ("repo", "unhide")
+    assert zieh(r, "ks-bau", "alt") == 1
+    r.orca_aus = None
+    r.setze_angaben(code, sieben, parentWorktreeId=None)
+    spaet[("id-kalter-stern", sm.ot.norm(kind))] = float("inf")
+    capsys.readouterr()
+    assert zieh(r, "ks-bau", "alt", "--bekannt", str(kind)) == 0
+    assert kind.as_posix() in text(capsys) and eltern(code) is None
 
 
 def test_ausgegebene_befehle_tragen_die_bestaetigung(umgebung, monkeypatch, capsys):
