@@ -1134,7 +1134,9 @@ def vorlagen_kopieren(ziel, vorlagen, port):
                                           ("idiomorph.min.js", "@@IDIO_JS_V@@"),
                                           ("cockpit.css", "@@CSS_V@@"),
                                           ("abo_eingabe.js", "@@ABO_JS_V@@"),
-                                          ("abo_eingabe.css", "@@ABO_CSS_V@@")):
+                                          ("abo_eingabe.css", "@@ABO_CSS_V@@"),
+                                          ("leitstand.js", "@@LS_JS_V@@"),
+                                          ("leitstand.css", "@@LS_CSS_V@@")):
                     if platzhalter in config:
                         version = hashlib.sha256((ziel / "assets" / name).read_bytes()).hexdigest()[:12]
                         config = config.replace(platzhalter, version)

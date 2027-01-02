@@ -58,7 +58,7 @@ _ZU = """query($owner: String!, $repo: String!, $c: String, $seit: DateTime!) {
 }""" % SEITE
 _PRS = """query($owner: String!, $repo: String!, $c: String) {
   repository(owner: $owner, name: $repo) {
-    pullRequests(states: MERGED, first: %d, after: $c, orderBy: {field: UPDATED_AT, direction: DESC}) {
+    pullRequests(states: MERGED, baseRefName: "main", first: %d, after: $c, orderBy: {field: UPDATED_AT, direction: DESC}) {
       pageInfo { hasNextPage endCursor }
       nodes { number headRefName mergedAt updatedAt }
     }
