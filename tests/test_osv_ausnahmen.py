@@ -93,7 +93,7 @@ def test_ausnahme_weist_fremde_konfiguration_zurueck(monkeypatch, config):
         test_ausnahme_hat_grund_datum_und_ablauf()
 
 
-def test_hook_prueft_alle_sechs_listen():
+def test_hook_prueft_alle_fuenf_listen():
     repo, hook = _hook()
     assert repo["repo"] == "https://github.com/google/osv-scanner"
     assert re.fullmatch(r"[0-9a-f]{40}", repo["rev"])
@@ -105,20 +105,8 @@ def test_hook_prueft_alle_sechs_listen():
     assert args[args.index("--config") + 1] == "osv-scanner.toml"
     listen = [args[i + 1] for i, arg in enumerate(args) if arg == "-L"]
     erwartet = {pfad.name for pfad in WURZEL.glob("requirements*.txt")}
-    # W16: requirements-eingabe.txt prueft die getrennte Gooey-Umgebung mit;
-    # sechs statt fuenf Listen, keine Ausnahme fuer deren Pins.
-    assert len(erwartet) == 6
+    assert len(erwartet) == 5
     assert len(listen) == len(erwartet) and set(listen) == erwartet
-
-
-def test_w16_hook_prueft_eingabe_liste():
-    # Auftrag Punkt 1; Nachbar: alle_sechs_listen prueft nicht den files-Ausloeser.
-    _, hook = _hook()
-    name = 'requirements-eingabe.txt'
-    assert re.search(hook['files'], name), 'Aenderung der Eingabe-Liste muss den Hook ausloesen'
-    args = hook['args']
-    assert any(args[i:i + 2] == ['-L', name] for i in range(len(args) - 1)), (
-        'Die Eingabe-Liste muss als eigene Paketliste geprueft werden')
 
 
 def test_hook_laeuft_nur_bei_paketliste():

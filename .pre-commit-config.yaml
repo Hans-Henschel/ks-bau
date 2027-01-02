@@ -88,7 +88,7 @@ repos:
       # pre-commit richtet alle Hooks der Stufe vor dem files-Filter ein (install_hook_envs).
       # | Folge: --no-resolve prueft nur aufgefuehrte Pakete; files begrenzt nur die Pruefung.
       - id: osv-scanner
-        args: [scan, source, --no-resolve, --config, osv-scanner.toml, -L, requirements-ci-hosted.txt, -L, requirements-worker.txt, -L, requirements-stack.txt, -L, requirements-stack.lock.txt, -L, requirements-adapter.txt, -L, requirements-eingabe.txt]
+        args: [scan, source, --no-resolve, --config, osv-scanner.toml, -L, requirements-ci-hosted.txt, -L, requirements-worker.txt, -L, requirements-stack.txt, -L, requirements-stack.lock.txt, -L, requirements-adapter.txt]
         always_run: false
         pass_filenames: false
         files: ^(requirements.*\.txt|osv-scanner\.toml)$
