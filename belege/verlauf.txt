@@ -3,3 +3,4 @@
    angehalten (8284, 712, 'backgroundTaskHost.exe', 'stopped', 17, 0, 7)
 01:16:44 cpu=7.7 frei_mb=13734 swap%=0.0 n=153 runner={'Runner.Worker.exe': (1456, 'running', 4), 'Runner.Listener.exe': (9128, 'running', 1)}
    weg (9164, 1456, 'powershell.exe', 'running', 104, 0, 20)
+01:16:51 cpu=27.8 frei_mb=13571 swap%=0.0 n=156 runner={'Runner.Worker.exe': (1456, 'running', 4), 'Runner.Listener.exe': (9128, 'running', 1)}
