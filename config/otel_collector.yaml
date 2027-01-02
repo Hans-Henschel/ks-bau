@@ -1,0 +1,486 @@
+# =============================================================================
+# config/otel_collector.yaml — Uebersetzer-Dienst vor Langfuse (W-LANGSTACK-E1A-2)
+#
+# WOFUER: Claude Code schreibt seine Arbeit als OpenTelemetry-Spuren mit, aber
+# mit EIGENEN Merkmalsnamen (`input_tokens`, `output_tokens`, `user_prompt`).
+# Der Dienst benennt sie auf die festen Namen `gen_ai.usage.input_tokens` u. a.
+# um (gemessen: von 26 Merkmalen kamen beim frueheren Empfaenger 2 an — Bauplan
+# _archive/vorhaben/BAUPLAN_SYS-LANGSTACK-01.md, Messung I). Diese Datei
+# konfiguriert den FERTIGEN OpenTelemetry-Collector so, dass er die Spuren
+# lokal annimmt, die Namen umbenennt und an Langfuse weiterleitet. Seit
+# W-LANGFUSE-UMSTIEG-1 E2 gibt es NUR NOCH diesen einen Ausgang (die fruehere
+# zweite Strecke ist entfernt, per Git rueckholbar). Die Merkmale heissen
+# weiter `langsmith.metadata.*`, weil die Huelle sie ueber das SDK-Paket so
+# schreibt; die Langfuse-Strecke liest sie und kopiert sie nach `langfuse.*`
+# (Abbau dieses Namensraums nur ueber Weg H2, geparkt).
+# Kein Eigenbau — eine Konfigurationsdatei fuer ein fremdes Programm.
+# Jede Spur traegt ausserdem den Rechnernamen (`host.name`, GL-21 W2), damit
+# Spuren von mehreren Rechnern im selben Langfuse unterscheidbar sind.
+#
+# WER SIE LIEST: das installierte Programm
+#   otelcol-contrib v0.158.0; scripts/otel_collector.py _exe() loest den
+#   Ort portabel auf, u. a. ueber KS_OTELCOL_EXE.
+# gestartet ueber  scripts/otel_collector.py start
+#
+# GEHEIMNIS: kein Schluessel steht in dieser Datei — nur der Verweis
+# ${env:LF_BASIC} im Langfuse-Exporter. Der Dienst erbt die Umgebung des
+# Starters (scripts/otel_collector.py); die Datei ist versioniert.
+#
+# NUR TRACES: genau EINE traces-Strecke (Langfuse) und keine metrics-/logs-
+# Strecke (der fruehere Anbieter antwortete darauf mit 404).
+# =============================================================================
+
+extensions:
+  # Standardordner des Programms, Windows: %ProgramData%\Otelcol\FileStorage.
+  # create_directory=true: Vergleichslauf 2026-12-04, sonst Startabbruch.
+  file_storage/spur_puffer:
+    create_directory: true
+
+receivers:
+  otlp:
+    protocols:
+      # Nur lokal (127.0.0.1), nie 0.0.0.0 — der Dienst nimmt ausschliesslich
+      # Spuren von dieser Maschine an.
+      grpc:
+        endpoint: 127.0.0.1:4317
+      http:
+        endpoint: 127.0.0.1:4318
+
+processors:
+  # E8 (#3583): automatisch erlaubte Freigaben gehen nicht nach Langfuse.
+  # Gemessen 2026-12-27, 30 Tage: 1.794.646 Eintraege, davon 386.669
+  # `claude_code.tool.blocked_on_user`; 373.991 davon `decision=accept` und
+  # `source=config` (Median 18 ms), kein Leser im Repo. Ihre Dauer bleibt
+  # ableitbar: Eltern-Element minus `claude_code.tool.execution`.
+  # BEWUSST BLEIBEN: Ablehnungen, Freigaben durch Hook oder Hans, und
+  # `claude_code.tool.execution` (Eintraege der Unter-Helfer haengen daran,
+  # nur dort steht Erfolg/Fehler). Rueckweg: Prozessor aus der Strecke nehmen.
+  filter/auto_freigabe:
+    error_mode: ignore
+    trace_conditions:
+      - span.name == "claude_code.tool.blocked_on_user" and span.attributes["decision"] == "accept" and span.attributes["source"] == "config"
+
+  # Die drei Umbenennungen (Beleg: Bauplan, Abschnitt "Wie klein die Zuordnung
+  # wirklich ist"). Aktions-Semantik aus dem attributesprocessor-README
+  # (v0.158.0): `upsert` + `from_attribute` kopiert den Wert unter den neuen
+  # Namen (insert-ODER-update — robust, auch wenn der neue Name schon
+  # existiert; ein reines `update` waere hier ein Leerlauf, weil Claude Code
+  # den gen_ai-Namen NIE sendet), das folgende `delete` entfernt den alten
+  # Namen. Reihenfolge zaehlt: erst kopieren, dann loeschen.
+  attributes/gen_ai:
+    actions:
+      - key: gen_ai.usage.input_tokens
+        from_attribute: input_tokens
+        action: upsert
+      - key: input_tokens
+        action: delete
+      - key: gen_ai.usage.output_tokens
+        from_attribute: output_tokens
+        action: upsert
+      - key: output_tokens
+        action: delete
+      - key: gen_ai.prompt.0.content
+        from_attribute: user_prompt
+        action: upsert
+      - key: user_prompt
+        action: delete
+      # B1 (W-LANGSTACK-ZAEHLEN-1): die zwei Cache-Zahlen des Claude-Spans
+      # `claude_code.llm_request` (`cache_read_tokens`, `cache_creation_tokens`,
+      # Beleg BAUPLAN_SYS-LANGSTACK-01.md:1697) laufen unter denselben
+      # Zielen wie oben — von E0 am echten Empfaenger belegt als
+      # `gen_ai.usage.cache_read_input_tokens` /
+      # `gen_ai.usage.cache_creation_input_tokens` (E0-Messung 2026-10-01,
+      # Hans-Entscheid K3; der "legacy"-Hinweis des Go-SDK des Anbieters ist
+      # damit der belegte Weg, K1 `usage_metadata` bleibt der Ausweich-Weg).
+      # `gen_ai.usage.input_tokens` bleibt die ROHE Zahl ohne Cache — kein
+      # rechnerischer Aufschlag.
+      - key: gen_ai.usage.cache_read_input_tokens
+        from_attribute: cache_read_tokens
+        action: upsert
+      - key: cache_read_tokens
+        action: delete
+      - key: gen_ai.usage.cache_creation_input_tokens
+        from_attribute: cache_creation_tokens
+        action: upsert
+      - key: cache_creation_tokens
+        action: delete
+
+  # E1b-1 (W-LANGSTACK-E1B-1): die drei `ks.*`-Merkmale des opencode-Plugins
+  # (aus OPENCODE_SPAN_ATTRIBUTES, scripts/cli_adapter.py `_opencode_kind_env`)
+  # muessen als Metadaten ankommen. Die Huelle schreibt Merkmale ueber ihr SDK
+  # unter `langsmith.metadata.<name>` (Bauplan E1a-1; der SDK-Exporter benennt
+  # selbst so um — fuer den Collector-Weg setzen WIR den Namen). Gemessen: die
+  # `ks.*`-Namen kommen bis hierher, der fruehere Empfaenger verwarf sie als
+  # unbekannt (Bauplan, Messung VII).
+  #   Dieselbe Bauart wie bei den Token oben: `upsert` + `from_attribute`
+  # kopiert, `delete` entfernt den alten Namen. Reihenfolge zaehlt: erst
+  # kopieren, dann loeschen.
+  #   UNTERSTRICHE auf der Zielseite: Punkte in Metadaten-Namen sind riskant
+  # (das SDK gliedert Metadaten punkt-getrennt) — deshalb `ks_set`, nicht
+  # `ks.set`.
+  attributes/ks:
+    actions:
+      - key: langsmith.metadata.ks_set
+        from_attribute: ks.set
+        action: upsert
+      - key: ks.set
+        action: delete
+      - key: langsmith.metadata.ks_welle
+        from_attribute: ks.welle
+        action: upsert
+      - key: ks.welle
+        action: delete
+      - key: langsmith.metadata.ks_anlass
+        from_attribute: ks.anlass
+        action: upsert
+      - key: ks.anlass
+        action: delete
+      # E1d: das vierte Paar traegt das Rollen-Merkmal der Regie-Sitzung
+      # (ks.rolle=router, als SPAN-Merkmal vom opencode-Plugin) nach — ohne
+      # ihn waere der Rollen-Unterschied zwischen Regie- und Arbeiter-Laeufen
+      # nicht filterbar.
+      - key: langsmith.metadata.ks_rolle
+        from_attribute: ks.rolle
+        action: upsert
+      - key: ks.rolle
+        action: delete
+      # S2a/S2c (gemessen 2026-09-03): Claude Code schickt `tool_name` und
+      # `agent_id` unpraefixiert als Span-Merkmale auf claude_code.tool bzw.
+      # claude_code.llm_request — ohne den Metadaten-Praefix zeigt der
+      # Empfaenger sie nicht an. Dieselbe Bauart wie die Paare oben: erst
+      # kopieren, dann loeschen.
+      - key: langsmith.metadata.tool_name
+        from_attribute: tool_name
+        action: upsert
+      - key: tool_name
+        action: delete
+      - key: langsmith.metadata.agent_id
+        from_attribute: agent_id
+        action: upsert
+      - key: agent_id
+        action: delete
+
+  # E3 (W-LANGFUSE-DOPPEL-1): Langfuse liest Merkmale unter eigenem Praefix.
+  # KOPIEREN statt verschieben — die Zwischennamen `langsmith.metadata.*`
+  # bleiben erhalten, weil Huelle und Regeln unten sie weiter lesen. Getrennt
+  # nach Tragweite: Beobachtungs-Merkmale (je
+  # Modell-/Werkzeug-Span) und Spur-Merkmale (Huelle; LESER-1/LAST-1 brauchen
+  # `welle_id`/`set_id`/`pruefung_id`/`pruef_art` an der Spur).
+  # Fix 1 (W-LANGFUSE-LESER-1 Runde 1): die Zuordnungs-Merkmale
+  # `pruef_platz`/`pruef_versuch`/`pruef_runde` kommen ebenfalls an die Spur.
+  # Ohne sie legt Langfuse sie unter `metadata.attributes.*` ab (E0 F2); die
+  # Lese-Seite (`spuren_backend.ZUORDNUNGS_MERKMALE`, gelesen von
+  # `gegencheck._urteil_anhaengen` und dem Zaehler) findet dann keine Huelle.
+  attributes/langfuse_ks:
+    actions:
+      - key: langfuse.observation.metadata.ks_set
+        from_attribute: langsmith.metadata.ks_set
+        action: upsert
+      - key: langfuse.observation.metadata.ks_welle
+        from_attribute: langsmith.metadata.ks_welle
+        action: upsert
+      - key: langfuse.observation.metadata.ks_anlass
+        from_attribute: langsmith.metadata.ks_anlass
+        action: upsert
+      - key: langfuse.observation.metadata.ks_rolle
+        from_attribute: langsmith.metadata.ks_rolle
+        action: upsert
+      - key: langfuse.observation.metadata.tool_name
+        from_attribute: langsmith.metadata.tool_name
+        action: upsert
+      - key: langfuse.observation.metadata.agent_id
+        from_attribute: langsmith.metadata.agent_id
+        action: upsert
+      - key: langfuse.observation.metadata.cli
+        from_attribute: langsmith.metadata.cli
+        action: upsert
+      - key: langfuse.observation.metadata.model
+        from_attribute: langsmith.metadata.model
+        action: upsert
+      - key: langfuse.trace.metadata.welle_id
+        from_attribute: langsmith.metadata.welle_id
+        action: upsert
+      - key: langfuse.trace.metadata.set_id
+        from_attribute: langsmith.metadata.set_id
+        action: upsert
+      - key: langfuse.trace.metadata.pruefung_id
+        from_attribute: langsmith.metadata.pruefung_id
+        action: upsert
+      - key: langfuse.trace.metadata.pruef_art
+        from_attribute: langsmith.metadata.pruef_art
+        action: upsert
+      - key: langfuse.trace.metadata.pruef_platz
+        from_attribute: langsmith.metadata.pruef_platz
+        action: upsert
+      - key: langfuse.trace.metadata.pruef_versuch
+        from_attribute: langsmith.metadata.pruef_versuch
+        action: upsert
+      - key: langfuse.trace.metadata.pruef_runde
+        from_attribute: langsmith.metadata.pruef_runde
+        action: upsert
+      # W-MW-1a: bestaetigter Wasserstand der Sitzungs-Generation.
+      - key: langfuse.trace.metadata.verbrauch_von
+        from_attribute: langsmith.metadata.verbrauch_von
+        action: upsert
+      - key: langfuse.trace.metadata.verbrauch_bis
+        from_attribute: langsmith.metadata.verbrauch_bis
+        action: upsert
+      - key: langfuse.trace.metadata.verbrauch_nachrichten
+        from_attribute: langsmith.metadata.verbrauch_nachrichten
+        action: upsert
+      - key: langfuse.trace.metadata.verbrauch_unlesbar
+        from_attribute: langsmith.metadata.verbrauch_unlesbar
+        action: upsert
+      - key: langfuse.trace.metadata.rolle
+        from_attribute: langsmith.metadata.rolle
+        action: upsert
+      # W-MW-1a: Konto-Routen und lokale Messung, keine Anmelde-Kennungen.
+      - key: langfuse.trace.metadata.konto
+        from_attribute: langsmith.metadata.konto
+        action: upsert
+      - key: langfuse.trace.metadata.wahl_grund
+        from_attribute: langsmith.metadata.wahl_grund
+        action: upsert
+      - key: langfuse.trace.metadata.kostenart
+        from_attribute: langsmith.metadata.kostenart
+        action: upsert
+      - key: langfuse.trace.metadata.kontingent_start
+        from_attribute: langsmith.metadata.kontingent_start
+        action: upsert
+      - key: langfuse.trace.metadata.bau_versuch
+        from_attribute: langsmith.metadata.bau_versuch
+        action: upsert
+      - key: langfuse.trace.metadata.bau_stufe
+        from_attribute: langsmith.metadata.bau_stufe
+        action: upsert
+      - key: langfuse.trace.metadata.bau_wechsel
+        from_attribute: langsmith.metadata.bau_wechsel
+        action: upsert
+      - key: langfuse.trace.metadata.bau_weiterzug
+        from_attribute: langsmith.metadata.bau_weiterzug
+        action: upsert
+      # F7 (W-LANGFUSE-DOPPEL-1): BAUM-1 E4 leitet die Rolle aus `anlass` +
+      # `pruef_art` ab; ohne diese Zeile fehlt `anlass` an der Langfuse-Huelle.
+      - key: langfuse.trace.metadata.anlass
+        from_attribute: langsmith.metadata.anlass
+        action: upsert
+
+  # E2 (#3583): einheitlicher Listenpreis-Gegenwert statt Plugin-Kosten.
+  # Quelle: installiertes opencode-plugin-otel 1.5.1, dist/index.js
+  # :71235/:71241 (llm.cost.total, cost_usd), :71058 (session.total_cost_usd),
+  # nachgemessen in docs/belege/3583/e2_vorab_messung.md. Erst sichern, dann
+  # entfernen; Langfuse rechnet aus E1-Definitionen. Rueckweg: Regel entfernen
+  # (auch aus der Strecke), wenn Live-Abnahme die Reissleine ausloest.
+  transform/opencode_kosten:
+    error_mode: ignore
+    trace_statements:
+      - set(span.attributes["langfuse.observation.metadata.plugin_kosten"], span.attributes["llm.cost.total"]) where IsMatch(span.name, "^opencode\\.") and span.attributes["llm.cost.total"] != nil
+      - set(span.attributes["langfuse.observation.metadata.plugin_kosten"], span.attributes["session.total_cost_usd"]) where IsMatch(span.name, "^opencode\\.") and span.attributes["llm.cost.total"] == nil and span.attributes["session.total_cost_usd"] != nil
+      - set(span.attributes["langfuse.observation.metadata.plugin_kosten"], span.attributes["cost_usd"]) where IsMatch(span.name, "^opencode\\.") and span.attributes["llm.cost.total"] == nil and span.attributes["session.total_cost_usd"] == nil and span.attributes["cost_usd"] != nil
+      - delete_key(span.attributes, "llm.cost.total") where IsMatch(span.name, "^opencode\\.")
+      - delete_key(span.attributes, "cost_usd") where IsMatch(span.name, "^opencode\\.")
+      - delete_key(span.attributes, "session.total_cost_usd") where IsMatch(span.name, "^opencode\\.")
+      # Plugin 1.5.1 :71183/:71228-71232: prompt ist OHNE Cache,
+      # prompt_details.cache_read/cache_write sind eigene Zahlen. Langfuse
+      # usage.rs zieht beide von input ab: vorher die volle Eingabe bilden.
+      # Nur bei allen drei Werten, keine Naeherung bei fehlenden Angaben.
+      # Keine gen_ai-Kopie: Langfuse liest diese OpenInference-Namen direkt.
+      - set(span.attributes["llm.token_count.prompt"], span.attributes["llm.token_count.prompt"] + span.attributes["llm.token_count.prompt_details.cache_read"] + span.attributes["llm.token_count.prompt_details.cache_write"]) where IsMatch(span.name, "^opencode\\.") and span.attributes["llm.token_count.prompt"] != nil and span.attributes["llm.token_count.prompt_details.cache_read"] != nil and span.attributes["llm.token_count.prompt_details.cache_write"] != nil
+
+  # E2: pi meldet input bereits INKLUSIVE Cache. Numerische SDK-Metadaten
+  # statt input_token_details (Python-dict als Text, kein JSON). Langfuse
+  # usage.rs GENERIC_USAGE/normalize_generic_usage liest diese gen_ai-Arten
+  # und zieht sie von input ab. Kein weiterer Aufschlag fuer pi.
+  # W-MW-1a: nur neue Sitzungs-Generation. JSON-Nutzungsarten haben laut
+  # https://langfuse.com/docs/opentelemetry/overview Vorrang vor gen_ai.usage.*.
+  # input OHNE Cache; getrennte 5m-/1h-Schluessel aus PREIS_SCHLUESSEL.
+  transform/sitzungs_usage:
+    error_mode: ignore
+    trace_statements:
+      - set(span.attributes["langfuse.observation.usage_details"], span.attributes["langsmith.metadata.ks_sitzungs_usage"]) where span.name == "cli_adapter.sitzung" and span.attributes["langsmith.metadata.ks_verbrauch_cli"] == "sitzung" and span.attributes["langsmith.metadata.ks_sitzungs_usage"] != nil
+      - set(span.attributes["langfuse.observation.cost_details"], span.attributes["langsmith.metadata.ks_sitzungs_kosten"]) where span.name == "cli_adapter.sitzung" and span.attributes["langsmith.metadata.ks_verbrauch_cli"] == "sitzung" and span.attributes["langsmith.metadata.ks_sitzungs_kosten"] != nil
+
+  transform/pi_cache:
+    error_mode: ignore
+    trace_statements:
+      - set(span.attributes["gen_ai.usage.cache_read_input_tokens"], span.attributes["langsmith.metadata.ks_cache_read"]) where span.name == "cli_adapter.verbrauch" and span.attributes["langsmith.metadata.ks_verbrauch_cli"] == "pi" and span.attributes["langsmith.metadata.ks_cache_read"] != nil
+      - set(span.attributes["gen_ai.usage.cache_creation_input_tokens"], span.attributes["langsmith.metadata.ks_cache_creation"]) where span.name == "cli_adapter.verbrauch" and span.attributes["langsmith.metadata.ks_verbrauch_cli"] == "pi" and span.attributes["langsmith.metadata.ks_cache_creation"] != nil
+
+  # Welle D: Adapter meldet opencode-Eingabe bereits INKLUSIVE Cache.
+  # Nur die neue Verbrauchs-Generation; Plugin-, Claude- und pi-Spuren
+  # bleiben unveraendert. Kein erneuter Eingabe-Aufschlag.
+  transform/opencode_cache:
+    error_mode: ignore
+    trace_statements:
+      - set(span.attributes["gen_ai.usage.cache_read_input_tokens"], span.attributes["langsmith.metadata.ks_cache_read"]) where span.name == "cli_adapter.verbrauch" and span.attributes["langsmith.metadata.ks_verbrauch_cli"] == "opencode" and span.attributes["langsmith.metadata.ks_cache_read"] != nil
+      - set(span.attributes["gen_ai.usage.cache_creation_input_tokens"], span.attributes["langsmith.metadata.ks_cache_creation"]) where span.name == "cli_adapter.verbrauch" and span.attributes["langsmith.metadata.ks_verbrauch_cli"] == "opencode" and span.attributes["langsmith.metadata.ks_cache_creation"] != nil
+
+  # E1d (W-LANGSTACK-E1D): RESOURCE-Merkmale an die Spuren heften. Die Regie-
+  # Sitzung im opencode-Zweig setzt `ks.set`/`ks.rolle` per
+  # OTEL_RESOURCE_ATTRIBUTES am Sitzungs-Prozess — ein attributes-Prozessor
+  # (der Block darueber) arbeitet NUR auf Span-Merkmalen und wuerde sie nie
+  # sehen; nur ein transform-Prozessor kann Resource -> Span kopieren
+  # (Spike-Befund F1, _archive/vorhaben/BAUPLAN_SYS-LANGSTACK-01.md:552,
+  # Ebene A, E1d "Spike-Befund F1"). Die `where`-Bedingung
+  # ist Pflicht: ohne sie wuerde dieser Block einen Wert ueberschreiben, den
+  # attributes/ks gerade aus dem SPAN gesetzt hat (der opencode-Arbeiter-Zweig
+  # traegt seine ks.* als Span-Merkmale) — der Span-Wert ist der genauere und
+  # gewinnt, die Resource fuellt nur, was leer ist. KEIN delete auf der
+  # Resource-Seite: unbekannte Resource-Merkmale stoeren den Empfaenger nicht,
+  # und Loeschen waere eine unbestellte Nebenwirkung.
+  transform/ks_resource:
+    error_mode: ignore
+    trace_statements:
+      - set(span.attributes["langsmith.metadata.ks_set"], resource.attributes["ks.set"]) where resource.attributes["ks.set"] != nil and span.attributes["langsmith.metadata.ks_set"] == nil
+      - set(span.attributes["langsmith.metadata.ks_rolle"], resource.attributes["ks.rolle"]) where resource.attributes["ks.rolle"] != nil and span.attributes["langsmith.metadata.ks_rolle"] == nil
+      # W-LANGFUSE-DOPPEL-1 (F3): `scripts/cli_adapter.py` setzt `ks.welle` und
+      # `ks.anlass` im Claude-Zweig NUR als Resource-Attribut
+      # (OTEL_RESOURCE_ATTRIBUTES). Ohne diese Kopie bleiben die E3-Aktionen
+      # fuer `ks_welle`/`ks_anlass` leer. Dieselbe
+      # where-Form wie oben: der Span-Wert (opencode-Zweig) gewinnt.
+      - set(span.attributes["langsmith.metadata.ks_welle"], resource.attributes["ks.welle"]) where resource.attributes["ks.welle"] != nil and span.attributes["langsmith.metadata.ks_welle"] == nil
+      - set(span.attributes["langsmith.metadata.ks_anlass"], resource.attributes["ks.anlass"]) where resource.attributes["ks.anlass"] != nil and span.attributes["langsmith.metadata.ks_anlass"] == nil
+
+  # BAUM-1 (W-LANGFUSE-BAUM-1, E0): der gemeinsame Baum. Die Huellen-Spur
+  # `cli_adapter.run` wird vom SDK der Huelle mit ZUFAELLIGEN Kennungen
+  # exportiert (E0 F3), waehrend der Faden der Kinder aus der vorab festgelegten
+  # Run-ID stammt (`ks_tp`, Merkmal der Huelle). Diese Regel — in der Strecke
+  # `traces/langfuse` — setzt die Kennungen der Huelle auf den Faden, sodass
+  # `opencode.*`/`claude_code.*` unter ihr landen. Langfuse ordnet Kinder
+  # VOR dem Elternteil korrekt ein (E0, Lauf 2/3, kein Verlust); die Huelle
+  # frueh zu senden ist also nicht noetig (und unmoeglich: ein offener Span
+  # laesst sich nicht senden). Fehlt `ks_tp` (Altlauf, Fehler):
+  # keine Bedingung greift, Altzustand (getrennter Baum, kein Verlust).
+  # Aufbau des W3C-Fadens `00-<32 Hex>-<16 Hex>-01`: trace_id = Zeichen 3..34,
+  # span_id = Zeichen 36..51 (Substring-Form von E0 am echten Programm
+  # geprueft, `validate` Exit 0).
+  # REIHENFOLGE: Huellen-Umschreiben muss VOR `attributes/langfuse_ks`
+  # laufen (Vertrags-Reihenfolge, test_otel_collector.py).
+  transform/huelle:
+    error_mode: ignore
+    trace_statements:
+      - set(span.trace_id.string, Substring(span.attributes["langsmith.metadata.ks_tp"], 3, 32)) where span.name == "cli_adapter.run" and span.attributes["langsmith.metadata.ks_tp"] != nil
+      - set(span.span_id.string, Substring(span.attributes["langsmith.metadata.ks_tp"], 36, 16)) where span.name == "cli_adapter.run" and span.attributes["langsmith.metadata.ks_tp"] != nil
+
+  # BAUM-1 E2 (W-LANGFUSE-BAUM-1, E0): Claude Code uebernimmt den Faden NICHT —
+  # es oeffnet einen eigenen Baum mit unbekanntem Elternteil. Der Faden liegt
+  # als RESOURCE-Attribut `ks.traceparent` im Kind vor; diese Regel — in
+  # der Strecke `traces/langfuse` — schreibt die Kennungen der Claude-Spuren darauf um:
+  # trace_id fuer ALLE `claude_code.*`-Spans (ein Lauf = ein Baum), dazu die
+  # Eltern-Kennung fuer `claude_code.interaction` (alle tieferen Spans haengen
+  # schon richtig unter ihr). `transform/waise` unterhalb greift dann nicht
+  # mehr (Bedingung auf fehlendes Merkmal). `IsMatch` statt einer
+  # Namensliste: Claude Code kann weitere Span-Namen senden — ein
+  # verpasster Span wuerde sonst als eigener Baum neben dem Lauf bleiben.
+  transform/baum:
+    error_mode: ignore
+    trace_statements:
+      - set(span.trace_id.string, Substring(resource.attributes["ks.traceparent"], 3, 32)) where IsMatch(span.name, "^claude_code") and resource.attributes["ks.traceparent"] != nil
+      - set(span.parent_span_id.string, Substring(resource.attributes["ks.traceparent"], 36, 16)) where span.name == "claude_code.interaction" and resource.attributes["ks.traceparent"] != nil
+
+  # WAISEN-GRIFF (gemessen am laufenden Dienst, W-LANGSTACK-E1A-2 Nachtrag):
+  # Claude Code uebernimmt den mitgegebenen Faden (TRACEPARENT) NICHT — es
+  # oeffnet einen eigenen Baum und traegt im Span `claude_code.interaction`
+  # eine Eltern-Kennung, zu der es keinen Span gibt (gemessen: Parent ID =
+  # die ersten 8 Byte der eigenen Trace-Kennung, z. B. Trace
+  # 01a0006ee6f07432ac0325796838515c -> Parent 01a0006ee6f07432). Der fruehere
+  # Empfaenger antwortete auf so eine Waise mit 2xx und verwarf sie still — der
+  # Collector meldete 2 angenommen / 2 gesendet / 0 abgelehnt, und trotzdem
+  # erschien KEIN Claude-Code-Lauf. Gegenprobe: mit geleerter
+  # Eltern-Kennung erscheinen interaction UND llm_request sofort.
+  #   WAS DER GRIFF KOSTET: die Claude-Spuren erscheinen als EIGENER Baum
+  # NEBEN der Huellen-Spur `cli_adapter.run`, nicht darunter. Ein gemeinsamer
+  # Baum waere nur moeglich, wenn Claude Code den mitgegebenen Faden
+  # uebernaehme — das tut es gemessen nicht. Offene Grenze, keine stille
+  # Notloesung: Fallback an der Systemgrenze zu einem fremden Programm.
+  #   BAUM-1 (W-LANGFUSE-BAUM-1, E0): NUR in der Strecke `traces/langfuse` und
+  # NUR OHNE Faden (`ks.traceparent` im Resource): traegt die Spur den Faden,
+  # haengt `transform/baum` die Claude-Spuren an die Huellen-Spur; der
+  # unbedingte Griff wuerde genau diesen Baum wieder abtrennen. Fehlt der
+  # Faden (Altlauf, Fehler), greift der Griff wie bisher — Altzustand,
+  # kein stiller Abbruch.
+  #   NUR `claude_code.interaction`: `claude_code.llm_request` behaelt seine
+  # Eltern-Kennung — es haengt korrekt UNTER der interaction und wuerde sonst
+  # seine Verschachtelung verlieren. Am echten Programm (v0.158.0) mit
+  # `validate` geprueft und im Lauf belegt.
+  transform/waise:
+    error_mode: ignore
+    trace_statements:
+      - set(span.parent_span_id, SpanID(0x0000000000000000)) where span.name == "claude_code.interaction" and resource.attributes["ks.traceparent"] == nil
+
+  # E4 (W-LANGFUSE-DOPPEL-1): Langfuse zieht Cache von `input` ab, Claude meldet
+  # `input` OHNE Cache (Bauplan B3:349) -> Eingabe erschiene als 0. Deshalb
+  # `input = input + cache_read + cache_creation`, NUR fuer claude_code.*
+  # in der Strecke `traces/langfuse`; pi meldet input bereits inklusive Cache.
+  # Nur wenn alle drei Werte da sind; fehlt einer, bleibt die rohe Zahl
+  # stehen (keine stille Naeherung).
+  transform/cache_input:
+    error_mode: ignore
+    trace_statements:
+      - set(span.attributes["gen_ai.usage.input_tokens"], span.attributes["gen_ai.usage.input_tokens"] + span.attributes["gen_ai.usage.cache_read_input_tokens"] + span.attributes["gen_ai.usage.cache_creation_input_tokens"]) where IsMatch(span.name, "^claude_code\\.") and span.attributes["gen_ai.usage.input_tokens"] != nil and span.attributes["gen_ai.usage.cache_read_input_tokens"] != nil and span.attributes["gen_ai.usage.cache_creation_input_tokens"] != nil
+
+  # GL-21 W2 (Ticket #3586): Rechner-Kennung. Jede Spur, die ueber den Sammler
+  # laeuft, bekommt als Resource-Merkmal `host.name` den Namen des Rechners.
+  # Wert: `detectors: [system]` + `hostname_sources: [os]` · Quelle: Vergleichslauf
+  # 2026-12-10 mit otelcol-contrib v0.158.0 (`host.name` = Betriebssystem-Name,
+  # unabhaengig von DNS/Tailscale; `otelcol validate` rc 0) · Konsequenz: ein vom
+  # Sender gesetzter `host.name` wird ueberschrieben (gewollt: der Rechner ist die
+  # Wahrheit). Langfuse zeigt ihn unter `metadata.resourceAttributes`, laut
+  # Langfuse-Doku nicht filterbar. Bau-Graph und Experimente senden direkt und
+  # laufen nicht ueber den Sammler.
+  resource_detection/rechner:
+    detectors: [system]
+    system:
+      hostname_sources: [os]
+
+  # Vorgabewerte — buendelt die Spuren zu Sende-Bloecken.
+  batch: {}
+
+exporters:
+  # Einziger Ausgang: Langfuse (E2 von W-LANGFUSE-DOPPEL-1; seit
+  # W-LANGFUSE-UMSTIEG-1 E2 ohne zweiten Ausgang). Nur OTLP/HTTP (kein gRPC,
+  # Bauplan B3:346). Vollpfad `/api/public/otel` — den Rest `/v1/traces` haengt
+  # der Exporter selbst an. Auth nur als Umgebungs-Verweis; der Collector erbt
+  # `LF_BASIC` von seinem Starter, der Wert steht in keiner Datei.
+  otlphttp/langfuse:
+    endpoint: ${env:LANGFUSE_BASE_URL:-http://127.0.0.1:3100}/api/public/otel
+    headers:
+      Authorization: "Basic ${env:LF_BASIC}"
+      x-langfuse-ingestion-version: "4"
+    # Plattenpuffer im Standardordner: Vergleichslauf 2026-12-04, uebersteht
+    # Neustart. queue_size=1000 Sendebloecke, num_consumers=10, Intervalle
+    # 5s/30s: exporterhelper-README v0.158.0; volle Queue verwirft neue Spuren.
+    # max_elapsed_time=0: Vergleichslauf 2026-12-04; Wiederholung ohne
+    # Zeitgrenze bei voruebergehenden Fehlern. HTTP 401 verwirft (selber Lauf).
+    # F4: `block_on_overflow: false` und `wait_for_result: false` ausdruecklich
+    # (Standard v0.158.0) — der Empfaenger wartet nicht auf das Ergebnis des Sendens;
+    # eine blockierende Warteschlange wuerde bei vollem Puffer den Empfang anhalten.
+    sending_queue:
+      enabled: true
+      storage: file_storage/spur_puffer
+      num_consumers: 10
+      queue_size: 1000
+      block_on_overflow: false
+      wait_for_result: false
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 0
+
+service:
+  extensions: [file_storage/spur_puffer]
+  telemetry:
+    logs:
+      level: info
+  pipelines:
+    # Eine Strecke, ein Ausgang: Langfuse (seit W-LANGFUSE-UMSTIEG-1 E2 gibt
+    # es keine zweite Strecke mehr).
+    traces/langfuse:
+      receivers: [otlp]
+      # BAUM-1: `transform/huelle` + `transform/baum` nur hier (gemeinsamer
+      # Baum); Huellen-Umschreiben MUSS VOR `attributes/langfuse_ks` stehen
+      # (Vertrags-Reihenfolge). `transform/waise` bleibt nur fuer Spuren
+      # ohne Faden.
+      processors: [filter/auto_freigabe, attributes/gen_ai, attributes/ks, transform/ks_resource, transform/huelle, transform/baum, transform/waise, attributes/langfuse_ks, transform/opencode_kosten, transform/pi_cache, transform/opencode_cache, transform/sitzungs_usage, transform/cache_input, resource_detection/rechner, batch]
+      exporters: [otlphttp/langfuse]

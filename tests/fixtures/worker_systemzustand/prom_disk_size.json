@@ -1,0 +1,32 @@
+{
+ "status": "success",
+ "data": {
+  "resultType": "vector",
+  "result": [
+   {
+    "metric": {
+     "__name__": "windows_logical_disk_size_bytes",
+     "instance": "localhost:9182",
+     "job": "windows",
+     "volume": "C:"
+    },
+    "value": [
+     1794691826.791,
+     "2000379969536"
+    ]
+   },
+   {
+    "metric": {
+     "__name__": "windows_logical_disk_size_bytes",
+     "instance": "localhost:9182",
+     "job": "windows",
+     "volume": "X:"
+    },
+    "value": [
+     1794691826.791,
+     "8001543995392"
+    ]
+   }
+  ]
+ }
+}

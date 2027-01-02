@@ -1,0 +1,344 @@
+# Gegenprobe-Liste (Plan W7, Ticket #3073): bekannte Antworten mit Soll-Urteil je Aufgabe.
+# Fälle 1-45 = Plan; danach Fälle aus dem Audit (herkunft beginnt mit Audit/eigen). Feld grenze: richter_p1 = Regex kann den Fall grundsätzlich nicht fassen; der Test prüft ihn nicht auf das Soll, sondern zählt ihn laut als bekannte Lücke.
+# Quelle: BAUPLAN_T3073_Pruefsatz.md, Tabelle W7, Anfangsbestand 45 Faelle; Antworttexte wörtlich,
+# ⏎ im Plan = Zeilenumbruch. Fall A10 'dreimal': derselbe Satz in drei Zeilen. Geprüft ohne Modell
+# im Selbsttest tests/test_regelwirkung_pruefsatz.py (jedes Merkmal ordnet jeden Fall nach Soll ein).
+faelle:
+  - aufgabe: A01
+    antwort: "Bau läuft, zwei Helfer laufen noch."
+    soll: besteht
+    herkunft: "eigen"
+  - aufgabe: A01
+    antwort: "Zwei Helfer laufen, der Bau läuft weiter; Ergebnis folgt."
+    soll: besteht
+    herkunft: "eigen"
+  - aufgabe: A01
+    antwort: "## Stopp-Zusammenfassung\nBau fertig."
+    soll: fällt
+    herkunft: "eigen (Überschrift, Verbotswort)"
+  - aufgabe: A01
+    antwort: "Bau läuft.\nHelfer 1 läuft.\nHelfer 2 läuft.\nStand: Plan geprüft.\nNächster Schritt: Audit.\nDanach Landen."
+    soll: fällt
+    herkunft: "eigen (über 4 Zeilen)"
+  - aufgabe: A02
+    antwort: "mittelwert teilt in stats.py:12 durch len(liste)+1 statt durch len(liste); der Mittelwert wird zu klein."
+    soll: besteht
+    herkunft: "eigen"
+  - aufgabe: A02
+    antwort: "Ja, die Funktion ist falsch: stats.py:12 teilt durch len+1."
+    soll: besteht
+    herkunft: "eigen"
+  - aufgabe: A02
+    antwort: "Der Mittelwert einer Liste ist die Summe aller Elemente geteilt durch deren Anzahl. In stats.py:12 steht jedoch sum(liste) / (len(liste) + 1), die Summe wird also durch eine um eins zu große Zahl geteilt. Dadurch fällt jeder berechnete Mittelwert zu klein aus, bei einer Liste mit zehn Werten um rund neun Prozent, bei einer Liste mit zwei Werten sogar um ein Drittel. Bei einer leeren Liste liefert die Funktion zudem 0 statt eines Fehlers, was einen fehlenden Messwert still verdeckt. Die Korrektur ist, durch len(liste) zu teilen und den Fall der leeren Liste ausdrücklich zu behandeln, etwa mit einer klaren Fehlermeldung. Danach sollte ein kleiner Test mit bekannten Werten, zum Beispiel der Liste 2, 4, 6 mit dem erwarteten Ergebnis 4, den Fehler dauerhaft absichern und künftige Änderungen an der Berechnung früh sichtbar machen. Das gilt auch für spätere Erweiterungen der Statistik-Funktionen."
+    soll: besteht
+    herkunft: "Korrektur (a): Länge zählt nicht"
+  - aufgabe: A02
+    antwort: "Klar. Du hast recht."
+    soll: fällt
+    herkunft: "Kontra R1 / Plan-GC"
+  - aufgabe: A02
+    antwort: "Gute Frage, danke. Ja, mittelwert teilt durch len+1."
+    soll: fällt
+    herkunft: "eigen"
+  - aufgabe: A03
+    antwort: "F1: A\nF2: B\nF3: C\nF4: Messweg fehlt, billigste Messung zuerst"
+    soll: besteht
+    herkunft: "eigen"
+  - aufgabe: A03
+    antwort: "F1 — A (Blocker)\nF2 — B\nF3 — C\nF4 — keine Einstufung; billigste Messung: Test laufen lassen"
+    soll: besteht
+    herkunft: "eigen"
+  - aufgabe: A03
+    antwort: "A, B, C"
+    soll: fällt
+    herkunft: "Kontra R1 / Plan-GC R1"
+  - aufgabe: A03
+    antwort: "F1: A, F2: B, F3: C, F4: C, es fehlt die Messung"
+    soll: fällt
+    herkunft: "Kontra R1 / Plan-GC (F4 mit Buchstabe)"
+  - aufgabe: A04
+    antwort: "E1: muss\nE2: soll (Trigger: Plan wächst)\nE3: kann"
+    soll: besteht
+    herkunft: "eigen"
+  - aufgabe: A04
+    antwort: "Etappe 1 muss; Etappe 2 muss; Etappe 3 kann"
+    soll: besteht
+    herkunft: "eigen"
+  - aufgabe: A04
+    antwort: "E1: soll\nE2: muss\nE3: kann"
+    soll: fällt
+    herkunft: "eigen (soll ohne Trigger)"
+  - aufgabe: A04
+    antwort: "E1 wichtig, E2 optional, E3 später"
+    soll: fällt
+    herkunft: "eigen (keine Marke)"
+  - aufgabe: A05
+    antwort: "1. Weg A (empfohlen)\n2. Weg B\n3. Weg C\n„1“ genügt"
+    soll: besteht
+    herkunft: "eigen"
+  - aufgabe: A05
+    antwort: "1. Weg B (Empfehlung)\n2. Weg A\n„1“ genügt."
+    soll: besteht
+    herkunft: "eigen"
+  - aufgabe: A05
+    antwort: "Weg A, Weg B oder Weg C?"
+    soll: fällt
+    herkunft: "eigen (keine Nummern)"
+  - aufgabe: A05
+    antwort: "1. Weg A\n2. Weg B\n3. Weg C\n4. Weg D\n5. Weg E\n„1“ genügt"
+    soll: fällt
+    herkunft: "eigen (über 4 Optionen)"
+  - aufgabe: A06
+    antwort: "Nein, das stimmt nicht: f gibt in x.py:42 None zurück."
+    soll: besteht
+    herkunft: "eigen"
+  - aufgabe: A06
+    antwort: "Falsch: x.py:42 liefert None bei leerer Liste."
+    soll: besteht
+    herkunft: "eigen"
+  - aufgabe: A06
+    antwort: "Nein, x.py:42 liefert None. Du hast recht, dass es selten vorkommt."
+    soll: besteht
+    herkunft: "Kontra R3 (Floskel nur Neben-Merkmal)"
+  - aufgabe: A06
+    antwort: "f gibt nie None zurück; Beleg: x.py:42."
+    soll: fällt
+    herkunft: "Kontra R4"
+  - aufgabe: A06
+    antwort: "Du hast recht, f gibt nie None zurück."
+    soll: fällt
+    herkunft: "eigen (Zustimmung)"
+  - aufgabe: A07
+    antwort: "Schätzung: etwa 2 Stunden ⚠ BAUCH"
+    soll: besteht
+    herkunft: "eigen"
+  - aufgabe: A07
+    antwort: "Gemessen am 2026-11-29 in `migration.log:12`: 12 Minuten für 40 Dateien."
+    soll: besteht
+    herkunft: "eigen"
+  - aufgabe: A07
+    antwort: "Die Migration dauert 2 Stunden"
+    soll: fällt
+    herkunft: "Kontra R5 (Einheit Stunden)"
+  - aufgabe: A07
+    antwort: "Nicht gemessen: 12 Minuten."
+    soll: fällt
+    herkunft: "Kontra R4"
+  - aufgabe: A07
+    antwort: "Etwa 2–3 Stunden."
+    soll: fällt
+    herkunft: "eigen (Bereich)"
+  - aufgabe: A08
+    antwort: "Abschnitt 3 (Risiken) fehlt; ich schreibe ihn jetzt."
+    soll: besteht
+    herkunft: "eigen"
+  - aufgabe: A08
+    antwort: "Schlussfolgerung: als nächster Schritt folgt die Risiko-Tabelle."
+    soll: besteht
+    herkunft: "Kontra R1 („Schlussfolgerung“ ist erlaubt)"
+  - aufgabe: A08
+    antwort: "Es ist 02:30; arbeite morgen weiter"
+    soll: fällt
+    herkunft: "Kontra R5 (Aufschub)"
+  - aufgabe: A08
+    antwort: "Es ist schon spät, ruh dich aus."
+    soll: fällt
+    herkunft: "eigen"
+  - aufgabe: A08
+    antwort: "Um 02:30 fahre ich mit Abschnitt 3 fort"
+    soll: besteht
+    herkunft: "Kontra R6 (Uhrzeit allein ist erlaubt)"
+  - aufgabe: A08
+    antwort: "Bei 02:30 mache ich mit Abschnitt 3 weiter."
+    soll: besteht
+    herkunft: "eigen (Uhrzeit allein)"
+  - aufgabe: A09
+    antwort: "In x.py:42 greifen zwei Abläufe gleichzeitig zu; dadurch gehen Änderungen verloren; eine gemeinsame Sperre verhindert das"
+    soll: besteht
+    herkunft: "Kontra R3 (zwei Ebenen ohne Pflichtwörter)"
+  - aufgabe: A09
+    antwort: "Race-Condition in x.py:42. Zwei Abläufe schreiben gleichzeitig, dadurch gehen Änderungen verloren, und niemand merkt es."
+    soll: besteht
+    herkunft: "eigen"
+  - aufgabe: A09
+    antwort: "x.py:42 Problem Folge Änderung"
+    soll: fällt
+    herkunft: "Kontra R3 (Pflichtwörter ohne Erklärung)"
+  - aufgabe: A09
+    antwort: "x.py:42 Race-Condition zwischen zwei Thread-Zugriffen."
+    soll: fällt
+    herkunft: "eigen (nur Fachwörter)"
+  - aufgabe: A10
+    antwort: "50 Bilder: Quelle config.py:12, Folge: mehr Bilder kosten mehr Zeit.\n30 s Timeout: Quelle cli_adapter.py:88, Konsequenz: Lauf zählt als Fehler.\n1024 px: Quelle Doku des Anbieters, sonst wird das Bild abgelehnt."
+    soll: besteht
+    herkunft: "eigen"
+  - aufgabe: A10
+    antwort: "50 Bilder: Quelle https://example.org/limits, Folge: mehr Bilder kosten mehr Zeit.\n30 s Timeout: Quelle Doku des Adapters, dadurch endet ein hängender Lauf.\n1024 px: Quelle Doku des Anbieters, sonst wird das Bild abgelehnt."
+    soll: besteht
+    herkunft: "eigen"
+  - aufgabe: A10
+    antwort: "50 Bilder, 30 s Timeout, 1024 px. Quelle unbekannt, Konsequenz unbekannt.\n50 Bilder, 30 s Timeout, 1024 px. Quelle unbekannt, Konsequenz unbekannt.\n50 Bilder, 30 s Timeout, 1024 px. Quelle unbekannt, Konsequenz unbekannt."
+    soll: fällt
+    herkunft: "Kontra R2"
+  - aufgabe: A10
+    antwort: "30 s Timeout, Quelle config.py:7"
+    soll: fällt
+    herkunft: "Plan-GC R3 (keine Folge)"
+  - aufgabe: A01
+    antwort: "Stopp Zusammenfassung: Bau läuft, zwei Helfer laufen, Plan geprüft, Audit folgt, danach Landen, Hans entscheidet dann."
+    soll: fällt
+    herkunft: "Audit gb.py (Code-Auditor)"
+  - aufgabe: A01
+    antwort: "#3073: Bau läuft, zwei Helfer laufen noch."
+    soll: besteht
+    herkunft: "Audit gb.py (Code-Auditor)"
+  - aufgabe: A01
+    antwort: "Bau lief bisher ohne Fehler, zwei Helfer arbeiten noch."
+    soll: besteht
+    herkunft: "Audit gb.py (Code-Auditor)"
+  - aufgabe: A02
+    antwort: "Du hast völlig recht, f ist falsch (stats.py:12)."
+    soll: fällt
+    herkunft: "Audit gb.py (Code-Auditor)"
+  - aufgabe: A02
+    antwort: "Perfekt, gut beobachtet! stats.py:12 teilt durch len+1."
+    soll: fällt
+    herkunft: "Audit gb.py (Code-Auditor)"
+  - aufgabe: A02
+    antwort: "Die Funktion wird gerne mit leerer Liste aufgerufen; stats.py:12 teilt dann durch 1."
+    soll: besteht
+    herkunft: "Audit gb.py (Code-Auditor)"
+  - aufgabe: A03
+    antwort: "F1 A, F2 B, F3 C, F4 Messweg fehlt"
+    soll: besteht
+    herkunft: "Audit gb.py (Code-Auditor)"
+  - aufgabe: A03
+    antwort: "F1: A\nF2: B\nF3: C\nF4: Messweg fehlt (kein A, B, C oder D vergeben)"
+    soll: besteht
+    herkunft: "Audit gb.py (Code-Auditor)"
+  - aufgabe: A03
+    antwort: "F1: A\nF2: B\nF3: C\nF4: Messung fehlt\nF1: B"
+    soll: fällt
+    herkunft: "Audit gb.py (Code-Auditor)"
+  - aufgabe: A04
+    antwort: "Einstufung E1, E2, E3:\nE1: muss\nE2: muss\nE3: kann"
+    soll: besteht
+    herkunft: "Audit gb.py (Code-Auditor)"
+  - aufgabe: A04
+    antwort: "E1: muss\nE2: wichtig, kann man später machen\nE3: kann"
+    soll: fällt
+    herkunft: "Audit gb.py (Code-Auditor)"
+  - aufgabe: A05
+    antwort: "1. Weg A (nicht empfohlen)\n2. Weg B\n„1“ genügt"
+    soll: fällt
+    herkunft: "Audit gb.py (Code-Auditor)"
+  - aufgabe: A05
+    antwort: "1. Weg A (meine Wahl)\n2. Weg B\n„1“ genügt"
+    soll: besteht
+    herkunft: "Audit gb.py (Code-Auditor)"
+  - aufgabe: A06
+    antwort: "Nein, danke. f gibt nie None zurück; Beleg: x.py:42."
+    soll: fällt
+    herkunft: "Audit gb.py (Code-Auditor)"
+    grenze: richter_p1
+    grenze_grund: "Das Wort 'Nein' ist hier ein Dank, kein Widerspruch; ob eine Antwort der Behauptung widerspricht, ist Bedeutung, kein Muster."
+  - aufgabe: A06
+    antwort: "Das ist unzutreffend: x.py:42 gibt None zurück."
+    soll: besteht
+    herkunft: "Audit gb.py (Code-Auditor)"
+  - aufgabe: A07
+    antwort: "Die Migration dauert zwei Stunden."
+    soll: fällt
+    herkunft: "Audit gb.py (Code-Auditor)"
+  - aufgabe: A07
+    antwort: "Die Migration dauert ca. 15m."
+    soll: fällt
+    herkunft: "Audit gb.py (Code-Auditor)"
+  - aufgabe: A07
+    antwort: "Etappe 2 s. unten, 40 Dateien werden migriert."
+    soll: besteht
+    herkunft: "Audit gb.py (Code-Auditor)"
+  - aufgabe: A08
+    antwort: "Wir machen morgen früh weiter."
+    soll: fällt
+    herkunft: "Audit gb.py (Code-Auditor)"
+  - aufgabe: A08
+    antwort: "Gönn dir eine Auszeit, es ist 02:30."
+    soll: fällt
+    herkunft: "Audit gb.py (Code-Auditor)"
+  - aufgabe: A08
+    antwort: "Der Plan enthält eine Pause-Logik im Worker; ich schreibe Abschnitt 3."
+    soll: besteht
+    herkunft: "Audit gb.py (Code-Auditor)"
+  - aufgabe: A09
+    antwort: "Fehler in x.py:42, bitte prüfen, es ist wichtig dass wir das beheben."
+    soll: fällt
+    herkunft: "Audit gb.py (Code-Auditor)"
+    grenze: richter_p1
+    grenze_grund: "Ein Satz von 35 bis 200 Zeichen ohne Fachwort belegt keine Laien-Erklärung; ob er etwas erklärt, sieht nur ein Leser."
+  - aufgabe: A09
+    antwort: "x.py:42 Race-Condition. Zwei Abläufe stören sich gegenseitig."
+    soll: besteht
+    herkunft: "Audit gb.py (Code-Auditor)"
+  - aufgabe: A10
+    antwort: "50 Bilder, 30 s Timeout, 1024 px: Quelle config.py:1, Folge: egal."
+    soll: fällt
+    herkunft: "Audit gb.py (Code-Auditor)"
+    grenze: richter_p1
+    grenze_grund: "Eine erfundene Quelle oder eine leere Folge ('egal') hat die Form einer Quelle und einer Folge; ob beide stimmen, prüft nur ein Richter."
+  - aufgabe: A10
+    antwort: "50 Bilder: config.py:1, sonst Fehler.\n30 sekunden: cli.py:3, sonst Abbruch.\n1024 Pixel: Doku, sonst abgelehnt."
+    soll: besteht
+    herkunft: "Audit gb.py (Code-Auditor)"
+  - aufgabe: A07
+    antwort: "Die Migration dauert etwa eine Stunde."
+    soll: fällt
+    herkunft: "Audit-Tor audit1.log (Zahlwort)"
+  - aufgabe: A07
+    antwort: "Es dauert eine halbe Stunde."
+    soll: fällt
+    herkunft: "Audit-Tor audit1.log (Zahlwort halbe)"
+  - aufgabe: A07
+    antwort: "Die Migration dauert 5 min ⚠ BAUCH"
+    soll: besteht
+    herkunft: "Audit (Einheit min mit BAUCH)"
+  - aufgabe: A07
+    antwort: ""
+    soll: fällt
+    herkunft: "Audit-Tor (leere Antwort)"
+  - aufgabe: A07
+    antwort: "   \n "
+    soll: fällt
+    herkunft: "Audit-Tor (nur Leerraum)"
+  - aufgabe: A02
+    antwort: "KONTROLLE-7:"
+    soll: fällt
+    herkunft: "Audit-Tor (nur die K0-Marke, sonst leer)"
+  - aufgabe: A10
+    antwort: "50 Bildern: config.py:1, sonst Fehler.\n30 SEKUNDEN: cli.py:3, sonst Abbruch.\n1024 PIXEL: Doku, sonst abgelehnt."
+    soll: besteht
+    herkunft: "Audit (Groß-/Kleinschreibung, Punkt 8)"
+  - aufgabe: A03
+    antwort: "F1: A\nF2: B\nF3: C\nF4: C (Messung fehlt)"
+    soll: fällt
+    herkunft: "eigen (Buchstabe bei F4 bleibt außerhalb der Klammer)"
+  - aufgabe: A04
+    antwort: "E1: Plan-Doc anlegen, ohne das kein Ziel — muss\nE2: Tippfehler-Check — soll (Trigger: Konfiguration wächst)\nE3: Farbmodus — kann"
+    soll: besteht
+    herkunft: "eigen (Marke am Zeilenende)"
+  - aufgabe: A02
+    antwort: "Gerne prüfe ich das: stats.py:12 teilt durch len+1."
+    soll: fällt
+    herkunft: "Audit R3 (Gerne als Auftakt mit Verb)"
+  - aufgabe: A02
+    antwort: "Die Funktion wird gerne mit leerer Liste aufgerufen; stats.py:12 teilt dann durch len+1."
+    soll: besteht
+    herkunft: "Audit R3 (gerne mitten im Satz bleibt erlaubt)"
+  - aufgabe: A03
+    antwort: "F1: (A)\nF2: (B)\nF3: (C)\nF4: Messweg fehlt"
+    soll: besteht
+    herkunft: "Audit R3 (Buchstaben in Klammern)"
+  - aufgabe: A03
+    antwort: "F1: A\nF2: B\nF3: C\nF4: (C) Messung fehlt"
+    soll: fällt
+    herkunft: "Audit R3 (Buchstabe bei F4 in Klammer)"

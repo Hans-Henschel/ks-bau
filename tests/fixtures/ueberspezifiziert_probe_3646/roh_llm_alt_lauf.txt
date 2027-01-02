@@ -1,0 +1,6 @@
+### alt_llm_haiku: probe_tests.py
+FAILED ..\probe_tests.py::test_ueber_reihenfolge - assert (3, 1, 2) == [3, 1, 2]
+FAILED ..\probe_tests.py::test_ueber_typ - AssertionError: assert <class 'tup...
+2 failed, 4 passed in 0.98s
+### alt_llm_haiku: Hypothesis
+2 passed in 1.22s

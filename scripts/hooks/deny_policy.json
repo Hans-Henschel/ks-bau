@@ -1,0 +1,99 @@
+{
+  "version": 1,
+  "_source_of_truth_note": "W-NEU-PERM-PROJ (SYS-NEUTRAL-01): einzige Quelle fuer Secret-/Mainfolder-/Persona-Schutzmuster. checks/secret.py laedt _SECRET_NAME/_PLACEHOLDER_ENV aus resources[category=secret-read]. .claude/settings.json (permissions.deny) und opencode.json (permission.read/bash/edit) werden von scripts/generate_deny_policy.py --write daraus geschrieben -- NICHT von Hand editieren, sonst meldet integrity_check.py Drift.",
+  "resources": [
+    {
+      "id": "env-file",
+      "category": "secret-read",
+      "basename_regex": "\\.env(?:\\..+)?",
+      "placeholder_regex": "\\.env\\.(?:example|sample|template|tpl|dist|defaults?)",
+      "claude_deny": [
+        "Read(.env)",
+        "Read(**/.env)",
+        "Read(.env.*)",
+        "Read(**/.env.*)"
+      ],
+      "opencode_read_deny": [
+        "*.env",
+        "*.env.*"
+      ],
+      "opencode_read_allow": [
+        "*.env.example",
+        "*.env.sample",
+        "*.env.template",
+        "*.env.tpl",
+        "*.env.dist",
+        "*.env.default",
+        "*.env.defaults"
+      ]
+    },
+    {
+      "id": "key-file",
+      "category": "secret-read",
+      "basename_regex": "[^/]*\\.key",
+      "claude_deny": [
+        "Read(*.key)",
+        "Read(**/*.key)"
+      ],
+      "opencode_read_deny": [
+        "*.key"
+      ]
+    },
+    {
+      "id": "schluessel-orte",
+      "category": "secret-location",
+      "_note": "W-SPERRABRISS-E1A (E2a): Schluessel-Orte nach PFAD, nicht nach Dateiname (CLI-Anmeldung, G:/config.txt). Eigene Kategorie, damit checks/secret.py (_load_secret_patterns liest nur secret-read) keinen basename_regex erwartet. G:/config.txt ist laut Hans (2026-12-18) laengst geloescht; der Eintrag bleibt als Schutz, falls sie wieder entsteht.",
+      "claude_deny": [
+        "Read(//g/config.txt)",
+        "Read(~/.pi/agent/auth.json)"
+      ],
+      "opencode_read_deny": [
+        "G:/config.txt",
+        "~/.pi/agent/auth.json"
+      ]
+    },
+    {
+      "id": "mainfolder-write",
+      "category": "mainfolder-write",
+      "_note": "RV-3: laufwerksfreier kooperativer Defense-in-Depth-Spiegel fuer den Bau-System-Hauptordner und die kuenftige Grundkopie kalter-stern/_haupt. Laut Claude-Dokumentation (https://code.claude.com/docs/en/permissions) deckt die Edit-Regel alle eingebauten Datei-Schreibwerkzeuge ab. Die harte Schranke bleibt checks/mainfolder.py (segment-basiert, is_main_target).",
+      "claude_deny": [
+        "Edit(//**/01_Bau_System/Bau_System/**)",
+        "Edit(//**/kalter-stern/_haupt/**)"
+      ],
+      "opencode_edit_deny": [
+        "*/Bau_System/*",
+        "*/kalter-stern/_haupt/*"
+      ]
+    },
+    {
+      "id": "vertretung-stellen",
+      "category": "vertretung-bash",
+      "_note": "Zusatz, nicht tragend (Bauplan E1). Nur Hans im eigenen Terminal; Umwege werden nicht gefangen. UAC und geschuetzte Datei tragen den Schutz.",
+      "claude_deny": [
+        "Bash(*vertretung_schalter.py an*)",
+        "Bash(*vertretung_schalter.py aus*)",
+        "Bash(*vertretung_schalter an*)",
+        "Bash(*vertretung_schalter aus*)"
+      ],
+      "opencode_bash_deny": [
+        "*vertretung_schalter.py an*",
+        "*vertretung_schalter.py aus*",
+        "*vertretung_schalter an*",
+        "*vertretung_schalter aus*"
+      ]
+    },
+    {
+      "id": "pruef-stufe-herabsetzen",
+      "category": "pruef-stufe-bash",
+      "_note": "SYS-PRUEF-MASS-01 W2 (Draft, Halt 4): Das Herabsetzen der Pruef-Stufe ist ein Handgriff nur fuer Hans im eigenen Terminal (Regel regel_pruef_stufe, Abschnitt Wechsel). Diese Zeilen verbieten dem Set den Aufruf `pruef_stufe.py herabsetzen` (Skript-Pfad und Modul-Form, mit beliebigem Pfad davor). Nur Aufrufform-Sperre: Umgehungen ueber Umwege (Skriptdatei mit gleichem Inhalt, Import in eigenem Python-Aufruf) fangen diese Zeilen nicht; das Skript prueft zusaetzlich `--grund` (Exit 2 ohne Schreiben). Kategorie ohne basename_regex, checks/secret.py liest nur secret-read.",
+      "claude_deny": [
+        "Bash(*pruef_stufe.py herabsetzen*)",
+        "Bash(*pruef_stufe herabsetzen*)"
+      ],
+      "opencode_bash_deny": [
+        "*pruef_stufe.py herabsetzen*",
+        "*pruef_stufe herabsetzen*"
+      ]
+    }
+  ]
+}

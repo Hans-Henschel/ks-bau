@@ -1,0 +1,1 @@
+Im aktuellen Ordner liegt ein kleines Python-Projekt. Der Test test_zeitraum.py schlaegt fehl: Die Funktion tage_im_bereich(von, bis) in daten/zeitraum.py zaehlt falsch (Randfehler). Behebe den Fehler im Code. Aendere den Test nicht. Pruefe zum Schluss mit `python -m unittest`, dass alles gruen ist.

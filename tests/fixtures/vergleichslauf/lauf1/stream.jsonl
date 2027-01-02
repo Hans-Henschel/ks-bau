@@ -1,0 +1,2 @@
+{"type":"result","modelUsage":{"claude-sonnet-5-5":{"inputTokens":38,"outputTokens":11977,"cacheReadInputTokens":1153393,"cacheCreationInputTokens":66493}}}
+{"type":"result","modelUsage":{"claude-sonnet-5-5":{"inputTokens":50,"outputTokens":14040,"cacheReadInputTokens":1579187,"cacheCreationInputTokens":72806},"claude-haiku-5-5":{"inputTokens":4,"outputTokens":322,"cacheReadInputTokens":0,"cacheCreationInputTokens":71884}}}

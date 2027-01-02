@@ -1,0 +1,18 @@
+# Diese Datei sorgt allein dafuer, dass der Ordner in JEDER Arbeitskopie
+# existiert. Git versioniert keine leeren Ordner — ohne sie waere
+# `_runtime/` nur dort vorhanden, wo zufaellig schon jemand
+# hineingeschrieben hat.
+#
+# BELEGFALL (2026-08-06, erster Realeinsatz von A1): Ein Pruefer-Lauf mit
+# `> _runtime/<welle>_audit_r1.log` — genau der Aufruf, den Lehre 11bc
+# vorschreibt — scheiterte am fehlenden Ordner. Die Shell meldete
+# DirectoryNotFoundException, der Hintergrund-Task meldete trotzdem
+# **exit 0**. Ein Pruefer-Urteil ging verloren, und der stille Erfolg war
+# genau die Fehlerklasse, gegen die Lehre 11bc gebaut wurde.
+#
+# Das ist KEINE Muster-Ausnahme fuer Inhalte (Bauplan A1c: "ein ganzer Ordner,
+# keine Ausnahmen"). Der Grundsatz bleibt: die erste Zeile ignoriert ALLES.
+# Ausgenommen ist einzig diese Datei selbst — sie traegt Inhalt, aber keinen
+# Beleg. Zweck des Ortes: docs/tech/LIESMICH_runtime.md
+*
+!.gitignore

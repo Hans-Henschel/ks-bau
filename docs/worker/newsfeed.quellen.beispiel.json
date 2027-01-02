@@ -1,0 +1,9 @@
+{
+  "hinweis": "Diese Datei kopieren, in newsfeed.quellen.json umbenennen und die oeffentlichen Feeds an die eigenen Interessen anpassen.",
+  "mindestabstand_host_s": {},
+  "quellen": [
+    {"id": "anthropics/claude-code", "art": "feed", "url": "https://github.com/anthropics/claude-code/releases.atom"},
+    {"id": "openai/codex", "art": "feed", "url": "https://github.com/openai/codex/releases.atom"},
+    {"id": "anomalyco/opencode", "art": "feed", "url": "https://github.com/anomalyco/opencode/releases.atom"}
+  ]
+}

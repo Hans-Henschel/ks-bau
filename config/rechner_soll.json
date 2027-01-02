@@ -1,0 +1,116 @@
+{
+  "_zweck": "RV-6 (#4648): Soll-Stand der Rechner als Daten. Jede Zeile hat id, soll und quelle. Schicht grund = fuer jeden Rechner gleich; Schicht verbund = Inhalt der Worker-Rolle auf allen Rechnern; Schicht server = nur fuer Rechner mit Rolle server. rechner.<name>.rollen = nicht leere Liste aus server und worker ohne Doppelte (fehlend = keine Server-Rolle); hans-mini ist server und worker, hans02 und razer sind worker. Weitere Rechner-Bloecke = Ablage-Ort und rechner-eigene Zusaetze. Reine Daten: kein Abgleich, keine Ortsableitung (bleibt #4611 B'8.1). Wert null = ungemessen, dann beginnt die quelle mit 'ungemessen:'. Anmeldungen nur als Vorhanden-Pruefung, nie Inhalt.",
+  "_schema": 1,
+  "schichten": {
+    "grund": {
+      "programme": [
+        {"id": "programm:Git.Git", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/dsc_config_test_eingabesatz_winget_pakete.txt (winget-ID Git.Git, Microsoft.WinGet/Package)"},
+        {"id": "programm:GitHub.cli", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/dsc_config_test_eingabesatz_winget_pakete.txt (winget-ID GitHub.cli)"},
+        {"id": "programm:Python.Python.3.12", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/dsc_config_test_eingabesatz_winget_pakete.txt (winget-ID Python.Python.3.12)"},
+        {"id": "programm:Gitleaks.Gitleaks", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/dsc_config_test_eingabesatz_winget_pakete.txt (winget-ID Gitleaks.Gitleaks)"},
+        {"id": "programm:Anthropic.ClaudeCode", "soll": "vorhanden", "quelle": "microsoft/winget-pkgs, manifests/a/Anthropic/ClaudeCode (winget-ID Anthropic.ClaudeCode)"}
+      ],
+      "pfade": []
+    },
+    "verbund": {
+      "programme": [
+        {"id": "programm:StablyAI.Orca", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv6/soll_zeilen_fakten.md:37 (winget-ID StablyAI.Orca am Hans02 exakt gemessen; Bedarf B_inventur.md:21,40)"},
+        {"id": "programm:Tailscale.Tailscale", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv6/soll_zeilen_fakten.md:38 (winget-ID Tailscale.Tailscale am Hans02 exakt gemessen; Bedarf gl25_mini_einrichtung.md:21-23, B_inventur.md:198)"},
+        {"id": "programm:OpenJS.NodeJS.LTS", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/dsc_config_test_eingabesatz_winget_pakete.txt (winget-ID OpenJS.NodeJS.LTS)"},
+        {"id": "befehl:codex", "soll": "vorhanden", "quelle": "docs/belege/pclast/gl25_mini_einrichtung.md:401 (npm install -g @openai/codex, %APPDATA%\\npm); docs/belege/rechnerverbund/rv6/messung_mini_razer.md Abschnitt c (shutil.which)"},
+        {"id": "befehl:opencode", "soll": "vorhanden", "quelle": "docs/belege/pclast/gl25_mini_einrichtung.md:452 (npm install -g @opencode/cli, %APPDATA%\\npm); docs/belege/rechnerverbund/rv6/messung_mini_razer.md Abschnitt c (shutil.which)"},
+        {"id": "befehl:pi", "soll": "vorhanden", "quelle": "docs/belege/pclast/gl25_mini_einrichtung.md:402 (npm install -g @earendil-works/pi-coding-agent, %APPDATA%\\npm); docs/belege/rechnerverbund/rv6/messung_mini_razer.md Abschnitt c (shutil.which)"},
+        {"id": "befehl:cswap", "soll": "vorhanden", "quelle": "docs/worker/routinen_ausserhalb.json:6 (KS_cswap_auto: cswap auto --once); docs/belege/rechnerverbund/rv6/messung_mini_razer.md Abschnitt c (shutil.which)"},
+        {"id": "befehl:pwsh", "soll": "vorhanden", "quelle": "scripts/runner_zustand.py:34 (PROGRAMME, pwsh); docs/belege/rechnerverbund/rv6/messung_mini_razer.md Abschnitt c (shutil.which)"},
+        {"id": "pypaket:requirements-worker.txt", "soll": "vorhanden", "quelle": "requirements-worker.txt"}
+      ],
+      "pfade": [
+        {"id": "pfad:otelcol", "art": "datei", "soll_aus": "scripts/otel_collector.py:_exe", "quelle": "scripts/otel_collector.py:196 (_exe: KS_OTELCOL_EXE vor Standardpfad); docs/belege/rechnerverbund/rv6/messung_mini_razer.md Abschnitt e (otelcol-contrib.exe am Mini und razer)"}
+      ],
+      "mcp": [
+        {"id": "mcp:fal", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/bestand_orca_mcp_list_nur_namen.txt (orca mcp list --environment local)"},
+        {"id": "mcp:blender", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/bestand_orca_mcp_list_nur_namen.txt"},
+        {"id": "mcp:comfy-mcp", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/bestand_orca_mcp_list_nur_namen.txt"},
+        {"id": "mcp:notion", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/bestand_orca_mcp_list_nur_namen.txt"},
+        {"id": "mcp:magnific-hans", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/bestand_orca_mcp_list_nur_namen.txt"},
+        {"id": "mcp:higgsfield", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/bestand_orca_mcp_list_nur_namen.txt"},
+        {"id": "mcp:magnific-job", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/bestand_orca_mcp_list_nur_namen.txt"}
+      ],
+      "routinen": [
+        {"id": "routine:KS-Herzschlag-Anmeldung", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/osquery_scheduled_tasks_ks.txt; am hans-mini ebenfalls vorhanden: docs/belege/4643_rechnerverbund/B_inventur.md 2.2 Zeile Geplante Aufgaben"},
+        {"id": "routine:KS_windows_exporter", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/osquery_scheduled_tasks_ks.txt; am hans-mini ebenfalls vorhanden: docs/belege/4643_rechnerverbund/B_inventur.md 2.2 Zeile Geplante Aufgaben"},
+        {"id": "routine:KS_lastwaechter", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/osquery_scheduled_tasks_ks.txt"},
+        {"id": "routine:KS_wartezeit", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/osquery_scheduled_tasks_ks.txt"},
+        {"id": "routine:KS_cswap_auto", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/osquery_scheduled_tasks_ks.txt"},
+        {"id": "routine:KS-Links-Dienst", "soll": "vorhanden", "quelle": "scripts/link_fuer_hans.py:67 (AUTOSTART_NAME = KS-Links-Dienst); Plan-Fassung 3, Karte RV-6"}
+      ],
+      "einstellungen": [
+        {"id": "einstellung:autoCompactWindow", "soll": 1000000, "ort": "%USERPROFILE%\\.claude\\settings.json", "quelle": "Uebergabe https://github.com/Hans-Henschel/kalter-stern/issues/4646#issuecomment-7791484735 (Wert von Hans02; Datei selbst nicht gelesen); Plan BAUPLAN_SYS-RECHNERVERBUND-01.md Karte RV-4 (c); RV-6 setzt sie"},
+        {"id": "einstellung:model_context_window", "soll": 1000000, "ort": "%ProgramData%/OpenAI/Codex/config.toml", "quelle": "Fund O7a; Plan BAUPLAN_SYS-RECHNERVERBUND-01_T6109.md E9 (Werte vom Haupt-Rechner)"},
+        {"id": "einstellung:model_auto_compact_token_limit", "soll": 850000, "ort": "%ProgramData%/OpenAI/Codex/config.toml", "quelle": "Fund O7a; Plan BAUPLAN_SYS-RECHNERVERBUND-01_T6109.md E9 (Werte vom Haupt-Rechner)"}
+      ],
+      "anmeldungen": [
+        {"id": "anmeldung:gh", "soll": "vorhanden", "pruefung": "nur Vorhanden-Pruefung (gh auth status: Exit und Abmelde-Text), nie Inhalt", "quelle": "docs/belege/4643_rechnerverbund/B_inventur.md 2.1 und 2.2 Zeile Anmeldungen"},
+        {"id": "anmeldung:claude", "soll": "vorhanden", "pruefung": "nur Vorhanden-Pruefung (claude auth status), nie Inhalt", "quelle": "docs/belege/rechnerverbund/rv6/abfrage_s0/ERGEBNIS.md, Tabelle"},
+        {"id": "anmeldung:codex", "soll": "vorhanden", "pruefung": "nur Vorhanden-Pruefung (codex login status), nie Inhalt", "quelle": "docs/belege/rechnerverbund/rv6/abfrage_s0/ERGEBNIS.md, Tabelle"},
+        {"id": "anmeldung:opencode", "soll": "vorhanden", "pruefung": "nur Vorhanden-Pruefung (opencode auth list --format json --standalone), nie Inhalt", "quelle": "docs/belege/rechnerverbund/rv6/abfrage_s0/ERGEBNIS.md, Tabelle"},
+        {"id": "anmeldung:pi", "soll": "vorhanden", "pruefung": "nur Vorhanden-Pruefung (pi auth check --provider openai-codex --json --no-refresh), nie Inhalt", "quelle": "docs/belege/rechnerverbund/rv6/abfrage_s0/ERGEBNIS.md, Tabelle"},
+        {"id": "anmeldung:agy", "soll": "vorhanden", "pruefung": "nur Vorhanden-Pruefung (agy login --status), nie Inhalt", "quelle": "docs/belege/rechnerverbund/rv6/abfrage_s0/ERGEBNIS.md, Tabelle"},
+        {"id": "anmeldung:tailscale", "soll": "vorhanden", "pruefung": "nur Vorhanden-Pruefung (tailscale status --json), nie Inhalt", "quelle": "docs/belege/rechnerverbund/rv6/abfrage_s0/ERGEBNIS.md, Tabelle"}
+      ],
+      "zusaetze": [
+        {"id": "runner:namen", "soll": "vorhanden", "quelle": "config/rechner.json (runner_test, runner_vortest, runner_gate, runner_org)"}
+      ],
+      "haken": [
+        {"id": "haken:codex", "soll": "vorhanden", "ort": "%ProgramData%/OpenAI/Codex/hooks.json", "auch_suchen_in": "codex_dateien", "erwartet_aus": "scripts/codex_haken_einrichten.py:ks_gruppen", "quelle": "docs/belege/rechnerverbund/t6109_bestand/ERGEBNIS.md S2, S3"}
+      ]
+    },
+    "server": {
+      "routinen": [
+        {"id": "routine:KS_prometheus", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/osquery_scheduled_tasks_ks.txt"},
+        {"id": "routine:KS_set_phase", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/osquery_scheduled_tasks_ks.txt"},
+        {"id": "routine:KS-Modell-Hinweise", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/osquery_scheduled_tasks_ks.txt"},
+        {"id": "routine:KS_cockpit_takt", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/osquery_scheduled_tasks_ks.txt"},
+        {"id": "routine:KS_cockpit_tafel", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/osquery_scheduled_tasks_ks.txt"},
+        {"id": "routine:KS_cockpit_glance", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/osquery_scheduled_tasks_ks.txt"}
+      ]
+    }
+  },
+  "rechner": {
+    "hans02": {
+      "rollen": ["worker"],
+      "ablage_ort": [
+        {"id": "ablage:worktrees", "soll": "D:/00_AI_Projekte/01_Bau_System/Bau_System.worktrees", "quelle": "docs/belege/4643_rechnerverbund/B_inventur.md 2.1 Zeile Orca-Projekte (Schalter KS_TICKET_WORKTREES, basis() in scripts/ticket_sitzung.py)"},
+        {"id": "ablage:fremd", "soll": "D:/00_AI_Projekte/01_Bau_System/Bau_System.fremd", "quelle": "docs/belege/4643_rechnerverbund/B_inventur.md 2.1 Zeile Orca-Projekte"}
+      ],
+      "pfade": [
+        {"id": "pfad:hauptklon", "art": "ordner", "soll": "D:/00_AI_Projekte/01_Bau_System/Bau_System", "quelle": "docs/belege/4643_rechnerverbund/B_inventur.md Zeile 46 (Hauptordner auf D: und G:, Soll nimmt D:); KS_SYSTEM_ORT ist der Elternordner D:/00_AI_Projekte/01_Bau_System, der Hauptklon liegt darunter als Bau_System"}
+      ],
+      "zusaetze": [
+        {"id": "routine:KS_kurzlebig", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/osquery_scheduled_tasks_ks.txt"}
+      ]
+    },
+    "hans-mini": {
+      "rollen": ["server", "worker"],
+      "ablage_ort": [
+        {"id": "ablage:worktrees", "soll": "C:/ks/Bau_System.worktrees", "quelle": "docs/belege/4643_rechnerverbund/B_inventur.md 2.2 Zeile Orca-Projekte/Pfade (orca worktree list --environment hans-mini)"},
+        {"id": "ablage:fremd", "soll": "C:/ks/Bau_System.fremd", "quelle": "docs/belege/4643_rechnerverbund/B_inventur.md 2.2 Zeile Orca-Projekte/Pfade"}
+      ],
+      "pfade": [
+        {"id": "pfad:hauptklon", "art": "ordner", "soll": "C:/ks/Bau_System", "quelle": "docs/belege/4643_rechnerverbund/B_inventur.md Zeile 65; Hauptplan BAUPLAN_SYS-RECHNERVERBUND-01.md Z7-Abnahme (Hauptklon C:/ks/Bau_System)"}
+      ],
+      "zusaetze": []
+    },
+    "razer": {
+      "rollen": ["worker"],
+      "ablage_ort": [
+        {"id": "ablage:worktrees", "soll": "C:/ks/Bau_System.worktrees", "quelle": "docs/belege/rechnerverbund/rv6/w5_messungen/ERGEBNIS_messungen_w5.md M7"},
+        {"id": "ablage:fremd", "soll": "C:/ks/Bau_System.fremd", "quelle": "docs/belege/rechnerverbund/rv6/w5_messungen/ERGEBNIS_messungen_w5.md M7"}
+      ],
+      "pfade": [
+        {"id": "pfad:hauptklon", "art": "ordner", "soll_aus": "config/rechner.json:klon", "quelle": "config/rechner.json razer.klon (RV-3-Daten, am Razer nie gemessen)"}
+      ],
+      "zusaetze": []
+    }
+  }
+}

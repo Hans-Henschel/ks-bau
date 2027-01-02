@@ -1,0 +1,28 @@
+{
+  "hinweis": "E1: zehn Release-Feeds, zwei Newsletter und drei HN-Probeabfragen. Die drei festen HN-Abfragen sind durch einen Endpunkt OHNE Suchvorgabe ersetzt. Bild/Creative-Feeds einzeln am 2026-11-15 geprueft: HTTP 200, gueltiges RSS mit Eintraegen; Einzelbilanz und Suchgrenzen in newsfeed.quellen_bericht.md. fal.ai/Replicate behalten: nicht leer, derzeit keine Kandidaten im 7-Tage-Erstfenster. Product Hunt aufgenommen auf Hans-Entscheid 2026-11-15: https://github.com/Hans-Henschel/kalter-stern/issues/1902#issuecomment-6896817380. Die drei Reddit-Feeds (LocalLLaMA, ClaudeAI, StableDiffusion) sind seit 2026-11-19 entfernt (#2585): Reddit hat die RSS-Feeds zum 2026-11-13 abgeschaltet; Messung 2026-11-19: www.reddit.com/r/LocalLLaMA/.rss und /new/.rss HTTP 404, old.reddit.com 302 auf die Anmeldung; Quelle: https://www.techrepublic.com/article/news-reddit-rss-public-api-shutdown/ und https://aiweekly.co/alerts/reddit-to-shut-rss-feeds-nov-13-close-public-api-by-march-2027. Ein Ersatz ohne Konto wurde nicht gefunden. Nur oeffentliche Feeds, keine Artikel-Seitenabrufe; Mindestabstand 70 s je Host auch bei der einmaligen Wiederholung (einschliesslich 429), danach Fehlerblock.",
+  "mindestabstand_host_s": {"www.producthunt.com": 70, "producthunt.com": 70},
+  "quellen": [
+    {"id": "anthropics/claude-code", "art": "feed", "url": "https://github.com/anthropics/claude-code/releases.atom"},
+    {"id": "openai/codex", "art": "feed", "url": "https://github.com/openai/codex/releases.atom"},
+    {"id": "anomalyco/opencode", "art": "feed", "url": "https://github.com/anomalyco/opencode/releases.atom"},
+    {"id": "aaif-goose/goose", "art": "feed", "url": "https://github.com/aaif-goose/goose/releases.atom"},
+    {"id": "OpenHands/OpenHands", "art": "feed", "url": "https://github.com/OpenHands/OpenHands/releases.atom"},
+    {"id": "google-gemini/gemini-cli", "art": "feed", "url": "https://github.com/google-gemini/gemini-cli/releases.atom"},
+    {"id": "earendil-works/pi", "art": "feed", "url": "https://github.com/earendil-works/pi/releases.atom"},
+    {"id": "agentclientprotocol/agent-client-protocol", "art": "feed", "url": "https://github.com/agentclientprotocol/agent-client-protocol/releases.atom"},
+    {"id": "modelcontextprotocol/modelcontextprotocol", "art": "feed", "url": "https://github.com/modelcontextprotocol/modelcontextprotocol/releases.atom"},
+    {"id": "a2aproject/A2A", "art": "feed", "url": "https://github.com/a2aproject/A2A/releases.atom"},
+    {"id": "Latent Space", "art": "feed", "url": "https://www.latent.space/feed"},
+    {"id": "TLDR AI", "art": "feed", "url": "https://tldr.tech/api/rss/ai"},
+    {"id": "HN-Algolia", "art": "hn", "url": "https://hn.algolia.com/api/v1/search_by_date"},
+    {"id": "Google", "art": "feed", "url": "https://blog.google/rss/"},
+    {"id": "Google DeepMind", "art": "feed", "url": "https://deepmind.google/blog/rss.xml"},
+    {"id": "OpenAI", "art": "feed", "url": "https://openai.com/news/rss.xml"},
+    {"id": "Higgsfield", "art": "feed", "url": "https://higgsfield.ai/blog/rss.xml"},
+    {"id": "Pika", "art": "feed", "url": "https://pika.art/blog/feed.xml"},
+    {"id": "fal.ai", "art": "feed", "url": "https://blog.fal.ai/rss/"},
+    {"id": "Replicate", "art": "feed", "url": "https://replicate.com/blog/rss"},
+    {"id": "Product Hunt", "art": "feed", "url": "https://www.producthunt.com/feed"},
+    {"id": "Product Hunt AI", "art": "feed", "url": "https://www.producthunt.com/feed?category=artificial-intelligence"}
+  ]
+}

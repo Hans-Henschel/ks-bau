@@ -1,0 +1,11 @@
+ok is never read, defined in scripts/hygiene_checks.py:3008
+_ is never read, defined in scripts/welle_stats_aggregator.py:566
+found_bauplan is never read, defined in _archive/plan/temp_reports/hygiene_watch_2026-05-28.py:33, _archive/plan/temp_reports/hygiene_watch_2026-05-28.py:40
+beobachten is only referenced in tests, defined in plan/auftrag_1882/soll/scripts/prompt_graph.py:925, plan/auftrag_1882/soll2/dist/claude/scripts/prompt_graph.py:954, plan/auftrag_1882/soll2/dist/codex/scripts/prompt_graph.py:954, plan/auftrag_1882/soll2/dist/opencode/scripts/prompt_graph.py:954, plan/auftrag_1882/soll2/scripts/prompt_graph.py:954
+_wert_erlaubt is never read, defined in plan/belege/903_classifier/e1p_skripte/form.py:26, scripts/classifier.py:74
+_LOCKS_ERR is never read, defined in scripts/_archive/backend_adapter.py:69, scripts/_archive/backend_adapter.py:72
+durchschnitt is never read, defined in scripts/bench/review/bench_v2/target_review_v2.py:49, scripts/bench/review/target_review.py:15
+sperre_zustand is only referenced in tests, defined in scripts/ci_testweg.py:545
+writes_protected_shell is never read, defined in scripts/hooks/_shell_write_scan.py:495
+list_main_docs is never read, defined in scripts/main_read.py:283
+schreibe_tor_prom is only referenced in tests, defined in scripts/tor_metrik.py:492

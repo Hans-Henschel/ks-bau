@@ -1,0 +1,333 @@
+groups:
+  - name: ks_prozessgruppen
+    # 15 s Auswertung laut Prometheus-Vorlage (IST-Recon 30.09.2026).
+    rules:
+      - record: ks:prozess_gruppe_info
+        # Elf disjunkte Namenmengen; Rest ist das Komplement ALLER zehn Namenmengen ohne Idle.
+        # Idle ist Windows-Leerlauf (19.69 Kerne gemessen am 2026-10-01), keine Last:
+        # Summe aller Gruppen = Gesamt ohne Idle.
+        # Quelle: Prozessnamen-Messung 2026-10-01; Hans-Entscheid: Rest sichtbar zerlegen.
+        # Python bleibt immer in tests_python, auch wenn rolle=bauer/pruefer/sonstiges.
+        # sum by entfernt Info-Metadaten, nicht die Prozess-ID; je Prozess genau 1.
+        expr: |
+          sum by (job, instance, process_id, process, gruppe, rolle, ks_skript) (
+            label_replace(windows_process_info{process="opencode"}, "gruppe", "opencode", "process", ".*")
+            or label_replace(windows_process_info{process="claude"}, "gruppe", "claude", "process", ".*")
+            or label_replace(windows_process_info{process=~"node|codex|agy|gemini.*"}, "gruppe", "modell_cli", "process", ".*")
+            or label_replace(label_replace(windows_process_info{process=~"python|python3",ks_rolle=~"tests|bauer|pruefer"}, "gruppe", "tests_python", "process", ".*"), "rolle", "$1", "ks_rolle", "(.*)")
+            or label_replace(label_replace(windows_process_info{process=~"python|python3",ks_rolle=""}, "gruppe", "tests_python", "process", ".*"), "rolle", "sonstiges", "process", ".*")
+            or label_replace(windows_process_info{process=~"MsMpEng|MpDefenderCoreService|NisSrv"}, "gruppe", "virenschutz", "process", ".*")
+            or label_replace(windows_process_info{process=~"vmmemWSL|vmmem|wsl|wslhost|wslservice|com\\.docker\\..*|Docker Desktop"}, "gruppe", "wsl_docker", "process", ".*")
+            or label_replace(windows_process_info{process=~"git|git-.*|powershell|pwsh|bash|sh|cmd|conhost|OpenConsole|WindowsTerminal"}, "gruppe", "git_shell", "process", ".*")
+            or label_replace(windows_process_info{process=~"svchost|System|Memory Compression|Registry|Secure System|csrss|smss|wininit|winlogon|services|lsass|dwm|explorer|RuntimeBroker|dllhost|WmiPrvSE|SearchIndexer|SearchHost|fontdrvhost|WUDFHost|sihost|taskhostw|ctfmon|StartMenuExperienceHost|ShellExperienceHost|TextInputHost|spoolsv|audiodg|SecurityHealthService|NVDisplay\\.Container|LsaIso|SystemSettings|ApplicationFrameHost|Widgets|backgroundTaskHost"}, "gruppe", "windows_system", "process", ".*")
+            or label_replace(windows_process_info{process=~"chrome|msedge|msedgewebview2|Notion|ms-teams|Discord|steamwebhelper|steam|Creative Cloud.*|Adobe.*|OneDrive.*|GoogleDriveFS|crashpad_handler"}, "gruppe", "browser_apps", "process", ".*")
+            or label_replace(windows_process_info{process=~"prometheus|grafana|grafana-server|windows_exporter|nssm"}, "gruppe", "monitoring", "process", ".*")
+            or label_replace(windows_process_info{process!~"Idle|opencode|claude|node|codex|agy|gemini.*|python|python3|MsMpEng|MpDefenderCoreService|NisSrv|vmmemWSL|vmmem|wsl|wslhost|wslservice|com\\.docker\\..*|Docker Desktop|git|git-.*|powershell|pwsh|bash|sh|cmd|conhost|OpenConsole|WindowsTerminal|svchost|System|Memory Compression|Registry|Secure System|csrss|smss|wininit|winlogon|services|lsass|dwm|explorer|RuntimeBroker|dllhost|WmiPrvSE|SearchIndexer|SearchHost|fontdrvhost|WUDFHost|sihost|taskhostw|ctfmon|StartMenuExperienceHost|ShellExperienceHost|TextInputHost|spoolsv|audiodg|SecurityHealthService|NVDisplay\\.Container|LsaIso|SystemSettings|ApplicationFrameHost|Widgets|backgroundTaskHost|chrome|msedge|msedgewebview2|Notion|ms-teams|Discord|steamwebhelper|steam|Creative Cloud.*|Adobe.*|OneDrive.*|GoogleDriveFS|crashpad_handler|prometheus|grafana|grafana-server|windows_exporter|nssm"}, "gruppe", "rest", "process", ".*")
+          )
+      - record: ks:gruppe_cpu_kerne
+        # 1m rate: 4 Stichproben bei 15s; glaettet kurze Spitzen (T6, Etappe 1).
+        expr: |
+          sum by (gruppe) (
+            sum by (job, instance, process_id, process) (rate(windows_process_cpu_time_total[1m]))
+            * on(job, instance, process_id, process) group_left(gruppe, rolle) ks:prozess_gruppe_info
+          )
+      - record: ks:gruppe_ram_bytes
+        expr: |
+          sum by (gruppe) (
+            sum by (job, instance, process_id, process) (windows_process_working_set_private_bytes)
+            * on(job, instance, process_id, process) group_left(gruppe, rolle) ks:prozess_gruppe_info
+          )
+      - record: ks:gruppe_anzahl
+        expr: sum by (gruppe) (ks:prozess_gruppe_info)
+      - record: ks:python_rolle_anzahl
+        expr: sum by (rolle) (ks:prozess_gruppe_info{gruppe="tests_python"})
+      # Python ohne ks_skript einmalig ueber den Eltern-Prozess benennen (eine Ebene,
+      # Hans-Entscheid 2026-10-01): (a) Eltern hat ks_skript -> "<eltern_skript> (Helfer)";
+      # (b) Eltern ist kein python/python3 -> "<eltern_process> (Helfer)"; (c) sonst
+      # "unbekannt". Join creating_process_id (Kind) = process_id (Eltern). Die Elternseite
+      # wird vorher auf ein Anzeige-Label reduziert und auf eindeutige eltern_pid gefiltert
+      # (PID-Wiederverwendung -> (c), kein many-to-many). Jedes Python-Kind zaehlt genau
+      # einmal: benannt ODER Helfer-Fall (a/b) ODER unbekannt (c), die Faelle sind disjunkt.
+      - record: ks:python_skript_anzahl
+        expr: |
+          sum by (ks_skript) (
+            windows_process_info{process=~"python|python3",ks_skript!=""}
+            or label_replace(
+              label_replace(windows_process_info{process=~"python|python3",ks_skript=""}, "eltern_pid", "$1", "creating_process_id", "(.*)")
+              * on (eltern_pid) group_left(eltern_anzeige)
+              (
+                (
+                  max by (eltern_pid, eltern_anzeige) (
+                    label_replace(label_replace(windows_process_info{process=~"python|python3",ks_skript!=""}, "eltern_pid", "$1", "process_id", "(.+)"), "eltern_anzeige", "$1 (Helfer)", "ks_skript", "(.+)")
+                    or label_replace(label_replace(windows_process_info{process!~"python|python3"}, "eltern_pid", "$1", "process_id", "(.+)"), "eltern_anzeige", "$1 (Helfer)", "process", "(.+)")
+                  )
+                )
+                and on (eltern_pid)
+                (
+                  count by (eltern_pid) (
+                    max by (eltern_pid, eltern_anzeige) (
+                      label_replace(label_replace(windows_process_info{process=~"python|python3",ks_skript!=""}, "eltern_pid", "$1", "process_id", "(.+)"), "eltern_anzeige", "$1 (Helfer)", "ks_skript", "(.+)")
+                      or label_replace(label_replace(windows_process_info{process!~"python|python3"}, "eltern_pid", "$1", "process_id", "(.+)"), "eltern_anzeige", "$1 (Helfer)", "process", "(.+)")
+                    )
+                  ) == 1
+                )
+              ),
+              "ks_skript", "$1", "eltern_anzeige", "(.+)"
+            )
+            or label_replace(
+              label_replace(windows_process_info{process=~"python|python3",ks_skript=""}, "eltern_pid", "$1", "creating_process_id", "(.*)")
+              unless on (eltern_pid)
+              (
+                (
+                  max by (eltern_pid, eltern_anzeige) (
+                    label_replace(label_replace(windows_process_info{process=~"python|python3",ks_skript!=""}, "eltern_pid", "$1", "process_id", "(.+)"), "eltern_anzeige", "$1 (Helfer)", "ks_skript", "(.+)")
+                    or label_replace(label_replace(windows_process_info{process!~"python|python3"}, "eltern_pid", "$1", "process_id", "(.+)"), "eltern_anzeige", "$1 (Helfer)", "process", "(.+)")
+                  )
+                )
+                and on (eltern_pid)
+                (
+                  count by (eltern_pid) (
+                    max by (eltern_pid, eltern_anzeige) (
+                      label_replace(label_replace(windows_process_info{process=~"python|python3",ks_skript!=""}, "eltern_pid", "$1", "process_id", "(.+)"), "eltern_anzeige", "$1 (Helfer)", "ks_skript", "(.+)")
+                      or label_replace(label_replace(windows_process_info{process!~"python|python3"}, "eltern_pid", "$1", "process_id", "(.+)"), "eltern_anzeige", "$1 (Helfer)", "process", "(.+)")
+                    )
+                  ) == 1
+                )
+              ),
+              "ks_skript", "unbekannt", "process", "(.*)"
+            )
+          )
+      - record: ks:python_skript_cpu_kerne
+        expr: |
+          sum by (ks_skript) (
+            sum by (job, instance, process_id, process) (rate(windows_process_cpu_time_total[1m]))
+            * on (job, instance, process_id, process) group_left(ks_skript)
+            (
+              windows_process_info{process=~"python|python3",ks_skript!=""}
+              or label_replace(
+                label_replace(windows_process_info{process=~"python|python3",ks_skript=""}, "eltern_pid", "$1", "creating_process_id", "(.*)")
+                * on (eltern_pid) group_left(eltern_anzeige)
+                (
+                  (
+                    max by (eltern_pid, eltern_anzeige) (
+                      label_replace(label_replace(windows_process_info{process=~"python|python3",ks_skript!=""}, "eltern_pid", "$1", "process_id", "(.+)"), "eltern_anzeige", "$1 (Helfer)", "ks_skript", "(.+)")
+                      or label_replace(label_replace(windows_process_info{process!~"python|python3"}, "eltern_pid", "$1", "process_id", "(.+)"), "eltern_anzeige", "$1 (Helfer)", "process", "(.+)")
+                    )
+                  )
+                  and on (eltern_pid)
+                  (
+                    count by (eltern_pid) (
+                      max by (eltern_pid, eltern_anzeige) (
+                        label_replace(label_replace(windows_process_info{process=~"python|python3",ks_skript!=""}, "eltern_pid", "$1", "process_id", "(.+)"), "eltern_anzeige", "$1 (Helfer)", "ks_skript", "(.+)")
+                        or label_replace(label_replace(windows_process_info{process!~"python|python3"}, "eltern_pid", "$1", "process_id", "(.+)"), "eltern_anzeige", "$1 (Helfer)", "process", "(.+)")
+                      )
+                    ) == 1
+                  )
+                ),
+                "ks_skript", "$1", "eltern_anzeige", "(.+)"
+              )
+              or label_replace(
+                label_replace(windows_process_info{process=~"python|python3",ks_skript=""}, "eltern_pid", "$1", "creating_process_id", "(.*)")
+                unless on (eltern_pid)
+                (
+                  (
+                    max by (eltern_pid, eltern_anzeige) (
+                      label_replace(label_replace(windows_process_info{process=~"python|python3",ks_skript!=""}, "eltern_pid", "$1", "process_id", "(.+)"), "eltern_anzeige", "$1 (Helfer)", "ks_skript", "(.+)")
+                      or label_replace(label_replace(windows_process_info{process!~"python|python3"}, "eltern_pid", "$1", "process_id", "(.+)"), "eltern_anzeige", "$1 (Helfer)", "process", "(.+)")
+                    )
+                  )
+                  and on (eltern_pid)
+                  (
+                    count by (eltern_pid) (
+                      max by (eltern_pid, eltern_anzeige) (
+                        label_replace(label_replace(windows_process_info{process=~"python|python3",ks_skript!=""}, "eltern_pid", "$1", "process_id", "(.+)"), "eltern_anzeige", "$1 (Helfer)", "ks_skript", "(.+)")
+                        or label_replace(label_replace(windows_process_info{process!~"python|python3"}, "eltern_pid", "$1", "process_id", "(.+)"), "eltern_anzeige", "$1 (Helfer)", "process", "(.+)")
+                      )
+                    ) == 1
+                  )
+                ),
+                "ks_skript", "unbekannt", "process", "(.*)"
+              )
+            )
+          )
+      - record: ks:python_skript_ram_bytes
+        expr: |
+          sum by (ks_skript) (
+            sum by (job, instance, process_id, process) (windows_process_working_set_private_bytes)
+            * on (job, instance, process_id, process) group_left(ks_skript)
+            (
+              windows_process_info{process=~"python|python3",ks_skript!=""}
+              or label_replace(
+                label_replace(windows_process_info{process=~"python|python3",ks_skript=""}, "eltern_pid", "$1", "creating_process_id", "(.*)")
+                * on (eltern_pid) group_left(eltern_anzeige)
+                (
+                  (
+                    max by (eltern_pid, eltern_anzeige) (
+                      label_replace(label_replace(windows_process_info{process=~"python|python3",ks_skript!=""}, "eltern_pid", "$1", "process_id", "(.+)"), "eltern_anzeige", "$1 (Helfer)", "ks_skript", "(.+)")
+                      or label_replace(label_replace(windows_process_info{process!~"python|python3"}, "eltern_pid", "$1", "process_id", "(.+)"), "eltern_anzeige", "$1 (Helfer)", "process", "(.+)")
+                    )
+                  )
+                  and on (eltern_pid)
+                  (
+                    count by (eltern_pid) (
+                      max by (eltern_pid, eltern_anzeige) (
+                        label_replace(label_replace(windows_process_info{process=~"python|python3",ks_skript!=""}, "eltern_pid", "$1", "process_id", "(.+)"), "eltern_anzeige", "$1 (Helfer)", "ks_skript", "(.+)")
+                        or label_replace(label_replace(windows_process_info{process!~"python|python3"}, "eltern_pid", "$1", "process_id", "(.+)"), "eltern_anzeige", "$1 (Helfer)", "process", "(.+)")
+                      )
+                    ) == 1
+                  )
+                ),
+                "ks_skript", "$1", "eltern_anzeige", "(.+)"
+              )
+              or label_replace(
+                label_replace(windows_process_info{process=~"python|python3",ks_skript=""}, "eltern_pid", "$1", "creating_process_id", "(.*)")
+                unless on (eltern_pid)
+                (
+                  (
+                    max by (eltern_pid, eltern_anzeige) (
+                      label_replace(label_replace(windows_process_info{process=~"python|python3",ks_skript!=""}, "eltern_pid", "$1", "process_id", "(.+)"), "eltern_anzeige", "$1 (Helfer)", "ks_skript", "(.+)")
+                      or label_replace(label_replace(windows_process_info{process!~"python|python3"}, "eltern_pid", "$1", "process_id", "(.+)"), "eltern_anzeige", "$1 (Helfer)", "process", "(.+)")
+                    )
+                  )
+                  and on (eltern_pid)
+                  (
+                    count by (eltern_pid) (
+                      max by (eltern_pid, eltern_anzeige) (
+                        label_replace(label_replace(windows_process_info{process=~"python|python3",ks_skript!=""}, "eltern_pid", "$1", "process_id", "(.+)"), "eltern_anzeige", "$1 (Helfer)", "ks_skript", "(.+)")
+                        or label_replace(label_replace(windows_process_info{process!~"python|python3"}, "eltern_pid", "$1", "process_id", "(.+)"), "eltern_anzeige", "$1 (Helfer)", "process", "(.+)")
+                      )
+                    ) == 1
+                  )
+                ),
+                "ks_skript", "unbekannt", "process", "(.*)"
+              )
+            )
+          )
+
+  - name: ks_lastsicht
+    # W-TESTGATE-LASTSICHT-1 (M1). 15 s Auswertung wie oben; Raten ueber 1m wie
+    # ks:gruppe_cpu_kerne (4 Stichproben, glaettet Spitzen). Keine neuen Collector-
+    # oder Scrape-Ziele; nur Verbindungen vorhandener Reihen. Keine unbegrenzten
+    # Labels: set (Sets), core (logische CPUs), volume (C:/D:/G:).
+    rules:
+      # Auslastung je logischer CPU (0..1), 1m-Rate.
+      - record: ks:cpu_kern_auslastung
+        expr: 1 - sum by (core) (rate(windows_cpu_time_total{mode="idle"}[1m]))
+      # Mittlere Latenz je Lese-/Schreibzugriff (Sekunden) auf C:/D:/G:, 1m-Fenster.
+      # Zaehler-Quotient: Mittelwert, kein Quantil; nicht je Testprozess.
+      - record: ks:datentraeger_lese_latenz_sekunden
+        expr: |
+          rate(windows_logical_disk_read_latency_seconds_total{volume=~"[CDG]:"}[1m])
+          / (rate(windows_logical_disk_reads_total{volume=~"[CDG]:"}[1m]) > 0)
+      - record: ks:datentraeger_schreib_latenz_sekunden
+        expr: |
+          rate(windows_logical_disk_write_latency_seconds_total{volume=~"[CDG]:"}[1m])
+          / (rate(windows_logical_disk_writes_total{volume=~"[CDG]:"}[1m]) > 0)
+
+  - name: ks_testbaum
+    # E1: zuerst Einzelrate, dann Modes summieren. Kein Prozessinfo-Join.
+    # Generation im 60-s-Fenster: keine Rate als gesicherte Messung anbieten.
+    rules:
+      - record: ks:testbaum_cpu_kerne
+        # Kanaele: scripts/runner_namen.py NAMEN_ERFASSUNG (GL5-E3, GL11-E2) | die
+        # Vortest-Runner zaehlen mit; der Regex hier ist Text, tests/test_runner_namen.py
+        # sichert den Gleichlauf. Konsequenz: ihr Lauf deckt ks:testlauf_aktiv.
+        expr: |
+          sum by (job, instance, ursprung, runner) (
+            rate(ks_testbaum_cpu_seconds_total{ursprung="ci",runner=~"ks-mini-test-1|ks-mini-test-2|ks-mini-test-3|ks-mini-test-4|ks-mini-test-5|ks-mini-test-6|ks-mini-vortest-1|ks-mini-vortest-2",mode=~"user|kernel"}[1m])
+          )
+          and on (job, instance, ursprung, runner)
+          (ks_testbaum_generation_zeitpunkt_seconds <= time() - 60)
+
+  - name: ks_gesamtlast
+    # 15 s Auswertung: prometheus.yml.vorlage:4-5; 1m-Rate wie lastsicht,
+    # glaettet kurze Spitzen. Keine neue Abtastung oder neues Scrape-Ziel.
+    rules:
+      # Gesamt-CPU in Prozent aller Kerne; Quelle: scripts/lastsicht.py:402-403.
+      - record: ks:host_cpu_prozent
+        expr: 100 * (1 - avg(rate(windows_cpu_time_total{mode="idle"}[1m])))
+      # 0/1; Mittel * 100 = Zeitanteil >90 %; Quelle: scripts/lastsicht.py:402-403.
+      - record: ks:host_cpu_ueber_90
+        expr: ks:host_cpu_prozent > bool 90
+      # Test-Prozess ODER CI >0.1 Kerne; fehlende Reihen = 0, Addition statt
+      # linksbevorzugtem or fuer die beiden Signale. Quellen:
+      # prometheus.yml.vorlage:32-36; ks_gruppen.rules.yml:234-240.
+      # GL25-R7: nur Job "windows" (Haupt-PC); die Reihen des Mini kommen ueber Job
+      # "windows_mini" und duerfen die Ruhe-Last des Haupt-PCs nicht ausblenden.
+      - record: ks:testlauf_aktiv
+        expr: ((count(windows_process_info{ks_rolle="tests"}) > bool 0 or vector(0)) + (sum(ks:testbaum_cpu_kerne{job="windows"}) > bool 0.1 or vector(0))) > bool 0
+      # Nur Minuten/Proben ohne erkannten Test, sonst Luecke; Quellen wie oben.
+      - record: ks:host_cpu_prozent_ruhe
+        expr: ks:host_cpu_prozent and on() (ks:testlauf_aktiv == 0)
+      # Commit / Limit (0..1), max entfernt Host-Labels ohne Summen-Doppelung;
+      # Quelle: docs/belege/gesamtlast/ausgangswert.md:10 (Live-GET).
+      - record: ks:speicher_commit_anteil
+        expr: max(windows_memory_committed_bytes) / max(windows_memory_commit_limit)
+
+  - name: ks_ohne_zuordnung
+    # GL-4a: Welcher Teil der CPU-Last wird von keinem Prozess erklaert?
+    # Auswertung wie ks_gesamtlast (Vorlage-Takt 15 s, kein eigenes interval).
+    # Rate-Fenster 1m: gleiches Fenster wie ks:host_cpu_prozent (ks_gesamtlast);
+    # Konsequenz: 4 Stichproben, kurze Spitzen werden geglaettet, die Zahlen
+    # hinken einer Last-Aenderung bis ca. 1 Minute nach.
+    # Reihenfolge zaehlt: Regeln einer Gruppe laufen nacheinander und lesen die
+    # eben berechneten Werte desselben Zeitpunkts.
+    rules:
+      # Alle belegten Kerne = Kernzahl - idle-Kerne (deckungsgleich mit ks:host_cpu_prozent).
+      # NICHT sum(mode!="idle"): im Exporter enthaelt "privileged" DPC- und
+      # Interrupt-Zeit schon, die Modi ueberlappen (live ca. +1,7 Prozentpunkte).
+      # Grenze: cpu- und process-Collector werden nicht im selben Moment gelesen
+      # (Messzeit-Versatz); die Differenz enthaelt dadurch etwas Rauschen.
+      - record: ks:cpu_gesamt_kerne
+        expr: scalar(count(windows_cpu_time_total{mode="idle"})) - sum(rate(windows_cpu_time_total{mode="idle"}[1m]))
+      # Summe aller sichtbaren Prozesse ohne den Windows-Leerlauf-Prozess "Idle"
+      # (process_id 0; er zaehlt freie Zeit, nicht Last) plus kurzlebige Prozesse
+      # aus GL-4b. Grenze: Kurzlebig ist eine Untergrenze (zwischen zwei Blicken
+      # Gestartetes fehlt); ohne die Reihe zaehlt der Teil 0 (or vector(0)).
+      - record: ks:cpu_prozesse_kerne
+        expr: sum(rate(windows_process_cpu_time_total{process!="Idle"}[1m])) + (sum(rate(ks_kurzlebig_cpu_seconds_total[1m])) or vector(0))
+      # Luecke in Kernen; nie negativ (Messzeit-Versatz oder Doppelzaehlung kann
+      # die Prozess-Summe kurz ueber die Gesamt-Summe heben).
+      - record: ks:cpu_ohne_zuordnung_kerne
+        expr: clamp_min(ks:cpu_gesamt_kerne - ks:cpu_prozesse_kerne, 0)
+      # Prozentpunkte der PC-Kapazitaet (Beispiel 4: PC 90 %, Prozesse 60 % -> 30).
+      # Kapazitaet = Anzahl logischer Kerne (eine idle-Reihe je Kern).
+      - record: ks:cpu_ohne_zuordnung_prozentpunkte
+        expr: 100 * ks:cpu_ohne_zuordnung_kerne / scalar(count(windows_cpu_time_total{mode="idle"}))
+      # Anteil an der Gesamt-LAST (nicht an der Kapazitaet): die "rund 37 %"-Groesse.
+      # Bei Gesamt = 0 liefert der Filter "> 0" keine Reihe statt Division durch 0.
+      - record: ks:cpu_ohne_zuordnung_anteil_prozent
+        expr: 100 * ks:cpu_ohne_zuordnung_kerne / (ks:cpu_gesamt_kerne > 0)
+
+  - name: ks_set_phase
+    # GL-23: Phase je Set aus ks_ram_bytes{set,art} und ks_ram_zuletzt_sekunden{set,art}
+    # (lastsicht.py, 15-s-Takt). "Laeuft" = Speicher der lebenden Plaetze > 0 UND Messung
+    # juenger als 120 s. Ein normal beendetes Werkzeug schreibt noch einen frischen Zeitstempel,
+    # aber Speicher 0 (tor_metrik.py, bytes=None entfernt den Platz) -> zaehlt nicht.
+    # Ein abgestuerztes Werkzeug laesst Speicher > 0 stehen, die Zeit steht -> nach 120 s 0.
+    # Aktiv-Fenster 120 s = 8 Takte (IST: Luecke bis 78 s gemessen). Vorrang = hoechster Code.
+    rules:
+      - record: ks:set_phase_code
+        expr: |
+          max by (set) (
+              (ks_ram_bytes{art="graph"}       > bool 0) * (ks_ram_zuletzt_sekunden{art="graph"}       > bool (time() - 120)) * 1
+           or (ks_ram_bytes{art="cli_adapter"} > bool 0) * (ks_ram_zuletzt_sekunden{art="cli_adapter"} > bool (time() - 120)) * 2
+           or (ks_ram_bytes{art="gegencheck"}  > bool 0) * (ks_ram_zuletzt_sekunden{art="gegencheck"}  > bool (time() - 120)) * 3
+           or (ks_ram_bytes{art="build"}       > bool 0) * (ks_ram_zuletzt_sekunden{art="build"}       > bool (time() - 120)) * 4
+           or (ks_ram_bytes{art="landen"}      > bool 0) * (ks_ram_zuletzt_sekunden{art="landen"}      > bool (time() - 120)) * 5
+          )
+      - record: ks:set_inaktiv_sekunden
+        expr: time() - max by (set) (ks_ram_zuletzt_sekunden)
+      # Alle Sets mit irgendeinem Signal (Quelle der Dashboard-Variable "Set").
+      - record: ks:set_bekannt
+        expr: |
+          group by (set) (ks_ram_zuletzt_sekunden)
+          or group by (set) (ks_set_wartet_auf_hans)
+          or group by (set) (ks_set_ci_laeuft)
+      # Quelle der Tabelle "Phase jetzt": Code 0-5 wo es eine RAM-Messung gibt, sonst 9
+      # (= "Nicht gemessen"; kein erfundenes "Ruhend" fuer Sets nur mit Wartet-/CI-Signal).
+      # Steht nach ks:set_bekannt und ks:set_inaktiv_sekunden (Regeln einer Gruppe laufen der Reihe nach).
+      - record: ks:set_phase_jetzt
+        expr: |
+          ks:set_phase_code
+          or on(set) (9 * (ks:set_bekannt unless on(set) ks:set_inaktiv_sekunden))

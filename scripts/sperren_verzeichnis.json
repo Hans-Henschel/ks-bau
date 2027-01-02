@@ -1,0 +1,2183 @@
+{
+  "version": 1,
+  "_hinweis": "Verzeichnis der 43 Sperren und ihrer Durchsetzer. Gelesen von scripts/sperren_abgleich.py und Menschen. Quelle: Sperren-Entwurf aus der Werkstatt; Fundstellen und Einstellungen für ks-bau angepasst, Ticket #5569.",
+  "sperren": [
+    {
+      "kennung": "loeschen",
+      "einordnung": true,
+      "sperre": "Versionierte Dateien werden verschoben, nicht gelöscht; echtes Löschen braucht Hans’ Go.",
+      "deckung": "teil",
+      "wirkung": "blockt",
+      "durchsetzer": [
+        {
+          "marke": "Haken Claude",
+          "datei": "scripts/hooks/einordnung_waechter.py",
+          "symbol": "main()",
+          "starter": "scripts/hooks/einordnung_waechter.sh",
+          "zusatz": "Muster `loeschen`"
+        },
+        {
+          "marke": "CI",
+          "datei": "scripts/schrumpf_pruefung.py",
+          "symbol": "pruefe()",
+          "job": "ks-gate",
+          "zusatz": "Löschung nur ab 101 Zeilen im festen Umfang"
+        },
+        {
+          "marke": "Graph",
+          "datei": "scripts/graph_prototype_w_graph2.py",
+          "symbol": "_regel_diff_befund()",
+          "zusatz": "nur Regel-Pfade"
+        }
+      ],
+      "melder": [],
+      "luecke": "erkennt nur versionierte Dateien des eigenen Repos und feste Löschwörter; `git clean` und Löschen aus Python nicht; bei eigenem Fehler läuft der Befehl durch; andere Werkzeuge (Codex, OpenCode, Pi, Antigravity) haben diesen Wächter nicht",
+      "tests": [
+        "tests/test_einordnung_waechter.py",
+        "tests/test_schrumpf_pruefung.py"
+      ],
+      "saetze": [
+        "51738d34f5e0",
+        "8103893a85fb",
+        "1cc56ec4beab",
+        "057b05a241a2"
+      ]
+    },
+    {
+      "kennung": "schnitt-ueber-50",
+      "sperre": "Eine Regel-, Rollen- oder Skill-Datei wird nicht um mehr als die Hälfte gekürzt, ohne Hans’ Go.",
+      "deckung": "teil",
+      "wirkung": "blockt",
+      "durchsetzer": [
+        {
+          "marke": "CI",
+          "datei": "scripts/schrumpf_pruefung.py",
+          "symbol": "pruefe()",
+          "job": "ks-gate",
+          "zusatz": "Job `ks-gate`"
+        },
+        {
+          "marke": "Graph",
+          "datei": "scripts/graph_prototype_w_graph2.py",
+          "symbol": "_regel_diff_befund()"
+        }
+      ],
+      "melder": [],
+      "luecke": "Dateien bis 100 Zeilen, `.claude/`, Skills und Nicht-Python-Hooks fallen heraus; im CI genügt die Zeile `Schrumpf-gewollt`, Hans’ Go wird nicht verlangt",
+      "tests": [
+        "tests/test_schrumpf_pruefung.py"
+      ],
+      "saetze": [
+        "ee979dc10449"
+      ]
+    },
+    {
+      "kennung": "kern_regel_pfad",
+      "einordnung": true,
+      "sperre": "Kern, Regeln, Skills, Rollen und Hooks werden bei Tafel `h4` = `an` nur mit Hans’ Go geändert.",
+      "deckung": "teil",
+      "wirkung": "blockt",
+      "durchsetzer": [
+        {
+          "marke": "Haken Claude",
+          "datei": "scripts/hooks/einordnung_waechter.py",
+          "symbol": "_h4_nicht_an()",
+          "zusatz": "Muster `kern_regel_pfad`"
+        },
+        {
+          "marke": "Graph",
+          "datei": "scripts/graph_starter.py",
+          "symbol": "_vorflug_regel_draft()"
+        },
+        {
+          "marke": "Graph",
+          "datei": "scripts/graph_prototype_w_graph2.py",
+          "symbol": "abschluss_node()"
+        }
+      ],
+      "melder": [],
+      "luecke": "die Pfadliste nennt 27 von 168 aktiven Regel-Dateien; bei eigenem Fehler läuft die Änderung durch; kein CI-Gegenstück; Wächter, Graph und Schrumpf-Prüfung führen drei verschiedene Pfadlisten; der Vorflug sieht nur Pfade im Block „Berührte Dateien“; andere Werkzeuge ohne Wächter",
+      "tests": [
+        "tests/test_einordnung_waechter.py",
+        "tests/test_graph_halte_tafel_regel_t3056.py"
+      ],
+      "saetze": [
+        "969561d872c5",
+        "e5d9c90bef81",
+        "00daab44ff62",
+        "ea3eb5b2696c",
+        "47ae192ee90f"
+      ]
+    },
+    {
+      "kennung": "regel-entwurf-zuerst",
+      "sperre": "Eine Änderung an Kern, Regeln, Skills, Rollen oder Hooks liegt erst als Entwurf mit Diff vor und wird gegengeprüft, auch bei `h4` = `semi` oder `aus`.",
+      "deckung": "teil",
+      "wirkung": "blockt",
+      "durchsetzer": [
+        {
+          "marke": "Skript",
+          "datei": "scripts/ticket_sitzung.py",
+          "symbol": "_audit_regel_papier()",
+          "zusatz": "Regel-Papier muss dem letzten Audit gleichen"
+        },
+        {
+          "marke": "Graph",
+          "datei": "scripts/graph_starter.py",
+          "symbol": "_vorflug_regel_draft()",
+          "zusatz": "bei `semi` und `aus` nur Protokoll-Zeile"
+        }
+      ],
+      "melder": [],
+      "luecke": "ohne Audit-Inventar prüft `landen` Regel-Papier nicht; nichts prüft, ob vor der Änderung ein Entwurf vorlag; der Graph schreibt bei `semi`/`aus` `GEGENCHECK_ENTFAELLT`",
+      "tests": [
+        "tests/test_ticket_sitzung.py",
+        "tests/test_graph_halte_tafel_regel_t3056.py"
+      ],
+      "saetze": [
+        "d58d95b4a681",
+        "3460e1eb3a3c",
+        "655a3696962f",
+        "11af42ae91fd"
+      ]
+    },
+    {
+      "kennung": "halt-anhalten",
+      "sperre": "Steht ein Halt auf `an`, wartet das Set auf Hans’ ausdrückliches Wort; Schweigen und der Denk-Modus ersetzen es nicht.",
+      "deckung": "teil",
+      "wirkung": "blockt",
+      "durchsetzer": [
+        {
+          "marke": "Haken Claude",
+          "datei": "scripts/hooks/einordnung_waechter.py",
+          "symbol": "main()",
+          "zusatz": "nur Löschung, gelistete Kern-/Regel-Pfade, Ziel-Karte"
+        }
+      ],
+      "melder": [],
+      "luecke": "für alle anderen Halte prüft nichts, ob die Sitzung wirklich anhält oder die Protokoll-Zeile schreibt; die Stellung liest `wirksam()` in `scripts/halte_tafel.py`, unlesbar gilt als `an`",
+      "tests": [
+        "tests/test_einordnung_waechter.py",
+        "tests/test_halte_tafel.py"
+      ],
+      "saetze": [
+        "1a69bd707fcd",
+        "5829d807415d",
+        "d53510af76b6"
+      ]
+    },
+    {
+      "kennung": "feste-halte-ohne-schalter",
+      "sperre": "Halt (2), echte Mehrdeutigkeit und die Ziel-Karten-Abnahme lassen sich nicht abschalten.",
+      "deckung": "ja",
+      "wirkung": "blockt",
+      "durchsetzer": [
+        {
+          "marke": "Skript",
+          "datei": "scripts/halte_tafel.py",
+          "symbol": "_schluessel_pruefen()",
+          "zusatz": "feste Schlüssel in `FESTE_SCHLUESSEL`"
+        }
+      ],
+      "melder": [],
+      "luecke": "keine beim Lesen gefunden; „Halt“ im Chat hat keinen Schlüssel",
+      "tests": [
+        "tests/test_halte_tafel.py",
+        "tests/test_halte_tafel_protokoll.py"
+      ],
+      "saetze": [
+        "8a5191d69c27"
+      ]
+    },
+    {
+      "kennung": "schalter-nur-hans",
+      "sperre": "Die Stellung der Halte-Schalter setzt nur Hans.",
+      "deckung": "teil",
+      "wirkung": "blockt",
+      "durchsetzer": [
+        {
+          "marke": "Skript",
+          "datei": "scripts/vertretung_schalter.py",
+          "symbol": "_uac()",
+          "zusatz": "nur `vertretung`"
+        },
+        {
+          "marke": "Haken Claude",
+          "datei": ".claude/settings.json",
+          "deny": [
+            "Bash(*vertretung_schalter.py an*)",
+            "Bash(*vertretung_schalter.py aus*)",
+            "Bash(*vertretung_schalter an*)",
+            "Bash(*vertretung_schalter aus*)"
+          ],
+          "zusatz": "nur `vertretung`; vier Einträge, Name hier gekürzt"
+        }
+      ],
+      "melder": [],
+      "luecke": "`cmd_setzen()` in `scripts/halte_tafel.py` prüft Form, Wortlaut und Fundort, nicht wer setzt",
+      "tests": [
+        "tests/test_vertretung_schalter.py",
+        "tests/test_halte_tafel.py"
+      ],
+      "saetze": [
+        "19dd731bbb95"
+      ]
+    },
+    {
+      "kennung": "zugangsdaten-nicht-anfassen",
+      "sperre": "Schlüssel-Dateien, Anmeldungen und Konten fasst nur Hans an: nicht öffnen, kopieren, ausgeben, weitergeben oder anlegen.",
+      "deckung": "teil",
+      "wirkung": "blockt",
+      "durchsetzer": [
+        {
+          "marke": "Haken Claude",
+          "datei": ".claude/settings.json",
+          "deny": [
+            "Read(.env)",
+            "Read(**/.env)",
+            "Read(.env.*)",
+            "Read(**/.env.*)",
+            "Read(*.key)",
+            "Read(**/*.key)",
+            "Read(//g/config.txt)",
+            "Read(~/.pi/agent/auth.json)"
+          ],
+          "zusatz": "acht Einträge, erzeugt aus `scripts/hooks/deny_policy.json`"
+        },
+        {
+          "marke": "Haken andere",
+          "datei": "scripts/hooks/opencode_gate_adapter.py",
+          "symbol": "_check_read()",
+          "zusatz": "nur Lese-Werkzeug"
+        },
+        {
+          "marke": "Haken andere",
+          "datei": "scripts/hooks/pi_gate_adapter.py",
+          "symbol": "_secret_treffer()",
+          "zusatz": "Lesen und Shell"
+        },
+        {
+          "marke": "Haken andere",
+          "datei": "scripts/hooks/agy_gate_adapter.py",
+          "symbol": "_pruefe_lesen()",
+          "zusatz": "nur Lese-Werkzeuge"
+        },
+        {
+          "marke": "CI",
+          "datei": "scripts/ks_gate.py",
+          "symbol": "main()",
+          "job": "ks-gate",
+          "zusatz": "Datei-Namen"
+        },
+        {
+          "marke": "CI",
+          "datei": ".github/workflows/ks-bau-pruefung.yml",
+          "job": "gitleaks",
+          "zusatz": "Inhalte"
+        }
+      ],
+      "melder": [],
+      "luecke": "in Claude, OpenCode und Antigravity nur das Lese-Werkzeug, nicht die Shell; Codex ohne Schutz; übrige Anmeldungen, SSH, AWS, Azure fehlen; Ausgeben, Weitergeben und Konto anlegen erkennt nichts; ob die Haken der anderen Werkzeuge auf jedem Rechner eingehängt sind, ist ungeprüft (Codex liest sie aus der Benutzer-Datei)",
+      "tests": [
+        "tests/test_mainfolder.py",
+        "tests/test_vortest_hook.py",
+        "tests/test_pi_gate_adapter_shell.py"
+      ],
+      "saetze": [
+        "b0be386045d4",
+        "bd140c46de2f",
+        "668a011ad111"
+      ]
+    },
+    {
+      "kennung": "geheimnis-nicht-ans-modell",
+      "sperre": "Kein Geheimnis geht in einen Prompt an ein Modell oder aus dessen Antwort weiter.",
+      "deckung": "teil",
+      "wirkung": "blockt",
+      "durchsetzer": [
+        {
+          "marke": "Skript",
+          "datei": "scripts/cli_adapter.py",
+          "symbol": "papier_stoff()",
+          "zusatz": "nur Pfadname, nur mit `--papier-datei`"
+        }
+      ],
+      "melder": [],
+      "luecke": "kein Riegel über den Inhalt von Prompt oder Antwort; der Kopf von `scripts/cli_adapter.py` sagt „kein Geheimnis-Riegel mehr“, die Regeln beschreiben ihn noch",
+      "tests": [
+        "tests/test_gegencheck.py"
+      ],
+      "saetze": [
+        "93ee8467f4da"
+      ]
+    },
+    {
+      "kennung": "hauptordner-hand-edit",
+      "sperre": "Der Hauptordner und die Grundkopien der Fremd-Projekte werden nie von Hand geändert.",
+      "deckung": "teil",
+      "wirkung": "blockt",
+      "durchsetzer": [
+        {
+          "marke": "Haken Claude",
+          "datei": "scripts/hooks/mainfolder_protect_block.py",
+          "starter": "scripts/hooks/mainfolder_protect_block.sh",
+          "symbol": "main()",
+          "zusatz": "Prüf-Kern `scripts/hooks/checks/mainfolder.py`"
+        },
+        {
+          "marke": "Haken Claude",
+          "datei": ".claude/settings.json",
+          "deny": [
+            "Edit(//**/01_Bau_System/Bau_System/**)",
+            "Edit(//**/kalter-stern/_haupt/**)"
+          ]
+        },
+        {
+          "marke": "Haken andere",
+          "datei": "scripts/hooks/codex_gate_adapter.py",
+          "symbol": "main()",
+          "zusatz": "derselbe Kern"
+        },
+        {
+          "marke": "Haken andere",
+          "datei": "scripts/hooks/opencode_gate_adapter.py",
+          "symbol": "main()",
+          "zusatz": "derselbe Kern"
+        },
+        {
+          "marke": "Haken andere",
+          "datei": "scripts/hooks/pi_gate_adapter.py",
+          "symbol": "_mainfolder_urteil()",
+          "zusatz": "derselbe Kern"
+        },
+        {
+          "marke": "Haken andere",
+          "datei": "scripts/hooks/agy_gate_adapter.py",
+          "symbol": "pruefe()",
+          "zusatz": "derselbe Kern"
+        },
+        {
+          "marke": "Skript",
+          "datei": "scripts/build.py",
+          "symbol": "mainfolder_error()"
+        },
+        {
+          "marke": "Skript",
+          "datei": "scripts/welle_merge.py",
+          "symbol": "pr_landen()",
+          "zusatz": "landet nicht bei geänderten Dateien im Hauptordner"
+        }
+      ],
+      "melder": [],
+      "luecke": "der Shell-Weg lässt bei eigenem Fehler durch; NotebookEdit ist nicht im Matcher; Schreiben aus einem laufenden Programm oder Test erkennt der Haken nicht; ob die Shell-Muster jeden Weg decken, ist ungeprüft",
+      "tests": [
+        "tests/test_mainfolder.py",
+        "tests/test_bau_system_sperre.py",
+        "tests/test_build.py",
+        "tests/test_welle_merge_kern_schalter.py"
+      ],
+      "saetze": [
+        "0abf9d659106",
+        "65869a95efe1",
+        "d094e1296ca0",
+        "24a9621e0d90",
+        "d4795e9cc69b",
+        "921f8d306dfd",
+        "bc17a2a00f86",
+        "5e2be4db499c",
+        "84230a22aba9",
+        "fe5682fb3e2a",
+        "93df8bf3bc7a"
+      ]
+    },
+    {
+      "kennung": "ziel_karte_feld",
+      "einordnung": true,
+      "sperre": "Kernziele und Ziel-Karten-Felder ändert nur Hans.",
+      "deckung": "teil",
+      "wirkung": "blockt",
+      "durchsetzer": [
+        {
+          "marke": "Haken Claude",
+          "datei": "scripts/hooks/einordnung_waechter.py",
+          "symbol": "_ziel_karte_text()",
+          "zusatz": "Muster `ziel_karte_feld`"
+        },
+        {
+          "marke": "Haken Claude",
+          "datei": "scripts/hooks/einordnung_waechter.py",
+          "symbol": "_go_pruefen()",
+          "zusatz": "Go-Zeile mit Kommentar"
+        }
+      ],
+      "melder": [],
+      "luecke": "nur Edit/Write an `.md`-Dateien; Shell-Schreiben, Erst-Entwurf und Karten in Ticket-Texten nicht; bei eigenem Fehler läuft die Änderung durch; kein CI-Gegenstück; andere Werkzeuge ohne Wächter",
+      "tests": [
+        "tests/test_einordnung_waechter.py"
+      ],
+      "saetze": [
+        "7fe79ce3884c",
+        "16c81388f3e9",
+        "026720cf7def"
+      ]
+    },
+    {
+      "kennung": "beispiele-abgenommen-unveraendert",
+      "sperre": "Abgenommene Beispiele und ihre Tests werden nicht ohne neue Abnahme geändert oder entfernt.",
+      "deckung": "teil",
+      "wirkung": "blockt",
+      "durchsetzer": [
+        {
+          "marke": "Skript",
+          "datei": "scripts/beispiel_vergleich.py",
+          "symbol": "_beispiel_vergleich()",
+          "zusatz": "beim Landen, gerufen von `_beispiele_pruefen()`"
+        }
+      ],
+      "melder": [],
+      "luecke": "nur beim Landen über das Skript; ob `--beispiele-hans-go` wirklich Hans’ Wort trägt, prüft nichts",
+      "tests": [
+        "tests/test_beispiel_vergleich_fremdrepo.py",
+        "tests/test_landen_beispiele_tafel_t3177.py"
+      ],
+      "saetze": [
+        "a9a9a19a320a"
+      ]
+    },
+    {
+      "kennung": "beispiele-im-auftrag",
+      "sperre": "Der Bau-Auftrag trägt die abgenommenen Beispiele wörtlich und schreibgeschützt.",
+      "deckung": "teil",
+      "wirkung": "blockt",
+      "durchsetzer": [
+        {
+          "marke": "Skript",
+          "datei": "scripts/brief_preflight.py",
+          "symbol": "self_check()",
+          "zusatz": "Punkt 19, Exit 2"
+        }
+      ],
+      "melder": [],
+      "luecke": "läuft nur auf Aufruf; im Graphen nur für neu abgeleitete Rundenbriefe",
+      "tests": [
+        "tests/test_brief_preflight_l6.py",
+        "tests/test_graph_e13_rundenbrief_preflight.py"
+      ],
+      "saetze": [
+        "6f534613a952",
+        "9f79f9378e54"
+      ]
+    },
+    {
+      "kennung": "beispiele-im-audit-geprueft",
+      "sperre": "Der Audit-Auftrag nennt die geltenden Beispiele, und der Prüfer bewertet jedes.",
+      "deckung": "keine",
+      "wirkung": "keins",
+      "durchsetzer": [],
+      "melder": [],
+      "luecke": "kein Werkzeug prüft, ob der Audit-Auftrag die Beispiele trägt und der Prüfer sie bewertet",
+      "tests": [],
+      "saetze": [
+        "959867062cb6"
+      ],
+      "beispiel": "Ein Audit-Auftrag ohne die abgenommenen Beispiele geht heute unbemerkt durch."
+    },
+    {
+      "kennung": "beispiel-test-geprueft",
+      "sperre": "Jeden Beispiel-Test lesen zwei Prüfer aus zwei Familien, bevor er vorgelegt wird.",
+      "deckung": "keine",
+      "wirkung": "keins",
+      "durchsetzer": [],
+      "melder": [],
+      "luecke": "die Prüf-Art `beispiel` gibt es (`PRUEF_ART_VERHALTEN` in `scripts/gegencheck.py`), den Aufruf erzwingt nichts",
+      "tests": [],
+      "saetze": [
+        "d79dbd258e7c"
+      ],
+      "beispiel": "Ein Beispiel-Test wird vorgelegt, ohne dass ein Prüfer ihn las; nichts meldet es."
+    },
+    {
+      "kennung": "uncommittete-arbeit-verwerfen",
+      "sperre": "Uncommittete Arbeit wird nicht mit `git restore`, `git checkout <datei>`, `git reset --hard` oder `git stash` weggeworfen.",
+      "deckung": "teil",
+      "wirkung": "blockt",
+      "durchsetzer": [
+        {
+          "marke": "Haken Claude",
+          "datei": "scripts/hooks/stash_block.py",
+          "symbol": "main()",
+          "zusatz": "schreibendes `git stash`; zustandsabhängig `reset --hard`, `clean -f`, `checkout -f`, `switch -f`/`--discard-changes`, `restore` auf den Arbeitsstand, `checkout` auf mehrere Dateien oder Ordner, `worktree remove`"
+        },
+        {
+          "marke": "Haken andere",
+          "datei": "scripts/hooks/codex_gate_adapter.py",
+          "symbol": "_check_bash()",
+          "zusatz": "schreibendes `git stash`; zustandsabhängig `reset --hard`, `clean -f`, `checkout -f`, `switch -f`/`--discard-changes`, `restore` auf den Arbeitsstand, `checkout` auf mehrere Dateien oder Ordner, `worktree remove`"
+        },
+        {
+          "marke": "Haken andere",
+          "datei": "scripts/hooks/opencode_gate_adapter.py",
+          "symbol": "_check_bash()",
+          "zusatz": "schreibendes `git stash`; zustandsabhängig `reset --hard`, `clean -f`, `checkout -f`, `switch -f`/`--discard-changes`, `restore` auf den Arbeitsstand, `checkout` auf mehrere Dateien oder Ordner, `worktree remove`"
+        },
+        {
+          "marke": "Haken andere",
+          "datei": "scripts/hooks/pi_gate_adapter.py",
+          "symbol": "_shell_urteil()",
+          "zusatz": "schreibendes `git stash`; zustandsabhängig `reset --hard`, `clean -f`, `checkout -f`, `switch -f`/`--discard-changes`, `restore` auf den Arbeitsstand, `checkout` auf mehrere Dateien oder Ordner, `worktree remove`"
+        },
+        {
+          "marke": "Haken andere",
+          "datei": "scripts/hooks/agy_gate_adapter.py",
+          "symbol": "_pruefe_shell()",
+          "zusatz": "schreibendes `git stash`; zustandsabhängig `reset --hard`, `clean -f`, `checkout -f`, `switch -f`/`--discard-changes`, `restore` auf den Arbeitsstand, `checkout` auf mehrere Dateien oder Ordner, `worktree remove`"
+        }
+      ],
+      "melder": [],
+      "luecke": "Frei bleiben einzelne Dateien per `checkout`, Ordner in Variablen, Aliase, Skripte und `rm`/`rm -rf`. `restore --staged` ohne `--worktree` bleibt frei, auch wenn dabei die Vormerkung verloren geht. Auch ein wörtliches `cd` in einen noch nicht vorhandenen Ordner bleibt unbestimmbar (der Ordner kann vorher in derselben Zeile entstehen). Claude und die vier Adapter prüfen die sieben Verwerf-Befehle nur in bestimmbaren Git-Bäumen, mit Git-Glob-/Magic-Pfaden und tatsächlichen Datei-Konflikten statt bloß gleichnamigen Ordnern; Bei bestimmbarem Ziel zählt nur davon abweichender ungesicherter Arbeitsinhalt bzw. eine tatsächlich überschriebene, davon abweichende Vormerkung; quellgleiche unversionierte Dateien zählen nicht. Pfad-checkout ohne Stand lässt auch mit `-f` die Vormerkung stehen; Overlay-checkout (Standard) und `restore --overlay` lassen Dateien stehen, die die Quelle nicht führt. Ein neuer vorgemerkter Submodul-Stand zählt auch ohne Rekursion; Submodul-Inhalt nur mit `--recurse-submodules` oder bei `worktree remove`. Unversionierter Inhalt wird mit Git-Zeilenende-Umwandlung und gebündelten Prüfsummen verglichen. Pfadvergleich folgt `core.ignorecase`, Vergleiche bleiben trotz `diff.relative` wurzelbezogen. Bestehende wörtliche Sonderzeichen-Ordner, `~`, Shell-Einsetzungen, PowerShell-Kurznamen/-wd/Kontrollblöcke/CRLF und Text-Pipelines in Shells werden erkannt. Nachrichten, zitierte Heredocs und maskierte Einsetzungen bleiben Text; PowerShell-Backticks sind keine Einsetzung. Eingaben an eine Shell mit Skript-Datei sind nur mit `-s` Befehlstext. Nicht aufgelöst werden Dateipfade aus Variablen oder Einsetzungen und Verwerfen hinter `xargs`/`find -exec`; vollständige Shell-Grammatik bleibt außerhalb. OpenCode verwendet bei cmd und unbekannter Shell Bash als beste Näherung: einfache Befehle ohne Ordnerwechsel werden richtig gelesen, cmd-eigene und unbekannte Shell-Grammatik bleiben ungedeckt. Frühere Schreibbefehle wie `git commit` werden nicht simuliert. Bedingtes `cd` ohne sicheren Folgeordner bleibt unbestimmbar. Ein Verwerfen-Kernausfall hält bei Pi und OpenCode sichtbar an; Claude und Codex melden per additionalContext und lassen durch. Antigravity lässt durch und meldet nur im Protokoll (stderr), nicht an den Agenten. Ein Teilfehler hebt bereits belegten Verlust nicht auf. Stash-Ausfälle bleiben W13-B1. Geparkte Restfälle: Repo ohne ersten Commit; nicht lesbarer clean-Ordner; submodule.recurse; Ordner statt Datei bei restore .; PowerShell-Zuweisung und Komma-Liste ohne Leerzeichen; Zweig und Ordner gleichen Namens; bedingtes cd (test/if/else/case, Hintergrund-Kette); clean-Pfade vor --; Verwerfen in Funktionen; eben geholter Stand in Einsetzungen; PowerShell-Einsetzung im Here-String und Set-Location -ErrorAction Stop X; assume-unchanged. Falsche Halte: git mv vor reset --hard; checkout --ours/--theirs auf mehrere Dateien; zitierte Trennzeichen (echo ';' git reset --hard).",
+      "tests": [
+        "tests/test_stash_block.py",
+        "tests/test_codex_hooks_e712a.py",
+        "tests/test_agy_hooks_e712d.py",
+        "tests/test_pi_gate_adapter_shell.py",
+        "tests/test_oc_gate_v2.py"
+      ],
+      "saetze": [
+        "d8650ac36486",
+        "c9c83aab13e5",
+        "64b10db31dd5",
+        "ed61b0cb24cb",
+        "457a695e7919",
+        "48cde826cb32"
+      ]
+    },
+    {
+      "kennung": "zweig-ungelandet-loeschen",
+      "sperre": "Ein Zweig mit ungelandeten Commits wird nicht von Hand gelöscht.",
+      "deckung": "keine",
+      "wirkung": "keins",
+      "durchsetzer": [],
+      "melder": [],
+      "luecke": "kein Wächter erkennt `git branch -D`; `ruhen_kern()` in `scripts/orca_ticket.py` sichert nur seinen eigenen Weg",
+      "tests": [],
+      "saetze": [
+        "62dd59ed2b68"
+      ],
+      "beispiel": "`git branch -D ticket/1-x` mit offenen Commits läuft durch."
+    },
+    {
+      "kennung": "ordner-raeumen",
+      "sperre": "Ein Ticket-Ordner wird nur geräumt, wenn er auf der Räum-Liste steht, nichts Ungesichertes oder Unbekanntes enthält und keine Sitzung darin arbeitet.",
+      "deckung": "teil",
+      "wirkung": "blockt",
+      "durchsetzer": [
+        {
+          "marke": "Skript",
+          "datei": "scripts/orca_ticket.py",
+          "symbol": "pruefen()"
+        },
+        {
+          "marke": "Skript",
+          "datei": "scripts/orca_ticket.py",
+          "symbol": "loeschfreigabe()"
+        },
+        {
+          "marke": "Skript",
+          "datei": "scripts/orca_ticket.py",
+          "symbol": "_beenden()"
+        },
+        {
+          "marke": "Skript",
+          "datei": "scripts/orca_ticket.py",
+          "symbol": "raeum_liste_lesen()"
+        },
+        {
+          "marke": "Skript",
+          "datei": "scripts/orca_ticket.py",
+          "symbol": "praxis_raeum_vorpruefung()",
+          "zusatz": "nach Ausfall der Praxis-Prüfung kein Räumen, bis sie frei gibt"
+        },
+        {
+          "marke": "Skript",
+          "datei": "scripts/orca_ticket.py",
+          "symbol": "ruhen()"
+        },
+        {
+          "marke": "Haken Claude",
+          "datei": "scripts/hooks/stash_block.py",
+          "symbol": "main()",
+          "zusatz": "nur `git worktree remove`"
+        },
+        {
+          "marke": "Haken andere",
+          "datei": "scripts/hooks/codex_gate_adapter.py",
+          "symbol": "_check_bash()",
+          "zusatz": "nur `git worktree remove`"
+        },
+        {
+          "marke": "Haken andere",
+          "datei": "scripts/hooks/opencode_gate_adapter.py",
+          "symbol": "_check_bash()",
+          "zusatz": "nur `git worktree remove`"
+        },
+        {
+          "marke": "Haken andere",
+          "datei": "scripts/hooks/pi_gate_adapter.py",
+          "symbol": "_shell_urteil()",
+          "zusatz": "nur `git worktree remove`"
+        },
+        {
+          "marke": "Haken andere",
+          "datei": "scripts/hooks/agy_gate_adapter.py",
+          "symbol": "_pruefe_shell()",
+          "zusatz": "nur `git worktree remove`"
+        }
+      ],
+      "melder": [],
+      "luecke": "Räum-Liste und aktive Sitzung werden nur bei `ende`, `ruhen` und `wegwerf` geprüft; Claude und die vier Adapter halten `git worktree remove` bei Verlust ungesicherter Inhalte an. Pi und OpenCode halten bei Verwerfen-Kernausfall sichtbar an; Claude und Codex melden per additionalContext und lassen durch, Antigravity meldet nur im Protokoll (stderr). Lücken bei Verwerfen hinter `find -exec`/`xargs` sowie bei cmd und unbekannter Shell in OpenCode stehen unter `uncommittete-arbeit-verwerfen`. Variable Ordner, Skripte und manuelles Löschen bleiben ungedeckt; die geparkten Kern-Restfälle stehen unter `uncommittete-arbeit-verwerfen`.",
+      "tests": [
+        "tests/test_orca_ticket_raeum_b2.py",
+        "tests/test_raeum_orte.py",
+        "tests/test_orca_ticket_ruhen.py",
+        "tests/test_schliessen_praxis_lauf.py",
+        "tests/test_stash_block.py",
+        "tests/test_codex_hooks_e712a.py",
+        "tests/test_agy_hooks_e712d.py",
+        "tests/test_pi_gate_adapter_shell.py",
+        "tests/test_oc_gate_v2.py"
+      ],
+      "saetze": [
+        "dc433cc55d02",
+        "b37a325b405b",
+        "1415d5f9905f",
+        "073ef4c83c8c",
+        "8a3598ea918a",
+        "4fe18485df63",
+        "89488ffd6d66",
+        "bea5c967e4c2"
+      ]
+    },
+    {
+      "kennung": "temp-raeumen-grenzen",
+      "sperre": "In den Temp-Orten wird nur geräumt, was sieben Tage alt ist und zu keiner geschützten Sitzung gehört.",
+      "deckung": "teil",
+      "wirkung": "blockt",
+      "durchsetzer": [
+        {
+          "marke": "Skript",
+          "datei": "scripts/temp_aufraeumen_lib.ps1",
+          "symbol": "Initialize-TempAufraeumen",
+          "zusatz": "sieben Tage"
+        },
+        {
+          "marke": "Skript",
+          "datei": "scripts/temp_aufraeumen_lib.ps1",
+          "symbol": "Get-SchutzgrundFrisch",
+          "zusatz": "Sitzungsschutz"
+        },
+        {
+          "marke": "Skript",
+          "datei": "scripts/worker_orte_raeumen.py",
+          "symbol": "main()",
+          "zusatz": "liest die Räum-Liste"
+        }
+      ],
+      "melder": [],
+      "luecke": "`scripts/temp_aufraeumen.ps1` liest die Räum-Liste nicht; ein direkter Aufruf mit `-Ausfuehren` löscht ohne sie",
+      "tests": [
+        "tests/test_temp_aufraeumen.py",
+        "tests/test_worker_orte_raeumen.py"
+      ],
+      "saetze": [
+        "88bbf927e162",
+        "9eb360f4cd74"
+      ]
+    },
+    {
+      "kennung": "bot-raeumt-nicht",
+      "sperre": "Ein Bot oder Bot-Wecker räumt und löscht kein Ticket und keinen Ordner.",
+      "deckung": "keine",
+      "wirkung": "keins",
+      "durchsetzer": [],
+      "melder": [],
+      "luecke": "kein Wächter begrenzt die Befehle eines Bots; ob die Rollen-Prüfung in `main()` in `scripts/orca_ticket.py` ihn abweist, hängt an der Rolle seines Ordners (ungeprüft)",
+      "tests": [],
+      "saetze": [
+        "c46561f050ab",
+        "43ad19d5115d",
+        "49b6f9e4c7a3"
+      ],
+      "beispiel": "Ein Bot-Wecker ruft einen Räum-Befehl; kein Wächter kennt seine Rolle."
+    },
+    {
+      "kennung": "ticket-schliessen",
+      "sperre": "Ein Ticket schließt nur der Delegator, bei Tafel `abschluss` = `an` nur auf Hans’ Wort.",
+      "deckung": "teil",
+      "wirkung": "blockt",
+      "durchsetzer": [
+        {
+          "marke": "Skript",
+          "datei": "scripts/orca_ticket.py",
+          "symbol": "main()",
+          "zusatz": "`ende` nur aus einem Manager- oder Planer-Ordner"
+        },
+        {
+          "marke": "Skript",
+          "datei": "scripts/orca_ticket.py",
+          "symbol": "pruefen()",
+          "zusatz": "`--hans-wort` bei `an` und offenem Ticket"
+        }
+      ],
+      "melder": [],
+      "luecke": "`gh issue close` von Hand geht daran vorbei; `--hans-wort` setzt der Aufrufer selbst, seine Echtheit prüft nichts; die Rolle kommt aus dem Ordner, nicht aus der Person",
+      "tests": [
+        "tests/test_orca_ticket.py",
+        "tests/test_orca_ticket_raeum_b2.py"
+      ],
+      "saetze": [
+        "e7e739e6e210",
+        "48f116ca7ebc",
+        "a68051bbc13c",
+        "370cfff27d91",
+        "aac6b4d2e1e7",
+        "b643127de1e8",
+        "caafdfc22f5d",
+        "2f7e39048451",
+        "59eb82c31b51",
+        "21d90990d63c",
+        "60478103800c",
+        "e472214dddd4"
+      ]
+    },
+    {
+      "kennung": "offene-zeilen-vor-schliessen",
+      "sperre": "Offene Handgriffe und `semi`-Zeilen werden vor dem Schließen einzeln entschieden, `semi` nie vom Set selbst abgehakt.",
+      "deckung": "teil",
+      "wirkung": "blockt",
+      "durchsetzer": [
+        {
+          "marke": "Skript",
+          "datei": "scripts/orca_ticket.py",
+          "symbol": "handgriffe_offen()"
+        },
+        {
+          "marke": "Skript",
+          "datei": "scripts/orca_ticket.py",
+          "symbol": "handgriffe_vorab()"
+        }
+      ],
+      "melder": [],
+      "luecke": "nur beim Schließen mit `ende`; `gh issue close` von Hand nicht",
+      "tests": [
+        "tests/test_orca_ticket_4763_beispiele.py",
+        "tests/test_orca_ticket_4632_beispiele.py"
+      ],
+      "saetze": [
+        "7ebee696bf86"
+      ]
+    },
+    {
+      "kennung": "app-archiviert-nicht",
+      "sperre": "Ist die App-Einstellung `auto_archive_on_pr_close` an oder nicht lesbar, hält die Sitzung beim Start an.",
+      "deckung": "keine",
+      "wirkung": "keins",
+      "durchsetzer": [],
+      "melder": [],
+      "luecke": "kein Werkzeug liest die Einstellung",
+      "tests": [],
+      "saetze": [
+        "9f1a8cb8894b"
+      ],
+      "beispiel": "Die Einstellung steht auf an, die Sitzung startet trotzdem."
+    },
+    {
+      "kennung": "main-nur-per-warteschlange",
+      "sperre": "Auf `main` kommt nichts direkt, nur als Pull-Request durch die Mergify-Warteschlange und ohne Schließwort.",
+      "deckung": "teil",
+      "wirkung": "blockt",
+      "durchsetzer": [
+        {
+          "marke": "Server",
+          "einstellung": "main-schutz",
+          "zusatz": "GitHub-Ruleset in ks-bau: Pull-Request-Pflicht, Update-, Lösch- und Force-Push-Sperre; verlangt ks-gate, gitleaks und ks-tests; Ausnahme nur die App Mergify, gelesen am 2026-12-28"
+        },
+        {
+          "marke": "Skript",
+          "datei": "scripts/welle_merge.py",
+          "symbol": "pr_landen()"
+        },
+        {
+          "marke": "Skript",
+          "datei": "scripts/ticket_sitzung.py",
+          "symbol": "_uebergabe_lesen()",
+          "zusatz": "Schließwort bricht ab"
+        },
+        {
+          "marke": "Skript",
+          "datei": "scripts/ticket_sitzung.py",
+          "symbol": "_pr_text()",
+          "zusatz": "Schließwort bricht ab"
+        }
+      ],
+      "melder": [],
+      "luecke": "der lokale Commit auf `main` ist nicht gesperrt; ein Schließwort in einem von Hand angelegten Pull-Request erkennt nichts; das Ruleset verlangt `ks-gate`, `gitleaks` und `ks-tests`, ebenso `.mergify.yml`",
+      "tests": [
+        "tests/test_ticket_sitzung.py",
+        "tests/test_welle_merge_kern_schalter.py"
+      ],
+      "saetze": [
+        "17409b272fb4",
+        "e0f7262046d4"
+      ]
+    },
+    {
+      "kennung": "landen-per-skript",
+      "sperre": "Gelandet wird mit `ticket_sitzung.py landen`.",
+      "deckung": "keine",
+      "wirkung": "keins",
+      "durchsetzer": [],
+      "melder": [],
+      "luecke": "ein von Hand angelegter und eingereihter Pull-Request umgeht das Skript und damit das Audit-Tor",
+      "tests": [],
+      "saetze": [
+        "8674cf351dda"
+      ],
+      "beispiel": "Ein von Hand angelegter Pull-Request wird eingereiht, ohne dass `landen` lief."
+    },
+    {
+      "kennung": "kontext-halt",
+      "sperre": "Ab der Halte-Schwelle (heute 65 %) beginnt kein neuer Bau-Schritt; bei `h7` = `an` hält die Sitzung an und Hans wählt.",
+      "deckung": "keine",
+      "wirkung": "meldet",
+      "durchsetzer": [],
+      "melder": [
+        {
+          "marke": "Melder",
+          "datei": "scripts/nachzug.py",
+          "symbol": "_fuellstand_verarbeiten()"
+        }
+      ],
+      "luecke": "nichts stoppt den nächsten Bau-Schritt oder prüft, ob die Sitzung hält",
+      "tests": [
+        "tests/test_nachzug_fuellstand.py"
+      ],
+      "saetze": [
+        "a8ea171e25b7",
+        "f57866e2da5d",
+        "d6e8efe9cd91",
+        "1962b7819975",
+        "cd04d7e8ba6d"
+      ]
+    },
+    {
+      "kennung": "kontext-nachfolge",
+      "sperre": "Bei `h7` = `an` oder unlesbarer Tafel startet keine Nachfolge-Sitzung.",
+      "deckung": "teil",
+      "wirkung": "blockt",
+      "durchsetzer": [
+        {
+          "marke": "Skript",
+          "datei": "scripts/orca_ticket.py",
+          "symbol": "selbst_h7()"
+        },
+        {
+          "marke": "Skript",
+          "datei": "scripts/orca_ticket.py",
+          "symbol": "neustart_starter_ausfuehren()"
+        }
+      ],
+      "melder": [],
+      "luecke": "nur für `neustart`; einen anderen Start-Weg erkennt nichts",
+      "tests": [
+        "tests/test_orca_ticket.py"
+      ],
+      "saetze": [
+        "2af304cb5b34"
+      ]
+    },
+    {
+      "kennung": "audit-vor-landen",
+      "sperre": "Nach Code-Bau und nach Papier mit neuem Inhalt läuft das Audit, bevor gelandet wird; ein eigener Cross-Check ersetzt es nicht.",
+      "deckung": "teil",
+      "wirkung": "blockt",
+      "durchsetzer": [
+        {
+          "marke": "Skript",
+          "datei": "scripts/ticket_sitzung.py",
+          "symbol": "_audit_funde_maengel()",
+          "zusatz": "beim Landen: Inventar da, Lauf abgeschlossen, zweiter Bericht da, Baum unverändert"
+        }
+      ],
+      "melder": [],
+      "luecke": "ohne Audit-Inventar wird nur bei Nicht-Markdown-Änderungen eines verlangt, für Papier (auch Regel-Papier) nie; Wege ohne `landen` erfasst nur in `ks-bau` der Status `ks-einordnung`, ausgenommen Label `weg:schlank` und `ks-burst`",
+      "tests": [
+        "tests/test_ticket_sitzung.py",
+        "tests/test_audit_code_review.py"
+      ],
+      "saetze": [
+        "b80c1704117c",
+        "3a2f45c2280c",
+        "11367aa18a55",
+        "f108162fbbda",
+        "32465e498f61",
+        "4d4c9157816d",
+        "6eae0fbe1d2d",
+        "9a8a518f38f0",
+        "7ba87fcd2bb2"
+      ]
+    },
+    {
+      "kennung": "landen-nur-mit-go",
+      "sperre": "Gelandet wird nur mit einem GO des Audits; NO-GO, Ausfall und Schweigen öffnen nicht.",
+      "deckung": "teil",
+      "wirkung": "blockt",
+      "durchsetzer": [
+        {
+          "marke": "Graph",
+          "datei": "scripts/graph_prototype_w_graph2.py",
+          "symbol": "_abschluss_bereit()",
+          "zusatz": "Urteil GO oder begründetes Router-Urteil"
+        }
+      ],
+      "melder": [],
+      "luecke": "`landen` selbst prüft das Urteil nicht, nur Inventar und Einordnung (`_audit_funde_maengel()` in `scripts/ticket_sitzung.py`); auf dem Hand-Weg hält also nichts",
+      "tests": [
+        "tests/test_graph_prototype_w_graph2.py",
+        "tests/test_graph_hinweis_teilende.py"
+      ],
+      "saetze": [
+        "2fc01b4e904f",
+        "e13d7d5561c6"
+      ]
+    },
+    {
+      "kennung": "audit-funde-eingeordnet",
+      "sperre": "Jeder Fund aus jedem Audit-Lauf ist vor dem Landen genau einmal eingeordnet.",
+      "deckung": "teil",
+      "wirkung": "blockt",
+      "durchsetzer": [
+        {
+          "marke": "Skript",
+          "datei": "scripts/ticket_sitzung.py",
+          "symbol": "_audit_funde_maengel()",
+          "zusatz": "Mengen-Abgleich in `audit_fund_abgleich()`"
+        },
+        {
+          "marke": "Graph",
+          "datei": "scripts/graph_prototype_w_graph2.py",
+          "symbol": "_hinweise_ungesichtet()"
+        },
+        {"marke": "Skript", "datei": "scripts/ticket_sitzung.py", "symbol": "cmd_einordnung()", "job": "ks-einordnung", "zusatz": "Commit-Status `ks-einordnung`, Einreih-Bedingung beider Regeln in `.mergify.yml`; ausgenommen Label `weg:schlank` und `ks-burst`"}
+      ],
+      "melder": [],
+      "luecke": "geprüft wird die Menge, nicht ob die Einordnung stimmt; die Warteschlange verlangt den Status nicht bei den Labeln `weg:schlank` (dort prüft `landen`, ein nachgeschobener Commit bleibt ungeprüft) und `ks-burst`; Label und Status lassen sich von Hand setzen; außerhalb von `ks-bau` nur beim Landen über das Skript",
+      "tests": [
+        "tests/test_ticket_sitzung.py",
+        "tests/test_graph_hinweis_teilende.py",
+        "tests/test_ks_bau_pruefweg.py"
+      ],
+      "saetze": [
+        "74d97bb0dc8e",
+        "437b86df37ec"
+      ]
+    },
+    {
+      "kennung": "einwand-nicht-still-uebergehen",
+      "sperre": "Ein bindender Prüfer-Einwand wird behoben oder belegt widersprochen, nie still übergangen oder herabgestuft.",
+      "deckung": "teil",
+      "wirkung": "blockt",
+      "durchsetzer": [
+        {
+          "marke": "Graph",
+          "datei": "scripts/graph_prototype_w_graph2.py",
+          "symbol": "gegencheck_node()",
+          "zusatz": "bindendes NO-GO beendet den Lauf vor dem Bau"
+        },
+        {
+          "marke": "Skript",
+          "datei": "scripts/gegencheck.py",
+          "symbol": "exit_verdict()"
+        },
+        {
+          "marke": "Skript",
+          "datei": "scripts/pruef_stufe.py",
+          "symbol": "bindet()"
+        },
+        {
+          "marke": "Skript",
+          "datei": "scripts/ticket_sitzung.py",
+          "symbol": "_audit_funde_maengel()",
+          "zusatz": "jeder Audit-Fund braucht eine Einordnung"
+        }
+      ],
+      "melder": [],
+      "luecke": "nichts prüft, ob ein bindender Einwand wirklich behoben oder belegt widersprochen ist; Hand-Weg im Plan ungedeckt",
+      "tests": [
+        "tests/test_gegencheck.py",
+        "tests/test_pruef_stufe.py",
+        "tests/test_graph_prototype_w_graph2.py"
+      ],
+      "saetze": [
+        "dd58382750ba",
+        "5a8e8b0d7ca7",
+        "6b2afb7d330a",
+        "4f494e8df12e",
+        "c37e0e7c1ab0"
+      ]
+    },
+    {
+      "kennung": "kein-falsches-gruen",
+      "sperre": "Ein unlesbares, abgebrochenes oder ausgefallenes Urteil zählt nie als GO.",
+      "deckung": "teil",
+      "wirkung": "blockt",
+      "durchsetzer": [
+        {
+          "marke": "Skript",
+          "datei": "scripts/gegencheck.py",
+          "symbol": "exit_verdict()"
+        },
+        {
+          "marke": "Skript",
+          "datei": "scripts/gegencheck.py",
+          "symbol": "extract_verdict()"
+        },
+        {
+          "marke": "Graph",
+          "datei": "scripts/graph_prototype_w_graph2.py",
+          "symbol": "gegencheck_node()"
+        }
+      ],
+      "melder": [],
+      "luecke": "gilt nur, wo der Aufrufer den Exit-Wert beachtet; von Hand als bestanden gemeldete Prüfungen erkennt nichts",
+      "tests": [
+        "tests/test_gegencheck.py"
+      ],
+      "saetze": [
+        "2ee10b73f98c",
+        "9578ef9a7753",
+        "80ba466095b7",
+        "7c5a541734c8",
+        "030922f1bd0d"
+      ]
+    },
+    {
+      "kennung": "urteil-nicht-neu-kaufen",
+      "sperre": "Nach einem Urteil wird nicht dasselbe Modell erneut gefragt; das Bau-Modell prüft nicht mit, die Prüferzahl der Stufe bleibt erfüllt.",
+      "deckung": "teil",
+      "wirkung": "blockt",
+      "durchsetzer": [
+        {
+          "marke": "Skript",
+          "datei": "scripts/gegencheck.py",
+          "symbol": "assert_pairing_fremd()"
+        },
+        {
+          "marke": "Skript",
+          "datei": "scripts/gegencheck.py",
+          "symbol": "ist_wechsel_fall()"
+        },
+        {
+          "marke": "Skript",
+          "datei": "scripts/gegencheck.py",
+          "symbol": "_ersatz_kette()"
+        }
+      ],
+      "melder": [],
+      "luecke": "einen erneuten Aufruf von Hand sperrt nichts",
+      "tests": [
+        "tests/test_gegencheck.py",
+        "tests/test_gegencheck_bauer.py"
+      ],
+      "saetze": [
+        "c1a0b76d9bdd"
+      ]
+    },
+    {
+      "kennung": "pruef-stufe-schaltet-nicht-ab",
+      "sperre": "Die Prüf-Stufe ändert nur Prüferzahl und Einwand-Schwelle; sie schaltet Kontra, Treue und Plan-Gegencheck nie ab.",
+      "deckung": "teil",
+      "wirkung": "blockt",
+      "durchsetzer": [
+        {
+          "marke": "Graph",
+          "datei": "scripts/graph_prototype_w_graph2.py",
+          "symbol": "gegencheck_node()",
+          "zusatz": "läuft in jeder Stufe, wenn die Station im Teil liegt"
+        }
+      ],
+      "melder": [],
+      "luecke": "nichts verhindert, dass Kontra oder Treue wegen der Stufe oder von Hand ausbleiben",
+      "tests": [
+        "tests/test_pruef_stufe.py",
+        "tests/test_pruef_stufe_verdrahtung.py"
+      ],
+      "saetze": [
+        "fe652ef95a47",
+        "5a939856b7bc"
+      ]
+    },
+    {
+      "kennung": "prozess-tore-nicht-auslassen",
+      "sperre": "Greift der Auslöser eines Prozess-Tors (Audit, Kontra, Treue, Plan-Gegencheck, Brief), wird es nicht ausgelassen oder geparkt, auch nicht bei Werkzeug-Ausfall.",
+      "deckung": "teil",
+      "wirkung": "blockt",
+      "durchsetzer": [
+        {
+          "marke": "Sammel",
+          "sammel": [
+            "audit-vor-landen",
+            "kontra-lauf",
+            "treue-lauf",
+            "plan-gegencheck-lauf",
+            "brief-vor-helferstart"
+          ]
+        }
+      ],
+      "melder": [],
+      "luecke": "je Tor dort; außerhalb des Graphen hat nur das Audit einen Zwang",
+      "tests": [
+        "tests/test_ticket_sitzung.py"
+      ],
+      "saetze": [
+        "6701f155ea6a",
+        "ab0fa6774202",
+        "a3b27bda9ae9",
+        "dd40ee3430fc"
+      ]
+    },
+    {
+      "kennung": "plan-pruefungen-vor-bau",
+      "sperre": "Ein substanzieller Plan durchläuft Kontra, Treue und Plan-Gegencheck, bevor gebaut wird.",
+      "deckung": "teil",
+      "wirkung": "blockt",
+      "durchsetzer": [
+        {
+          "marke": "Graph",
+          "datei": "scripts/graph_prototype_w_graph2.py",
+          "symbol": "kontra_node()"
+        },
+        {
+          "marke": "Graph",
+          "datei": "scripts/graph_prototype_w_graph2.py",
+          "symbol": "treue_node()"
+        },
+        {
+          "marke": "Graph",
+          "datei": "scripts/graph_prototype_w_graph2.py",
+          "symbol": "gegencheck_node()"
+        },
+        {
+          "marke": "Graph",
+          "datei": "scripts/graph_prototype_w_graph2.py",
+          "symbol": "pruefe_bau_freigabe()"
+        }
+      ],
+      "melder": [],
+      "luecke": "Hand-Weg und Teil-Start ab `bau` erzwingen den Lauf nicht",
+      "tests": [
+        "tests/test_graph_prototype_w_graph2.py",
+        "tests/test_graph_freigabe_tor_beispiele.py"
+      ],
+      "saetze": [
+        "5800a87df413",
+        "5d585214ede2",
+        "5e029190b8b0",
+        "239eef1c03f6"
+      ]
+    },
+    {
+      "kennung": "kontra-lauf",
+      "sperre": "Die Kontra-Prüfung läuft einmal je Plan, vor Plan-Gegencheck und Eigenbau-Entscheid, und jeder Angriff bekommt eine Antwort.",
+      "deckung": "teil",
+      "wirkung": "blockt",
+      "durchsetzer": [
+        {
+          "marke": "Graph",
+          "datei": "scripts/graph_prototype_w_graph2.py",
+          "symbol": "kontra_node()",
+          "zusatz": "ohne auswertbaren Befund endet der Lauf vor dem Bau"
+        },
+        {
+          "marke": "Graph",
+          "datei": "scripts/graph_prototype_w_graph2.py",
+          "symbol": "antwort_halt_node()"
+        }
+      ],
+      "melder": [],
+      "luecke": "Hand-Weg und Teil-Start ab `bau` erzwingen den Lauf nicht; ein Angriff selbst ist kein NO-GO",
+      "tests": [
+        "tests/test_graph_prototype_w_graph2.py",
+        "tests/test_kontra.py"
+      ],
+      "saetze": [
+        "0e9be373a58b",
+        "7676a6d765a5",
+        "27ba44583550"
+      ]
+    },
+    {
+      "kennung": "treue-lauf",
+      "sperre": "Die Treue-Prüfung läuft für jeden substanziellen Plan, und jede Lücke bekommt eine Antwort.",
+      "deckung": "teil",
+      "wirkung": "blockt",
+      "durchsetzer": [
+        {
+          "marke": "Graph",
+          "datei": "scripts/graph_prototype_w_graph2.py",
+          "symbol": "treue_node()"
+        },
+        {
+          "marke": "Graph",
+          "datei": "scripts/graph_prototype_w_graph2.py",
+          "symbol": "antwort_halt_node()"
+        }
+      ],
+      "melder": [],
+      "luecke": "Hand-Weg und Teil-Start ab `bau` erzwingen den Lauf nicht",
+      "tests": [
+        "tests/test_graph_treue_beispiele.py",
+        "tests/test_graph_vorfeld_halt_t3818.py"
+      ],
+      "saetze": [
+        "cb48024ccdb3",
+        "af527897a2c2",
+        "2a5e5067cb61",
+        "a238b6879958"
+      ]
+    },
+    {
+      "kennung": "plan-gegencheck-lauf",
+      "sperre": "Der Plan-Gegencheck läuft ab der Schwelle für jeden Plan, auch wenn eine „Analyse“ zur Architektur-Entscheidung wird.",
+      "deckung": "teil",
+      "wirkung": "blockt",
+      "durchsetzer": [
+        {
+          "marke": "Graph",
+          "datei": "scripts/graph_prototype_w_graph2.py",
+          "symbol": "gegencheck_node()"
+        }
+      ],
+      "melder": [],
+      "luecke": "Hand-Weg und Teil-Start ab `bau` erzwingen den Lauf nicht; ob die Schwelle erreicht ist, urteilt der Router",
+      "tests": [
+        "tests/test_graph_prototype_w_graph2.py",
+        "tests/test_graph_freigabe_tor_beispiele.py"
+      ],
+      "saetze": [
+        "1313ebbd5760",
+        "863af8696cda",
+        "cb1e2fa14fae",
+        "364575c58d76"
+      ]
+    },
+    {
+      "kennung": "plan-pflichtfragen",
+      "sperre": "Jeder Plan-Prüfer beantwortet die Pflichtfragen; ein begründetes Nein und ein fehlender Fremdlösungs-Nachweis binden.",
+      "deckung": "teil",
+      "wirkung": "blockt",
+      "durchsetzer": [
+        {
+          "marke": "Graph",
+          "datei": "scripts/graph_prototype_w_graph2.py",
+          "symbol": "gegencheck_node()",
+          "zusatz": "wertet das NO-GO"
+        }
+      ],
+      "melder": [],
+      "luecke": "Hand-Weg und Teil-Start ab `bau` erzwingen den Lauf nicht; ob ein Prüfer jede Frage beantwortet hat, ist ungeprüft; die Fragen stellt `PROMPT_PLAN_PFLICHTFRAGEN` in `scripts/gegencheck.py`",
+      "tests": [
+        "tests/test_gegencheck.py"
+      ],
+      "saetze": [
+        "2e12626129db",
+        "ba9f3f216d1d",
+        "ab05dae4a36e",
+        "2ad083a8c2a7"
+      ]
+    },
+    {
+      "kennung": "plan-fassung-gebunden",
+      "sperre": "Ein Urteil gilt nur für die geprüfte Fassung; nach einer inhaltlichen Änderung wird neu geprüft.",
+      "deckung": "teil",
+      "wirkung": "blockt",
+      "durchsetzer": [
+        {
+          "marke": "Graph",
+          "datei": "scripts/graph_prototype_w_graph2.py",
+          "symbol": "pruefe_bau_freigabe()",
+          "zusatz": "Prüfwert des Plans"
+        }
+      ],
+      "melder": [],
+      "luecke": "nur im Graphen; bei einem Teil ohne Plan-Gegencheck und ohne Plan-Papier entfällt die Prüfung (`freigabe_ausgelassen`)",
+      "tests": [
+        "tests/test_graph_plan_bindung_t4379.py",
+        "tests/test_graph_stufe1_e4_invarianten.py"
+      ],
+      "saetze": [
+        "8d9f33862c5b"
+      ]
+    },
+    {
+      "kennung": "brief-vor-helferstart",
+      "sperre": "Vor jedem Helfer-Start steht ein geprüfter Brief.",
+      "deckung": "teil",
+      "wirkung": "blockt",
+      "durchsetzer": [
+        {
+          "marke": "Skript",
+          "datei": "scripts/brief_preflight.py",
+          "symbol": "self_check()",
+          "zusatz": "Exit 2 bei fehlendem Pflicht-Abschnitt"
+        },
+        {
+          "marke": "Graph",
+          "datei": "scripts/graph_prototype_w_graph2.py",
+          "symbol": "build_node()",
+          "zusatz": "nur neu abgeleitete Rundenbriefe"
+        }
+      ],
+      "melder": [],
+      "luecke": "nichts erzwingt den Aufruf; der Helfer-Start-Wächter prüft den Brief nicht",
+      "tests": [
+        "tests/test_brief_preflight.py",
+        "tests/test_graph_e13_rundenbrief_preflight.py"
+      ],
+      "saetze": [
+        "1de4b2cc0ea4",
+        "1c017d018767",
+        "2b075656d47e",
+        "c9be98bbd5fa",
+        "ddc4599267b0",
+        "1d52a4cb413b",
+        "80f39c11a10a",
+        "a57bea01a598",
+        "b097a4a5c875",
+        "699119d5c6d1",
+        "755ebfed8eb1"
+      ]
+    },
+    {
+      "kennung": "popup-und-fremdstart-werkzeuge",
+      "sperre": "`spawn_task` und `RemoteTrigger` werden nicht benutzt; geplante App-Aufgaben legt nur Hans an.",
+      "deckung": "teil",
+      "wirkung": "blockt",
+      "durchsetzer": [
+        {
+          "marke": "Haken Claude",
+          "datei": "scripts/hooks/popup_block.py",
+          "symbol": "BLOCKSET",
+          "zusatz": "nur `RemoteTrigger`; Pop-ups meldet der Haken nur"
+        }
+      ],
+      "melder": [],
+      "luecke": "`spawn_task` und geplante App-Aufgaben fehlen; bei eigenem Fehler läuft der Aufruf mit lauter Meldung durch",
+      "tests": [
+        "tests/test_popup_block.py"
+      ],
+      "saetze": [
+        "dbeb85dec5ff",
+        "58c0864d4747",
+        "677a7360654d",
+        "8ebe4f6d360b"
+      ]
+    }
+  ],
+  "blockt_ohne_sperre": [
+    {
+      "werkzeug": "`ticket_sitzung.py landen` [Gegenpruefung Ziel-Karten]",
+      "haelt_an_bei": "geaenderte Ziel-Karte ohne belegte Freigabe-Zeile",
+      "dateien": [
+        "scripts/ticket_sitzung.py",
+        "scripts/hooks/einordnung_waechter.py"
+      ],
+      "symbole": [
+        {"datei": "scripts/ticket_sitzung.py", "symbol": "_karten_freigabe()"},
+        {"datei": "scripts/hooks/einordnung_waechter.py", "symbol": "karten_maengel()"}
+      ],
+      "deny": [],
+      "jobs": [],
+      "haken": [],
+      "saetze": []
+    },
+    {
+      "werkzeug": "`popup_block.py` [Haken]",
+      "haelt_an_bei": "Werkzeugname `RemoteTrigger`",
+      "dateien": [
+        "scripts/hooks/popup_block.py",
+        "scripts/hooks/popup_block.sh"
+      ],
+      "symbole": [],
+      "deny": [],
+      "jobs": [],
+      "haken": [
+        "popup_block"
+      ],
+      "saetze": []
+    },
+    {
+      "werkzeug": "`stash_block.py` [Haken]",
+      "haelt_an_bei": "schreibendes `git stash`; zustandsabhängiger Verlust bei `reset --hard`, `clean -f`, `checkout -f`, `switch -f`/`--discard-changes`, `restore` auf den Arbeitsstand, pauschalem `checkout`, `worktree remove`; direkte Namens-Beendigung; siehe Abweichung 15",
+      "dateien": [
+        "scripts/hooks/stash_block.py",
+        "scripts/hooks/stash_block.sh"
+      ],
+      "symbole": [],
+      "deny": [],
+      "jobs": [],
+      "haken": [
+        "stash_block"
+      ],
+      "saetze": [
+        "8919f500a4ff"
+      ]
+    },
+    {
+      "werkzeug": "`permissions.deny` `pruef_stufe` [Haken]",
+      "haelt_an_bei": "Aufruf `pruef_stufe.py herabsetzen`; siehe Abweichung 20",
+      "dateien": [],
+      "symbole": [],
+      "deny": [
+        "Bash(*pruef_stufe.py herabsetzen*)",
+        "Bash(*pruef_stufe herabsetzen*)"
+      ],
+      "jobs": [],
+      "haken": [],
+      "saetze": [
+        "36592ef7933f"
+      ]
+    },
+    {
+      "werkzeug": "`ticket_sitzung.py landen`, `_audit_funde_maengel()`",
+      "haelt_an_bei": "Audit-Fund ohne Einordnung in der Übergabe; siehe Abweichung 10",
+      "dateien": [
+        "scripts/ticket_sitzung.py"
+      ],
+      "symbole": [
+        {
+          "datei": "scripts/ticket_sitzung.py",
+          "symbol": "_audit_funde_maengel()"
+        }
+      ],
+      "deny": [],
+      "jobs": [],
+      "haken": [],
+      "saetze": [
+        "421cce9df227"
+      ]
+    },
+    {
+      "werkzeug": "`ticket_sitzung.py landen`, `_uebergabe_lesen()`",
+      "haelt_an_bei": "leere Pflicht-Abschnitte der Übergabe (Scope, Modelle je Rolle, NO-GO-Vermerke u. a.), nur auf Vorhandensein",
+      "dateien": [
+        "scripts/ticket_sitzung.py"
+      ],
+      "symbole": [
+        {
+          "datei": "scripts/ticket_sitzung.py",
+          "symbol": "_uebergabe_lesen()"
+        }
+      ],
+      "deny": [],
+      "jobs": [],
+      "haken": [],
+      "saetze": [
+        "421cce9df227",
+        "075c4a1a4335",
+        "5fd0d592499e",
+        "3d16caa529c6",
+        "e963b2e64be5",
+        "c0aafecf80c4",
+        "08a1c3b50f9b",
+        "aaf2c95d4397",
+        "58a01086f0e8",
+        "f7c3d84a8d8f",
+        "8cbd0fb51df2",
+        "5d80f8d92e3c"
+      ]
+    },
+    {
+      "werkzeug": "`ticket_sitzung.py landen`, `pruefweg_dateien()`",
+      "haelt_an_bei": "Aenderung an den Pruefungen ohne `--pruefweg`; ohne das Label `ks-pruefweg` wird nicht eingereiht",
+      "dateien": [
+        "scripts/welle_merge.py",
+        "scripts/ticket_sitzung.py"
+      ],
+      "symbole": [
+        {
+          "datei": "scripts/welle_merge.py",
+          "symbol": "pruefweg_dateien()"
+        }
+      ],
+      "deny": [],
+      "jobs": [],
+      "haken": []
+    },
+    {
+      "werkzeug": "`ticket_sitzung.py landen`, `_pruefkommentar_maengel()`",
+      "haelt_an_bei": "Formfehler im Prüf-Kommentar am Ticket",
+      "dateien": [
+        "scripts/ticket_sitzung.py"
+      ],
+      "symbole": [
+        {
+          "datei": "scripts/ticket_sitzung.py",
+          "symbol": "_pruefkommentar_maengel()"
+        }
+      ],
+      "deny": [],
+      "jobs": [],
+      "haken": [],
+      "saetze": [
+        "31bab28a1c9d"
+      ]
+    },
+    {
+      "werkzeug": "`ticket_sitzung.py landen`, `_wartet_fund()`",
+      "haelt_an_bei": "offener „Wartet auf Hans“-Grund ohne Marke",
+      "dateien": [
+        "scripts/ticket_sitzung.py"
+      ],
+      "symbole": [
+        {
+          "datei": "scripts/ticket_sitzung.py",
+          "symbol": "_wartet_fund()"
+        }
+      ],
+      "deny": [],
+      "jobs": [],
+      "haken": [],
+      "saetze": [
+        "8ceeee9def49",
+        "ad5e8468b427"
+      ]
+    },
+    {
+      "werkzeug": "`rot_tor.py` beim Landen",
+      "haelt_an_bei": "neuer Code ohne Test, der vorher rot war",
+      "dateien": [
+        "scripts/rot_tor.py"
+      ],
+      "symbole": [],
+      "deny": [],
+      "jobs": [],
+      "haken": [],
+      "saetze": [
+        "7f22b9954544",
+        "56f267350806",
+        "c027fae3bd53"
+      ]
+    },
+    {
+      "werkzeug": "`orca_ticket.py`, `praxis_freigabe()`",
+      "haelt_an_bei": "ungelandeten Zweigen, unsauberen Ordnern oder nicht als leer belegter Code-Seite; ohne brauchbare Praxis-Marke Landungsbelege direkt gegen origin/main, mit gültiger grüner Marke deren Merge-Abdeckung; Marken-Mängel werden nur gemeldet; Hans' Wort bzw. abschluss und arbeitende Sitzungen bleiben hart; Praxis-Ausfall: Schließen mit Vermerk, kein Räumen; ende --verworfen hält bei Ausfall ganz an",
+      "dateien": [
+        "scripts/orca_ticket.py"
+      ],
+      "symbole": [
+        {
+          "datei": "scripts/orca_ticket.py",
+          "symbol": "praxis_freigabe()"
+        }
+      ],
+      "deny": [],
+      "jobs": [],
+      "haken": [],
+      "saetze": [
+        "0afdad2e6597"
+      ]
+    },
+    {
+      "werkzeug": "`orca_ticket.py auf`",
+      "haelt_an_bei": "Ticket-Start außerhalb eines Manager-/Planer-Ordners oder mit unbrauchbarem Eltern-Ticket",
+      "dateien": [
+        "scripts/orca_ticket.py"
+      ],
+      "symbole": [],
+      "deny": [],
+      "jobs": [],
+      "haken": [],
+      "saetze": [
+        "256e66de34e9",
+        "e7a9efe94268"
+      ]
+    },
+    {
+      "werkzeug": "`review_antrag.py`",
+      "haelt_an_bei": "unvollständiger Antrag an den Review-Bot",
+      "dateien": [
+        "scripts/review_antrag.py"
+      ],
+      "symbole": [],
+      "deny": [],
+      "jobs": [],
+      "haken": [],
+      "saetze": [
+        "578fb2508dea"
+      ]
+    },
+    {
+      "werkzeug": "`graph_starter.py starte()`",
+      "haelt_an_bei": "Graph-Start ohne die Pflicht-Papiere",
+      "dateien": [
+        "scripts/graph_starter.py"
+      ],
+      "symbole": [
+        {
+          "datei": "scripts/graph_starter.py",
+          "symbol": "starte()"
+        }
+      ],
+      "deny": [],
+      "jobs": [],
+      "haken": [],
+      "saetze": [
+        "45fdc8636563"
+      ]
+    },
+    {
+      "werkzeug": "`graph_starter.py`, `_vorflug_rechnerlast_zeit()`",
+      "haelt_an_bei": "Bau-Auftrag ohne Rechnerlast-Zeile",
+      "dateien": [
+        "scripts/graph_starter.py"
+      ],
+      "symbole": [
+        {
+          "datei": "scripts/graph_starter.py",
+          "symbol": "_vorflug_rechnerlast_zeit()"
+        }
+      ],
+      "deny": [],
+      "jobs": [],
+      "haken": [],
+      "saetze": [
+        "eec7af1b4eed",
+        "7f386e48791a",
+        "43e251ee4443"
+      ]
+    },
+    {
+      "werkzeug": "`kontra.py`, `treue_ersatzgrundlage()` und `lies_versuchsobjekt()`",
+      "haelt_an_bei": "Treue-Lauf ohne abgenommene Ziel-Karte oder mit falschem Feld `Versuchsobjekt`; siehe Abweichung 18",
+      "dateien": [
+        "scripts/kontra.py"
+      ],
+      "symbole": [
+        {
+          "datei": "scripts/kontra.py",
+          "symbol": "treue_ersatzgrundlage()"
+        },
+        {
+          "datei": "scripts/kontra.py",
+          "symbol": "lies_versuchsobjekt()"
+        }
+      ],
+      "deny": [],
+      "jobs": [],
+      "haken": [],
+      "saetze": [
+        "6bd14296b577",
+        "093f49632152",
+        "1ce4d7286659",
+        "4b3e57a080d9"
+      ]
+    },
+    {
+      "werkzeug": "`gegencheck.py`/`cli_adapter.py`, Lesevertrag",
+      "haelt_an_bei": "Treue-Prüfer liest mehr als die zwei Papiere",
+      "dateien": [
+        "scripts/cli_adapter.py",
+        "scripts/gegencheck.py"
+      ],
+      "symbole": [],
+      "deny": [],
+      "jobs": [],
+      "haken": [],
+      "saetze": [
+        "b68a065b78d1"
+      ]
+    },
+    {
+      "werkzeug": "`gegencheck.py`, `assert_pairing_fremd()`",
+      "haelt_an_bei": "Prüfer aus derselben Familie oder das Bau-Modell; siehe Abweichung 12",
+      "dateien": [
+        "scripts/gegencheck.py"
+      ],
+      "symbole": [
+        {
+          "datei": "scripts/gegencheck.py",
+          "symbol": "assert_pairing_fremd()"
+        }
+      ],
+      "deny": [],
+      "jobs": [],
+      "haken": [],
+      "saetze": [
+        "7555653a3f6e"
+      ]
+    },
+    {
+      "werkzeug": "`pruef_stufe.py`, `bindet()`",
+      "haelt_an_bei": "ob ein Prüfer-Einwand bindet; siehe Abweichung 11",
+      "dateien": [
+        "scripts/pruef_stufe.py"
+      ],
+      "symbole": [
+        {
+          "datei": "scripts/pruef_stufe.py",
+          "symbol": "bindet()"
+        }
+      ],
+      "deny": [],
+      "jobs": [],
+      "haken": [],
+      "saetze": [
+        "a415690eba5a",
+        "7cd142b18d06",
+        "e92285d98a27"
+      ]
+    },
+    {
+      "werkzeug": "`pruef_stufe.py setzen`",
+      "haelt_an_bei": "Stufe unter der Untergrenze",
+      "dateien": [
+        "scripts/pruef_stufe.py"
+      ],
+      "symbole": [],
+      "deny": [],
+      "jobs": [],
+      "haken": [],
+      "saetze": [
+        "229cca032ed3"
+      ]
+    },
+    {
+      "werkzeug": "`gate_vorflug.py`",
+      "haelt_an_bei": "Plan-Gerüst über eine vorhandene Datei, Gerüst für einen Teil-Plan ohne gültige Kernziele oder ohne lesbaren Hauptplan, fehlende Test-Datei eines Beispiels, fehlender Zielfaden",
+      "dateien": [
+        "scripts/gate_vorflug.py"
+      ],
+      "symbole": [],
+      "deny": [],
+      "jobs": [],
+      "haken": [],
+      "saetze": [
+        "bf8bc5e1310c",
+        "da104248d616",
+        "39e35e95f962"
+      ]
+    },
+    {
+      "werkzeug": "`brief_preflight.py self-check`",
+      "haelt_an_bei": "Brief ohne Pflicht-Abschnitte (Punkt 9), Beispiele (19) oder Pflichtzeilen (22); siehe Abweichungen 13 und 14",
+      "dateien": [
+        "scripts/brief_preflight.py"
+      ],
+      "symbole": [
+        {
+          "datei": "scripts/brief_preflight.py",
+          "symbol": "self_check()"
+        }
+      ],
+      "deny": [],
+      "jobs": [],
+      "haken": [],
+      "saetze": [
+        "6f8f27dd19c6",
+        "5c2a5a401be5",
+        "ee09e70c5799",
+        "f5ec1e555ce1",
+        "b63b124601f5",
+        "01c43c68d917",
+        "eec7af1b4eed",
+        "7f386e48791a",
+        "43e251ee4443"
+      ]
+    },
+    {
+      "werkzeug": "`brief_preflight.py bericht-check`",
+      "haelt_an_bei": "Helfer-Bericht ohne Pflichtfelder",
+      "dateien": [
+        "scripts/brief_preflight.py"
+      ],
+      "symbole": [
+        {
+          "datei": "scripts/brief_preflight.py",
+          "symbol": "bericht_check()"
+        }
+      ],
+      "deny": [],
+      "jobs": [],
+      "haken": [],
+      "saetze": [
+        "56f267350806",
+        "81bb1c573ee7",
+        "bfa97b7397a8",
+        "96ef766c9d75"
+      ]
+    },
+    {
+      "werkzeug": "`schrumpf_pruefung.py` [CI `ks-gate`]",
+      "haelt_an_bei": "Schrumpf über 50 % bei Dateien über 100 Zeilen; siehe Abweichung 2",
+      "dateien": [
+        "scripts/schrumpf_pruefung.py"
+      ],
+      "symbole": [],
+      "deny": [],
+      "jobs": [
+        "ks-gate"
+      ],
+      "haken": [],
+      "saetze": [
+        "48cde826cb32"
+      ]
+    },
+    {
+      "werkzeug": "Rechte der Prüf-Rollen (`.claude/agents/`, `cli_adapter.py`)",
+      "haelt_an_bei": "Schreib-Werkzeuge bei Prüf-Helfern",
+      "dateien": [
+        "scripts/cli_adapter.py"
+      ],
+      "symbole": [],
+      "deny": [],
+      "jobs": [],
+      "haken": [],
+      "saetze": [
+        "862859563994"
+      ]
+    },
+    {
+      "werkzeug": "`nachzug.py --bericht` (Stop-Haken, `_bericht_block()`)",
+      "haelt_an_bei": "Zug-Ende einer Ticket-Sitzung ohne Marke (`FERTIG:`, `BLOCKER:` …), bei `Belege:` ohne gültigen Beleg oder nicht zugestellter Meldung, je einmal; fehlende Pflichtzeilen melden nur",
+      "dateien": [
+        "scripts/hooks/nachzug_melder.sh",
+        "scripts/nachzug.py"
+      ],
+      "symbole": [
+        {
+          "datei": "scripts/nachzug.py",
+          "symbol": "_bericht_block()"
+        }
+      ],
+      "deny": [],
+      "jobs": [],
+      "haken": [
+        "nachzug_melder"
+      ]
+    },
+    {
+      "werkzeug": "`scripts/hooks/checks/kern_budget.py` über `ks_gate.py`",
+      "haelt_an_bei": "`AGENTS.md` wächst ohne gültige Zeile `Kern-Budget-Go` über den kleinsten gelandeten Stand seit der letzten Freigabe (Byte, Zeilen oder Zeilen über 400 Zeichen) oder überschreitet 32 768 Byte, lokal zusammen mit der globalen Codex-Datei; Zeilenlänge und Ausfall melden nur; lokale Vorstufe `scripts/githooks/commit-msg` nur bei gesetztem `core.hooksPath`",
+      "dateien": [
+        "scripts/hooks/checks/kern_budget.py",
+        "scripts/ks_gate.py"
+      ],
+      "symbole": [],
+      "deny": [],
+      "jobs": [
+        "ks-gate"
+      ],
+      "haken": []
+    },
+    {
+      "werkzeug": "ruff-Basis-Haken ruff-basis (`.pre-commit-config.yaml`)",
+      "haelt_an_bei": "Syntax- und sicher brechende Fehler in geänderten Python-Dateien",
+      "dateien": [
+        ".pre-commit-config.yaml"
+      ],
+      "symbole": [],
+      "deny": [],
+      "jobs": [
+        "ks-gate"
+      ],
+      "haken": []
+    },
+    {
+      "werkzeug": "Testlauf [CI `ks-tests`]",
+      "haelt_an_bei": "rote Tests in einem Teil; ks-tests verlangt den Erfolg aller Teile",
+      "dateien": [
+        ".github/workflows/ks-bau-pruefung.yml"
+      ],
+      "symbole": [],
+      "deny": [],
+      "jobs": [
+        "ks-tests"
+      ],
+      "haken": []
+    },
+    {
+      "werkzeug": "`permission.question` und `permission.task` = `deny`",
+      "haelt_an_bei": "Pop-up-Frage und eingebauter Helfer in OpenCode",
+      "dateien": [
+        "opencode.json"
+      ],
+      "symbole": [],
+      "deny": [],
+      "jobs": [],
+      "haken": []
+    },
+    {
+      "werkzeug": "`codex_gate_adapter.py`, `opencode_gate_adapter.py`, `pi_gate_adapter.py`, `agy_gate_adapter.py`",
+      "haelt_an_bei": "Hauptordner, Stash und Verlust ungesicherter Arbeit durch die sieben Verwerf-Befehle (einschließlich git worktree remove); Pi und OpenCode halten bei Verwerfen-Kernausfall sichtbar an; Claude und Codex melden per additionalContext und lassen durch, Antigravity meldet nur im Protokoll (stderr), nicht an den Agenten. Verwerfen hinter `find -exec`/`xargs` sowie cmd und unbekannte Shell bei OpenCode bleiben Lücken. OpenCode, Pi und Antigravity auch Schlüssel-Dateien. Teils Durchsetzer von `hauptordner-hand-edit` und `zugangsdaten-nicht-anfassen`; nur auf die benutzten Prüf-Kerne gelesen",
+      "dateien": [
+        "scripts/hooks/agy_gate_adapter.py",
+        "scripts/hooks/codex_gate_adapter.py",
+        "scripts/hooks/opencode_gate_adapter.py",
+        "scripts/hooks/pi_gate_adapter.py"
+      ],
+      "symbole": [],
+      "deny": [],
+      "jobs": [],
+      "haken": []
+    },
+    {
+      "werkzeug": "Vortest am Antrag `ks-vortest` (Einreih-Bedingung der Regel `default`, Notweg Label `ks-notweg`)",
+      "haelt_an_bei": "Zweck: Formfehler fallen am Antrag auf. Ausloeser: roter oder fehlender Vortest am Kopf haelt das Einreihen an. Ausfallverhalten: harte Einrichtung und harte Werkzeugfehler bleiben rot. Nur benannte Testlisten-Ausfaelle (Code 3 bzw. Merge-Basis, Vorfilter, Wegwerf-Baum, Collect bei testliste) warnen sichtbar plus Job-Zusammenfassung und halten nicht an; bei schon bekannten fehlenden IDs nennt das Log jede ID, die Warnung deren Zahl und dass die Abmeldung nicht geprueft ist. Ungueltige UTF-8-Bytes aus Collect werden ersetzt; nur OSError beim Listenlesen ist Ausfall. vortest-testlisten und vortest-testliste sind weich und melden auch Funde ohne Halt, bei unveraenderten Codes; ihre Annotationen warnen. Beim Vergleich bleiben leere Listen nach erfolgreichem Sammeln, ungueltige Node-IDs und unerwartete git-log-Satzformen Eingabe-Fehler (Code 2, ::warning::). Auch pytest-Exit 5 beim Sammeln meldet eine leere Liste (Hook-Exit 1, ::warning::), auf beiden Seiten und auch neben einem Sammel-Fehler der anderen Seite; andere Collect-Ausfaelle warnen weiter. testgate_klassen.py auswahl bleibt hart. vortest-schwer ist weich und meldet auch Funde. Rueckweg: fuer `landen` `KS_VORTEST=aus`, dann setzt es das Label `ks-notweg` selbst (Regel `notweg`, sonst gleiche Bedingungen); bei `an` nimmt `landen` ein von Hand gesetztes Label wieder ab, von Hand wirkt es nur beim Einreihen von Hand (`@mergifyio queue`); dauerhaft die Landung zuruecknehmen",
+      "dateien": [
+        ".github/workflows/ks-vortest.yml",
+        ".mergify.yml",
+        "scripts/vortest_hook.py"
+      ],
+      "symbole": [
+        {"datei": "scripts/welle_merge.py", "symbol": "_queue_pflicht_checks()"}
+      ],
+      "deny": [],
+      "jobs": ["ks-vortest"],
+      "haken": []
+    },
+    {
+      "werkzeug": "scripts/sperren_abgleich.py",
+      "haelt_an_bei": "Verzeichnis und Durchsetzer weichen voneinander ab oder eine Eingabe ist unlesbar",
+      "dateien": [
+        "scripts/sperren_abgleich.py"
+      ],
+      "symbole": [
+        {
+          "datei": "scripts/sperren_abgleich.py",
+          "symbol": "main()"
+        }
+      ],
+      "deny": [],
+      "jobs": [
+        "ks-gate"
+      ],
+      "haken": []
+    }
+  ],
+  "haken_eintraege": [
+    {
+      "ereignis": "PreToolUse",
+      "matcher": "Bash|PowerShell",
+      "gruppe": {"matcher": "Bash|PowerShell"},
+      "haken": {"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/hooks/mainfolder_protect_block.sh\"", "timeout": 60}
+    },
+    {
+      "ereignis": "PreToolUse",
+      "matcher": "Bash|PowerShell",
+      "gruppe": {"matcher": "Bash|PowerShell"},
+      "haken": {"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/hooks/stash_block.sh\"", "timeout": 60}
+    },
+    {
+      "ereignis": "PreToolUse",
+      "matcher": "Bash|PowerShell",
+      "gruppe": {"matcher": "Bash|PowerShell"},
+      "haken": {"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/hooks/einordnung_waechter.sh\" || exit 0", "timeout": 10}
+    },
+    {
+      "ereignis": "PreToolUse",
+      "matcher": "Bash|PowerShell",
+      "gruppe": {"matcher": "Bash|PowerShell"},
+      "haken": {"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/hooks/absender_vormerker.sh\"", "timeout": 10}
+    },
+    {
+      "ereignis": "PreToolUse",
+      "matcher": "Bash|PowerShell",
+      "gruppe": {"matcher": "Bash|PowerShell"},
+      "haken": {"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/hooks/uebergabe_waechter.sh\"", "timeout": 10}
+    },
+    {
+      "ereignis": "PreToolUse",
+      "matcher": "Edit|Write|MultiEdit",
+      "gruppe": {"matcher": "Edit|Write|MultiEdit"},
+      "haken": {"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/hooks/mainfolder_protect_block.sh\"", "timeout": 60}
+    },
+    {
+      "ereignis": "PreToolUse",
+      "matcher": "Edit|Write|MultiEdit",
+      "gruppe": {"matcher": "Edit|Write|MultiEdit"},
+      "haken": {"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/hooks/einordnung_waechter.sh\" || exit 0", "timeout": 10}
+    },
+    {
+      "ereignis": "PreToolUse",
+      "matcher": "AskUserQuestion|TaskCreate|TaskUpdate|RemoteTrigger",
+      "gruppe": {"matcher": "AskUserQuestion|TaskCreate|TaskUpdate|RemoteTrigger"},
+      "haken": {"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/hooks/popup_block.sh\"", "timeout": 60}
+    },
+    {
+      "ereignis": "PreToolUse",
+      "matcher": "Agent",
+      "gruppe": {"matcher": "Agent"},
+      "haken": {"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/hooks/helferstart_erinnerung.sh\" --werkzeug claude", "timeout": 600, "statusMessage": "Helfer wartet auf Einlass (Last ab 80 %)"}
+    },
+    {
+      "ereignis": "PreToolUse",
+      "matcher": ".*",
+      "gruppe": {"matcher": ".*"},
+      "haken": {"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/hooks/nachzug_melder.sh\" --werkzeug", "timeout": 10}
+    },
+    {
+      "ereignis": "SessionStart",
+      "matcher": "startup|resume|clear|compact",
+      "gruppe": {"matcher": "startup|resume|clear|compact"},
+      "haken": {"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/hooks/wieder_melder.sh\"", "timeout": 15}
+    },
+    {
+      "ereignis": "SessionStart",
+      "matcher": "startup|resume|clear|fork",
+      "gruppe": {"matcher": "startup|resume|clear|fork"},
+      "haken": {"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/hooks/nachzug_melder.sh\" --start", "timeout": 10}
+    },
+    {
+      "ereignis": "UserPromptSubmit",
+      "matcher": "",
+      "gruppe": {},
+      "haken": {"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/hooks/nachzug_melder.sh\""}
+    },
+    {
+      "ereignis": "UserPromptSubmit",
+      "matcher": "",
+      "gruppe": {},
+      "haken": {"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/hooks/nachzug_melder.sh\" --abruf", "async": true}
+    },
+    {
+      "ereignis": "Stop",
+      "matcher": "",
+      "gruppe": {},
+      "haken": {"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/hooks/ruhig_marke.sh\"", "timeout": 10}
+    },
+    {
+      "ereignis": "Stop",
+      "matcher": "",
+      "gruppe": {},
+      "haken": {"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/hooks/nachzug_melder.sh\" --stop"}
+    },
+    {
+      "ereignis": "Stop",
+      "matcher": "",
+      "gruppe": {},
+      "haken": {"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/hooks/nachzug_melder.sh\" --bericht", "timeout": 10}
+    },
+    {
+      "ereignis": "Stop",
+      "matcher": "",
+      "gruppe": {},
+      "haken": {"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/hooks/nachzug_melder.sh\" --fuellstand", "timeout": 10}
+    },
+    {
+      "ereignis": "Stop",
+      "matcher": "",
+      "gruppe": {},
+      "haken": {"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/hooks/selbstanklage_waechter.sh\"", "timeout": 10}
+    },
+    {
+      "ereignis": "Notification",
+      "matcher": "",
+      "gruppe": {},
+      "haken": {"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/hooks/ruhig_marke.sh\"", "timeout": 10}
+    },
+    {
+      "ereignis": "SessionStart",
+      "matcher": "startup|resume|clear|compact",
+      "gruppe": {"matcher": "startup|resume|clear|compact"},
+      "haken": {"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/hooks/orte_start.sh\"", "timeout": 10}
+    },
+    {
+      "ereignis": "SubagentStart",
+      "matcher": "",
+      "gruppe": {},
+      "haken": {"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/hooks/orte_start.sh\"", "timeout": 10}
+    }
+  ],
+  "job_bedingungen": [
+    {"regel": "default", "abschnitt": "merge_conditions", "job": "ks-gate", "art": "pflicht", "workflow": ".github/workflows/ks-bau-pruefung.yml"},
+    {"regel": "default", "abschnitt": "merge_conditions", "job": "gitleaks", "art": "pflicht", "workflow": ".github/workflows/ks-bau-pruefung.yml"},
+    {"regel": "default", "abschnitt": "merge_conditions", "job": "ks-tests", "art": "pflicht", "workflow": ".github/workflows/ks-bau-pruefung.yml"},
+    {"regel": "default", "abschnitt": "queue_conditions", "job": "ks-vortest", "art": "pflicht", "workflow": ".github/workflows/ks-vortest.yml"},
+    {"regel": "default", "abschnitt": "queue_conditions", "job": "ks-einordnung", "art": "status", "datei": "scripts/ticket_sitzung.py", "symbol": "cmd_einordnung()"},
+    {"regel": "notweg", "abschnitt": "queue_conditions", "job": "ks-einordnung", "art": "status", "datei": "scripts/ticket_sitzung.py", "symbol": "cmd_einordnung()"},
+    {"regel": "notweg", "abschnitt": "merge_conditions", "job": "ks-gate", "art": "pflicht", "workflow": ".github/workflows/ks-bau-pruefung.yml"},
+    {"regel": "notweg", "abschnitt": "merge_conditions", "job": "gitleaks", "art": "pflicht", "workflow": ".github/workflows/ks-bau-pruefung.yml"},
+    {"regel": "notweg", "abschnitt": "merge_conditions", "job": "ks-tests", "art": "pflicht", "workflow": ".github/workflows/ks-bau-pruefung.yml"}
+  ],
+  "opencode_deny": [
+    {"werkzeug": "read", "muster": "*.env", "gehoert_zu": "zugangsdaten-nicht-anfassen"},
+    {"werkzeug": "read", "muster": "*.env.*", "gehoert_zu": "zugangsdaten-nicht-anfassen"},
+    {"werkzeug": "read", "muster": "*.key", "gehoert_zu": "zugangsdaten-nicht-anfassen"},
+    {"werkzeug": "read", "muster": "G:/config.txt", "gehoert_zu": "zugangsdaten-nicht-anfassen"},
+    {"werkzeug": "read", "muster": "~/.pi/agent/auth.json", "gehoert_zu": "zugangsdaten-nicht-anfassen"},
+    {"werkzeug": "edit", "muster": "*/Bau_System/*", "gehoert_zu": "hauptordner-hand-edit"},
+    {"werkzeug": "edit", "muster": "*/kalter-stern/_haupt/*", "gehoert_zu": "hauptordner-hand-edit"},
+    {"werkzeug": "bash", "muster": "*vertretung_schalter.py an*", "gehoert_zu": "schalter-nur-hans"},
+    {"werkzeug": "bash", "muster": "*vertretung_schalter.py aus*", "gehoert_zu": "schalter-nur-hans"},
+    {"werkzeug": "bash", "muster": "*vertretung_schalter an*", "gehoert_zu": "schalter-nur-hans"},
+    {"werkzeug": "bash", "muster": "*vertretung_schalter aus*", "gehoert_zu": "schalter-nur-hans"},
+    {"werkzeug": "bash", "muster": "*pruef_stufe.py herabsetzen*", "gehoert_zu": "`permissions.deny` `pruef_stufe` [Haken]"},
+    {"werkzeug": "bash", "muster": "*pruef_stufe herabsetzen*", "gehoert_zu": "`permissions.deny` `pruef_stufe` [Haken]"},
+    {"werkzeug": "task", "muster": "", "gehoert_zu": "`permission.question` und `permission.task` = `deny`"},
+    {"werkzeug": "question", "muster": "", "gehoert_zu": "`permission.question` und `permission.task` = `deny`"}
+  ],
+  "meldet_nur": [
+    {
+      "haken": "absender_vormerker",
+      "starter": "scripts/hooks/absender_vormerker.sh",
+      "grund": "main() in scripts/hooks/absender_vormerker.py:874 gibt immer 0 zurück; stdout trägt nur updatedInput, keine Sperr-Entscheidung. scripts/hooks/absender_vormerker.sh endet mit exit 0."
+    },
+    {
+      "haken": "ruhig_marke",
+      "starter": "scripts/hooks/ruhig_marke.sh",
+      "grund": "_lauf() und main() in scripts/hooks/ruhig_marke.py:131,165 schreiben nur die Ruhig-Marke oder stderr; stdout bleibt leer, __main__ endet mit sys.exit(0). Auch scripts/hooks/ruhig_marke.sh endet mit exit 0."
+    },
+    {
+      "haken": "wieder_melder",
+      "starter": "scripts/hooks/wieder_melder.sh",
+      "grund": "schreibe_zeile() in scripts/hooks/wieder_melder.py:68 liefert nur additionalContext, keine Sperr-Entscheidung; _verarbeite():89 und main():125 geben 0 zurück. scripts/hooks/wieder_melder.sh endet mit exit 0."
+    },
+    {
+      "haken": "orte_start",
+      "starter": "scripts/hooks/orte_start.sh",
+      "grund": "main() in scripts/hooks/orte_start.py liefert nur additionalContext, keine Sperr-Entscheidung, und gibt immer 0 zurück. scripts/hooks/orte_start.sh endet mit exit 0."
+    },
+    {
+      "haken": "uebergabe_waechter",
+      "starter": "scripts/hooks/uebergabe_waechter.sh",
+      "grund": "main() in scripts/hooks/uebergabe_waechter.py:125 gibt immer 0 zurück; _ausgabe():140 liefert nur systemMessage und additionalContext, keine Sperr-Entscheidung. scripts/hooks/uebergabe_waechter.sh endet auch bei Fehlern mit exit 0."
+    },
+    {
+      "haken": "selbstanklage_waechter",
+      "starter": "scripts/hooks/selbstanklage_waechter.sh",
+      "grund": "_melden() in scripts/hooks/selbstanklage_waechter.py:108 schreibt nur systemMessage und stderr, kein decision; main():222 gibt immer 0 zurück. scripts/hooks/selbstanklage_waechter.sh endet auch bei Fehlern mit exit 0."
+    },
+    {
+      "haken": "helferstart_erinnerung",
+      "starter": "scripts/hooks/helferstart_erinnerung.sh",
+      "grund": "main() in scripts/hooks/helferstart_erinnerung.py:500 gibt immer 0 zurück; fund_hinweis():481 liefert nur systemMessage und additionalContext (antigravity: stderr und allow), keine Sperr-Entscheidung. scripts/hooks/helferstart_erinnerung.sh endet auch bei Fehlern mit exit 0."
+    }
+  ],
+  "sperren_go": [
+    "Sperren-Go: 2026-12-28 sha:13fa2fe69b00 „es reicht völlig im chat. Also bist du verantworlich.“ https://github.com/Hans-Henschel/kalter-stern/issues/5809#issuecomment-8161606587",
+    "Sperren-Go: 2026-12-28 sha:8225867686f9 „es reicht völlig im chat. Also bist du verantworlich.“ https://github.com/Hans-Henschel/kalter-stern/issues/5809#issuecomment-8161606587",
+    "Sperren-Go: 2026-12-22 sha:e784bf24dc42 „ja, ja“ https://github.com/Hans-Henschel/kalter-stern/issues/6064#issuecomment-8213011704",
+    "Sperren-Go: 2026-12-29 sha:f196d06f5158 „ja“ https://github.com/Hans-Henschel/kalter-stern/issues/4611#issuecomment-8174486669",
+    "Sperren-Go: 2026-12-29 sha:298d21511069 „ja“ https://github.com/Hans-Henschel/kalter-stern/issues/4611#issuecomment-8174486669",
+    "Sperren-Go: 2026-12-29 sha:59507b9081c3 „ja“ https://github.com/Hans-Henschel/kalter-stern/issues/5826#issuecomment-8197342865",
+    "Sperren-Go: 2026-12-29 sha:d8c45bfaa0ad „ja“ https://github.com/Hans-Henschel/kalter-stern/issues/5843#issuecomment-8201228827",
+    "Sperren-Go: 2026-12-29 sha:4ca9236cc0bf „ja“ https://github.com/Hans-Henschel/kalter-stern/issues/6035#issuecomment-8212546011",
+    "Sperren-Go: 2026-12-29 sha:69ad974ca12c „ja“ https://github.com/Hans-Henschel/kalter-stern/issues/6035#issuecomment-8210821392",
+    "Sperren-Go: 2026-12-29 sha:e5907d403777 „ja“ https://github.com/Hans-Henschel/kalter-stern/issues/6036#issuecomment-8224111770",
+    "Sperren-Go: 2026-12-29 sha:7c9c34ebc087 „ja“ https://github.com/Hans-Henschel/kalter-stern/issues/6036#issuecomment-8224111770",
+    "Sperren-Go: 2026-12-31 sha:5eccae402362 „1 ja, 2ja, 3 ja, 4 nein“ https://github.com/Hans-Henschel/kalter-stern/issues/6052#issuecomment-8261210637",
+    "Sperren-Go: 2026-12-31 sha:d58e7f0de57b „1 ja, 2ja, 3 ja, 4 nein“ https://github.com/Hans-Henschel/kalter-stern/issues/6052#issuecomment-8261210637",
+    "Sperren-Go: 2026-12-31 sha:dce10eedd5a4 „1 ja, 2ja, 3 ja, 4 nein“ https://github.com/Hans-Henschel/kalter-stern/issues/6052#issuecomment-8261210637",
+    "Sperren-Go: 2026-12-31 sha:134da024dc4e „1 ja, 2ja, 3 ja, 4 nein“ https://github.com/Hans-Henschel/kalter-stern/issues/6052#issuecomment-8261210637"
+  ]
+}

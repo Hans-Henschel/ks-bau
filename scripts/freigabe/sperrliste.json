@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "grenze": "Zweite umgehbare Schicht, keine Sandbox. Verschleierte/zusammengesetzte Befehle, dynamische Pfade und PATH-Aufloesung werden nicht vollstaendig erkannt; tragend ist das Bot-Urteil. Quelle: https://code.claude.com/docs/en/permissions : Bash permission patterns that try to constrain command arguments are fragile. Daten- und Wirkungspfade bleiben ausserhalb dieser Liste frei.",
+  "klassen": ["datei-rechte", "konten-rechte", "zugangsdaten", "loeschen", "nachricht", "schutz", "freigabe-dienst"],
+  "dienst_bestandteile": ["ks_freigabe_wrapper.ps1", "sperrliste.json", "KS-Freigabe-Lauf", "KS-Review-Bot", "KS-Freigabe", "vertretung.json", "schalter_schreiben.ps1", "ks-review", "review_antrag.py", "review_lage.py", "ks-review.SOUL.md", "kontra.py", "einordnung_waechter.py", "deny_policy.json"],
+  "nachladen": {
+    "orte": ["C:\\Windows\\", "C:\\Program Files\\", "C:\\Program Files (x86)\\", "mitgegebene gehashte Dateien in arbeit/<id>/"],
+    "verboten": ["Invoke-Expression", "iex", "Download mit Ausfuehrung", "ausdrueckliche ausfuehrbare Quelle ausserhalb der erlaubten Orte"],
+    "erlaubt": ["Dot-Sourcing", "Import-Module", "Start-Process"],
+    "pruefung": "CommandAst: Aufrufquelle, Dot/Ampersand, Import-Module/Start-Process und Interpreter -File; Textpruefung auch fuer gehashte Skript-Abhaengigkeiten. Keine Laufzeit-Sandbox."
+  },
+  "muster": [
+    {"id":"DATEIRECHTE", "klasse":"datei-rechte", "regex":"\\b(icacls|takeown|Set-Acl|cacls)(?:\\.exe)?\\b", "begruendung":"Datei- und Ordner-Rechte aendern, Z2/E5c, einschliesslich ACL der Aufgaben und Dienstordner."},
+    {"id":"KONTEN", "klasse":"konten-rechte", "regex":"\\b(net(?:\\.exe)?\\s+(user|localgroup)|New-LocalUser|Set-LocalUser|Remove-LocalUser|Add-LocalGroupMember|Remove-LocalGroupMember|secedit)\\b", "begruendung":"Konten, Gruppen und Benutzerrechte sind gesperrt."},
+    {"id":"ZUGANG", "klasse":"zugangsdaten", "regex":"config\\.txt|\\.(ssh|aws|azure)\\b|\\b(cmdkey|vaultcmd)(?:\\.exe)?\\b", "begruendung":"Zugangsdaten-Orte und Werkzeuge; nur Zeichenkettenpruefung, diese Dateien werden nie geoeffnet."},
+    {"id":"LOESCHEN", "klasse":"loeschen", "regex":"\\b(Remove-Item|del|erase|rd|rmdir)\\b|\\[(?:System\\.)?IO\\.(?:File|Directory)\\]\\s*::\\s*Delete\\b", "begruendung":"Loeschen statt Verschieben ist gesperrt."},
+    {"id":"NACHRICHT", "klasse":"nachricht", "regex":"\\bSend-MailMessage\\b|\\b(?:Invoke-RestMethod|Invoke-WebRequest|irm|iwr)\\b[^;\\r\\n]*-Method\\s+['\"]?(?:Post|Put|Patch|Delete)\\b|\\bgh(?:\\.exe)?\\s+[^;\\r\\n]*\\b(?:comment|create)\\b", "begruendung":"Ausgehende Nachrichten sind gesperrt."},
+    {"id":"SCHUTZ", "klasse":"schutz", "regex":"\\bSet-MpPreference\\b|\\bAdd-MpPreference\\b[^;\\r\\n]*-Exclusion|\\bnetsh(?:\\.exe)?\\s+advfirewall\\b[^;\\r\\n]*\\bstate\\s+off\\b|\\bSet-NetFirewallProfile\\b[^;\\r\\n]*-Enabled\\s+\\$?(?:False|0)\\b|\\b(?:EnableLUA|ConsentPromptBehaviorAdmin)\\b", "begruendung":"Defender, Firewall oder UAC abschalten ist gesperrt; neue Firewall-Regeln und Dienststart sind nicht pauschal gesperrt."},
+    {"id":"DIENST", "klasse":"freigabe-dienst", "regex":"ks_freigabe_wrapper\\.ps1|sperrliste\\.json|KS-Freigabe|KS-Review-Bot|vertretung\\.json|schalter_schreiben\\.ps1|ks-review|review_antrag\\.py|review_lage\\.py|kontra\\.py|einordnung_waechter\\.py|deny_policy\\.json", "begruendung":"Jeder Bestandteil aus E5b samt Aufgaben-ACL, Ordner-ACL, Konto/Anmeldedaten und Bot-Abnahme-Erkennung ist gesperrt; Klartext-Nennung wird konservativ abgelehnt."},
+    {"id":"AUSDRUCK", "klasse":"nachladen", "regex":"\\b(?:Invoke-Expression|iex)\\b", "begruendung":"Dynamische Code-Auswertung ist ungebundenes Nachladen."},
+    {"id":"DOWNLOAD-LAUF", "klasse":"nachladen", "regex":"\\b(?:Invoke-WebRequest|Invoke-RestMethod|iwr|irm|DownloadString|DownloadFile)\\b[\\s\\S]*(?:[;&|]\\s*(?:&|\\.|Start-Process|powershell|pwsh|iex)\\s|Invoke-Expression)", "begruendung":"Download mit anschliessender Ausfuehrung wird abgelehnt."}
+  ]
+}

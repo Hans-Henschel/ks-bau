@@ -1,0 +1,56 @@
+{
+  "SW-T01-04": {
+    "source": "regex",
+    "url": "https://dev.epicgames.com/documentation/unreal-engine/run-external-ai-agents-in-the-unreal-assistant-panel-in-unreal-engine",
+    "regex": "Unreal Engine (\\d+\\.\\d+) Documentation"
+  },
+  "SW-T01-25": {
+    "source": "regex",
+    "url": "https://unity.com/releases/editor/latest",
+    "regex": "Unity (6000\\.\\d+\\.\\d+f\\d+)"
+  },
+  "SW-T01-27": {
+    "source": "regex",
+    "url": "https://en.wikipedia.org/wiki/Unreal_Engine",
+    "regex": "Stable release(?:(?!Preview release)[\\s\\S]){0,600}?>(5\\.\\d+(?:\\.\\d+)?)"
+  },
+  "SW-T01-30": {
+    "source": "regex",
+    "url": "https://releases.gamemaker.io/",
+    "regex": "id=\"-lts\"(?:(?!<h2)[\\s\\S])*?>(20\\d\\d\\.\\d+\\.\\d+)</a> - "
+  },
+  "SW-T01-42": {
+    "source": "regex",
+    "url": "https://www.lexaloffle.com/dl/docs/pico-8_manual.html",
+    "regex": "PICO-8 v(\\d+\\.\\d+\\.\\d+\\w?)"
+  },
+  "SW-T01-45": {
+    "source": "regex",
+    "url": "https://www.lexaloffle.com/picotron.php",
+    "regex": "v(0\\.\\d+\\.\\d+\\w?)"
+  },
+  "SW-T21-27": {
+    "source": "jq",
+    "url": "https://endoflife.date/api/v1/products/nodejs",
+    "filter": ".schema_version"
+  },
+  "SW-T03-28": {
+    "source": "jq",
+    "url": "https://registry.npmjs.org/electron",
+    "filter": ".\"dist-tags\".latest"
+  },
+  "SW-T03-09": {
+    "source": "httpheader",
+    "url": "https://github.com/abarichello/godot-ci/releases/latest",
+    "header": "Location",
+    "regex": "releases/tag/([0-9.]+)(?:-stable)?$",
+    "follow_redirects": false
+  },
+  "SW-T16-43": {
+    "source": "httpheader",
+    "url": "https://github.com/CXWorld/CapFrameX/releases/latest",
+    "header": "Location",
+    "regex": "releases/tag/v?([0-9.]+)$",
+    "follow_redirects": false
+  }
+}

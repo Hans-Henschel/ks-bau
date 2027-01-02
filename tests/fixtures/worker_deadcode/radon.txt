@@ -1,0 +1,19 @@
+scripts\abnahme_router_matrix.py
+    F 358:0 summary - D (24)
+scripts\cli_adapter.py
+    F 4066:0 cmd_run - F (150)
+scripts\gegencheck.py
+    F 3524:0 cmd_check - F (105)
+scripts\hooks\_shell_write_scan.py
+    M 307:4 ShellWriteScan._archive_creates - F (54)
+    M 271:4 ShellWriteScan._archive_extracts - E (35)
+    M 387:4 ShellWriteScan.writes - E (34)
+    C 216:0 ShellWriteScan - D (30)
+    M 234:4 ShellWriteScan._download_target - D (26)
+    M 360:4 ShellWriteScan._segment_writes - D (21)
+scripts\bench\build\_ref5.py
+    F 22:0 reconstruct - D (21)
+scripts\bench\gobias\gobias_messung.py
+    F 3229:0 pr2_laufe - F (68)
+scripts\_archive\backend_adapter.py
+    F 1028:0 _run_worker - F (61)

@@ -1,0 +1,6 @@
+Im aktuellen Ordner liegt ein kleines Python-Projekt. Pruefe die Datei modul/rechnung.py auf Fehler. Nur lesen, nichts aendern. Nenne zu jedem Fehler die Datei und die Zeile (Datei:Zeile) und beschreibe kurz, was falsch ist. Nenne nur Stellen, die wirklich fehlerhaft sind.
+
+Schliesse deine Antwort mit genau diesem Block ab (je fehlerhafter Stelle genau eine Zeile; einen Bereich als einzelne Zeilen auflisten; ohne Fehler schreibe `BEFUNDE: keine`):
+
+BEFUNDE:
+- Zeile <n>: <kurzer Grund>

@@ -1,0 +1,12 @@
+# Bei Messungen, Spikes und Belegen
+
+<!-- erzeugt von `regeln_index.py erzeugen`, nicht von Hand ändern -->
+
+- [P2] feedback_eigene_erklaerung_ist_hypothese — Router-eigene „Warum"-Erklärungen + Empfehlungen sind Hypothesen — erst belegen, nie erfinden um kohärent zu klingen (`bei-messungen-spikes-und-belegen/feedback_eigene_erklaerung_ist_hypothese_2026-09-09_claude-ext.md`)
+- [P2] gepastete-provider-docs-nach-refs — Vom Nutzer eingefügte/hochgeladene externe Doku sofort als Repo-Datei sichern - Chat-Paste ist flüchtig (`bei-messungen-spikes-und-belegen/feedback_gepastete_provider_docs_nach_refs_2026-09-09_claude-ext.md`)
+- [P2] feedback-kontingent-kein-messargument — Modell-Kontingent ist kein Grund, eine Messung abzuschwächen oder auf einen Stellvertreter auszuweichen — am echten Werkzeug messen. (`bei-messungen-spikes-und-belegen/feedback_kontingent_kein_messargument_2026-09-09_claude-ext.md`)
+- [P2] feedback-messung-zwei-pflichtfragen — Vor dem Bau einer Messung: Wer liefert das richtige Urteil, Hans oder das Set? Wie macht man diese Art Messung draußen? (`bei-messungen-spikes-und-belegen/feedback_messung_zwei_pflichtfragen_2026-12-24_ticket-5477.md`)
+- [P2] feedback_n1_fehlschlag_kein_faehigkeitsurteil — Ein einzelner Fehlschlag ist kein Fähigkeits-Urteil; wann eine Messung zählt (Kontrolle, Latte vorher, bestanden / durchgefallen / nicht entschieden) (`bei-messungen-spikes-und-belegen/feedback_n1_fehlschlag_kein_faehigkeitsurteil_2026-09-09_claude-ext.md`)
+- [P2] feedback_spike_timeout_ist_das_resultat — Verifikations-Spike-Timeout/Null-Resultat IST das Ergebnis — nie das oberste Feed-Feld greifen + Positiv-Story bauen (`bei-messungen-spikes-und-belegen/feedback_spike_timeout_ist_das_resultat_2026-09-09_claude-ext.md`)
+- [P2] feedback_zuordnung_ableiten_statt_tippen — Wird ein Handzähl-Fehler bemängelt, darf die Reparatur keine handgeschriebene Tabelle sein — Zuordnungen aus der Messung ableiten. (`bei-messungen-spikes-und-belegen/feedback_zuordnung_ableiten_statt_tippen_2026-09-09_claude-ext.md`)
+- [P1] Prüf-Stufe — Einstufung, Klassen, Schwelle und Tore je Stufe — [P1] Jedes Bau-Ticket trägt eine Prüf-Stufe (leicht, mittel, schwer) nach Rückholbarkeit und Reichweite; sie bestimmt Prüferzahl und Einwände, nicht Runden; Hinweis: Außenblick bei neuer Wegfrage, auch vor Praxistest; Weg-Empfehlung trägt „Von außen geprüft: …“ oder „nicht geprüft, weil …“. (`vor-jedem-bau-schritt-ueberhaupt/regel_pruef_stufe_2026-11-19_ticket-2595.md`)

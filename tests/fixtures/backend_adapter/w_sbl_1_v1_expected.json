@@ -1,0 +1,16 @@
+{
+  "files": [
+    {
+      "path": "scripts/bench_live_schema.py",
+      "content": "SCHEMA_VERSION = \"1.0\"\n"
+    },
+    {
+      "path": "scripts/bench_live_record.py",
+      "content": "def record(event):\n    return event\n"
+    },
+    {
+      "path": "scripts/bench_live_plan_import.py",
+      "content": "def import_plan(path):\n    return path\n"
+    }
+  ]
+}

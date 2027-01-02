@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Windows-Aufgabe "KS-Worker-vorschlaege" (SYS-WORKER-01, W2-E3) - ENTWURF, nicht angelegt.
+  Anlage nur durch Hans (Z7) oder auf sein Wort, nie durch den Bau oder den Worker:
+      python scripts/ks_ort_abgleich.py erzeugen (Option Ort = <ORT>, Option Ziel = <ZIEL>; Aufruf im Skript-Kopf)
+      schtasks /create /tn "KS-Worker-vorschlaege" /xml <ZIEL>\aufgaben\vorschlaege.task.xml
+  Zeit und Rhythmus (hier: woechentlich montags 05:00) sind VORGABE des Routers bis Hans' Wahl
+  (Hans-Wahl 1; ob taeglich oder woechentlich, ist nicht gemessen) - NICHT festgesetzt.
+  Modus (StartWhenAvailable an, nur bei angemeldetem Benutzer) ist ebenfalls Vorgabe bis Hans-Wahl 2.
+  Regeln stehen nicht hier, sondern im Starter. Die Aufgabe ruft nur den Starter auf; Startort ist der Hauptordner.
+  ExecutionTimeLimit PT0S = keine Stoppuhr (der Windows-Standard waere 72 h, ein stilles Limit).
+  Datei ist ASCII/UTF-8; meldet schtasks einen Kodierungsfehler, vorher nach UTF-16 umwandeln.
+-->
+<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>KS Worker vorschlaege: ruft nur python scripts/worker_start.py vorschlaege auf (SYS-WORKER-01)</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <CalendarTrigger>
+      <StartBoundary>2026-11-16T05:00:00</StartBoundary>
+      <Enabled>true</Enabled>
+      <ScheduleByWeek>
+        <DaysOfWeek>
+          <Monday />
+        </DaysOfWeek>
+        <WeeksInterval>1</WeeksInterval>
+      </ScheduleByWeek>
+    </CalendarTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Enabled>true</Enabled>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>python</Command>
+      <Arguments>scripts/worker_start.py vorschlaege</Arguments>
+      <WorkingDirectory>{KS_SYSTEM_ORT}\Bau_System</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>
