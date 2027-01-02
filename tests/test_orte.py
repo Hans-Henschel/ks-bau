@@ -1062,4 +1062,4 @@ def test_start_text_kennzeichnet_abgeloeste_namen(eigene_welt):
 def test_echte_liste_fuehrt_die_installierte_kopie_als_abgeloest():
     d = json.loads((Path(orte.__file__).resolve().parents[1] / "config" / "orte.json").read_text(encoding="utf-8"))
     grund = {e["name"]: e["grund"] for z in d["zonen"] for e in z["eintraege"]}["ks-bau-installiert"]
-    assert grund == "abgelöst, nicht benutzen; gültig ist die Grundkopie `ks-bau/_haupt`; Rückbau in #4612"
+    assert grund == "abgelöst, nicht benutzen; gültig ist die Grundkopie `ks-bau/_haupt`; bis #4612 nutzen nur noch vorhandene Hintergrund-Läufe den Ordner; Rückbau in #4612"

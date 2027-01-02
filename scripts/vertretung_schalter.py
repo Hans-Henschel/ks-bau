@@ -248,7 +248,13 @@ def _abgeloest_hinweis() -> str:
     try:
         if not _gleicher_ort(Path(__file__).resolve().parents[1], wurzeln.systemorte().installierte_kopie):
             return ""
-        return " ks-bau-installiert ist abgelöst, nicht benutzen; gültig ist " + _grundkopie()
+        hinweis = " ks-bau-installiert ist abgelöst, nicht benutzen; "
+        kopie = _grundkopie()
+        if Path(kopie).is_dir():
+            return hinweis + "gültig ist " + kopie
+        gesetzt = any(os.environ.get(n) for n in wurzeln.ENV_SYSTEM_ORT)
+        return hinweis + ("die Grundkopie ist unter KS_SYSTEM_ORT nicht zu finden" if gesetzt
+                          else "KS_SYSTEM_ORT fehlt, darum ist die Grundkopie nicht bestimmbar")
     except wurzeln.WurzelFehler as exc:
         return " Gueltiger Ordner nicht bestimmbar: " + str(exc)
 

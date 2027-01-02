@@ -13,7 +13,7 @@
    {"name": "Bau_System.worktrees", "grund": "Arbeitskopien"},
    {"name": "Bau_System.fremd", "grund": "Fremd-Projekte"},
    {"name": "Bau_System.messung", "grund": "Messdateien"},
-   {"name": "ks-bau-installiert", "grund": "abgelöst, nicht benutzen; gültig ist die Grundkopie `ks-bau/_haupt`; Rückbau in #4612"},
+   {"name": "ks-bau-installiert", "grund": "abgelöst, nicht benutzen; gültig ist die Grundkopie `ks-bau/_haupt`; bis #4612 nutzen nur noch vorhandene Hintergrund-Läufe den Ordner; Rückbau in #4612"},
    {"name": "ks-bau", "grund": "Projekt-Ordner ks-bau: Grundkopie und Ticket-Ordner"},
    {"name": "kalter-stern", "grund": "Projekt-Ordner kalter-stern: Grundkopie und Ticket-Papiere"},
    {"name": "_betrieb", "grund": "Betriebs-Dateien: Schalter-Eintraege, Messung, Sicherung"},

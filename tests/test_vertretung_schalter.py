@@ -289,10 +289,25 @@ def test_r5_alte_grundkopie_neben_neuer_verweigert(tmp_path, monkeypatch):
 
 def test_r5_alte_installierte_kopie_verweigert_und_nennt_die_grundkopie(tmp_path, monkeypatch, capsys):
     _welt_r5(tmp_path, monkeypatch, code="ks-bau-installiert")
+    (tmp_path / "ort" / "Bau_System.fremd" / "ks-bau" / "_haupt").mkdir(parents=True)
     assert _an() == (2, 0)
     meldung = capsys.readouterr().err.replace("\\", "/")
     assert "ks-bau-installiert ist abgelöst, nicht benutzen" in meldung
     assert "Bau_System.fremd/ks-bau/_haupt" in meldung
+
+
+@pytest.mark.parametrize("system_ort", [False, True], ids=["ohne-ks-system-ort", "ordner-fehlt"])
+def test_r5_installierte_kopie_ohne_vorhandene_grundkopie_nennt_keinen_pfad(tmp_path, monkeypatch, capsys,
+                                                                          system_ort):
+    import wurzeln
+    code, _ = _welt_r5(tmp_path, monkeypatch, code="ks-bau-installiert")
+    if not system_ort:  # ohne Einstellung leitet die Wurzel-Kette den Code-Klon selbst als Hauptordner ab
+        monkeypatch.delenv(wurzeln.ENV_SYSTEM_ORT[0])
+        monkeypatch.setattr(wurzeln, "_BAU_SYSTEM_MAIN_ROOT", str(code).replace("\\", "/"))
+    assert _an() == (2, 0)
+    meldung = capsys.readouterr().err.replace("\\", "/")
+    assert "ks-bau-installiert ist abgelöst" in meldung and "ks-bau/_haupt" not in meldung.replace("`", "")
+    assert ("KS_SYSTEM_ORT fehlt" in meldung) is not system_ort
 
 
 def test_r5_unbestimmbarer_ort_bleibt_exit_2(tmp_path, monkeypatch, capsys):
