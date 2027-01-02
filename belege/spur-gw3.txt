@@ -200,3 +200,5 @@
 01:13:05 2964 > tests/test_verteiler.py::test_uebernehmen_nach_abbruch_wiederholbar
 01:13:13 2964 < tests/test_verteiler.py::test_uebernehmen_nach_abbruch_wiederholbar
 01:13:13 2964 > tests/test_verteiler.py::test_gleichnamige_runtime_datei_zweier_auftraege
+01:13:30 2964 < tests/test_verteiler.py::test_gleichnamige_runtime_datei_zweier_auftraege
+01:13:30 2964 > tests/test_verteiler.py::test_packen_ignoriert_fremde_git_umgebung
