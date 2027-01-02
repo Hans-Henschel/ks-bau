@@ -2446,7 +2446,7 @@ def _alt_aufruf(naht, befehl, nr=None, titel=None, *, verworfen=False, lesend=Fa
     """U6 F3: Handlauf fuer nicht umleitbare Alt-Faelle; --pruefen bleibt lesend.
 
     Ende und ruhen mit altem Ordner laufen aus ks-bau, ruhen beim Weg `alt` auch ordnerlos (#6533);
-    ordnerlose Ende-Alt-Faelle und ruhen ohne erkannten Weg behalten diesen Hinweis.
+    ordnerlose Ende-Alt-Faelle und ruhen ohne erkannten Weg oder bei unlesbarem Klon behalten diesen Hinweis.
 
     Pfad/Titel sind woertliche Argumente; <WORT> bleibt ein nicht ausfuehrbarer Platzhalter.
     """
@@ -6534,10 +6534,11 @@ def _ruhe_ks_bau_ordnerlos(naht, nr):
     Runde 3 (gc-s1-v0-2 / cr-2): fail-closed. `alt` fuehrt auf den Alt-Weg (aus ks-bau ueber `_AltEndeNaht`, #6533), unbelegtes
     `None` nur aus dem kalter-stern-Skript (aus ks-bau: Abbruch); jeder `Abbruch` der Erkennung (Klon unlesbar,
     `ls-remote` scheitert, Vermerk widerspricht dem Fundort, nur ein Papier-Zweig ohne Vermerk und Marke) endet hier vor jeder Wirkung
-    mit dem Handgriff-Text der Weg-Erkennung (Router-Entscheid A, wie `auf` und `ende`). Einzige Ausnahme ist der eindeutige Alt-Befund
-    (`_weg_schon_alt`: Alt-Vermerk ohne `ks-bau:`-Paar bei unlesbarem Klon)."""
+    mit dem Handgriff-Text der Weg-Erkennung (Router-Entscheid A, wie `auf` und `ende`). Einzige Ausnahme, nur aus dem
+    kalter-stern-Skript, ist der eindeutige Alt-Befund (`_weg_schon_alt`: Alt-Vermerk ohne `ks-bau:`-Paar bei unlesbarem Klon);
+    aus ks-bau bricht auch er ab (Sperre wie `ende_naht()`: ein ungelandeter ks-bau-Zweig ist nicht auszuschliessen)."""
     weg, hinweis = _ruhe_ordnerlos_weg(naht, nr)
-    if weg is None and _skript_weg(naht) == "ks-bau":
+    if (weg is None or hinweis is not None) and _skript_weg(naht) == "ks-bau":    # Hinweis = Klon unlesbar
         raise Abbruch(_alt_aufruf(naht, "ruhen", nr))
     if hinweis is not None:
         print(hinweis, file=sys.stderr)
