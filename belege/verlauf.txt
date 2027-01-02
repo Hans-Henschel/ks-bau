@@ -14,3 +14,6 @@
    weg (3752, 944, 'TrustedInstaller.exe', 'running', 10, 0, 7)
    weg (8696, 792, 'TiWorker.exe', 'running', 27, 3, 6)
 00:47:16 cpu=99.6 frei_mb=12626 swap%=0.0 n=155 runner={'Runner.Listener.exe': (1708, 'running', 1), 'Runner.Worker.exe': (1796, 'running', 4)}
+00:47:33 cpu=98.9 frei_mb=12626 swap%=0.0 n=153 runner={'Runner.Listener.exe': (1708, 'running', 1), 'Runner.Worker.exe': (1796, 'running', 4)}
+   weg (1732, 792, 'RuntimeBroker.exe', 'running', 11, 0, 9)
+   weg (6956, 944, 'sppsvc.exe', 'running', 17, 0, 10)
