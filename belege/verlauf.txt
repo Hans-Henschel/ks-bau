@@ -10,3 +10,4 @@
    weg (7324, 9072, 'MoUsoCoreWorker.exe', 'running', 24, 0, 9)
 02:30:11 cpu=100.0 frei_mb=12816 swap%=0.0 n=158 runner={'Runner.Worker.exe': (3580, 'running', 5), 'Runner.Listener.exe': (7540, 'running', 1)}
    weg (1284, 956, 'svchost.exe', 'running', 10, 1, 4)
+02:30:18 cpu=100.0 frei_mb=12704 swap%=0.0 n=158 runner={'Runner.Worker.exe': (3580, 'running', 5), 'Runner.Listener.exe': (7540, 'running', 1)}
