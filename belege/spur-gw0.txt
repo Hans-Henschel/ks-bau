@@ -88,3 +88,5 @@
 01:03:04 5548 > tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[JSON]
 01:03:09 5548 < tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[JSON]
 01:03:09 5548 > tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[Auftrag]
+01:03:15 5548 < tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[Auftrag]
+01:03:15 5548 > tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[Arbeitsort]
