@@ -405,7 +405,7 @@ def _basis_starter_argv(tmp_path, ohne_claim=True):
     prompt.write_text("Pruefung", encoding="utf-8")
     # SYS-HELFER-FREIGABE-01 B.5 (E2): freigegebenes Bau-Modell (CLI opencode);
     # `kimi-for-coding/k3` traegt keine Bau-Freigabe mehr.
-    argv = ["--plan-doc", "plan/PLAN.md", "--build-model", "opencode-go/deepseek-v4.1-flash",
+    argv = ["--plan-doc", "plan/PLAN.md", "--build-cli", "opencode", "--build-model", "opencode-go/deepseek-v4.1-flash",
             "--plan-modell", "claude-sonnet-5-5",
             "--build-task-file", str(task), "--prompt-file", str(prompt),
             "--build-out-dir", str(bau), "--test-path", str(bau / "tests"),

@@ -90,6 +90,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import shutil
 import time
 import traceback
 import uuid
@@ -1356,7 +1357,7 @@ def _teil_aus_faden(db, welle):
     return None
 
 
-def _teil_aufloesen(teil_faden, angaben=None):
+def _teil_aufloesen(teil_faden, angaben=None, *, bauwahl_ausstehend=False):
     """Tafel-Aufloesung des Teils aus dem Faden. Ob `plan` lief, steht im Faden
     (`laeuft`); ohne `angaben` sind die Mitgaben als gegeben angenommen (nur
     Form fuer die Lauf-Zeile), die Pflicht prueft der Starter vor dem Lauf."""
@@ -1366,7 +1367,8 @@ def _teil_aufloesen(teil_faden, angaben=None):
                    for feld, _s in felder}
     angaben = dict(angaben)
     angaben["plan_auftrag"] = "faden" if "plan" in (teil_faden.get("laeuft") or ()) else None
-    return tafel.teil_pruefen(teil_faden["von"], teil_faden["bis"], angaben)
+    return tafel.teil_pruefen(teil_faden["von"], teil_faden["bis"], angaben,
+                              bauwahl_ausstehend=bauwahl_ausstehend)
 
 
 def _teil_des_laufs(graph_argumente, quittung=None):
@@ -1649,7 +1651,7 @@ def _test_pfad_im_bau_ordner(build_out_dir: str, test_path: str):
 
 
 def _fortsetz_angaben(args) -> list[str]:
-    """Start-Eingaben in Parser-Reihenfolge, ohne Teil-, Halt- und Go-Schalter.
+    """Start-Eingaben in fester Reihenfolge, ohne Teil-, Halt- und Go-Schalter.
 
     Der Teil steht im Faden; Hans' Wortlaut wird nie vorausgefuellt.
     """
@@ -1729,7 +1731,7 @@ def _angaben_aus_quittung(args, teil_stationen=None):
     erlaubt.update("--" + name.replace("_", "-") for name in (
         "konzept_doc", "hauptplan_doc", "plan_doc", "plan_docs_from", "build_model",
         "build_task_file", "prompt_file", "build_out_dir", "test_path", "state_out",
-        "workspace_root", "build_cli", "pruefer_override", "native", "steuer_profil",
+        "workspace_root", "build_cli", "wahl_grund", "pruefer_override", "native", "steuer_profil",
         "pruef_stufe", "plan_auftrag", "plan_modell", "plan_modell_grund",
         "beispiel_auftrag", "beispiel_test", "beispiel_cli", "beispiel_model",
         "checkpoint_db", "python"))
@@ -1740,13 +1742,16 @@ def _angaben_aus_quittung(args, teil_stationen=None):
         return None
     gespeichert = {}
     for flag, wert in zip(angaben[::2], angaben[1::2]):
-        if isinstance(aktionen[flag], argparse._AppendAction):
+        if flag == "--wahl-grund":  # Altes Quittungsformat, kein Aufrufer-Schalter.
+            gespeichert[flag] = wert
+        elif isinstance(aktionen[flag], argparse._AppendAction):
             gespeichert.setdefault(flag, []).append(wert)
         else:
             gespeichert[flag] = wert
     explizit = getattr(args, "ausdruecklich", None)
     if explizit is None:
-        explizit = {f for f in erlaubt if getattr(args, aktionen[f].dest, None)}
+        explizit = {f for f in aktionen if f in erlaubt
+                    and getattr(args, aktionen[f].dest, None)}
     gruppen = (
         {"--plan-doc", "--plan-docs-from"}, {"--plan-modell", "--plan-modell-grund"},
         {"--build-cli", "--build-model"}, {"--build-out-dir", "--test-path"},
@@ -1767,8 +1772,32 @@ def _angaben_aus_quittung(args, teil_stationen=None):
         setze("--checkpoint-db", gespeichert["--checkpoint-db"])
     stationen = _stationen_des_laufs(args) if teil_stationen is None else teil_stationen
     stationen = _tafel().STATIONEN if stationen is None else stationen
+    # Reine Pruef-Herkunft: identisches Modell darf seine gespeicherte CLI
+    # mitnehmen; ein alter Grund reist nur mit einem vollstaendig geerbten Paar.
+    if (not {"plan", "bau"}.intersection(stationen)
+            and "--build-model" in explizit and "--build-cli" not in explizit
+            and args.build_model == gespeichert.get("--build-model")
+            and "--build-cli" in gespeichert):
+        gesperrt.discard("--build-cli")
+    bau_flags = {"--build-cli", "--build-model"}
+    braucht_bauer = ("bau" in stationen or ("plan" in stationen and bool(
+        args.plan_auftrag or ("--plan-auftrag" in gespeichert
+                              and "--plan-auftrag" not in gesperrt))))
+    if (braucht_bauer and not bau_flags.intersection(explizit)
+            and bool(gespeichert.get("--build-cli")) != bool(gespeichert.get("--build-model"))):
+        print("[graph-starter] Bau-Paar aus Lauf %s unvollstaendig: %s" % (
+            q.get("run_id"), "Fortsetzen liest das Paar aus dem Faden."
+            if args.fortsetzen is not None else
+            "zaehlt als fehlend; einmalige Bau-Wahl."))
+        gesperrt.update(bau_flags)
+    # Der Grund ist kein eigenstaendiger Wunsch: nur ein vollstaendig
+    # uebernommenes Paar darf seinen Grund aus der Quittung mitnehmen.
+    if (args.fortsetzen is None and not bau_flags.intersection(gesperrt)
+            and all(gespeichert.get(f) for f in bau_flags)):
+        args.wahl_grund = (gespeichert.get("--wahl-grund")
+                           if "--wahl-grund" in gespeichert else q.get("wahl_grund"))
     for flag, wert in gespeichert.items():
-        if flag in gesperrt or flag in {"--checkpoint-db", "--plan-modell", "--plan-modell-grund"}:
+        if flag in gesperrt or flag in {"--checkpoint-db", "--plan-modell", "--plan-modell-grund", "--wahl-grund"}:
             continue
         if flag == "--plan-auftrag" and (not stationen or stationen[0] != "plan"):
             continue
@@ -1785,9 +1814,16 @@ def _angaben_aus_quittung(args, teil_stationen=None):
         print("[graph-starter] übernommen aus Lauf %s: %s" %
               (q.get("run_id"), ", ".join(uebernommen)))
     for flag in ("--build-model", "--build-out-dir", "--test-path"):
+        if flag == "--build-model" and (
+                not {"plan", "bau"}.intersection(stationen)
+                or not all(gespeichert.get(f) for f in bau_flags)):
+            continue
         if (flag in gespeichert and flag in gesperrt and flag not in explizit
                 and not getattr(args, aktionen[flag].dest, None)):
-            return "Paar unvollständig: %s fehlt" % flag
+            text = "Paar unvollständig: %s fehlt" % flag
+            if flag == "--build-model":
+                text += "; --build-cli und --build-model beide angeben oder beide weglassen."
+            return text
     return None
 
 
@@ -1829,8 +1865,11 @@ def _graph_kommando(args) -> list:
         _GRAPH,
         "--welle-id", args.welle_id,
         "--set-id", args.set_id,
-        "--build-cli", args.build_cli,
     ]
+    if args.build_cli is not None:
+        cmd += ["--build-cli", args.build_cli]
+    if getattr(args, "wahl_grund", None) is not None:
+        cmd += ["--wahl-grund", args.wahl_grund]
     # Die Mitgaben, die der gewaehlte Teil nicht braucht, fehlen (Tafel
     # `graph_teile`); im Voll-Lauf sind alle da, die Reihenfolge bleibt.
     for flag, wert in (("--build-model", args.build_model),
@@ -1951,11 +1990,11 @@ def _graph_kommando(args) -> list:
 
 
 def _voll_lauf_pflicht(parser, args):
-    """Die fuenf Angaben des Voll-Laufs; fehlende meldet argparse wie bisher
+    """Die vier Auftrags-/Test-Angaben; das Bau-Paar klaert `starte`.
+    Fehlende meldet argparse wie bisher
     (Exit 2). Beim Fortsetzen ruft `starte` sie auf, wenn kein Teil im Faden
     steht (dann gilt der Voll-Lauf)."""
     fehlt = [flag for flag, wert in (
-        ("--build-model", args.build_model),
         ("--build-task-file", args.build_task_file),
         ("--prompt-file", args.prompt_file),
         ("--build-out-dir", args.build_out_dir),
@@ -2006,10 +2045,16 @@ def _teil_pruefen_vor_dem_lauf(args):
         "plan_modell_grund": getattr(args, "plan_modell_grund", None),
     }
     tafel = _tafel()
+    # Fehlende Bau-Mitgaben bis zur Wahl aufschieben, nie Ersatzmodelle
+    # vergleichen. Die Herkunft beim reinen Pruef-Teil bleibt Pflicht.
     try:
+        ausstehend = (args.build_cli is None and args.build_model is None
+                      and args.fortsetzen is None)
         if faden_teil is not None:
-            return _teil_aufloesen(faden_teil, angaben), None
-        return tafel.teil_pruefen(von, bis, angaben), None
+            return _teil_aufloesen(faden_teil, angaben,
+                                   bauwahl_ausstehend=ausstehend), None
+        return tafel.teil_pruefen(von, bis, angaben,
+                                 bauwahl_ausstehend=ausstehend), None
     except tafel.TeilFehler as exc:
         return None, "Teil nicht fahrbar: %s" % exc
 
@@ -2682,10 +2727,50 @@ def starte(args) -> int:
         return _fail(str(exc))
     args.welle_id = kennung
     args.set_id = kennung
+    args.wahl_grund = None  # Nur Wahl oder vollstaendig gespeichertes Paar.
     angaben_fehler = _angaben_aus_quittung(args)
     if angaben_fehler:
         return _fail(angaben_fehler)
     _startnamen_setzen(args)  # nach der Quittung: auch geerbte Angaben
+    stationen = _stationen_des_laufs(args)
+    braucht_bauer = (stationen is None or "bau" in stationen
+                      or ("plan" in stationen and bool(args.plan_auftrag)))
+    if braucht_bauer and bool(args.build_cli) != bool(args.build_model):
+        return _fail("Bau-Paar unvollstaendig: --build-cli und --build-model "
+                     "beide angeben oder beide weglassen.")
+    if ((stationen is None or "plan" in stationen) and args.fortsetzen is None
+            and args.plan_auftrag and args.plan_modell is not None
+            and args.build_cli is None and args.build_model is None):
+        return _fail("Das Schreib-Modell steht erst nach der Wahl fest und wird "
+                     "dann von selbst als Plan-Autor eingetragen; "
+                     "--plan-modell weglassen oder das Bau-Paar angeben.")
+    if args.fortsetzen is not None:
+        stand = _gp().faden_steuere_stand(args.checkpoint_db, args.welle_id)
+        if stand.get("fehler") or not stand.get("vorhanden"):
+            return _fail("Fortsetzen: Faden nicht lesbar oder nicht vorhanden; "
+                         "keine neue Wahl. " + str(stand.get("fehler") or "Kein gespeicherter Zustand."))
+        werte = stand["werte"]
+        faden_paar = (werte.get("build_cli"), werte.get("build_model"))
+        wirksame_cli, wirksames_modell, wirksamer_grund = _gp().wirksames_bau_paar(werte)
+        wirksames_paar = (wirksame_cli, wirksames_modell)
+        if braucht_bauer and not all(faden_paar):
+            return _fail("Fortsetzen: vollstaendiges Bau-Paar im Faden nicht lesbar; "
+                         "keine neue Wahl.")
+        if (all((args.build_cli, args.build_model)) and all(faden_paar)
+                and (args.build_cli, args.build_model) != faden_paar):
+            print("[graph-starter] Fortsetzen: Aufrufer-/Quittungs-Paar wird nicht "
+                  "angewendet; massgeblich ist das Paar im Faden.")
+        args.build_cli, args.build_model = faden_paar
+        args.wahl_grund = werte.get("wahl_grund") if all(faden_paar) else None
+        if all(faden_paar):
+            if wirksames_paar != faden_paar:
+                print("[graph-starter] Fortsetzen: baut weiter mit %s/%s, gestartet mit %s/%s%s" % (
+                    *wirksames_paar, *faden_paar,
+                    ": " + wirksamer_grund if wirksamer_grund is not None else ""))
+            else:
+                print("[graph-starter] Fortsetzen mit Bau-Paar aus dem Faden: %s/%s%s" % (
+                    *wirksames_paar,
+                    ": " + wirksamer_grund if wirksamer_grund is not None else ""))
     python = args.python or sys.executable
 
     # SYS-GRAPH-PFLEGE-01 E3: ein gewaehlter Teil verlangt nur, was seine
@@ -2736,7 +2821,7 @@ def starte(args) -> int:
         return _fail(f"Bau-CLI-Wahrheit (SCHREIBFAEHIGE_CLIS in build.py) nicht "
                      f"ladbar ({type(exc).__name__}: {exc}) — ohne sie ist die "
                      f"Schreibfaehigkeit nicht pruefbar, fail-closed.")
-    if (teil is None or "bau" in teil["laeuft"]) and args.build_cli not in schreibfaehig:
+    if braucht_bauer and args.build_cli is not None and args.build_cli not in schreibfaehig:
         return _fail(f"--build-cli {args.build_cli!r} ist kein schreibfaehiger "
                      f"Zweig (erlaubt: {', '.join(schreibfaehig)}; Quelle "
                      f"build.py:SCHREIBFAEHIGE_CLIS). Ein anderer Zweig braeche in "
@@ -2745,7 +2830,7 @@ def starte(args) -> int:
 
     # Dieselbe Zugangsliste wie beim Bau, aber vor dem Start. Ein Ausfall der
     # Liste ist fail-open und laut; keine eigene Zeitgrenze fuer den Abruf.
-    if teil is None or {"plan", "bau"}.intersection(teil["laeuft"]):
+    if braucht_bauer and args.build_model is not None:
         try:
             from model_registry import pruefe_modellname
             modell_ok, meldung = pruefe_modellname(args.build_cli, args.build_model)
@@ -2866,6 +2951,24 @@ def starte(args) -> int:
                          f"der Starter schreibt keinen Auftragstext, er verlangt "
                          f"ihn als Eingabe.")
 
+    # Dieselben Form-Vertraege wie main() des Graphen, kein zweiter Parser.
+    gp = _gp()
+    for wert, pruefen in ((args.kern_budget_go, gp.kern_budget_go_form_fehler),
+                          (args.regel_go, gp.regel_go_form_fehler)):
+        if wert is not None:
+            fehler = pruefen(wert)
+            if fehler:
+                return _fail(fehler)
+    fehler = gp._beispiel_start_fehler(args, _plan_doc_liste(args))
+    if fehler:
+        return _fail(fehler)
+    # Wie run(): Elternordner vor dem Lauf anlegen; keine Zustandsdatei schreiben.
+    if args.state_out:
+        try:
+            Path(_abs(args.state_out)).parent.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            return _fail(f"--state-out Elternordner nicht anlegbar: {exc}")
+
     # W12-C4: lesender Self-Check vor Wache und allen schreibenden Vorfluegen;
     # keine zusaetzliche Arbeit im Fenster zwischen Quittung und Prozessstart.
     _hinweis_auftrag_self_check(args, teil)
@@ -2895,6 +2998,47 @@ def starte(args) -> int:
     fehler = _vorflug_regel_draft(args, teil)
     if fehler:
         return _fail(fehler)
+    if args.fortsetzen is None and not args.halt_verwerfen:
+        stand = _gp().faden_steuere_stand(args.checkpoint_db, args.welle_id)
+        if stand.get("fehler"):
+            return _fail("Faden vor dem Start nicht lesbar: " + stand["fehler"])
+        if stand.get("wartender_halt_grund"):
+            return _fail(stand["wartender_halt_grund"])
+
+    lauf_id = "%s-%s" % (datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S"),
+                         uuid.uuid4().hex[:8])
+    log_pfad = os.path.abspath(_lauf_dateiname(args.welle_id, lauf_id, "log"))
+    quittung_pfad = os.path.abspath(_lauf_dateiname(args.welle_id, lauf_id, "json"))
+    fehler = _vorflug_laufstart(python, log_pfad, quittung_pfad)
+    if fehler:
+        return _fail(fehler)
+
+    # Erst hier darf die Rotation weiterdrehen: die Starter-Vorfluege sind
+    # bestanden. Graph-eigene Tore bleiben dort; Fortsetzen zieht nie.
+    if (braucht_bauer and args.fortsetzen is None
+            and args.build_cli is None and args.build_model is None):
+        from build import _waehle_bau_modell
+        wahl_info = {}
+        try:
+            ausschluss = (("konto", None, args.beispiel_model)
+                          if args.beispiel_model is not None else None)
+            paar = (_waehle_bau_modell(wahl_info=wahl_info, ausschluss=ausschluss)
+                    if ausschluss is not None else _waehle_bau_modell(wahl_info=wahl_info))
+        except Exception as exc:  # noqa: BLE001 — Wahl-/Karten-Systemgrenze
+            return _fail(f"Bau-Wahl nicht lesbar ({type(exc).__name__}: {exc}); "
+                         "kein Graph-Start, kein Ersatzmodell.")
+        if paar is None:
+            from eskalation import kontingent_rueckkehr_text
+            rueckkehr = ""
+            if "kontingent_bis" in wahl_info:
+                rueckkehr = " Kontingent-Rueckkehr: " + kontingent_rueckkehr_text(
+                    wahl_info["kontingent_bis"],
+                    wahl_info.get("kontingent_frueher_moeglich", False))
+            return _fail("kein_modell_frei: kein bau-faehiges Modell frei; "
+                         "kein Graph-Start." + rueckkehr)
+        args.build_cli, args.build_model = paar
+        args.wahl_grund = wahl_info["wahl_grund"]
+        print(f"[graph-starter] {args.build_cli}/{args.build_model}: {args.wahl_grund}")
 
     # --- Genau EIN Graph-Lauf. ---
     print("[graph-starter] Graph-Lauf (gekapselte Kommandozeile) — Kennung "
@@ -2902,10 +3046,6 @@ def starte(args) -> int:
     # W-GRAPH-LAUF-UEBERLEBT-1 E2: nicht blockierender Start. Der Lauf haengt nicht
     # am Terminal; Zustand (läuft/tot/fertig/Halt/Fehlerende/nicht sicher bestimmbar)
     # liefert `status`.
-    lauf_id = "%s-%s" % (datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S"),
-                         uuid.uuid4().hex[:8])
-    log_pfad = os.path.abspath(_lauf_dateiname(args.welle_id, lauf_id, "log"))
-    quittung_pfad = os.path.abspath(_lauf_dateiname(args.welle_id, lauf_id, "json"))
     # M1: Die Quittung steht VOR dem Start (run_id, Ziel, Log, DB). Das Kind
     # ergaenzt PID/Startzeit und am Ende die Endmarke; der Starter schreibt nach
     # dem Start NICHT mehr hinein (kein Wettlauf zweier Schreiber).
@@ -2916,6 +3056,7 @@ def starte(args) -> int:
                           if args.checkpoint_db else None),
         "angelegt_at": datetime.now(timezone.utc).isoformat(),
         "start_angaben": _fortsetz_angaben(args),
+        "wahl_grund": args.wahl_grund,
     }
     try:
         _schreibe_json_atomar(quittung_pfad, quittung)
@@ -2953,6 +3094,24 @@ def starte(args) -> int:
           f"--run-id {lauf_id}")
     _status_zeile(_REIBUNG_START)
     return 0
+
+
+def _vorflug_laufstart(python, log_pfad, quittung_pfad):
+    """Interpreter und Schreibwege vor der Wahl, ohne Lauf-Quittung pruefen."""
+    if shutil.which(python) is None:
+        return f"Interpreter {python!r} nicht vorhanden oder nicht ausfuehrbar."
+    for ziel in (log_pfad, quittung_pfad):
+        try:
+            if os.path.exists(ziel):
+                raise OSError("Lauf-Ziel ist bereits belegt")
+            ordner = os.path.dirname(ziel)
+            os.makedirs(ordner, exist_ok=True)
+            with tempfile.TemporaryFile(dir=ordner) as probe:
+                probe.write(b"Lauf-Schreibprobe")
+                probe.flush()
+        except OSError as exc:
+            return f"Lauf-Ordner/Quittung {ziel!r} nicht schreibbar ({exc}); vor der Bau-Wahl abgewiesen."
+    return None
 
 
 def _schonfrist_tod_melden(args, lauf_id: str, start, log_pfad: str,
@@ -3780,8 +3939,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="OPTIONAL (W-FREMDKOPIE-2): Werkstueck-Baum, der gebaut "
                         "und geprueft wird; die Plan-Papiere bleiben im "
                         "Steuer-Ordner (setzt --plan-im-steuerordner mit).")
-    p.add_argument("--build-cli", default="pi",
-                   help="Bau-CLI (Default pi, OpenCode zweiter Laeufer); erlaubt sind die schreibfaehigen "
+    p.add_argument("--build-cli", default=None,
+                   help="Bau-CLI und --build-model gemeinsam angeben oder beide weglassen "
+                        "(dann einmalige gemeinsame Bau-Wahl); erlaubt sind die schreibfaehigen "
                         "Zweige aus build.py:SCHREIBFAEHIGE_CLIS.")
     p.add_argument("--pruefer-override", action="append", metavar="SLOT=CLI:MODEL",
                    help="65-t1124 / 65-t1136: ausdruecklicher Pruefer je Slot.")
@@ -3921,8 +4081,8 @@ def main(argv=None) -> int:
     ausdruecklich = vars(parser.parse_args(argv))
     args.ausdruecklich = {action.option_strings[0] for action in parser._actions
                          if action.option_strings and action.dest in ausdruecklich}
-    # Voll-Lauf (kein --von/--bis, kein `--vorfeld-tor aus`): die fuenf Angaben
-    # sind Pflicht wie bisher, die Meldung kommt von argparse. Im Teil prueft
+    # Voll-Lauf (kein --von/--bis, kein `--vorfeld-tor aus`): die vier
+    # Auftrags-/Test-Angaben sind Pflicht, die Meldung kommt von argparse. Im Teil prueft
     # `starte` nach der Tafel.
     if (args.von is None and args.bis is None and args.vorfeld_tor != "aus"
             and args.fortsetzen is None):

@@ -1724,7 +1724,8 @@ def _waehle_bau_modell(melder=None, ausschluss=None, leere_konten=None,
     """Ein Stand vor zieh(), eine Wahl darunter; kein eigener Modell-Filter.
 
     Ausschluss (art, cli, model): `modell` sperrt alle Zugaenge der Basis,
-    `konto` nur diesen Abrufnamen. Leere Konten und benutzte Paare bleiben
+    `konto` nur diesen Abrufnamen. Mit cli=None gilt der Startname unabhaengig
+    vom Programm und ohne Gross-/Kleinschreibung (Test-Schreiber-Vergleich). Leere Konten und benutzte Paare bleiben
     Gedaechtnis dieses Aufrufs; die gemeinsame Wahl filtert vor dem Dedupe.
     `wahl_info` bekommt bei Erfolg den Grund, sonst die Rueckkehr-Zeit nach
     dem Vertrag von Wahl.kontingent_bis. None bleibt fail-closed, ohne Ersatz.
@@ -1746,7 +1747,7 @@ def _waehle_bau_modell(melder=None, ausschluss=None, leere_konten=None,
         art, cli, modell = ausschluss
         feld = ("ausgeschlossene_basismodelle" if art == AUSSCHLUSS_ART_MODELL
                 else "ausgeschlossene_modelle")
-        eingaben[feld] = ((cli, modell),)
+        eingaben[feld] = (modell,) if cli is None else ((cli, modell),)
         melder("[build:modellwahl] Ausschluss Art=%s %s / %s" % ausschluss)
 
     def waehle_fn(zuletzt):
@@ -1904,6 +1905,16 @@ def _cmd_build_impl(args):
     code, task_text, out_dir = _bau_vorlauf(args)
     if code is not None:
         return code
+
+    # Ein fester, vorgepruefter Wunsch nennt denselben Textvertrag wie die
+    # gemeinsame Wahl; kein weiterer Kontingent-Abruf und keine Rotation.
+    if not getattr(args, "wahl_grund", None):
+        from modellkarte import wahl_grund
+        from gegencheck import konto
+        args.wahl_grund = wahl_grund(
+            getattr(args, "lauf_rolle", "bauer"), args.cli, args.model,
+            konto(args.model, cli=args.cli), None,
+            freigabe="gepruefter Wunsch", platz=1, gesamt=1, ausgeschlossen=())
 
     # Weiterreichen der Identitaet an _cmd_build_inner (Kennung der Mitschrift
     # im Adapter; kein Absturz-Merker mehr, W-ABBAU-3 E5).
@@ -2181,7 +2192,8 @@ def _weiterzieh_zuege(args, ausschluss, wahl_bericht, leere_konten, benutzt,
             fehler = _wahl_bericht_oder_fehler(
                 wahl_bericht, {WAHL_BERICHT_FELD_WAHL: WAHL_GEZOGEN,
                                WAHL_BERICHT_FELD_CLI: args.cli,
-                               WAHL_BERICHT_FELD_MODEL: args.model})
+                               WAHL_BERICHT_FELD_MODEL: args.model,
+                               **wahl_info})
             if fehler:
                 sys.stderr.write(fehler)
                 return EX_RUN_ERROR
@@ -2914,6 +2926,9 @@ def main(argv=None):
                         help="OPTIONAL (W1c-E1): Mitschrift-Etikett der Rolle, an "
                              "cli_adapter --lauf-rolle durchgereicht. Ohne Angabe "
                              "'bauer'; der Plan-Schreib-Knoten setzt 'planer'.")
+    parser.add_argument("--wahl-grund", default=None,
+                        help="Mitreisender Grund der gemeinsamen Wahl; ein fester "
+                             "Wunsch ohne Grund bekommt denselben Textvertrag.")
     parser.add_argument("--bau-versuch", type=int, default=None,
                         help="Bau-Versuch ab 1, nur Mitschrift.")
     parser.add_argument("--bau-weiterzug", type=int, default=None,
