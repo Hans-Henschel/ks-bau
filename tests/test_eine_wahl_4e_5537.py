@@ -146,6 +146,20 @@ def test_wache_new_nur_mit_freigabe(welt, monkeypatch):
     karte[("claude", SONNET)]["freigabe"] = {"routing"}
     for befehl in (wa.erzeugen, wa.anlegen):
         assert befehl(plan, "probe-bot", orca=orca, ausgabe=lambda z: None) == 0
+    # Feste Modelle umgehen die allgemeine Wahl, nicht deren benannten Kartenfehler.
+    for fehler in (mk.ModellkarteError("Karte kaputt"), OSError("Karte kaputt"),
+                   UnicodeError("Karte kaputt")):
+        with monkeypatch.context() as mp:
+            def unlesbar():
+                raise fehler
+            mp.setattr(mk, "kategorie_quelle", unlesbar)
+            for befehl in (wa.erzeugen, wa.anlegen):
+                with pytest.raises(wa.WorkerFehler, match="Modellkarte unlesbar.*Karte kaputt"):
+                    befehl(plan, "probe-bot", orca=orca, ausgabe=lambda z: None)
+            zeilen = []
+            assert wa.zeigen(plan, "probe-bot", orca=orca, ausgabe=zeilen.append) != 0
+            assert any("ABWEICHUNG" in z and "Modellkarte unlesbar" in z for z in zeilen)
+            assert any("Modell des Bots" in z for z in zeilen)
     # In festen Chats wird selbst ein beliebiger alter Modellwert nicht ausgewertet.
     for runs_in in ("chat", "fest"):
         wache.update(runs_in=runs_in, modell={"alt": "wird ignoriert"})

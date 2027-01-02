@@ -276,6 +276,9 @@ def test_anhang_geht_nicht_ans_modell(welt, capsys, meldung, entscheid):
     grund = ("" if meldung == "grund_defekt" else modellkarte.wahl_grund(
         "klassifikator", "claude", weck_weiche.MODELL,
         "claude:anthropic", None, freigabe="Weck-Weiche", platz=1, gesamt=1, ausgeschlossen=()))
+    if meldung == "grund_defekt":
+        diagnose = capsys.readouterr().err.splitlines()
+        assert diagnose == ["[weck-weiche] Grund-Zeile konnte nicht gebildet oder gemeldet werden."]
     if meldung == "ascii":
         strom.flush()
         assert roh.getvalue().decode("utf-8").splitlines() == [grund]

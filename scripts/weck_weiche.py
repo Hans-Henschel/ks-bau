@@ -208,9 +208,12 @@ def _modell_fragen(text, lauf):
         _melde(modellkarte.wahl_grund("klassifikator", "claude", MODELL, "claude:anthropic", None,
                                       freigabe="Weck-Weiche", platz=1, gesamt=1, ausgeschlossen=()))
     except Exception:
-        # Telemetrie-Grenze: hoechstens diese Zeile verlieren; weder ihr Bau
-        # noch ihr Melder darf das eigentliche Modell-Urteil verhindern.
-        pass
+        # Telemetrie-Grenze: Diagnose ohne Aufruferdaten und ohne den ggf.
+        # defekten Melder. Auch ein geschlossener stderr darf kein Urteil kosten.
+        try:
+            sys.stderr.write("[weck-weiche] Grund-Zeile konnte nicht gebildet oder gemeldet werden.\n")
+        except Exception:
+            pass
     befehl = [*_programm(), "-p", "--model", MODELL, "--tools", "", "--setting-sources", "",
               "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence",
               "--system-prompt", PROMPT, "--output-format", "json"]

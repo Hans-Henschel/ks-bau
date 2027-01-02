@@ -123,6 +123,44 @@ def test_aufrufer_nennen_ihren_grund(welt, monkeypatch):
     karte[("claude", "claude-haiku-5-5")]["freigabe"] = {"routing"}
     ab.ask("claude", "claude-haiku-5-5", "Prompt", 1)
     assert "--freigabe-ausnahme" not in aufrufe[-1]
+    # Echte Argumentliste der Gegenprobe, nicht nachgebaute Adapter-Argumente.
+    import gegenprobe_test as gp
+    monkeypatch.setattr(gp, "_git", lambda *a: "def kern(): return 1")
+    grenze = []
+    exits = []
+    def gegenprobe_lauf(argv, *a, **kw):
+        try:
+            rc = ca.main(argv[2:])
+        except StartGrenze:
+            grenze.append(argv)
+            rc = 0
+        exits.append(rc)
+        return rc, '{"raw_output":"","meta":{"returncode":0}}', ""
+    monkeypatch.setattr(gp, "_lauf_sichtbar", gegenprobe_lauf)
+    import tempfile
+    import contextlib
+    from pathlib import Path
+    monkeypatch.setattr(gp.git_lesen, "mit_index_kopie", lambda *a: contextlib.nullcontext({}))
+    monkeypatch.setattr(gp, "_git_mit_env", lambda *a: "kern.py\0")
+    # H5: nur Bericht und Prompt in eigenen Wegwerf-Ordnern. main -> _auswerten
+    # -> _erzeuge -> echter Adapter-Riegel; Git und Modell sind Systemgrenzen.
+    with tempfile.TemporaryDirectory() as ort:
+        bericht = Path(ort) / "bericht.md"
+        bericht.write_text("Rückverfolgung: tests/test_kern.py::test_kern | Plan | Satz\n",
+                           encoding="utf-8")
+        for optionen, erlaubt in (([], True),
+                                 (["--erzeuger-modell", "ohne-freigabe", "--erzeuger-grund", "Gegenprobe"], True),
+                                 (["--erzeuger-modell", "ohne-freigabe"], False)):
+            vorher = len(grenze)
+            # Die leere Modellantwort endet erwartbar als nicht pruefbar, nicht
+            # als echte Gegenprobe; hier wird allein die Startgrenze gemessen.
+            assert gp.main(["--repo", ort, "--base", "BASE", "--head", "HEAD",
+                            "--tests", "tests/test_kern.py::test_kern", "--anzahl", "1",
+                            "--bericht-file", str(bericht), *optionen]) == 3
+            assert len(grenze) - vorher == int(erlaubt)
+            assert exits[-1] == (ca.EX_OK if erlaubt else ca.EX_USAGE)
+        assert grenze[0][grenze[0].index("--model") + 1] == "claude-haiku-5-5"
+        assert grenze[1][grenze[1].index("--freigabe-ausnahme") + 1] == "Gegenprobe"
     for modul in (lb, lp):
         argv = modul.adapter_argv("claude", "ohne-freigabe", "prompt")
         assert "--freigabe-ausnahme" in argv

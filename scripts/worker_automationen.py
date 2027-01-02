@@ -407,7 +407,10 @@ def soll_wecker(plan, r, agent, modell, main_root=None, *, chats=None, chat_fehl
         if agent not in GEMESSENE_AGENTEN:
             raise WorkerFehler("Nicht gemessene Orca-Agent-ID: %s" % agent)
         modell_pruefen(agent, modell)
-        urteil = modellkarte.darf_starten("worker", agent, modell)
+        try:
+            urteil = modellkarte.darf_starten("worker", agent, modell)
+        except (modellkarte.ModellkarteError, OSError, UnicodeError) as exc:
+            raise WorkerFehler(f"Modellkarte unlesbar: {exc}") from exc
         if not urteil.erlaubt:
             raise WorkerFehler(urteil.meldung)
         wahl_grund = _fester_grund(agent, modell, "fester Wunsch, Freigabe routing")

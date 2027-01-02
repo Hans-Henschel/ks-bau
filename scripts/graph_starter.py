@@ -2723,7 +2723,7 @@ def _startnamen_setzen(args):
             setattr(args, feld, start)
     if getattr(args, "fortsetzen", None) is not None:
         plan = getattr(args, "plan_modell", None)
-        autor = getattr(args, "plandoc_schreibmodell", None) or getattr(args, "build_model", None)
+        autor = getattr(args, "build_model", None)
         if plan is not None and autor is not None and plan != autor:
             if model_registry.startname(plan) == model_registry.startname(autor):
                 print(f"[graph-starter] Fortsetzen: --plan-modell {plan} und "

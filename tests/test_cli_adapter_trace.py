@@ -1497,11 +1497,13 @@ class TestB1MerkerReissleine(unittest.TestCase):
 
     def _lauf(self, welle_id, set_id):
         sperrtafel_calls = []
+        starts = []
         orig_spawn = cli_adapter._spawn
         orig_bin = cli_adapter._resolve_bin
         orig_run = cli_adapter.lastsicht.run
 
         def fake_spawn(argv, stdin, timeout, **kw):
+            starts.append(argv)
             assert "on_start" not in kw
             return "VERDIKT GO\n", "", 0
 
@@ -1517,12 +1519,13 @@ class TestB1MerkerReissleine(unittest.TestCase):
                                          delete=False, encoding="utf-8")
         tf.write("Harmloser Prompt.\n")
         tf.close()
-        args = Namespace(cli="opencode", model="glm-5.2", prompt_file=tf.name,
-                         effort=None, timeout=0, set_id=set_id, welle_id=welle_id)
+        args = Namespace(cli="opencode", model="opencode-go/glm-5.3-flash", prompt_file=tf.name,
+                         lauf_rolle="bauer", effort=None, timeout=0, set_id=set_id, welle_id=welle_id)
         try:
             with contextlib.redirect_stdout(io.StringIO()), \
                     contextlib.redirect_stderr(io.StringIO()):
-                cli_adapter.cmd_run(args)
+                self.assertEqual(cli_adapter.cmd_run(args), cli_adapter.EX_OK)
+                self.assertEqual(len(starts), 1, "Sperrtafel-Zusage erreicht den Start")
         finally:
             cli_adapter._spawn = orig_spawn
             cli_adapter._resolve_bin = orig_bin

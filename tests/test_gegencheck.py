@@ -6338,12 +6338,17 @@ def test_3120_konstruktionsfehler_grenze(monkeypatch, tmp_path, exits, rcs, erwa
         assert "KONSTRUKTIONSFEHLER" in err.split("=== Gegencheck-Befund", 1)[1]
 
 
-def test_3120_audit_wahl_unveraendert(monkeypatch, tmp_path):
+@pytest.mark.parametrize("claude_name", [_SONNET, "sonnet"])
+def test_3120_audit_wahl_unveraendert(monkeypatch, tmp_path, claude_name):
+    karte = _treue_karte()
+    karte[("claude", _SONNET)]["basismodell"] = "Sonnet"
+    karte[("claude", "sonnet")] = dict(freigabe=set(), basismodell="Sonnet")
     code, report, starts, err = _treue_check(monkeypatch, tmp_path, version="1.19.6",
-        pruef_art="audit", override=["0=claude:" + _SONNET, "1=opencode:" + _TERRA],
-        ausfall=lambda cli, model: {"cli": cli, "model": model, "adapter_exit": 0,
+        karte=karte, pruef_art="audit", override=["0=claude:" + claude_name, "1=opencode:" + _TERRA],
+        ausfall=lambda cli, model: {"cli": cli, "model": _SONNET if cli == "claude" else model, "adapter_exit": 0,
             "returncode": 0, "raw_output": "VERDIKT GO\n", "run_status": "ok", "error": ""})
     assert code == 0 and {p["cli"] for p in starts} == {"claude", "opencode"}
+    assert ("claude", _SONNET) in {(s["cli"], s["model"]) for s in starts}
     assert "Prüfer-Fähigkeit" not in err and "konstruktionsfehler" not in report
 
 

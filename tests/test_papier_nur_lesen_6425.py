@@ -73,7 +73,8 @@ def _regel(pfad):
 
 
 @pytest.mark.parametrize("quelle", [wurzeln.QUELLE_TICKET_PAPIER, wurzeln.QUELLE_UMGEBUNG])
-@pytest.mark.parametrize("rolle", ["bauer", "test-schreiber", "kontra", "pruefer-audit"])
+@pytest.mark.parametrize("rolle", ["bauer", "test-schreiber", "kontra", "pruefer-audit",
+                                   "messung", "smoke"])
 @pytest.mark.parametrize("bau", [False, True])
 def test_claude_leseregel_fuer_bauer_und_pruefer(lauf, rolle, bau, quelle):
     """Nachbar test_claude_argv_bau_modus_haengt_befehls_liste_an_allowedtools:
@@ -81,7 +82,10 @@ def test_claude_leseregel_fuer_bauer_und_pruefer(lauf, rolle, bau, quelle):
     """
     run, w = lauf
     w.herkunft["papier_root"] = quelle
-    argv, _ = run(lauf_rolle=rolle, erlaube_datei_schreiben=bau)
+    # Harness-Vergleich behaelt die Pruef-Art auch mit Mess-Rolle.
+    extra = {"pruef_art": "audit"} if rolle in ("messung", "smoke") else {}
+    argv, kw = run(lauf_rolle=rolle, erlaube_datei_schreiben=bau, **extra)
+    assert kw["extra_env"]["KS_NUR_LESEN_ORDNER"] == str(w.papier_root)
     assert _regel(w.papier_root) in argv
     assert argv.count("--allowedTools") == 1
     # V7: bestehendes --add-dir fuer den Steuerbaum bleibt; nur Papier darf keines bekommen.
@@ -92,7 +96,7 @@ def test_claude_leseregel_fuer_bauer_und_pruefer(lauf, rolle, bau, quelle):
         assert set(ca.CLAUDE_BAU_BEFEHLS_REGELN) <= set(argv[start:ende])
 
 
-@pytest.mark.parametrize("fall", ["rolle", "gleich", "unterhalb", "quelle", "tools", "profil", "leerprofil", "begrenzt", "review"])
+@pytest.mark.parametrize("fall", ["rolle", "messung", "smoke", "gleich", "unterhalb", "quelle", "tools", "profil", "leerprofil", "begrenzt", "review"])
 def test_claude_keine_leseregel_sonst(lauf, fall):
     """Nachbar test_cmd_run_claude_ohne_werkzeug_satz_unveraendert:
     prueft keinen Papier-Kontext/Profil-Ausschluss (Plan Vertrag 2).
@@ -101,6 +105,8 @@ def test_claude_keine_leseregel_sonst(lauf, fall):
     extra = {}
     if fall == "rolle":
         extra["lauf_rolle"] = "worker"
+    elif fall in ("messung", "smoke"):
+        extra["lauf_rolle"] = fall  # Ohne Pruef-Art keine neue Papier-Sperre.
     elif fall == "gleich":
         w.papier_root = w.workspace_root
     elif fall == "unterhalb":
@@ -122,7 +128,7 @@ def test_claude_keine_leseregel_sonst(lauf, fall):
         extra.update(claude_code_review=True, lauf_rolle="pruefer-audit", claude_setting_sources="user")
     argv, kw = run(**extra)
     assert not any(str(a).startswith("Read(//") for a in argv)
-    if fall in ("rolle", "gleich", "unterhalb", "quelle"):
+    if fall in ("rolle", "messung", "smoke", "gleich", "unterhalb", "quelle"):
         assert "KS_NUR_LESEN_ORDNER" not in kw.get("extra_env", {})
 
 

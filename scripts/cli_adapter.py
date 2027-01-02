@@ -6284,9 +6284,12 @@ def _verteiler_abbruch(args, code, stderr):
 
 
 def _papier_nur_lesen(args, w):
-    """Ticket-Papier nur fuer Bau-/Pruef-Helfer, nie deren Arbeitsordner."""
+    """Ticket-Papier fuer Bau/Pruefung schuetzen, auch Pruef-Messungen; nie den Arbeitsordner."""
     rolle = getattr(args, "lauf_rolle", None) or ""
+    pruef_messung = (rolle in ("messung", "smoke")
+                     and getattr(args, "pruef_art", None) in TRACE_PRUEF_ARTEN)
     if (rolle not in ("bauer", "test-schreiber", "kontra") and not rolle.startswith("pruefer")
+            and not pruef_messung
             or w.herkunft.get("papier_root") not in (
                 wurzeln.QUELLE_TICKET_PAPIER, wurzeln.QUELLE_UMGEBUNG)):
         return None
@@ -7613,11 +7616,11 @@ def main(argv=None):
     pr.add_argument("--wahl-grund", default=None,
                     help="Freiwilliger Grund der Modellwahl fuer die Lauf-Spur.")
     pr.add_argument("--lauf-rolle", default=None, choices=TRACE_LAUF_ROLLEN,
-                    help="W1c-E1: In welcher Rolle das Modell arbeitet — %s. "
-                         "NUR fuer die Mitschrift (Merkmal rolle), geht an kein "
-                         "CLI. Unbekannter Wert = Exit 2. Fehlt sie (und "
-                         "--rolle, und kein opencode-Maschinen-Schild), warnt "
-                         "der Lauf laut auf stderr und laeuft weiter."
+                    help="Aufgabe und Freigabe-Pruefung vor dem Start — %s. "
+                         "Ohne Angabe gilt bauer, mit --helfer-lauf helfer. "
+                         "Fehlende Freigabe oder unbekannter Wert = Exit 2, kein Start. "
+                         "Zugleich Mitschrift (Merkmal rolle), kein CLI-Schalter; "
+                         "die Warnung bei fehlendem Rollen-Etikett bleibt."
                          % "|".join(TRACE_LAUF_ROLLEN))
     pr.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT,
                     help="Aeusserste Zeit-NOTBREMSE in s. Standard %s = AUS "

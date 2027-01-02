@@ -277,6 +277,55 @@ haelt ihre feste Wahl mit dieser Dokumentation gleich (#5536).
 
 | zweck | fundstelle | cli | model |
 |-------|------------|-----|-------|
+| Ereignis-Abgleich | scripts/ereignis.py:ABGLEICH_MODELL | claude | claude-haiku-5-5 |
+| Bestands-Review | scripts/bench/review/review_bench.py:FULL/gpt-5.6-sol | codex | gpt-5.6-sol |
+| Bestands-Review | scripts/bench/review/review_bench.py:FULL/gpt-5.6-terra | codex | gpt-5.6-terra |
+| Bestands-Review | scripts/bench/review/review_bench.py:FULL/gpt-5.6-luna | codex | gpt-5.6-luna |
+| Bestands-Review | scripts/bench/review/review_bench.py:FULL/gpt-5.4-mini | codex | gpt-5.4-mini |
+| Bestands-Review | scripts/bench/review/review_bench.py:FULL/opus-4-8 | claude | claude-opus-4-8 |
+| Bestands-Review | scripts/bench/review/review_bench.py:FULL/sonnet-4-6 | claude | claude-sonnet-4-6 |
+| Bestands-Review | scripts/bench/review/review_bench.py:FULL/haiku-4-5 | claude | claude-haiku-4-5 |
+| Bestands-Review | scripts/bench/review/review_bench.py:FULL/gemini-3.1-pro | agy | Gemini 3.1 Pro (High) |
+| Bestands-Review | scripts/bench/review/review_bench.py:FULL/gemini-3.5-flash | agy | Gemini 3.5 Flash (Medium) |
+| Bestands-Review | scripts/bench/review/review_bench.py:FULL/gemini-3.1-flite | agy | Gemini 3.1 Flash Lite |
+| Bestands-Review | scripts/bench/review/review_bench.py:FULL/deepseek-v4-pro | opencode | opencode/deepseek-v4-pro |
+| Bestands-Review | scripts/bench/review/review_bench.py:FULL/deepseek-v4-flash | opencode | opencode/deepseek-v4-flash |
+| Bestands-Review | scripts/bench/review/review_bench.py:FULL/big-pickle | opencode | opencode/big-pickle |
+| Bestands-Review 2 | scripts/bench/review/review_bench2.py:FULL/gpt-5.6-sol | codex | gpt-5.6-sol |
+| Bestands-Review 2 | scripts/bench/review/review_bench2.py:FULL/gpt-5.6-terra | codex | gpt-5.6-terra |
+| Bestands-Review 2 | scripts/bench/review/review_bench2.py:FULL/gpt-5.6-luna | codex | gpt-5.6-luna |
+| Bestands-Review 2 | scripts/bench/review/review_bench2.py:FULL/gpt-5.4-mini | codex | gpt-5.4-mini |
+| Bestands-Review 2 | scripts/bench/review/review_bench2.py:FULL/opus-4-8 | claude | claude-opus-4-8 |
+| Bestands-Review 2 | scripts/bench/review/review_bench2.py:FULL/sonnet-4-6 | claude | claude-sonnet-4-6 |
+| Bestands-Review 2 | scripts/bench/review/review_bench2.py:FULL/haiku-4-5 | claude | claude-haiku-4-5 |
+| Bestands-Review 2 | scripts/bench/review/review_bench2.py:FULL/gemini-3.1-pro/T1 | agy | Gemini 3.1 Pro (Low) |
+| Bestands-Review 2 | scripts/bench/review/review_bench2.py:FULL/gemini-3.1-pro/T2 | agy | Gemini 3.1 Pro (High) |
+| Bestands-Review 2 | scripts/bench/review/review_bench2.py:FULL/gemini-3.5-flash/T1 | agy | Gemini 3.5 Flash (Medium) |
+| Bestands-Review 2 | scripts/bench/review/review_bench2.py:FULL/gemini-3.5-flash/T2 | agy | Gemini 3.5 Flash (High) |
+| Bestands-Review 2 | scripts/bench/review/review_bench2.py:FULL/big-pickle | opencode | opencode/big-pickle |
+| Bestands-Review 2 | scripts/bench/review/review_bench2.py:FULL/big-pickle/T2 | opencode | opencode/big-pickle#high |
+| Bestands-Bau | scripts/bench/build/build_bench.py:FULL/gpt-5.6-sol | codex | gpt-5.6-sol |
+| Bestands-Bau | scripts/bench/build/build_bench.py:FULL/gpt-5.6-terra | codex | gpt-5.6-terra |
+| Bestands-Bau | scripts/bench/build/build_bench.py:FULL/gpt-5.6-luna | codex | gpt-5.6-luna |
+| Bestands-Bau | scripts/bench/build/build_bench.py:FULL/gpt-5.4-mini | codex | gpt-5.4-mini |
+| Bestands-Bau | scripts/bench/build/build_bench.py:FULL/opus-4-8 | claude | claude-opus-4-8 |
+| Bestands-Bau | scripts/bench/build/build_bench.py:FULL/sonnet-4-6 | claude | claude-sonnet-4-6 |
+| Bestands-Bau | scripts/bench/build/build_bench.py:FULL/haiku-4-5 | claude | claude-haiku-4-5 |
+| Bestands-Bau | scripts/bench/build/build_bench.py:FULL/gemini-3.1-pro/T1 | agy | Gemini 3.1 Pro (Low) |
+| Bestands-Bau | scripts/bench/build/build_bench.py:FULL/gemini-3.1-pro/T2 | agy | Gemini 3.1 Pro (High) |
+| Bestands-Bau | scripts/bench/build/build_bench.py:FULL/gemini-3.5-flash/T1 | agy | Gemini 3.5 Flash (Medium) |
+| Bestands-Bau | scripts/bench/build/build_bench.py:FULL/gemini-3.5-flash/T2 | agy | Gemini 3.5 Flash (High) |
+| Bestands-Bau | scripts/bench/build/build_bench.py:FULL/big-pickle | opencode | opencode/big-pickle |
+| Bestands-Bau | scripts/bench/build/build_bench.py:FULL/big-pickle/T2 | opencode | opencode/big-pickle#high |
+| Gegenprobe-Erzeuger | scripts/gegenprobe_test.py:ERZEUGER_MODELL | claude | claude-haiku-5-5 |
+| Adapter-Smoke Go | scripts/adapter_smoke.py:DEFAULT_OPENCODE_MODEL | opencode | opencode-go/glm-5.3-flash |
+| Adapter-Smoke Claude | scripts/adapter_smoke.py:DEFAULT_CLAUDE_MODEL | claude | claude-haiku-5-5 |
+| Adapter-Smoke agy | scripts/adapter_smoke.py:DEFAULT_AGY_MODEL | agy | agy/gemini-4-neon-medium |
+| Adapter-Smoke Zweitkonto | scripts/adapter_smoke.py:DEFAULT_ZWEIT_MODEL | opencode | opencode/deepseek-v4.1-flash |
+| Adapter-Smoke Pi | scripts/adapter_smoke.py:DEFAULT_PI_MODEL | pi | openai/gpt-6.1-sol |
+| Adapter-Smoke natives Vergleichsmodell | scripts/adapter_smoke.py:DEFAULT_NATIVE | opencode | glm-5.3-flash |
+| Tempo-Messung Pi | scripts/bench/tempo_1169/tempo_lauf.py:MODELL_STANDARD/pi | pi | qwen-lokal/qwen |
+| Tempo-Messung OpenCode | scripts/bench/tempo_1169/tempo_lauf.py:MODELL_STANDARD/opencode | opencode | qwen/qwen |
 | Code-Review | scripts/audit_code_review.py:REVIEW_MODELL | claude | claude-opus-5-6 |
 | Review-Bot | scripts/review_lage.py:REVIEW_MODELL | claude | claude-sonnet-5-6 |
 | Weck-Weiche | scripts/weck_weiche.py:MODELL | claude | claude-haiku-5-5 |
