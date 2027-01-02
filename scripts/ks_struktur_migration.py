@@ -39,6 +39,7 @@ import ks_claude_verlauf as kv  # noqa: E402
 import orca_ticket as ot  # noqa: E402
 import ticket_sitzung as ts  # noqa: E402
 import wurzeln  # noqa: E402
+from start_hilfe import verborgen_kwargs  # noqa: E402
 # `ticket_sitzung` importiert `welle_merge` schon beim Laden: dieser Import hat keine eigene Nebenwirkung.
 from welle_merge import MERGIFY_CHECK_RUN  # noqa: E402
 
@@ -61,12 +62,53 @@ class Vorbedingung(Exception):
 FEHLER = (Vorbedingung, wurzeln.WurzelFehler, ot.Abbruch, OSError)
 
 
+class Protokoll:
+    """Ausgabezeilen eines `umbenennen --ja-echt` zusaetzlich in eine Datei. Bis zur ersten Wirkung werden sie
+    nur gesammelt: ein Abbruch davor schreibt nichts."""
+
+    def __init__(self, pfad):
+        self.pfad, self.puffer, self.offen, self.gemeldet = pfad, [], False, False
+
+    def zeile(self, text):
+        self.puffer.append("%s %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%S%z"), text))
+        if self.offen:
+            self._schreibe()
+
+    def beginne(self):
+        self.offen = True
+        self._schreibe()
+
+    def _schreibe(self):
+        """Wirft nie: das Protokoll darf den Umzug nicht anhalten. Ungeschriebenes bleibt im Puffer."""
+        try:
+            os.makedirs(os.path.dirname(self.pfad), exist_ok=True)
+            with open(self.pfad, "a", encoding="utf-8", errors="backslashreplace") as fh:
+                fh.write("".join(self.puffer))
+            self.puffer.clear()
+        except OSError as exc:
+            if not self.gemeldet:
+                self.gemeldet = True
+                try:
+                    print("Protokoll nicht schreibbar: %s" % ascii(str(exc)), file=sys.stderr)
+                except (OSError, ValueError):
+                    pass                # weder Datei noch Konsole: der Umzug laeuft weiter
+
+
+_PROTOKOLL = None           # nur waehrend `umbenennen --ja-echt` gesetzt
+
+
 def sag(text, datei=None):
     """Umlaute bleiben stehen (ausgegebene Befehle werden eingefuegt); ersetzt wird nur, was die Konsole
     nicht kennt."""
+    if _PROTOKOLL is not None:
+        _PROTOKOLL.zeile(text)
     datei = datei or sys.stdout
     kodierung = getattr(datei, "encoding", None) or "ascii"
-    print(str(text).encode(kodierung, "backslashreplace").decode(kodierung), file=datei)
+    try:
+        print(str(text).encode(kodierung, "backslashreplace").decode(kodierung), file=datei)
+    except (OSError, ValueError):
+        if _PROTOKOLL is None:
+            raise                       # ohne Protokoll ginge die Zeile unbemerkt verloren
 
 
 def befehl(name, projekt):
@@ -88,6 +130,10 @@ class Lokal:
         self.halter_prozesse = getattr(naht, "halter_prozesse", halter_prozesse)
         self.prozess_liste = getattr(naht, "prozess_liste", prozess_liste)
         self.opencode_orte = getattr(naht, "opencode_orte", opencode_orte)
+        self.orca_app_laeuft = getattr(naht, "orca_app_laeuft", orca_app_laeuft)
+        self.orca_schliessen_geht = getattr(naht, "orca_schliessen_geht", orca_schliessen_geht)
+        self.orca_schliessen = getattr(naht, "orca_schliessen", orca_schliessen)
+        self.orca_oeffnen = getattr(naht, "orca_oeffnen", orca_oeffnen)
 
     def orca(self, *args):
         return self.naht.orca(*args, "--environment", "local")
@@ -202,6 +248,140 @@ def halter_prozesse(pfad, liste):
     eigene = {os.getpid(), *(p.pid for p in liste.eltern())}
     ot.prozess_halter(Path(pfad), liste, eigene, befund)
     return befund
+
+
+# --- Orca-App (nur Windows, gemessen 2027-01-01 mit Orca 1.4.328) ----------------------------------
+# Die App haelt offene Griffe auf `.git` jeder angemeldeten Grundkopie; `os.rename` endet dann mit WinError 5.
+# Wert 20 s | Quelle: nach dem Fenster-Schliessen sind die App-Prozesse nach rund 1 s weg; Reserve fuer einen
+# belasteten Rechner | Folge bei Ablauf: nichts wird umbenannt, Exit 1.
+ORCA_SCHLIESSEN_S = 20
+# Wert 60 s | Quelle: nach dem Start ist Orca in rund 10 s bereit; Reserve fuer einen Kaltstart | Folge bei
+# Ablauf: Umbenennen und Verweise bleiben, der Schritt `orca` bleibt offen, Exit 1.
+ORCA_OEFFNEN_S = 60
+# Ein gangbarer Weg: der Befehl braucht eine antwortende Orca-Runtime, Orca zu beenden fuehrte in eine Sackgasse.
+ORCA_RUECKFRAGE = "eine Rueckfrage in Orca schliessen, Orca offen lassen, dann derselbe Befehl"
+_ALTE_APP = set()       # PIDs, die `orca_schliessen` nicht enden sah
+
+
+def orca_schliessen_geht():
+    return sys.platform == "win32"
+
+
+def orca_app_prozesse():
+    """PIDs der App: `orca*`-Programme unter ihrem Installationsordner (`Orca.exe` samt Kindprozessen und
+    `orca-sidecar.exe`). Nicht dazu gehoeren die Kommandozeile `resources/bin/orca.exe` (jeder wartende Aufruf
+    einer anderen Sitzung), der crashpad-Prozess (haelt keinen Ordner) und der Terminal-Dienst (liegt unter
+    `%LOCALAPPDATA%\\Orca`; ihn zu beenden kostete die offenen Terminals)."""
+    try:
+        import psutil
+        basis = os.path.normcase(os.path.join(os.environ["LOCALAPPDATA"], "Programs", "orca")) + os.sep
+        kommandozeile = os.path.normcase(os.path.join(basis, "resources", "bin", "orca.exe"))
+        erg = []
+        for p in psutil.process_iter(["name"]):
+            if not (p.info["name"] or "").lower().startswith("orca"):
+                continue
+            try:
+                exe = os.path.normcase(p.exe())
+                if (exe.startswith(basis) and exe != kommandozeile
+                        and "--type=crashpad-handler" not in p.cmdline()):
+                    erg.append(p.pid)
+            except psutil.NoSuchProcess:
+                continue
+            except psutil.Error as exc:
+                raise Vorbedingung("Orca-Prozess %s nicht lesbar: %s" % (p.pid, exc), ORCA_RUECKFRAGE) from exc
+    except (ImportError, KeyError) as exc:
+        raise Vorbedingung("Orca-Prozesse nicht messbar: %r" % exc, ORCA_RUECKFRAGE) from exc
+    return erg
+
+
+def orca_app_laeuft():
+    return orca_schliessen_geht() and bool(orca_app_prozesse())
+
+
+def orca_schliessen():
+    """Freundlich wie ein Klick auf das Schliessen-Kreuz (`CloseMainWindow`), nie `/F`, nie `kill`.
+    True, wenn die App-Prozesse weg sind; sonst merkt `_ALTE_APP` die PIDs fuer `orca_oeffnen`.
+    Beim Warten wird ein Lesefehler (endender Prozess) bis zur Grenze wiederholt, davor ist er sofort einer."""
+    pids = orca_app_prozesse()
+    _ALTE_APP.clear()
+    _ALTE_APP.update(pids)          # auch fuer Abbruch und Strg+C beim Warten
+    if pids:
+        befehl_ps = ("Get-Process -Id %s -ErrorAction SilentlyContinue | Where-Object MainWindowHandle -ne 0 | "
+                     "ForEach-Object { [void]$_.CloseMainWindow() }" % ",".join(map(str, pids)))
+        try:
+            # Zeitgrenze 30 s: eine haengende PowerShell hielte den Befehl sonst ohne Ende fest.
+            subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", befehl_ps], check=False,
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=30, **verborgen_kwargs())
+        except subprocess.SubprocessError as exc:
+            raise Vorbedingung("Fenster-Schliessen gescheitert: %s" % exc, ORCA_RUECKFRAGE) from exc
+    ende = time.monotonic() + ORCA_SCHLIESSEN_S
+    while True:
+        fehler = None
+        try:
+            if not orca_app_prozesse():
+                _ALTE_APP.clear()
+                return True
+        except Vorbedingung as exc:
+            fehler = exc
+        if time.monotonic() >= ende:
+            if fehler:
+                raise fehler
+            return False
+        time.sleep(0.5)
+
+
+def _orca_starten(naht):
+    try:
+        # `--environment local`: sonst leitet `ORCA_ENVIRONMENT` den Aufruf auf einen anderen Rechner.
+        naht.prozess([*ot.ORCA_BEFEHL, "open", "--environment", "local"], None, zeit=ORCA_OEFFNEN_S)
+    except (ot.Abbruch, OSError, subprocess.SubprocessError) as exc:
+        sag("Hinweis: orca open: %s" % exc)     # ob Orca da ist, entscheidet die Abfrage danach
+
+
+def _orca_bereit(naht):
+    try:
+        # Zeitgrenze 10 s je Abfrage: sonst kaeme die Gesamtgrenze bei haengender CLI nie zum Zug.
+        stand = naht.orca("status", "--environment", "local", zeit=10)
+        return bool(stand["app"]["running"] and stand["runtime"]["reachable"]
+                    and stand["runtime"]["state"] == "ready")
+    except (ot.Abbruch, KeyError, TypeError):
+        return False                            # noch nicht bereit; nach Ablauf meldet der Aufrufer es
+
+
+def orca_oeffnen():
+    """`orca open`, danach auf App und Runtime warten (Form von `orca status` wie im Herzschlag). True: bereit.
+
+    Lief die Schliess-Grenze ab, kaeme "bereit" noch von der endenden alten App: Solange eine ihrer PIDs lebt,
+    nie True; sind sie weg, wird neu geoeffnet. Leben sie bis zur Grenze, False, und `_ALTE_APP` bleibt gefuellt
+    (der Aufrufer meldet diesen Zustand). Ein Lesefehler wird bis zur Grenze wiederholt."""
+    naht = ot.Naht()
+    ende = time.monotonic() + ORCA_OEFFNEN_S
+    _orca_starten(naht)
+    while True:
+        fehler = None
+        if _ALTE_APP:
+            try:
+                if not _ALTE_APP.intersection(orca_app_prozesse()):
+                    _ALTE_APP.clear()
+                    _orca_starten(naht)
+                    ende = time.monotonic() + ORCA_OEFFNEN_S    # der neue Start bekommt die volle Grenze
+                    continue
+            except Vorbedingung as exc:
+                fehler = exc
+        elif _orca_bereit(naht):
+            return True
+        if time.monotonic() >= ende:
+            if fehler:
+                raise fehler
+            return False
+        time.sleep(1)
+
+
+def orca_nicht_bereit():
+    """(Zustand, Handgriff) fuer die Meldung, nachdem `orca_oeffnen` nicht True lieferte."""
+    if _ALTE_APP:       # die alte App wurde nie als beendet gesehen
+        return "Orca ist noch offen oder endet erst noch", "pruefen, ob Orca offen ist (sonst von Hand starten)"
+    return "Orca kommt nicht wieder", "Orca von Hand starten"
 
 
 # --- Lesen ----------------------------------------------------------------------------------------
@@ -354,8 +534,8 @@ def pruefe_muster(naht, dach):
     """`nestWorkspaces` gibt Orca nicht aus; gemessen wird das Muster der heutigen Ordner."""
     try:
         eintraege = ot.orca_eintraege(naht, "Orca-Liste unvollstaendig; Orts-Muster nicht messbar",
-                                      lokaler_pfad=code_klon())
-        pfade = [ot.norm(e["path"]) for e in eintraege if e["hostId"] == "local"]
+                                      lokaler_pfad=code_klon(), nur_doppelte=True)
+        pfade =[ot.norm(e["path"]) for e in eintraege if e["hostId"] == "local"]
     except (KeyError, TypeError) as exc:
         raise Vorbedingung("Orca-Antwort unlesbar (worktree list: %r)" % exc,
                            "Antwort pruefen: %s" % ORCA_LISTE) from exc
@@ -827,7 +1007,7 @@ def lies_orca(naht, orte=None):
     bis zum Orca-Schritt nur den alten Pfad (dass die Grundkopie hier liegt, hat `lies_umzug` gesehen)."""
     luecke = "Orca-Liste unvollstaendig"
     if orte is None:
-        eintraege = ot.orca_eintraege(naht, luecke, lokaler_pfad=code_klon())
+        eintraege = ot.orca_eintraege(naht, luecke, lokaler_pfad=code_klon(), nur_doppelte=True)
     else:
         daten = ot.orca_liste(naht, luecke, beleg=True)     # prueft hier nur `truncated`; Beleg unten
         eintraege = daten["worktrees"]
@@ -1349,7 +1529,7 @@ def lies_journal(projekt):
     return j
 
 
-def lies_umzug(projekt, nach):
+def lies_umzug(projekt, nach, schliessen=False):
     """Orte, Journal und Platte. Massstab fuer eine Grundkopie ist ein echter Klon (`.git`-Ordner)."""
     for p in PROJEKTE:
         orte_paar(p, "0")       # wirft, wenn kein neuer Ort ableitbar ist (auch bei abweichendem Dach)
@@ -1364,25 +1544,27 @@ def lies_umzug(projekt, nach):
     if not wurzeln.ordner_steht(os.path.join(u.steht, ".git")):
         raise Vorbedingung("%s ist kein echter Klon (kein .git-Ordner)" % u.steht, "von Hand klaeren")
     if not u.fertig:
-        pruefe_reihenfolge(projekt, nach)
+        pruefe_reihenfolge(projekt, nach, schliessen)
     return u
 
 
-def pruefe_reihenfolge(projekt, nach):
+def pruefe_reihenfolge(projekt, nach, schliessen=False):
     """Nach neu erst `ks-bau`, zurueck erst `kalter-stern`."""
     if nach == "neu" and projekt == wurzeln.PAPIER_ORDNERNAME:
         alt, neu = grundkopie_paar(wurzeln.CODE_ORDNERNAME)
         if wurzeln.pfad_steht(alt) or not wurzeln.pfad_steht(os.path.join(neu, ".git")):
-            raise Vorbedingung("erst ks-bau umbenennen", befehl_umbenennen(wurzeln.CODE_ORDNERNAME, nach))
+            raise Vorbedingung("erst ks-bau umbenennen",
+                               befehl_umbenennen(wurzeln.CODE_ORDNERNAME, nach, schliessen=schliessen))
     if nach == "alt" and projekt == wurzeln.CODE_ORDNERNAME:
         if wurzeln.pfad_steht(os.path.join(grundkopie_paar(wurzeln.PAPIER_ORDNERNAME)[1], ".git")):
             raise Vorbedingung("erst kalter-stern zurueckholen",
-                               befehl_umbenennen(wurzeln.PAPIER_ORDNERNAME, nach))
+                               befehl_umbenennen(wurzeln.PAPIER_ORDNERNAME, nach, schliessen=schliessen))
 
 
-def befehl_umbenennen(projekt, nach, bekannt=()):
-    return "%s umbenennen --projekt %s --nach %s%s --ja-echt" % (
-        AUFRUF, projekt, nach, "".join(" --bekannt %s" % ps_wort(p) for p in bekannt))
+def befehl_umbenennen(projekt, nach, bekannt=(), schliessen=False):
+    return "%s umbenennen --projekt %s --nach %s%s%s --ja-echt" % (
+        AUFRUF, projekt, nach, "".join(" --bekannt %s" % ps_wort(p) for p in bekannt),
+        " --orca-schliessen" if schliessen else "")
 
 
 def umgesetzt(pfad, u, steht):
@@ -1529,6 +1711,53 @@ def herzschlag_zusatz(liste, pid):
     return " - das ist der Herzschlag-Dauerlauf; dieser Befehl beendet ihn nicht"
 
 
+def bed_befehlszeile(liste, haupt):
+    """Ein Dauerlauf, dessen Skript in der Grundkopie liegt, hat dort weder Arbeitsordner noch offene Datei und
+    liefe nach dem Umbenennen ins Leere. Der eigene Prozess und seine Eltern zaehlen nicht."""
+    pfad = re.compile(re.escape(os.path.normcase(os.path.abspath(haupt))) + r"""(?=$|[\\/"'\s;,])""")
+    eigene = {os.getpid(), *(p.pid for p in liste.eltern())}
+    gruende = []
+    for p in liste.process_iter():
+        if p.pid in eigene:
+            continue
+        try:
+            zeile = p.cmdline()
+        except (liste.Error, OSError):
+            continue            # `bed_landung` liest dieselben Zeilen und meldet, was nicht messbar ist
+        if any(pfad.search(os.path.normcase(a)) for a in zeile):
+            gruende.append("Befehlszeile nennt %s: PID %s%s" % (haupt, p.pid, herzschlag_zusatz(liste, p.pid)))
+    return gruende
+
+
+def bed_orca_app(naht, schliessen):
+    if schliessen:
+        return [] if naht.orca_schliessen_geht() else ["--orca-schliessen ist auf diesem System nicht unterstuetzt"]
+    if naht.orca_app_laeuft():
+        return ["die Orca-App laeuft und haelt die Grundkopie fest; mit --orca-schliessen ausfuehren"]
+    return []
+
+
+def hinweis_sitzungen(naht, ordnerliste, hinweise):
+    """Sitzungen ausserhalb des bewegten Repos halten nichts auf: Chats ueberleben das Schliessen der App
+    (gemessen), darum nur ihre Zahl."""
+    try:
+        agenten = ot.agenten_aus(naht.orca("agent", "list"), "keine Zahl", lokal=True)
+        zahl = 0
+        for a in agenten:
+            ort = ot.worktree_pfad_teil(a.get("worktreeId"))
+            if any(ot.im_orca_ordner(ort, o) for o in ordnerliste):
+                continue
+            if a.get("state") in ot.ERREICHBARE_ZUSTAENDE or (
+                    a.get("state") == "done" and a.get("orcaSessionId") and naht.sitzung_offen(a["orcaSessionId"])):
+                zahl += 1
+    except MESSFEHLER as exc:
+        hinweise.append("Sitzungen in anderen Projekten nicht zaehlbar: %s" % exc)
+        return
+    if zahl:
+        hinweise.append("%d Sitzungen in anderen Projekten sind offen; Chats laufen beim Schliessen der App weiter"
+                        % zahl)
+
+
 def bed_unveraendert(naht, haupt):
     if naht.git("--no-optional-locks", "status", "--porcelain", "--untracked-files=no", cwd=haupt).stdout.strip():
         return ["Grundkopie hat Aenderungen an versionierten Dateien: %s" % haupt]
@@ -1613,7 +1842,7 @@ def lies_baeume(naht, u, liste):
     return dict(trees.values())
 
 
-def messe_umzug(naht, u, bekannt):
+def messe_umzug(naht, u, bekannt, schliessen=False):
     """Alle Bedingungen frisch. (Gruende, Hinweise, {Baum-Pfad: {"kopf", "zweig"}})."""
     gruende, hinweise, liste, trees = [], [], {}, {}
     try:
@@ -1633,6 +1862,10 @@ def messe_umzug(naht, u, bekannt):
             gruende += messe("Sitzungen in %s" % ordner, bed_sitzungen, naht, stelle)
             gruende += messe("Bau-Graph in %s" % ordner, bed_graph, None, [stelle])
     gruende += messe("Orca-Liste", bed_orca, naht, u, hinweise)
+    if u.steht == u.quelle:         # nur das Umbenennen selbst braucht eine geschlossene App
+        gruende += messe("Orca-App", bed_orca_app, naht, schliessen)
+        if schliessen:
+            hinweis_sitzungen(naht, (u.steht, *trees), hinweise)
 
     s = Seite("Grundkopie", u.steht, u.quelle, u.ziel, ist=u.steht)
     unlesbar = [0]
@@ -1646,6 +1879,8 @@ def messe_umzug(naht, u, bekannt):
     try:
         prozesse = naht.prozess_liste()
         gruende += messe("Landung", bed_landung, prozesse, hinweise)
+        if u.steht == u.quelle:         # nur beim Umbenennen liefe ein Skript danach ins Leere
+            gruende += messe("Befehlszeilen", bed_befehlszeile, prozesse, u.steht)
         gruende += messe("OpenCode", bed_opencode, naht, prozesse, (u.steht, *trees))
         for ordner in (u.steht, *trees):
             if os.path.isdir(ordner):
@@ -1681,6 +1916,11 @@ def inventar(naht, haupt):
         pfad = os.path.join(haupt, name)
         erg.append((name, None if name.endswith("/") else os.lstat(ot.langpfad(pfad)).st_size))
     return erg
+
+
+def schreib_inventar(naht, u):
+    schreib_json(journal_pfad(u.projekt, ".inventar.json"), {"dateien": inventar(naht, u.quelle)},
+                 "umbenennen_" + u.projekt)
 
 
 def pruefe_inventar(naht, u, vergleich, streng):
@@ -1757,8 +1997,9 @@ def repo_teil(eintrags_id):
 def lies_orca_angaben(naht, u):
     """Vor der ersten Wirkung: Ticket-Nummer, Anzeigename und Eltern (als Pfad) jedes Eintrags des bewegten
     Repos, dazu die Eltern der Kinder aus anderen Repos. Die Neuanmeldung vergibt eine neue Repo-Id und damit
-    neue, leere Eintraege. `repo`/`eltern_repo` None: das bewegte Repo. Ein Eltern-Eintrag, den die Liste
-    nicht mehr fuehrt, wird nicht uebernommen."""
+    neue, leere Eintraege. `repo`/`eltern_repo` None: das bewegte Repo. Nennt die Eltern-Id eine weggefallene
+    alte Id, gilt der bleibende Eintrag mit demselben Pfad; fuehrt die Liste auch den nicht, wird der Verweis
+    nicht uebernommen."""
     repo = lies_repos(naht, (u.quelle,)).get(ot.norm(u.quelle))
     if repo is None:
         return []
@@ -1769,10 +2010,19 @@ def lies_orca_angaben(naht, u):
         eigen = repo_teil(e["id"]) == repo["id"]
         eltern_id = e.get("parentWorktreeId")
         eltern = ot.worktree_pfad_teil(eltern_id)
-        eltern_repo = None if eltern is None or repo_teil(eltern_id) == repo["id"] else repo_teil(eltern_id)
+        traeger = None if eltern is None else repo_teil(eltern_id)
+        if eltern is not None and (traeger, ot.norm(eltern)) not in gefuehrt:
+            # Die Grundkopie zaehlt am Ziel-Pfad: ihr alter Eintrag nennt noch den anderen.
+            bleibend = {r for r, p in gefuehrt
+                        if ot.norm(umgesetzt(p, u, u.ziel)) == ot.norm(umgesetzt(eltern, u, u.ziel))}
+            if len(bleibend) == 1:
+                (traeger,) = bleibend
+        eltern_repo = None if eltern is None or traeger == repo["id"] else traeger
         if not eigen and (eltern is None or eltern_repo is not None):
             continue
-        if eltern is not None and (repo_teil(eltern_id), ot.norm(eltern)) not in gefuehrt:
+        if eltern is not None and not any(
+                r == traeger and ot.norm(umgesetzt(p, u, u.ziel)) == ot.norm(umgesetzt(eltern, u, u.ziel))
+                for r, p in gefuehrt):
             sag("Hinweis: Orca fuehrt den Eltern-Eintrag %s von %s nicht mehr; Verweis entfaellt"
                 % (eltern, e["path"]))
             eltern = eltern_repo = None
@@ -1972,8 +2222,9 @@ def notfall_zeile(u, trees):
     return " ".join(['git -C "%s" worktree repair' % u.ziel, *(ps_wort(umgesetzt(p, u, u.ziel)) for p in trees)])
 
 
-def ziehe_grundkopie(naht, u, trees, bekannt):
-    """Die offenen Schritte. Exit 0 fertig, 1 Fehler (der Schritt bleibt offen)."""
+def ziehe_grundkopie(naht, u, trees, bekannt, schliessen=False):
+    """Die offenen Schritte. Exit 0 fertig, 1 Fehler (der Schritt bleibt offen). Mit `schliessen` ist die
+    Orca-App nur fuer Umbenennen und Verweise zu und wird danach in jedem Fall wieder geoeffnet."""
     j, ids, schritt = neues_journal(u, trees), {}, "ordner"
 
     def merke(zustand):
@@ -1991,50 +2242,79 @@ def ziehe_grundkopie(naht, u, trees, bekannt):
     def offen():
         return j["schritte"][schritt] != FERTIG[u.nach]
 
-    begonnen = False
+    def wieder_oeffnen():
+        """True: Orca ist bereit. Wirft nicht, damit der erste Fehler sichtbar bleibt."""
+        try:
+            sag("Orca-App wird wieder geoeffnet")
+            if naht.orca_oeffnen():
+                return True
+            grund = "nicht bereit"
+        except Exception as exc:  # noqa: BLE001 - steht unten in der Meldung
+            grund = str(exc)
+        lage, griff = orca_nicht_bereit()
+        sag("%s (%s) | Handgriff: %s, dann %s"
+            % (lage, grund, griff, befehl_umbenennen(u.projekt, u.nach, bekannt, schliessen)), sys.stderr)
+        return False
+
+    begonnen, geschlossen, orca_da = False, False, True
     try:
         if u.steht == u.quelle:
             sag("Notfall-Befehl, falls die Verweise nach dem Umbenennen kaputt bleiben: %s" % j["notfall"])
             j["orca_vorher"] = angaben_zusammen(j["orca_vorher"], lies_orca_angaben(naht, u), u)
-            schreib_json(journal_pfad(u.projekt, ".inventar.json"), {"dateien": inventar(naht, u.quelle)},
-                         "umbenennen_" + u.projekt)
-        if offen():
-            vorher = j["baeume_offen"]
-            if u.steht == u.quelle:
-                j["baeume_offen"] = True
-                beginne()
+        if _PROTOKOLL is not None:
+            _PROTOKOLL.beginne()        # ab hier wird geschrieben
+        if u.steht == u.quelle:
+            schreib_inventar(naht, u)
+        try:
+            if offen():
+                vorher = j["baeume_offen"]
+                if u.steht == u.quelle:
+                    j["baeume_offen"] = True
+                    beginne()
+                    begonnen = True
+                    try:
+                        if schliessen and naht.orca_app_laeuft():
+                            geschlossen = True      # vor dem Aufruf: auch ein halbes Schliessen wird geoeffnet
+                            sag("Orca-App wird geschlossen")
+                            if not naht.orca_schliessen():
+                                raise Vorbedingung("die Orca-App schliesst nicht", ORCA_RUECKFRAGE)
+                            schreib_inventar(naht, u)   # Stand nach dem Schliessen, sonst falscher Befund
+                        os.makedirs(os.path.dirname(u.ziel), exist_ok=True)
+                        os.rename(u.quelle, u.ziel)
+                    except MESSFEHLER:
+                        j["baeume_offen"] = vorher
+                        merke("geplant")
+                        raise
+                    trees = {umgesetzt(p, u, u.ziel): w for p, w in trees.items()}
+                    j["baeume"] = trees
                 begonnen = True
-                try:
-                    os.makedirs(os.path.dirname(u.ziel), exist_ok=True)
-                    os.rename(u.quelle, u.ziel)
-                except OSError:
-                    j["baeume_offen"] = vorher
-                    merke("geplant")
-                    raise
-                trees = {umgesetzt(p, u, u.ziel): w for p, w in trees.items()}
-                j["baeume"] = trees
+                erledigt()
+                if not wurzeln.ordner_steht(os.path.join(u.ziel, ".git")) or wurzeln.pfad_steht(u.quelle):
+                    raise Vorbedingung("nach dem Umbenennen stimmt die Platte nicht", "von Hand pruefen")
+                merke(FERTIG[u.nach])
             begonnen = True
-            erledigt()
-            if not wurzeln.ordner_steht(os.path.join(u.ziel, ".git")) or wurzeln.pfad_steht(u.quelle):
-                raise Vorbedingung("nach dem Umbenennen stimmt die Platte nicht", "von Hand pruefen")
-            merke(FERTIG[u.nach])
-        begonnen = True
 
-        schritt = "verweise"
-        if offen() or j["baeume_offen"]:
-            beginne()
-            if trees:
-                naht.git("worktree", "repair", *trees, cwd=u.ziel)
-            erledigt()
-            # Verglichen wird nur ein eigenes Umbenennen (dieser Lauf oder der abgebrochene davor).
-            umbenannt = u.steht == u.quelle or u.baeume_offen
-            pruefe_baeume(naht, u, trees, lies_inventar(u.projekt) if umbenannt else None)
-            j["baeume_offen"] = False
-            merke(FERTIG[u.nach])
+            schritt = "verweise"
+            if offen() or j["baeume_offen"]:
+                beginne()
+                if trees:
+                    naht.git("worktree", "repair", *trees, cwd=u.ziel)
+                erledigt()
+                # Verglichen wird nur ein eigenes Umbenennen (dieser Lauf oder der abgebrochene davor).
+                umbenannt = u.steht == u.quelle or u.baeume_offen
+                pruefe_baeume(naht, u, trees, lies_inventar(u.projekt) if umbenannt else None)
+                j["baeume_offen"] = False
+                merke(FERTIG[u.nach])
+        finally:
+            if geschlossen:                             # auch nach Fehler und Strg+C
+                orca_da = wieder_oeffnen()
 
         for schritt, tun in (("verlauf", lambda: verlauf_kopieren(u)),
                              ("orca", lambda: orca_umzug(naht, u, j, ids))):
             if offen():
+                if schritt == "orca" and not orca_da:
+                    lage, griff = orca_nicht_bereit()
+                    raise Vorbedingung(lage, griff + ", dann derselbe Befehl")
                 beginne()
                 tun()
                 erledigt()
@@ -2053,14 +2333,14 @@ def ziehe_grundkopie(naht, u, trees, bekannt):
                 sys.stderr)
         for zeile in ersatz_befehle(u, schritt, j["versteckt"], ids, angaben):
             sag("Ersatz:  %s" % zeile, sys.stderr)
-        zeige_wege(u.projekt, u.nach, bekannt)
+        zeige_wege(u.projekt, u.nach, bekannt, schliessen)
         return 1 if begonnen else 2
     return 0
 
 
-def zeige_wege(projekt, nach, bekannt):
-    sag("weiter:  %s" % befehl_umbenennen(projekt, nach, bekannt), sys.stderr)
-    sag("zurueck: %s" % befehl_umbenennen(projekt, ANDERS[nach], bekannt), sys.stderr)
+def zeige_wege(projekt, nach, bekannt, schliessen=False):
+    sag("weiter:  %s" % befehl_umbenennen(projekt, nach, bekannt, schliessen), sys.stderr)
+    sag("zurueck: %s" % befehl_umbenennen(projekt, ANDERS[nach], bekannt, schliessen), sys.stderr)
 
 
 def aussen_handgriffe(u):
@@ -2084,19 +2364,32 @@ def aussen_handgriffe(u):
         sag("Aussen-Handgriff: %s" % zeile)
 
 
-def umbenennen(naht, projekt, nach, bekannt, ja_echt):
+def umbenennen(naht, projekt, nach, bekannt, ja_echt, schliessen=False):
     """Exit 0: fertig, nichts zu tun oder Vorschau. 2: Abbruch vor der ersten Wirkung. 1: danach."""
+    global _PROTOKOLL
+    if ja_echt:
+        try:
+            _PROTOKOLL = Protokoll(journal_pfad(projekt, ".log"))
+        except MESSFEHLER:
+            pass            # ohne ableitbaren Ort bricht die Messung unten mit demselben Grund ab
+    try:
+        return _umbenennen(naht, projekt, nach, bekannt, ja_echt, schliessen)
+    finally:
+        _PROTOKOLL = None
+
+
+def _umbenennen(naht, projekt, nach, bekannt, ja_echt, schliessen):
     def abbruch(grund):
         sag("ABBRUCH %s, nichts geaendert: %s" % (projekt, grund), sys.stderr)
-        zeige_wege(projekt, nach, bekannt)
+        zeige_wege(projekt, nach, bekannt, schliessen)
         return 2
 
     try:
-        u = lies_umzug(projekt, nach)
+        u = lies_umzug(projekt, nach, schliessen)
         if u.fertig:
             sag("%s: nichts zu tun, Grundkopie steht unter %s" % (projekt, u.ziel))
             return 0
-        gruende, hinweise, trees = messe_umzug(naht, u, bekannt)
+        gruende, hinweise, trees = messe_umzug(naht, u, bekannt, schliessen)
         if u.steht == u.quelle:
             sag("%s: Grundkopie %s -> %s, %d Arbeitsbaeume" % (projekt, u.quelle, u.ziel, len(trees)))
         else:
@@ -2113,9 +2406,9 @@ def umbenennen(naht, projekt, nach, bekannt, ja_echt):
             sag("%s: Grund: %s" % (projekt, grund), sys.stderr)
         return abbruch("%d Bedingungen nicht erfuellt" % len(gruende))
     if not ja_echt:
-        sag("VORSCHAU, nichts veraendert. Ausfuehren: %s" % befehl_umbenennen(projekt, nach, bekannt))
+        sag("VORSCHAU, nichts veraendert. Ausfuehren: %s" % befehl_umbenennen(projekt, nach, bekannt, schliessen))
         return 0
-    ergebnis = ziehe_grundkopie(naht, u, trees, bekannt)
+    ergebnis = ziehe_grundkopie(naht, u, trees, bekannt, schliessen)
     if ergebnis == 0:
         sag("%s: fertig, Grundkopie steht unter %s" % (projekt, u.ziel))
         aussen_handgriffe(u)
@@ -2153,10 +2446,12 @@ def main(argv=None, naht=None) -> int:
     p.add_argument("--bekannt", nargs="+", action="extend", default=[], metavar="<Pfad>",
                    help="Ordner unter den alten Daechern, die bewusst stehen bleiben")
     p.add_argument("--ja-echt", action="store_true", help="wirklich umbenennen; ohne: nur Vorschau")
+    p.add_argument("--orca-schliessen", action="store_true",
+                   help="eine laufende Orca-App fuer das Umbenennen schliessen und wieder oeffnen (nur Windows)")
     a = ap.parse_args(argv)
     naht = Lokal(ot.Naht() if naht is None else naht)
     if a.befehl == "umbenennen":
-        return umbenennen(naht, a.projekt, a.nach, a.bekannt, a.ja_echt)
+        return umbenennen(naht, a.projekt, a.nach, a.bekannt, a.ja_echt, a.orca_schliessen)
     if a.befehl == "verschieben":
         return verschieben(naht, a.ticket, a.nach, a.ja_echt)
     if a.befehl in ("umstellen", "zurueck"):

@@ -6,7 +6,8 @@
 `pruefe(nr)` liefert zusaetzlich einen kurzen Grund (ASCII, nur fuer Meldungen).
 
 Nur Lesen: `gh issue view <nr> --json state` und `orca agent list --worktree path:<Ordner> --json`.
-Beide Aufrufe laufen parallel. Systemgrenze: jeder Fehler, Zeitablauf oder unlesbare Ausgabe wird
+Beide Aufrufe laufen parallel. Nennt die Orca-Antwort zu einem Arbeitsbaum keinen unbeendeten Chat, folgt einmal
+`orca agent list --json` (Chats am alten Eintrag eines umgezogenen Projekts, `herzschlag._mit_altem_eintrag`). Systemgrenze: jeder Fehler, Zeitablauf oder unlesbare Ausgabe wird
 `unbekannt` (nie eine Ausnahme, nie eine Annahme "tot").
 
 Zeitgrenzen (Wert - Quelle - Folge), Plan BAUPLAN_4028.md "Zeitgrenzen":
@@ -102,7 +103,11 @@ def _sitzung(hz, orca_befehl, ordner, sekunden):
                 sekunden, "orca agent list")
     try:
         agenten = hz._agenten_aus_json(json.loads(aus))
+        agenten = hz._mit_altem_eintrag(agenten, ordner, lambda: _lauf(
+            [*orca_befehl, "agent", "list", "--json"], sekunden, "orca agent list"))
         return bool(hz._sitzung_waehlen(agenten))
+    except _Unpruefbar:
+        raise
     except Exception:
         raise _Unpruefbar("orca agent list: Ausgabe unlesbar") from None
 
