@@ -84,3 +84,7 @@
 01:01:04 9412 > tests/test_verteiler.py::test_relative_pfade_und_ordnerziele_im_auftrag
 01:01:11 9412 < tests/test_verteiler.py::test_relative_pfade_und_ordnerziele_im_auftrag
 01:01:11 9412 > tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[Pfad]
+01:01:15 9412 < tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[Pfad]
+01:01:15 9412 > tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[JSON]
+01:01:19 9412 < tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[JSON]
+01:01:19 9412 > tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[Auftrag]
