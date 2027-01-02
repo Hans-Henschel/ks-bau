@@ -66,3 +66,5 @@
 01:01:07 8664 > tests/test_verteiler.py::test_fehlermeldung_nennt_datei_und_schritt[fremd]
 01:01:10 8664 < tests/test_verteiler.py::test_fehlermeldung_nennt_datei_und_schritt[fremd]
 01:01:10 8664 > tests/test_verteiler.py::test_fehlermeldung_nennt_datei_und_schritt[groesse]
+01:01:13 8664 < tests/test_verteiler.py::test_fehlermeldung_nennt_datei_und_schritt[groesse]
+01:01:13 8664 > tests/test_verteiler.py::test_fehlermeldung_nennt_datei_und_schritt[konflikt]
