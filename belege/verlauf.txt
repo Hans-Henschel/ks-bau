@@ -45,3 +45,4 @@
    weg (5396, 816, 'WmiPrvSE.exe', 'running', 22, 1, 7)
    weg (8272, 5840, 'python.exe', 'running', 4, 0, 3)
    weg (7488, 956, 'svchost.exe', 'running', 10, 0, 2)
+00:49:24 cpu=99.7 frei_mb=12719 swap%=0.0 n=151 runner={'Runner.Listener.exe': (5784, 'running', 2), 'Runner.Worker.exe': (9972, 'running', 5)}
