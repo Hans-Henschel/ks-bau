@@ -46,3 +46,7 @@
 01:01:18 6192 > tests/test_verteiler.py::test_ungeeignetes_nebenprodukt_kostet_nicht_das_ergebnis[geheimnis]
 01:01:25 6192 < tests/test_verteiler.py::test_ungeeignetes_nebenprodukt_kostet_nicht_das_ergebnis[geheimnis]
 01:01:25 6192 > tests/test_verteiler.py::test_abbrechen_ticket_nur_eigenes_ticket
+01:01:29 6192 < tests/test_verteiler.py::test_abbrechen_ticket_nur_eigenes_ticket
+01:01:29 6192 > tests/test_verteiler.py::test_abbrechen_ticket_findet_auftrag_ohne_akte
+01:01:33 6192 < tests/test_verteiler.py::test_abbrechen_ticket_findet_auftrag_ohne_akte
+01:01:33 6192 > tests/test_verteiler.py::test_abbrechen_ticket_liste_nicht_erreichbar
