@@ -179,3 +179,6 @@
    weg (6872, 716, 'RuntimeBroker.exe', 'running', 11, 0, 7)
    weg (3052, 5064, 'python.exe', 'running', 4, 0, 3)
 01:23:12 cpu=98.6 frei_mb=13315 swap%=29.8 n=155 runner={'Runner.Listener.exe': (1488, 'running', 2), 'Runner.Worker.exe': (2312, 'running', 6)}
+01:23:20 cpu=98.5 frei_mb=13267 swap%=28.9 n=154 runner={'Runner.Listener.exe': (1488, 'running', 2), 'Runner.Worker.exe': (2312, 'running', 6)}
+   weg (7616, 988, 'svchost.exe', 'running', 29, 0, 10)
+   weg (8436, 9636, 'MoUsoCoreWorker.exe', 'running', 24, 0, 10)
