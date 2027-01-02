@@ -91,6 +91,8 @@ den Diff selbst aufschlägt" trägt an 1.1.22 **nicht mehr**.
 **Stand #6530 (2027-01-02, Regelformen an `agy` 1.6.7 gemessen):** Der Adapter legt mit
 `--settings` eine **zweite Sperr-Schicht**, die `agy` selbst anwendet, auch wenn der Haken
 ausfällt oder hängt. Seit 1.5.25 lässt `agy` einen Aufruf bei Haken-Ausfall durch.
+Die Zeitgrenze des Wächters in `.agents/hooks.json` ist 45 s (längster gemessener
+Rechner-Hänger 28,0 s, #6530): im Hänger wartet `agy`, erst darüber greift nur noch `--settings`.
 
 **Drei gemessene Eigenheiten:** `command(regex:…)` muss die **ganze** Befehlszeile treffen
 (jede `deny`-Regex trägt `.*` an beiden Enden, `(?s)`). Eine Datei-Sperre auf einen fehlenden
