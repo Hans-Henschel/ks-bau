@@ -74,3 +74,4 @@
    weg (3052, 988, 'svchost.exe', 'running', 23, 0, 8)
    weg (3164, 9636, 'MoUsoCoreWorker.exe', 'running', 24, 0, 10)
    weg (6604, 988, 'sppsvc.exe', 'running', 17, 1, 10)
+01:19:36 cpu=98.5 frei_mb=12615 swap%=0.0 n=163 runner={'Runner.Listener.exe': (1488, 'running', 2), 'Runner.Worker.exe': (2312, 'running', 6)}
