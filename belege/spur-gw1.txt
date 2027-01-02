@@ -8,3 +8,7 @@
 00:58:38 8664 > tests/test_verteiler.py::test_workerfehler_nach_modelllauf_endet_mit_null
 00:58:45 8664 < tests/test_verteiler.py::test_workerfehler_nach_modelllauf_endet_mit_null
 00:58:45 8664 > tests/test_verteiler.py::test_holen_scheitert_ist_ablehnung
+00:58:49 8664 < tests/test_verteiler.py::test_holen_scheitert_ist_ablehnung
+00:58:49 8664 > tests/test_verteiler.py::test_beendet_ohne_ergebnis_ist_eigener_fehler
+00:58:51 8664 < tests/test_verteiler.py::test_beendet_ohne_ergebnis_ist_eigener_fehler
+00:58:51 8664 > tests/test_verteiler.py::test_neues_origin_main_bricht_wiederfinden_nicht
