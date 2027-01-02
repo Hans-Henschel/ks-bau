@@ -576,3 +576,7 @@
 02:32:49 7688 > tests/test_wackler_w2_beispiele.py::test_w2_b2_fehler5_kind_steht_noch_in_frischer_liste_bleibt_ueberlebt
 02:32:49 7688 < tests/test_wackler_w2_beispiele.py::test_w2_b2_fehler5_kind_steht_noch_in_frischer_liste_bleibt_ueberlebt
 02:32:49 7688 > tests/test_verteiler.py::test_aenderung_am_unveraenderten_bestand_ist_konflikt
+02:32:59 7688 < tests/test_verteiler.py::test_aenderung_am_unveraenderten_bestand_ist_konflikt
+02:32:59 7688 > tests/test_verteiler.py::test_packen_laesst_ticket_unberuehrt
+02:33:02 7688 < tests/test_verteiler.py::test_packen_laesst_ticket_unberuehrt
+02:33:02 7688 > tests/test_verteiler.py::test_packen_ignoriert_fremde_git_umgebung
