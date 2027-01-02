@@ -174,8 +174,8 @@ def test_anbieter_absage_agy_quota():
 def test_merker_agy_konto_gedeckelt(tmp_path):
     """Gefangener Fehler: ohne Absage-Erkennung schrieb `_merke_kontingent_sperren`
     kein agy-Konto. Hier: Merker aufs Konto `agy`, Dauer aus dem Anbietertext
-    (Resets in 109h35m40s = 394 540 s), gedeckelt auf SPERRE_MAX_S (24 h,
-    Hans-Entscheid 2026-08-13). Echte `merke_sperre` im Wegwerf-Ordner."""
+    (Resets in 109h35m40s = 394 540 s), ungekappt (#6084 W-MW-12c).
+    Echte `merke_sperre` im Wegwerf-Ordner."""
     pfad = str(tmp_path / "sperren.json")
     jetzt = time.time()
     meldungen = []
@@ -183,7 +183,7 @@ def test_merker_agy_konto_gedeckelt(tmp_path):
                                  jetzt=jetzt)
     sperren = pr.lies_sperren(pfad, jetzt=jetzt)
     assert set(sperren) == {"agy"}, sperren
-    assert sperren["agy"]["bis"] - jetzt == pytest.approx(pr.SPERRE_MAX_S, abs=1)
+    assert sperren["agy"]["bis"] - jetzt == pytest.approx(394540, abs=1)
     assert sperren["agy"]["grund"] == "kontingent_erschoepft"
     assert any("KONTINGENT-SPERRE" in m for m in meldungen), meldungen
 
@@ -212,12 +212,10 @@ def _karte(paare):
     return lambda: {p: {"freigabe": {"pruefung"}, "basismodell": p[1]} for p in paare}
 
 
-# --- T5: smoke schliesst gesperrte Konten aus, plan/audit sortieren nur ---------- #
+# --- T5 (#6084 W-MW-12c): alle Pruef-Arten lassen Merker-Konten hinten zu ------- #
 
 def test_smoke_schliesst_gesperrtes_konto_aus(monkeypatch, welt):
-    """Gefangener Fehler: ein gesperrtes Konto wurde nur nach hinten sortiert und bei
-    smoke trotzdem gewaehlt (Praxis-Lauf bezahlte das leere Konto erneut).
-    Gegenprobe: bei plan bleibt der Notfall-Rueckgriff (nur Sortieren)."""
+    """#6084 W-MW-12c: Merker sind auch bei smoke nur Nachrang, kein Ausschluss."""
     bis = time.time() + 20 * 3600
     monkeypatch.setattr(pr, "lies_sperren", lambda *a, **k: {
         "agy": {"bis": bis, "grund": "kontingent_erschoepft", "beleg": "t"}})
@@ -232,11 +230,12 @@ def test_smoke_schliesst_gesperrtes_konto_aus(monkeypatch, welt):
         return geordnet, meldungen, statistik
 
     geordnet, meldungen, statistik = wahl("smoke")
-    assert [(k["cli"], k["model"]) for k in geordnet] == [_SONNET]
-    zeile = ("[gegencheck] ausgeschlossen (smoke): agy Kontingent bis %s" % kontingent_stand.bis_kurz(kontingent_stand.merker_zeit(bis)))
-    assert meldungen.count(zeile) == 1, meldungen
+    assert [(k["cli"], k["model"]) for k in geordnet] == [_SONNET, _AGY]
+    zeile = next(m for m in meldungen if "HINTEN" in m and "agy" in m)
+    assert meldungen.count(zeile) == 1
     assert "AUSFALL" not in zeile and "FEHLER" not in zeile
-    assert (_AGY[0], _AGY[1], "Kontingent bis %s" % kontingent_stand.bis_kurz(kontingent_stand.merker_zeit(bis))) in statistik["ausgeschlossen"]
+    assert statistik["kontingent_leer"] == []
+    assert not statistik["ausgeschlossen"]
 
     geordnet_plan, meldungen_plan, _s = wahl("plan")
     assert {(k["cli"], k["model"]) for k in geordnet_plan} == {_AGY, _SONNET}
@@ -273,7 +272,12 @@ def test_gegencheck_meldet_nicht_pruefbar_kontingent(monkeypatch, welt, capsys):
     "kontingent"` im JSON-Bericht; der Exit-Code bleibt 1 (kein neuer Exit).
     Gegenproben: andere Ursachen setzen das Feld nicht."""
     bis = time.time() + 20 * 3600
-    # (a) Paar-Sperre: agy per smoke ausgeschlossen, kein Adapter-Aufruf.
+    # #6084 W-MW-12c: Ausschluss braucht eine Leermessung, nicht den Merker.
+    from test_kontingent_wahl import _stand, _zeile
+    zeile = _zeile("Agy (Gemini)", reset_in_h=20)
+    bis = kontingent_stand.zeitpunkt(zeile["reset"]).timestamp()
+    monkeypatch.delenv("KS_KONTINGENT_LESEN", raising=False)
+    monkeypatch.setattr(kontingent_stand, "lesen", lambda **kw: _stand(zeile))
     monkeypatch.setattr(pr, "lies_sperren", lambda *a, **k: {
         "agy": {"bis": bis, "grund": "kontingent_erschoepft", "beleg": "t"}})
     code, bericht, _err, aufrufe = _cmd_check(
@@ -282,6 +286,7 @@ def test_gegencheck_meldet_nicht_pruefbar_kontingent(monkeypatch, welt, capsys):
     assert bericht["exit_verdict"] == "LAUF-FEHLER"
     assert bericht["nicht_pruefbar"] == "kontingent"
     assert bericht["kontingent_bis"] == kontingent_stand.bis_kurz(kontingent_stand.merker_zeit(bis))
+    monkeypatch.setenv("KS_KONTINGENT_LESEN", "aus")
     # Gegenprobe: gleicher Mangel ohne Sperre (nur ein Pruefer da) -> kein Feld.
     monkeypatch.setattr(pr, "lies_sperren", lambda *a, **k: {})
     code, bericht, _err, aufrufe = _cmd_check(monkeypatch, welt, capsys, [_SONNET])
