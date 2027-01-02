@@ -34,3 +34,5 @@
 01:09:29 4944 > tests/test_verteiler.py::test_vorhandene_ignorierte_datei_ist_kein_konflikt
 01:09:37 4944 < tests/test_verteiler.py::test_vorhandene_ignorierte_datei_ist_kein_konflikt
 01:09:37 4944 > tests/test_verteiler.py::test_halbes_uebernehmen_mit_loeschung[False]
+01:09:47 4944 < tests/test_verteiler.py::test_halbes_uebernehmen_mit_loeschung[False]
+01:09:47 4944 > tests/test_verteiler.py::test_halbes_uebernehmen_mit_loeschung[True]
