@@ -608,3 +608,5 @@
 01:21:25 1728 > tests/test_verteiler.py::test_geheimnis_beim_worker_laesst_kopie_liegen
 01:21:36 1728 < tests/test_verteiler.py::test_geheimnis_beim_worker_laesst_kopie_liegen
 01:21:36 1728 > tests/test_verteiler.py::test_kopie_nach_schieben_weg_sonst_noch_da
+01:21:46 1728 < tests/test_verteiler.py::test_kopie_nach_schieben_weg_sonst_noch_da
+01:21:46 1728 > tests/test_verteiler.py::test_workerfehler_nach_modelllauf_endet_mit_null
