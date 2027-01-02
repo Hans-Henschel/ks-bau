@@ -6,3 +6,6 @@
    weg (4904, 2580, 'updater.exe', 'running', 15, 0, 13)
    weg (9016, 956, 'svchost.exe', 'running', 27, 1, 11)
    weg (8056, 816, 'dllhost.exe', 'running', 14, 0, 10)
+00:46:29 cpu=99.9 frei_mb=12634 swap%=0.0 n=160 runner={'Runner.Listener.exe': (5784, 'running', 1), 'Runner.Worker.exe': (9972, 'running', 4)}
+   weg (1596, 7880, 'wsl.exe', 'running', 13, 0, 6)
+   weg (7880, 9692, 'wsl.exe', 'running', 8, 0, 3)
