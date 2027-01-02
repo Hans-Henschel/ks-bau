@@ -3546,7 +3546,8 @@ raise SystemExit(cq.main([sys.argv[1], *sys.argv[3:]]))
                   balken:bars.filter(sichtbar).map(n=>[text(n.querySelector('.balken-label')),Number(text(n.querySelector('.num')))]),
                   geometrie:{hoehe:pr.height,breite:pr.width,x:pr.x,y:pr.y,span:getComputedStyle(p.closest('.ks-widget')).gridColumnStart},
                   zellen:cells.length, verlaeufe:cells.filter(n=>n.scrollHeight>n.clientHeight).length,
-                  fehler:cells.filter(n=>r(n).height>36.01 || getComputedStyle(n).textOverflow==='ellipsis' || getComputedStyle(n.parentElement).textOverflow==='ellipsis' || r(n).right>pr.right+1 || r(n).left<pr.left-1).map(text),
+                  // #6597: gültige Kurzzeilen dürfen höher sein; alle anderen Prüfungen bleiben.
+                  fehler:cells.filter(n=>(!n.classList.contains('b1-voll-kurz') && r(n).height>36.01) || getComputedStyle(n).textOverflow==='ellipsis' || getComputedStyle(n.parentElement).textOverflow==='ellipsis' || r(n).right>pr.right+1 || r(n).left<pr.left-1).map(text),
                   fenster:p.querySelectorAll('.mdl,a.mo').length,
                   mechanik:bars.map(n=>{const f=n.querySelector('.spur .fuellung');
                     return {klassen:!!n.closest('.verteilung') && !!n.querySelector('.balken-label') && !!f,

@@ -850,6 +850,8 @@ body :is(#g7,#dgrid) :is([data-id="ke_woche"],[data-id="ke_modelle"]) .ks-lf-wer
 #g1 .b1-tab tr:last-child td{border-bottom:0}
 #g1 .b1-tab .b1-rechts{text-align:right}
 #g1 .b1-zelle{max-height:36px;line-height:18px;overflow:hidden;position:relative;overflow-wrap:anywhere;text-overflow:clip}
+/* #6597: gültige Kurzzeilen vollständig zeigen; Rohtext bleibt begrenzt. */
+#g1 .b1-zelle.b1-voll-kurz{max-height:none}
 #g1 .b1-zelle.b1-kurz::after{content:"";position:absolute;right:0;bottom:0;width:3.2em;height:18px;background:linear-gradient(90deg,transparent,var(--panel) 85%)}
 #g1 .b1-tab .pill{font-size:11px;margin:0 4px 2px 0;white-space:nowrap}
 #g1 .balken.b1-bal{grid-template-columns:270px minmax(0,1fr) 52px}
