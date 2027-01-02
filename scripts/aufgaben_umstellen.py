@@ -104,14 +104,16 @@ def _start_von(xml):
 def _neuer_arbeitsordner(ordner, klon):
     """Wohin ein Arbeitsordner unter einem alten Ort zieht: vom Hauptordner zum jetzigen Hauptordner (dort fragt
     `gh` sein Repo ab), von der Werkzeug-Kopie nach `klon`. None: er bleibt."""
+    if not ordner or not wurzeln.nennt_grundkopie(os.path.expandvars(ordner)):
+        return None
     try:
-        haupt = wurzeln.systemorte().hauptordner
-        haupt_orte, kopie_orte = wurzeln.grundkopie_orte_je()
+        orte = wurzeln.grundkopien(klone=True)
     except wurzeln.WurzelFehler as exc:
         raise UmstellFehler(str(exc)) from exc
+    haupt = orte.hauptordner
     if _unter(ordner, (haupt, str(klon))) is not None:
         return None
-    for orte, ziel in ((haupt_orte, haupt), (kopie_orte, klon)):
+    for orte, ziel in ((orte.haupt_orte, haupt), (orte.kopie_orte, klon)):
         rest = _unter(ordner, orte)
         if rest is not None:
             return str(Path(ziel) / rest)
@@ -706,6 +708,11 @@ class Umstellung:
                 skript = _start_von(alt)[0]
                 if not self.a.datei_da(self.a.aufgeloest(skript)):
                     uebersprungen.append("%s: das alte Skript fehlt: %s" % (name, skript))
+                    continue
+                ordner = hu._aktionen(hu._baum(alt))[0][2]
+                if (ordner and ordner != hu._aktionen(hu._baum(jetzt))[0][2]
+                        and not self.a.ordner_da(os.path.expandvars(ordner))):
+                    uebersprungen.append("%s: der alte Arbeitsordner fehlt: %s" % (name, ordner))
                     continue
                 try:  # spaetere Aenderungen gingen sonst beim Zurueckschreiben verloren
                     bereiche = _abweichungen(name, jetzt, gesichert_xml, self.klon)
