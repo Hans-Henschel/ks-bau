@@ -2728,6 +2728,28 @@ def test_ab1_nachgereichte_marke_behaelt_volle_bilanz(meldung, capsys):
     assert len(meldung.auto_staende()) == 2
 
 
+@pytest.mark.parametrize("fall", ["stand", "stand_nur_verweis", "zustellung"])
+def test_ab1_schreibfehler_nach_nachreichen_behaelt_volle_bilanz(meldung, capsys, monkeypatch, fall):
+    # Fehler: der obere Text ist beim gescheiterten Versuch verbraucht und fehlt beim Wiederholen.
+    import wartet_marke
+    oben, nachricht = "Erfundene volle Bilanz oben\n\n- Punkt — ä", FERTIG
+    if fall == "stand_nur_verweis":                       # die Pflichtfelder stehen oben
+        oben, nachricht = oben + "\n" + FERTIG.split("\n", 1)[1], "FERTIG: siehe oben"
+    meldung.bericht(capsys, oben)
+    monkeypatch.setenv("KS_FAKE_GH_FEHLER", "HTTP 502")
+    if fall == "zustellung":                              # auch der Ersatz-Kommentar faellt aus: keine Sperre
+        monkeypatch.setenv("KS_FAKE_ORCA_FEHLER", "orca kaputt")
+    aus, err = meldung.bericht(capsys, nachricht, stop_hook_active=True)
+    assert "502" in aus + err
+    monkeypatch.delenv("KS_FAKE_GH_FEHLER")
+    monkeypatch.delenv("KS_FAKE_ORCA_FEHLER", raising=False)
+    meldung.gh_spur.unlink(missing_ok=True)               # die Spur haelt auch gescheiterte Aufrufe
+    meldung.bericht(capsys, nachricht, stop_hook_active=True)
+    meldung.bericht(capsys, nachricht, stop_hook_active=True)
+    stand, = meldung.auto_staende()
+    assert oben in wartet_marke.bilanz_abtrennen(_ab1_text(meldung, stand))[1]
+
+
 def test_ab1_obergrenze_zaehlt_utf16_einheiten(meldung, capsys):
     # Fehler: Zeichen ausserhalb der BMP zaehlen bei GitHub doppelt; 40000 davon passen nicht in 65536.
     aus, _ = meldung.bericht(capsys, FERTIG + "\n" + "\U0001F680" * 40000)

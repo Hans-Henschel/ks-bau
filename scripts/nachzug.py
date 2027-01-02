@@ -1087,6 +1087,13 @@ def _oben_holen(daten):
     return text, None
 
 
+def _oben_zurueck(daten):
+    """Nach sicher gescheiterter Zustellung oder sicher fehlendem Abschluss-Stand: den verbrauchten oberen Text
+    wieder ablegen, sonst fehlt er beim Wiederholen. Nie nach Erfolg oder ungewissem Ergebnis (Doppelstand)."""
+    if "ks_oben" in daten and not _oben_merken(daten, daten["ks_oben"]):
+        _bericht_warnen("Oberer Text nicht wieder abgelegt: die Antwort ganz neu schreiben.")
+
+
 def _ohne_marke(text):
     """(Marke oder None, Text hinter der fuehrenden Marke)."""
     m = ruhe.ANFANG.match(text)
@@ -1125,7 +1132,8 @@ def _bericht(daten, *, start=None):
     Eigene Fehler ausserhalb des Versandwegs werden durch main() laut durchgelassen.
     #5594 L1a: Helfer (`_helferlauf`) bekommen weder Versand noch Rueckweisung.
     #5594 L3: fehlt nur die Marke, merkt der erste Durchlauf den Text, und der zweite setzt ihn mit der
-    nachgereichten Zeile zusammen; alle Pruefungen und der Versand sehen beide.
+    nachgereichten Zeile zusammen; alle Pruefungen und der Versand sehen beide. Scheitern Zustellung oder
+    Abschluss-Stand sicher, liegt der Text danach wieder bereit (`_oben_zurueck`).
     E4-0: das Stop-Hook-Eingabefeld trennt Hans' getippte Zuege nicht von selbst ausgeloesten (nicht bestaetigt),
     darum traegt jeder Zug einer Ticket-Sitzung eine Marke.
 
@@ -1160,7 +1168,8 @@ def _bericht(daten, *, start=None):
         _bericht_warnen("Die Antwort verweist nur nach oben: nichts gesendet.")
         return
     if oben is not None:
-        daten = dict(daten, ks_nachgereicht=text)              # kommt sie ohne `oben` wieder, ist sie nicht neu
+        # `ks_nachgereicht`: kommt sie ohne `oben` wieder, ist sie nicht neu. `ks_oben`: fuer `_oben_zurueck`.
+        daten = dict(daten, ks_nachgereicht=text, ks_oben=oben)
         text = _zusammensetzen(oben, text if isinstance(text, str) else "")
     if not isinstance(text, str) or not text.strip():          # kein Text: nichts zu pruefen
         return
@@ -1220,6 +1229,7 @@ def _bericht(daten, *, start=None):
                     break
         except TimeoutError as exc:
             # Die Frist kann schon VOR dem Versand enden; nie an mains stummen Guard verlieren.
+            _oben_zurueck(daten)
             _bericht_fehler_ausgeben(daten, f"FERTIG: Beleg-Pruefung nicht abgeschlossen ({exc}), "
                                      "Meldung noch nicht zugestellt")
             return
@@ -1240,6 +1250,7 @@ def _bericht(daten, *, start=None):
         if zugestellt is not False:  # None: kein Empfaenger oder ungewisser Versuch, kein Versandfehler.
             _bericht_hinweis(grund + " " + versand)
         else:
+            _oben_zurueck(daten)
             _bericht_fehler_ausgeben(daten, versand + "; " + grund)
         return
     if m == "FERTIG":
@@ -1564,7 +1575,8 @@ def _sperre_loesen(daten, cwd):
 def _bericht_melden(daten, cwd, marke, text):
     """Sendet die Meldung und schreibt ihre Folge (Log-Zeile oder Block-Text) auf die Ausgabe."""
     zweiter = daten.get("stop_hook_active") is True
-    ergebnis = _mini_melden(cwd, _sitzung(daten), marke, text, zweiter, daten.get("ks_nachgereicht"))
+    ergebnis = _mini_melden(cwd, _sitzung(daten), marke, text, zweiter, daten.get("ks_nachgereicht"),
+                            partial(_oben_zurueck, daten))
     if ergebnis is None:
         return
     art, inhalt = ergebnis
@@ -1597,6 +1609,7 @@ def _bericht_hook_fehler(daten, cwd, marke, text, exc):
     except Exception as zweit:
         inhalt = _einzeilig("Meldung an Planer nicht gesendet: %s; Kommentar am Ticket: nicht geschrieben (%s: %s)"
                             % (grund, type(zweit).__name__, zweit))
+    _oben_zurueck(daten)
     _bericht_fehler_ausgeben(daten, inhalt)
 
 
@@ -1704,14 +1717,15 @@ def _versand_gescheitert(ordner, cwd, merk, betreff, koerper, fehler):
                       "Ticket: %s" % (fehler, kommentar))
 
 
-def _mini_melden(cwd, session, marke, text, zweiter, nachgereicht=None):
+def _mini_melden(cwd, session, marke, text, zweiter, nachgereicht=None, wieder=lambda: None):
     """E7.10c: Meldung an den Mini. Rueckgabe (art, inhalt) oder None (schon gesendet):
       ("zeile", text)   eine Zeile ohne Block (Legacy ohne Eltern/Kommentar-Ziel/`Starter:`; Fehlersperre)
       ("fehler", text)  der Versand scheiterte in diesem Durchlauf
     Die Sperre gilt je Sitzung und Ergebnis: steht nach einem Fehlschlag der Kommentar, wird im zweiten
     Durchlauf (`zweiter`) weder gesendet noch kommentiert, auch nicht bei neuem Text.
     Grenzen: Body erste MELDUNG_ZEICHEN Zeichen (Plan), Versand ORCA_SEKUNDEN, Ausweg-Kommentar GH_SEKUNDEN.
-    Jeder Fehler wird gemeldet, nie still (Kern: keine Pflaster, niemals still)."""
+    Jeder Fehler wird gemeldet, nie still (Kern: keine Pflaster, niemals still).
+    `wieder` wird gerufen, wenn Zustellung oder Abschluss-Stand sicher gescheitert sind."""
     ordner = _auftrag_ordner(cwd)
     starter, grund = _starter(ordner)
     betreff, koerper = _meldung_teile(ordner, cwd, marke, text)
@@ -1724,15 +1738,17 @@ def _mini_melden(cwd, session, marke, text, zweiter, nachgereicht=None):
     fuer_merker = _meldung_teile(ordner, cwd, marke, text, ohne_vorzeile=True)[1]
     stand = hashlib.sha256((betreff + "\n" + fuer_merker).encode("utf-8")).hexdigest()
     if gemerkt == stand:                         # derselbe Bericht war schon beim Mini
-        return _abschluss_stand(ordner, cwd, merk, text, nachgereicht) if marke == "FERTIG" else None
+        return _abschluss_stand(ordner, cwd, merk, text, nachgereicht, wieder) if marke == "FERTIG" else None
     try:
         weg = _meldeweg(ordner)
     except (OSError, UnicodeDecodeError, ValueError) as exc:
+        wieder()
         return "fehler", _versand_gescheitert(
             ordner, cwd, merk, betreff, koerper, "Meldeweg nicht lesbar: %s" % exc)
     ziel_info = _melde_ziel(ordner, cwd)
     ziel, quelle, ziel_hinweis = ziel_info
     if quelle == "Lesefehler":
+        wieder()
         if not zweiter:
             return "fehler", ziel_hinweis
         return "fehler", _versand_gescheitert(ordner, cwd, merk, betreff, koerper, ziel_hinweis)
@@ -1742,6 +1758,7 @@ def _mini_melden(cwd, session, marke, text, zweiter, nachgereicht=None):
     if not kommentar_weg and starter is None:
         if grund is None:  # Kein Eltern und kein lokaler Kommentar-Weg: Legacy wie bisher.
             return "zeile", "kein Starter: — Meldung nicht gesendet"
+        wieder()
         return "fehler", _versand_gescheitert(ordner, cwd, merk, betreff, koerper, grund)
     hinweis = None
     if kommentar_weg:
@@ -1750,16 +1767,22 @@ def _mini_melden(cwd, session, marke, text, zweiter, nachgereicht=None):
         kurz = (_bericht_feld(text, "Ergebnis") if marke == "FERTIG" else text.strip().partition(":")[2])
         status, hinweis = _uebergabe_kommentar(ordner, cwd, marke, betreff, voll, kurz, ziel_info)
         if status != "geschrieben":
+            if status != KOMMENTAR_UNGEWISS:
+                wieder()
             return "fehler", _versand_gescheitert(
                 ordner, cwd, merk, betreff, koerper, "Übergabe-Kommentar %s" % status)
     elif worker:
         kommentar = _ticket_kommentar(
             ordner, cwd, betreff, koerper, kopf="Meldung als Worker-Bericht an den Planer (Beleg-Kopie)")
         if kommentar != "geschrieben":
+            if kommentar != KOMMENTAR_UNGEWISS:
+                wieder()
             return "fehler", "Worker-Bericht: Beleg-Kopie %s" % kommentar
     else:
         fehler = _orca_senden(starter, betreff, koerper)
         if fehler is not None:
+            if fehler != ORCA_UNGEWISS:
+                wieder()
             return "fehler", _versand_gescheitert(ordner, cwd, merk, betreff, koerper, fehler)
     rueck = None
     if not _merk_schreiben(os.path.dirname(merk), merk, stand):
@@ -1773,7 +1796,7 @@ def _mini_melden(cwd, session, marke, text, zweiter, nachgereicht=None):
         rueck = "zeile", "Meldung als Kommentar am Ticket #%s geschrieben, %s" % (ziel or _ticket_nr(ordner, cwd), hinweis)
     if marke != "FERTIG":
         return rueck
-    auto = _abschluss_stand(ordner, cwd, merk, text, nachgereicht)   # #5107 E1: erst nach erfolgreicher Zustellung
+    auto = _abschluss_stand(ordner, cwd, merk, text, nachgereicht, wieder)   # #5107 E1: erst nach Zustellung
     if auto is None or rueck is None:
         return auto or rueck
     return ("fehler" if "fehler" in (auto[0], rueck[0]) else "zeile"), rueck[1] + " | " + auto[1]
@@ -1862,7 +1885,7 @@ def _abschluss_gemerkt(merk_auto, koerper, text):
     return _abschluss_schluessel(koerper, text) in gemerkt or _abschluss_schluessel("", text) in gemerkt
 
 
-def _abschluss_stand(ordner, cwd, merk, text, nachgereicht=None):
+def _abschluss_stand(ordner, cwd, merk, text, nachgereicht=None, wieder=lambda: None):
     """Schreibt den Auto-Stand ans EIGENE Ticket (ein gh-Schreibaufruf, `GH_SEKUNDEN` in der Hook-Frist). Nur FERTIG,
     nur nach erfolgreicher Zustellung. Rueckgabe None (geschrieben oder schon da) oder ("fehler", Satz) — laut, nie
     still; ohne Stand bleibt die Gegenprobe bei S5 (fail-closed). Merker gegen Doppel: je Bericht-Hash eine Datei;
@@ -1871,6 +1894,7 @@ def _abschluss_stand(ordner, cwd, merk, text, nachgereicht=None):
         koerper = _abschluss_stand_text(ordner, cwd, text)
     except Exception as exc:  # AB-2: nach der Zustellung darf auch ein Importfehler nicht "nicht gesendet" melden
         ursache = exc if isinstance(exc, ValueError) else "%s: %s" % (type(exc).__name__, exc)
+        wieder()
         return "fehler", "FERTIG zugestellt, aber Abschluss-Stand am Ticket nicht geschrieben (%s); Gegenprobe bleibt S5" % ursache
     merk_auto = merk[:-len(".meldung.json")] + ".autostand.json"
     schluessel = _abschluss_schluessel(koerper, text)
@@ -1894,6 +1918,7 @@ def _abschluss_stand(ordner, cwd, merk, text, nachgereicht=None):
         if not gemerkt:
             return "zeile", "Abschluss-Stand geschrieben, Merker nicht geschrieben (Doppelkommentar möglich)"
         return None
+    wieder()
     return "fehler", ("FERTIG zugestellt, aber Abschluss-Stand am Ticket %s; Gegenprobe bleibt S5 "
                       "(Stand von Hand nachtragen: Kopf `%s` + Zeile `%s`)" % (status, AUTO_STAND_KOPF % ("<Datum>", "<nr>"),
                                                                               AUTO_STAND_QUELLE))
