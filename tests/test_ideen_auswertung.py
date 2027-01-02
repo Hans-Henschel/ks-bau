@@ -384,6 +384,51 @@ def test_ersetzen_wartet_auf_leser(tmp_path, monkeypatch, sperren):
         assert (ziel.read_text(encoding="utf-8"), len(aufrufe)) == ("alt", 4)
 
 
+def test_profil_name_ohne_beleg_faellt_weg(welt):
+    ohne, mit = welt.beitrag(A), welt.beitrag(B)
+    with open(mit / "inhalt.md", "a", encoding="utf-8") as strom:
+        strom.write("#claudecode\n")
+    welt.lokal.mkdir(parents=True)
+    (welt.lokal / "profil.json").write_text(json.dumps(
+        {"wofuer": "Arbeit mit Claude Code und C++ ...", "themen": ["ComfyUI-Ablaeufe"]}), encoding="utf-8")
+    # "Blender" steht weder im Profil noch im Text (nur im Bild); "..." hat keine Buchstaben und Ziffern
+    namen = ["Claude Code", "Comfy UI", "Blender", "..."]
+    welt.antworten.update({k: huelle(antwort(namen=namen)) for k in (A, B)})
+    assert welt.lauf() == 0
+    assert lies(ohne)["namen"] == ["Blender", "..."]
+    assert lies(mit)["namen"] == ["Claude Code", "Blender", "..."]
+
+
+@pytest.mark.parametrize("name, inhalt, wofuer, themen, bleibt", [
+    pytest.param("Flow", "", "Ideen", ["Workflows"], True, id="a-teil-eines-worts"),
+    pytest.param("Claude Code", "## Beschreibung\n\U0001d5d6\U0001d5f9\U0001d5ee\U0001d602\U0001d5f1\U0001d5f2 "
+                 "\U0001d5d6\U0001d5fc\U0001d5f1\U0001d5f2", "Claude Code", [], True, id="b-fettbuchstaben"),
+    pytest.param("Instagram", "Link: https://www.instagram.com/p/x/\n\n## Beschreibung\nnichts",
+                 "Instagram", [], False, id="c-nur-kopfzeile"),
+    pytest.param("Claude Code", "## Beschreibung\nnichts\n\n## Ton als Text\n[00:03] Heute zeige ich Claude\n"
+                 "[00:05] Code im Terminal", "Claude Code", [], True, id="d-zeitmarke"),
+    pytest.param("Claude Code", "", "Claude Code", [["Liste"], 2027], False, id="e-themen-kein-text"),
+    pytest.param("Claude Code", "", ["Claude Code", "Videos"], [], False, id="e-zweck-liste"),
+])
+def test_profil_abgleich_trifft_nur_ganze_namen(aw, name, inhalt, wofuer, themen, bleibt):
+    assert aw.ohne_profil_namen([name], inhalt, wofuer, themen) == ([name] if bleibt else [])
+
+
+@pytest.mark.parametrize("name, inhalt, wofuer, themen, bleibt", [
+    pytest.param("Notepad++", "", "Arbeit mit Notepad", [], True, id="a-plus-nur-im-bild"),
+    pytest.param("C#", "", "Arbeit mit C++", [], True, id="a-raute-nur-im-bild"),
+    pytest.param("C++", "nur Bilder", "Arbeit mit C++", [], False, id="a-ohne-beleg"),
+    pytest.param("Claude Code", "## Ton als Text\n[00:03] Heute zeige ich Cloud Code", "Claude Code", [], True,
+                 id="b-hoerfehler"),
+    pytest.param("Claude Code", "## Beschreibung\nalles in der cloud, dazu mein code", "Claude Code", [], False,
+                 id="b-woerter-getrennt"),
+    pytest.param("ComfyUI", "Konto: comfyui\n\n## Beschreibung\nNeue Version ist da", "Ideen",
+                 ["ComfyUI-Ablaeufe"], True, id="c-konto"),
+])
+def test_profil_abgleich_kennt_hoerfehler_und_konto(aw, name, inhalt, wofuer, themen, bleibt):
+    assert aw.ohne_profil_namen([name], inhalt, wofuer, themen) == ([name] if bleibt else [])
+
+
 def test_hinweis_bleibt_in_der_grenze(welt):
     ordner = welt.beitrag(A, fotos=25)
     welt.antworten[A] = huelle(antwort(bild="medium_01.jpg", unsicher="Wort " * 200))
