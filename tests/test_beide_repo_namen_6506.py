@@ -4,6 +4,7 @@ Faengt: alter Name als einziger erlaubter Name, stille leere PR-Suche, mehrfache
 Faengt nicht: echtes GitHub-Verhalten nach dem Umbenennen (Messung in W-AUFTRITT-3).
 Ersetzt sind nur die Systemgrenzen gh, git und Orca.
 """
+import datetime
 import json
 from types import SimpleNamespace
 
@@ -22,7 +23,7 @@ BEIDE = (ALT, NEU)
 
 
 def _vergessen():
-    for modul in (wurzeln, sm.wurzeln):
+    for modul in (wurzeln, sm.wurzeln, ww.wurzeln):
         getattr(modul, "_REPO_GEMERKT", {}).clear()
 
 
@@ -216,6 +217,28 @@ def test_name_nicht_abfragbar_bricht_laut_ab(wer, ansicht, monkeypatch, tmp_path
     gh.ansicht = json.dumps({"nameWithOwner": NEU})     # ein Fehler wird nicht gemerkt
     lauf()
     assert len(gh.ansichten()) == 2 and len(gh.suchen()) == 1
+
+
+def test_herzschlag_takt_fragt_namen_neu(monkeypatch):
+    """Faengt: ein langer Prozess behaelt den alten Namen ueber Takte, oder fragt je Takt mehrfach."""
+    gh = _Gh(json.dumps({"nameWithOwner": ALT}))
+    monkeypatch.setattr(ww, "_gh", lambda args: json.loads(gh(*args)))
+    monkeypatch.setattr(ww, "_faellig", {})
+    monkeypatch.setattr(ww, "_lesen_ab", 0.0)
+    eintrag = {"wartend": "867", "art": "ticket", "repo": ALT, "nr": 6506, "eingetragen": ww._jetzt().isoformat(),
+               "frist_bis": (ww._jetzt() + datetime.timedelta(hours=1)).isoformat(),
+               "geweckt": None, "ausgang": None, "erkannt": None, "letzter_fehler": None}
+    assert ww.ablage_zustand.aendere(ww.LISTE_NAME, lambda alt: {"e": eintrag})
+
+    for takt, name in enumerate((ALT, NEU), start=1):
+        gh.ansicht = json.dumps({"nameWithOwner": name})
+        vorher = len(gh.suchen())
+        ww._faellig.clear()  # die 300-s-Pause ist im Test vorbei
+        ww.takt(gesperrt=lambda: False)
+        assert len(gh.ansichten()) == takt
+        suchen = gh.suchen()[vorher:]
+        assert [s[s.index("--repo") + 1] for s in suchen] == [name, name]
+    assert ww._lies()["e"]["letzter_fehler"] is None
 
 
 def test_gh_fehler_geht_durch(monkeypatch, tmp_path):

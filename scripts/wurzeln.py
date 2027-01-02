@@ -1175,6 +1175,12 @@ def repo_passt(gefunden: str, erwartet: str) -> bool:
     return gefunden.casefold() in (r.casefold() for r in code_repo_varianten(erwartet))
 
 
+def repo_namen_vergessen() -> None:
+    """Gemerkte Repo-Namen verwerfen; die naechste :func:`repo_name_aktuell` fragt neu."""
+    with _REPO_SPERRE:
+        _REPO_GEMERKT.clear()
+
+
 def repo_name_aktuell(repo, gh, *, ordner=None, fehler=WurzelFehler) -> str:
     """Aktueller Name des Repos, unmittelbar vor einer PR-Suche (#6506): GitHub leitet alte Namen um,
     `gh pr list --search` liefert unter ihnen aber still `[]`.
@@ -1183,7 +1189,9 @@ def repo_name_aktuell(repo, gh, *, ordner=None, fehler=WurzelFehler) -> str:
     unveraendert durch. Andere Repos als das Code-Repo kommen ohne Netz zurueck. Ohne `repo` gilt das
     Repo des Ordners `ordner` (sonst Arbeitsordner), in dem `gh` laeuft. Eine unbrauchbare Antwort ist
     `fehler`; ein Rueckfall auf den alten Namen findet nicht statt.
-    Wert 0,6 bis 1,1 s je Abfrage (Messung Bauplan, 2027-01-02): deshalb einmal je Prozess."""
+    Wert 0,6 bis 1,1 s je Abfrage (Messung Bauplan, 2027-01-02): deshalb einmal je Prozess. Ein Dauerprozess
+    leert den Merkspeicher je Takt (:func:`repo_namen_vergessen`), sonst suchte er nach einem Umbenennen
+    still unter dem alten Namen weiter."""
     if repo is not None and len(code_repo_varianten(repo)) == 1:
         return repo
     schluessel = (("repo", repo.casefold()) if repo is not None

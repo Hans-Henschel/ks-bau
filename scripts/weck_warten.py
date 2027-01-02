@@ -193,6 +193,7 @@ def takt(*, gesperrt):
     (herzschlag_dauer.ABFRAGE_TAKT_S, 30 s), ab n > 10 also mehr als 300 s; Wecken und Frist
     kommen entsprechend spaeter. Fehler steigen zum Aufrufer."""
     global _lesen_ab
+    wurzeln.repo_namen_vergessen()  # Dauerprozess: ein Umbenennen des Repos muss ankommen
     jetzt = time.monotonic()
     if jetzt < _lesen_ab:
         return
