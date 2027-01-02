@@ -10,3 +10,5 @@
 01:08:02 4944 > tests/test_verteiler.py::test_ignorierte_ergebnisse_gehen_nicht_verloren[geaendert]
 01:08:12 4944 < tests/test_verteiler.py::test_ignorierte_ergebnisse_gehen_nicht_verloren[geaendert]
 01:08:12 4944 > tests/test_verteiler.py::test_ignorierte_ergebnisse_gehen_nicht_verloren[geloescht]
+01:08:23 4944 < tests/test_verteiler.py::test_ignorierte_ergebnisse_gehen_nicht_verloren[geloescht]
+01:08:23 4944 > tests/test_verteiler.py::test_geheimnis_in_ungeschobenem_commit
