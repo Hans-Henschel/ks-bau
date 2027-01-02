@@ -16174,6 +16174,7 @@ def test_ab3_zweiter_lauf_haelt_die_stellung_des_planers(tmp_path, monkeypatch, 
 
     ausgabe = capsys.readouterr()
     if fall == "planer_aus_tafel_an":
+        # Seit Runde 6 gibt hier O1 (offene Raeum-Gates) das Raeumen frei, nicht `aus`: geschlossen + Planer `aus` = `an`.
         assert code == 0 and not welt.branch, (code, welt.effects, ausgabe.err)
         return
     # Protokoll-Zeile und Nachzug loeschen nichts.
@@ -16249,6 +16250,65 @@ def test_ab3_alt_ticket_sieht_den_planer(tmp_path, monkeypatch, capsys, fall):
         return
     assert code == 1 and _ab3_nichts_gewirkt(welt, b.FERTIG), (welt.schreibungen, fehler)
     assert "Hans' Wort" in fehler and (fall != "kette_unlesbar" or "Netz weg" in fehler)
+
+
+@pytest.mark.parametrize("fall", ["eingetragen", "ohne_eintrag", "initiative", "planer_an_tafel_aus",
+                                  "geschlossen_ohne_o1"])
+def test_ab3_umgeleitetes_ende_haelt_den_schliess_entscheid(tmp_path, monkeypatch, capsys, fall):
+    """#6466 `ende_naht()`: aus ks-bau auf einen vorhandenen alten Ordner gilt derselbe Schliess-Entscheid."""
+    b, welt = _ab3_welt(tmp_path, monkeypatch)
+    nr = {"eingetragen": b.FERTIG, "ohne_eintrag": b.FERTIG, "initiative": b.NUR_HAUPTPLAN,
+          "planer_an_tafel_aus": b.FREMD, "geschlossen_ohne_o1": b.FERTIG}[fall]
+    if fall == "geschlossen_ohne_o1":         # Planer `aus`, Tafel `an`: ohne O1 bleibt der Ordner stehen
+        monkeypatch.setattr(ot, "kern_raeum_orte_eingebaut", lambda pfad=None: False)
+        monkeypatch.setattr(ot, "o1_raeumen_freigegeben", lambda pfad=None: False)
+        welt.github.tickets[nr].update(state="CLOSED", closedAt="2027-01-01T12:00:00Z")
+    elif fall == "ohne_eintrag":
+        assert ot_abnahme().main(["text", str(b.PLANER), "--text", "Kopf"]) == 0
+    else:
+        welt.eintragen(nr, b.ANDERER_PLANER if nr == b.FREMD else b.PLANER)
+    if fall == "planer_an_tafel_aus":
+        welt.kommentar(b.TAFEL, "Halte-Tafel: abschluss=aus\nWortlaut Hans: „x“\nFundort: Chat")
+    # Systemgrenzen der Umleitung: Skript aus ks-bau. Git ohne eigenen Ort zeigt dort aufs Papier-Repo; nur das
+    # Plan-Lesen laeuft echt, alles andere bleibt die Ordner-Attrappe.
+    echt_git = welt.git
+
+    def git(*args, cwd=None, **kw):
+        if args[:3] == ("remote", "get-url", "origin"):
+            return SimpleNamespace(stdout="https://github.com/Hans-Henschel/kalter-stern.git", returncode=0)
+        if args[0] == "for-each-ref":          # Ticket-Zweige im ks-bau-Klon: keine
+            return SimpleNamespace(stdout="", stderr="", returncode=0)
+        if args[0] in ("fetch", "ls-tree", "show"):
+            return echt_git(*args, **({} if cwd is None else {"cwd": cwd}), **kw)
+        return Fake.git(welt, *args, cwd=ot.ROOT if cwd is None else cwd, erlaubt=kw.get("erlaubt", (0,)))
+
+    monkeypatch.setattr(welt, "git", git)
+    monkeypatch.setattr(ot, "_skript_weg", lambda naht: "ks-bau")
+    monkeypatch.setattr(ot, "_gemergte_ticket_prs", lambda *a: [])
+    huellen, echt_pruefen = [], ot.pruefen
+
+    def gemerkt(naht, *args, **kw):
+        huellen.append(type(naht))
+        return echt_pruefen(naht, *args, **kw)
+
+    monkeypatch.setattr(ot, "pruefen", gemerkt)
+    capsys.readouterr()
+
+    code = welt.ende(nr)
+
+    fehler = capsys.readouterr().err
+    assert huellen and set(huellen) == {ot._AltEndeNaht}, (huellen, fehler)
+    if fall == "eingetragen":
+        assert code == 0 and welt.zustand(nr) == "CLOSED", fehler
+        return
+    if fall == "geschlossen_ohne_o1":
+        assert code == 0 and welt.target.is_dir() and welt.branch, (code, welt.effects, fehler)
+        assert not [e for e in welt.effects if e[0] in ("git", "orca")], welt.effects
+        return
+    assert code == 1 and welt.unberuehrt(nr), (code, welt.schreibungen, fehler)
+    erwartet = {"ohne_eintrag": "abnahme_seite.py eintragen %d" % nr, "initiative": "ist eine Initiative",
+                "planer_an_tafel_aus": "Hans' Wort"}[fall]
+    assert erwartet in fehler
 
 
 @pytest.mark.parametrize("ordner", [True, False], ids=["mit_ordner", "ohne_ordner"])
