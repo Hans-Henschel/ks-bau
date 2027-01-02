@@ -628,3 +628,5 @@
 01:22:42 6056 > tests/test_verteiler.py::test_halbes_uebernehmen_wird_wiedergefunden[nutzdatei]
 01:22:56 6056 < tests/test_verteiler.py::test_halbes_uebernehmen_wird_wiedergefunden[nutzdatei]
 01:22:56 6056 > tests/test_verteiler.py::test_halbes_uebernehmen_wird_wiedergefunden[auftragstext]
+01:23:09 6056 < tests/test_verteiler.py::test_halbes_uebernehmen_wird_wiedergefunden[auftragstext]
+01:23:09 6056 > tests/test_verteiler.py::test_halbes_uebernehmen_ohne_auftrag_in_der_liste[vorhanden-vertreten]
