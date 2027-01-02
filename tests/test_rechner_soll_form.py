@@ -42,14 +42,16 @@ def test_soll_datei_form():
     assert soll["_schema"] == 1
 
 
-def test_echte_soll_datei_nur_haken_codex_und_gueltig():
-    # Faengt: eine Haken-Zeile, deren Projekt-Eintrag noch fehlt (E4), bricht den ganzen Abgleich mit Datenfehler.
+def test_echte_soll_datei_haken_zeilen_und_gueltig():
+    # Faengt: eine Haken-Zeile ohne Projekt-Eintrag bricht den ganzen Abgleich mit Datenfehler; erlaubt sind genau
+    # die drei Zeilen (Codex und die zwei Claude-Zeilen), keine davon schon vorab entschieden.
     assert kar.pruefe(SOLL, ABW, RECHNER) == []
     soll = _soll()
+    erwartet = ["haken:codex", "haken:claude-papier", "haken:claude-code"]
     for name in soll["rechner"]:
-        assert [z["id"] for z in kar.soll_zeilen(soll, name) if z["id"].startswith("haken:")] == ["haken:codex"]
+        assert [z["id"] for z in kar.soll_zeilen(soll, name) if z["id"].startswith("haken:")] == erwartet
         fragen, vorab = kar.fragen_aus_soll(soll, name, RECHNER)
-        assert [f["id"] for f in fragen["haken"]] == ["haken:codex"] and "haken:codex" not in vorab
+        assert [f["id"] for f in fragen["haken"]] == erwartet and not any(i in vorab for i in erwartet)
 
 
 def test_rechner_namen_wie_rechner_json():

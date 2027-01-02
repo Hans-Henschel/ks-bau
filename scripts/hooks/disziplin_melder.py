@@ -3,6 +3,8 @@
 
 Quelle ist allein `regeln/disziplin_kern_titel.txt` im eigenen Repo (keine Kopie, keine feste
 Titel-Zahl). Fuer Claude und Codex gleich (UserPromptSubmit). Kein Sitzungs-Titel.
+Aufrufer: Claude ueber `disziplin_melder.sh` (`.claude/settings.json`), Codex ueber das Ziel `disziplin`
+in `codex_user_einstieg.py`.
 
 Still (keine Ausgabe): Ereignis-Eingabe (`<task-notification`, `<agent-message`) und
 `KS_SELBSTLAUF_STILL=1` (Fremd-CLI-Kindlauf). Unlesbare Eingabe: im Zweifel einspielen.

@@ -144,7 +144,7 @@ def test_kanonische_liste_je_ereignis(tmp_path):
     assert _ziele(daten, "SessionStart") == ["wieder", "nachzug-start"]
     assert [m for m, _h in _ks(daten, "SessionStart")] == [
         "startup|resume|clear|compact", "startup|resume|clear|fork"]
-    assert _ziele(daten, "UserPromptSubmit") == ["nachzug", "nachzug-abruf"]
+    assert _ziele(daten, "UserPromptSubmit") == ["nachzug", "nachzug-abruf", "disziplin"]
     assert _ziele(daten, "Stop") == ["nachzug-stop", "nachzug-bericht", "selbstanklage"]
 
 
@@ -217,7 +217,7 @@ def test_referenzierte_anlasser_existieren(tmp_path):
     spec.loader.exec_module(einstieg)
     assert set(einstieg.ZIELE) == {
         "gate", "marke", "helferstart", "wieder", "nachzug-start", "nachzug", "nachzug-abruf",
-        "nachzug-stop", "nachzug-bericht", "selbstanklage"}
+        "nachzug-stop", "nachzug-bericht", "selbstanklage", "disziplin"}
     for _art, skript_rel, _argumente in einstieg.ZIELE.values():
         assert (REPO / skript_rel).is_file(), skript_rel
 
@@ -437,7 +437,8 @@ def test_zehn_befehle_unveraendert():
         "SessionStart": [
             {"matcher": "startup|resume|clear|compact", "hooks": [h("wieder", timeout=15)]},
             {"matcher": "startup|resume|clear|fork", "hooks": [h("nachzug-start", timeout=10)]}],
-        "UserPromptSubmit": [{"hooks": [h("nachzug"), h("nachzug-abruf", **{"async": True})]}],
+        "UserPromptSubmit": [{"hooks": [h("nachzug"), h("nachzug-abruf", **{"async": True}),
+                                        h("disziplin", timeout=5)]}],
         "Stop": [{"hooks": [h("nachzug-stop")]}, {"hooks": [h("nachzug-bericht", timeout=10)]},
                  {"hooks": [h("selbstanklage", timeout=10)]}]}
 
@@ -1026,3 +1027,38 @@ def test_fenster_ohne_soll_zeilen_kein_fehler(tmp_path, monkeypatch, capsys):
     assert not ziel.exists()
     aus = capsys.readouterr()
     assert "keine Fensterwerte vorgegeben" in aus.out.split("Schritt 3")[1] and "Abbruch" not in aus.err
+
+
+# --- T6109 E4: Ziel `disziplin` --------------------------------------------------------------------------
+
+def test_disziplin_in_vorhandener_gruppe_verschiebt_nichts(tmp_path):
+    # Faengt: `disziplin` als eigene Gruppe oder vor den vorhandenen Haken: Stellen und Freigaben verrutschen.
+    e = "X:/k/scripts/hooks/codex_user_einstieg.py"
+    (gruppe,) = _modul().ks_gruppen(e)["UserPromptSubmit"]
+    assert gruppe["hooks"][2:] == [{"type": "command", "command": 'python "%s" disziplin' % e, "timeout": 5}]
+    ordner = _hauptordner(tmp_path)
+    alt = _modul().ks_gruppen(ordner.as_posix() + "/scripts/hooks/codex_user_einstieg.py")
+    del alt["UserPromptSubmit"][0]["hooks"][2]
+    alt["UserPromptSubmit"].append(ORCA_SCHRAG)
+    datei = _datei(tmp_path, {"hooks": alt})
+    assert _lauf(datei, "--schreiben", hauptordner=ordner).returncode == 0
+    neu = _gelesen(datei)["hooks"]
+    assert neu["UserPromptSubmit"][0]["hooks"].pop(2)["command"].endswith(" disziplin")
+    assert neu == alt
+
+
+def test_einstieg_disziplin_direkt_python():
+    # Faengt: Ziel fehlt, laeuft ueber bash, oder der Einstieg liefert die Titel nicht.
+    from importlib import util
+
+    einstieg_pfad = REPO / "scripts" / "hooks" / "codex_user_einstieg.py"
+    spec = util.spec_from_file_location("codex_user_einstieg", einstieg_pfad)
+    einstieg = util.module_from_spec(spec)
+    spec.loader.exec_module(einstieg)
+    assert einstieg.ZIELE.get("disziplin") == ("python", "scripts/hooks/disziplin_melder.py", ())
+    env = {k: v for k, v in os.environ.items() if k != "KS_SELBSTLAUF_STILL"}
+    p = subprocess.run([sys.executable, str(einstieg_pfad), "disziplin"], cwd=str(REPO), env=env,
+                       input=json.dumps({"cwd": str(REPO), "prompt": "Frage"}).encode("utf-8"),
+                       capture_output=True, timeout=60, creationflags=FLAGS)
+    assert p.returncode == 0, p.stderr
+    assert "DISZIPLIN-KERN" in json.loads(p.stdout)["hookSpecificOutput"]["additionalContext"]

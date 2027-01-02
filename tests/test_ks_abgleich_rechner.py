@@ -1989,7 +1989,7 @@ def test_runner_leere_listen_vorhanden_ohne_aufruf(tmp_path, monkeypatch, capsys
 # Werkzeug-Klon, Hauptordner); keine echte Benutzer-Datei wird gelesen.
 # --------------------------------------------------------------------------- #
 HAKEN_NAMEN = ["gate", "helferstart", "marke", "wieder", "nachzug-start", "nachzug", "nachzug-abruf",
-               "nachzug-stop", "nachzug-bericht", "selbstanklage"]
+               "disziplin", "nachzug-stop", "nachzug-bericht", "selbstanklage"]
 ALLE_FEHLEN = "fehlt: " + ", ".join(HAKEN_NAMEN)
 ORCA_GRUPPE = {"hooks": [{"type": "command", "command": "C:/x/orca/agent-hooks/codex-hook.cmd"}]}
 
@@ -2273,6 +2273,39 @@ def test_haken_code_und_papier_klon_getrennt(tmp_path, monkeypatch):
     _claude_ordner(welt.klon, "anderes.sh")
     assert ist() == {"haken:claude-papier": "vorhanden", "haken:claude-code": "fehlt: disziplin_melder"}
 
+def test_haken_claude_zeile_wortgleich(tmp_path, monkeypatch, capsys):
+    # Faengt: eine Claude-Zeile mit anderem Wortlaut (Claude fuehrt sie dann doppelt aus, oder sie tut nichts) gilt
+    # als "vorhanden"; der Befehlstext steht im Ergebnis; der Fern-Weg verwirft den Grund.
+    import wurzeln
+    welt = _HakenWelt(tmp_path, monkeypatch)
+    papier = tmp_path / "papier"
+    monkeypatch.setattr(wurzeln, "systemorte", lambda: types.SimpleNamespace(hauptordner=str(papier)))
+    echt = json.loads((WURZEL / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    (haken,) = [h for g in echt["hooks"]["UserPromptSubmit"] for h in g["hooks"] if "disziplin_melder" in h["command"]]
+    zeile = haken["command"]
+    fragen, vorab = kar.fragen_aus_soll(_haken_soll(
+        _claude_zeile("haken:claude-code", "werkzeug:.claude/settings.json")), "x")
+    assert vorab == {}
+    _schreibe_json(welt.klon / "scripts" / "hooks" / "disziplin_melder.sh", "Attrappe")
+    anders = "anders: disziplin_melder (Wortlaut)"
+    for fall, befehl, soll in (
+            ("gleich", zeile, "vorhanden"),
+            ("davor", "exit 0; " + zeile, anders),
+            ("Leerzeichen am Ende", zeile + " ", anders),
+            ("doppelt innen", zeile.replace(" || ", "  || ", 1), anders),
+            ("ohne Anfuehrungszeichen", zeile.replace('"', ""), anders),
+            ("ein Anfuehrungszeichen fehlt", zeile.replace('bash "$f"', 'bash "$f'), anders),
+            ("Gross/Klein", zeile.replace('bash "$f"', 'BASH "$f"'), anders),
+            ("Gross/Klein im Pfad", zeile.replace("disziplin_melder", "Disziplin_Melder"), anders)):
+        haken["command"] = befehl
+        _schreibe_json(welt.klon / ".claude" / "settings.json", echt)
+        ergebnis = kar.sammle(fragen, wurzel=WURZEL)
+        assert [e["ist"] for e in ergebnis] == [soll], fall
+        aus = capsys.readouterr()
+        assert "CLAUDE_PROJECT_DIR" not in json.dumps(ergebnis) + aus.out + aus.err, fall
+        assert kar._fern_ist_form(ergebnis, {"haken:claude-code": ["disziplin_melder"]}) is not None, fall
+
+
 
 def _extra(daten, *befehle):
     daten["hooks"].setdefault("Stop", []).append({"hooks": [{"type": "command", "command": b} for b in befehle]})
@@ -2549,3 +2582,35 @@ def test_haken_abgeschaltet_alter_name(tmp_path, monkeypatch, _konto_unter_tmp):
         _toml(pfad, "[features]\ncodex_hooks = 0\n")   # kein Wahrheitswert
         assert welt.messen()["ist"] == "vorhanden"
         _toml(pfad, "[features]\n")
+
+
+def test_soll_claude_zeilen_und_projekt_eintrag_zusammen(tmp_path, monkeypatch):
+    # Faengt: die echte Soll-Zeile passt nicht zum echten Projekt-Eintrag (Datenfehler, nie "vorhanden") oder
+    # ein abweichender Wortlaut im Ziel gilt als gleich.
+    import wurzeln
+    welt = _HakenWelt(tmp_path, monkeypatch)
+    soll, fehler = kar.lade_soll()
+    assert fehler == []
+    zeilen = [z for z in soll["schichten"]["verbund"]["haken"] if z["id"].startswith("haken:claude-")]
+    assert [(z["id"], z["ort"]) for z in zeilen] == [("haken:claude-papier", ".claude/settings.json"),
+                                                    ("haken:claude-code", "werkzeug:.claude/settings.json")]
+    echt = json.loads((WURZEL / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    papier = tmp_path / "papier"
+    monkeypatch.setattr(wurzeln, "systemorte", lambda: types.SimpleNamespace(hauptordner=str(papier)))
+    fragen, vorab = kar.fragen_aus_soll(_haken_soll(*zeilen), "x")
+    assert vorab == {}
+    for ordner in (papier, welt.klon):
+        _schreibe_json(ordner / "scripts" / "hooks" / "disziplin_melder.sh", "Attrappe")
+        _schreibe_json(ordner / ".claude" / "settings.json", echt)
+    assert [e["ist"] for e in kar.sammle(fragen, wurzel=WURZEL)] == ["vorhanden", "vorhanden"]
+    haken = next(h for g in echt["hooks"]["UserPromptSubmit"] for h in g["hooks"]
+                 if "disziplin_melder" in h["command"])
+    haken["command"] = haken["command"].replace('|| bash "$f"', '||  bash  -x "$f"')
+    _schreibe_json(welt.klon / ".claude" / "settings.json", echt)
+    assert [e["ist"] for e in kar.sammle(fragen, wurzel=WURZEL)] == ["vorhanden", "anders: disziplin_melder (Wortlaut)"]
+    projekt = tmp_path / "projekt"
+    _claude_ordner(projekt, "anderes.sh")
+    datei = kar.SOLL_DATEI
+    monkeypatch.setattr(kar, "WURZEL", projekt)
+    assert [(f.art, f.id) for f in kar.lade_soll(datei, RECHNER)[1]] == [
+        ("haken", "haken:claude-papier"), ("haken", "haken:claude-code")]
