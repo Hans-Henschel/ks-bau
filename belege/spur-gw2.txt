@@ -174,3 +174,7 @@
 02:31:18 812 > tests/test_verteiler.py::test_geheimnis_in_commit_nachricht_sperrt[author]
 02:31:21 812 < tests/test_verteiler.py::test_geheimnis_in_commit_nachricht_sperrt[author]
 02:31:21 812 > tests/test_verteiler.py::test_geheimnis_in_commit_nachricht_sperrt[committer]
+02:31:24 812 < tests/test_verteiler.py::test_geheimnis_in_commit_nachricht_sperrt[committer]
+02:31:24 812 > tests/test_verteiler.py::test_unverwandter_server_holt_keine_fremde_historie
+02:31:27 812 < tests/test_verteiler.py::test_unverwandter_server_holt_keine_fremde_historie
+02:31:27 812 > tests/test_verteiler.py::test_gleichzeitige_auftraege_holen_origin_ohne_stoerung
