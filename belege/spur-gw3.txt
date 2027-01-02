@@ -26,3 +26,5 @@
 02:30:35 9892 > tests/test_verteiler.py::test_ordner_am_loeschziel_ist_konflikt[False]
 02:30:40 9892 < tests/test_verteiler.py::test_ordner_am_loeschziel_ist_konflikt[False]
 02:30:40 9892 > tests/test_verteiler.py::test_ordner_am_loeschziel_ist_konflikt[True]
+02:30:45 9892 < tests/test_verteiler.py::test_ordner_am_loeschziel_ist_konflikt[True]
+02:30:45 9892 > tests/test_verteiler.py::test_repo_neben_der_ablage_wird_erkannt
