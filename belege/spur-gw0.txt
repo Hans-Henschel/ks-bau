@@ -594,3 +594,5 @@
 01:10:54 4564 > tests/test_verteiler.py::test_ps1_behaelt_crlf_in_der_kopie
 01:11:11 4564 < tests/test_verteiler.py::test_ps1_behaelt_crlf_in_der_kopie
 01:11:11 4564 > tests/test_verteiler.py::test_zwei_gleichzeitige_packvorgaenge
+01:11:30 4564 < tests/test_verteiler.py::test_zwei_gleichzeitige_packvorgaenge
+01:11:30 4564 > tests/test_verteiler.py::test_fehlender_pfad_bricht_vor_dem_schieben_ab
