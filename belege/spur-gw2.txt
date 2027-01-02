@@ -172,3 +172,5 @@
 02:32:15 3132 > tests/test_verteiler.py::test_geheimnis_in_commit_nachricht_sperrt[nachricht]
 02:32:19 3132 < tests/test_verteiler.py::test_geheimnis_in_commit_nachricht_sperrt[nachricht]
 02:32:19 3132 > tests/test_verteiler.py::test_geheimnis_in_commit_nachricht_sperrt[author]
+02:32:23 3132 < tests/test_verteiler.py::test_geheimnis_in_commit_nachricht_sperrt[author]
+02:32:23 3132 > tests/test_verteiler.py::test_geheimnis_in_commit_nachricht_sperrt[committer]
