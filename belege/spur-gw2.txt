@@ -30,3 +30,5 @@
 01:00:01 6060 > tests/test_verteiler.py::test_git_ordner_in_den_ergebnissen[_runtime/fremd-False]
 01:00:11 6060 < tests/test_verteiler.py::test_git_ordner_in_den_ergebnissen[_runtime/fremd-False]
 01:00:11 6060 > tests/test_verteiler.py::test_git_ordner_in_den_ergebnissen[_runtime/fremd-True]
+01:00:20 6060 < tests/test_verteiler.py::test_git_ordner_in_den_ergebnissen[_runtime/fremd-True]
+01:00:20 6060 > tests/test_verteiler.py::test_vorhandene_ignorierte_datei_ist_kein_konflikt
