@@ -102,19 +102,27 @@ def test_ausgelieferte_muster_bestehen_ihre_leser(monkeypatch):
                                if quelle['art'] is not None else None)
 
 
+def grundkopie_klone(tmp_path, monkeypatch):
+    # Die Grundkopie-Werte kommen allein aus KS_SYSTEM_ORT: Wegwerf-Ort mit zwei Klonen statt des Rechners.
+    for teil in ('Bau_System', 'Bau_System.fremd/ks-bau/_haupt'):
+        (tmp_path / teil / '.git').mkdir(parents=True)
+    monkeypatch.setenv('KS_SYSTEM_ORT', str(tmp_path))
+
+
 # Naechster: Aufgaben-Lesertest prueft XML, nicht die sieben Bot-Dateien.
 # Plan Teil 4 | „`ks-bau` allein mit neutralen Vorgabewerten“.
 def test_ausgelieferte_bots_sind_mit_vorgaben_lesbar(tmp_path, monkeypatch):
     from scripts import worker_werte as ww
 
     monkeypatch.setenv('KS_ABLAGE_ORDNER', str(tmp_path / 'ablage_zustand'))
+    grundkopie_klone(tmp_path, monkeypatch)
     namen = json.loads((ex.REPO / 'config/worker_werte.json').read_bytes())['werte']
     # V7-Begruendung: BOT_ORT_BASH steht unzitiert in Bash-Regeln; der Kunstwert hat
     # seit der Pfad-Formpruefung (Plan U5b) kein Leerzeichen mehr, keine Pruefung gelockert.
     ex.werte(tmp_path / 'ablage_zustand/worker_werte_rechner.json',
              **{n: ('//z/Kunst Ort' if n.endswith('_RECHTE') else
                     'Z:/Kunst_Ort' if n == 'BOT_ORT_BASH' else 'Kunst-' + n)
-                for n, e in namen.items() if e['vorgabe'] is None})
+                for n, e in namen.items() if e['vorgabe'] is None and n not in ww.GRUNDKOPIE_NAMEN})
     erwartet = {n + '.SOUL.md' for n in ('ks-chef', 'ks-review', 'ks-spaeher', 'ks-waechter')}
     erwartet |= {n + '.settings.json' for n in ('ks-chef', 'ks-spaeher', 'ks-waechter')}
     ordner = ex.REPO / 'docs/worker/bots'
@@ -134,6 +142,7 @@ def test_ausgelieferte_auftraege_sind_mit_vorgaben_lesbar(tmp_path, monkeypatch)
     import worker_start as ws
 
     monkeypatch.setenv('KS_ABLAGE_ORDNER', str(tmp_path / 'ablage_zustand'))
+    grundkopie_klone(tmp_path, monkeypatch)
     # Tickets/Pfade sind bewusst ohne Vorgabe: ausschliesslich Kunstwerte.
     ex.werte(tmp_path / 'ablage_zustand/worker_werte_rechner.json',
              FIXDIENST_TICKET='4711', MANAGER_TICKET='4712',
