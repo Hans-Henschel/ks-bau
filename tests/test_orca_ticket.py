@@ -10261,7 +10261,7 @@ def test_selbst_neustart_reicht_claude_pfad_weiter(selbst_welt, monkeypatch):
     echt = ereignis._abgleich_befehl
     monkeypatch.setattr(ereignis, "_abgleich_befehl", lambda prompt: ohne_testriegel(lambda: echt(prompt), None))
     monkeypatch.setattr(ereignis, "vorfahren_lesen", lambda nr: [7])
-    monkeypatch.setattr(ereignis, "_abgleich_kind_paare", lambda *args: [(1, "Bot eins", None, None)])
+    monkeypatch.setattr(ereignis, "_abgleich_kind_paare", lambda *args: [(1, "Bot eins", None, None, False)])
     monkeypatch.setattr(ereignis, "_abgleich_senden", lambda *args: 1)
     monkeypatch.setattr(herzschlag, "_lauf", lambda befehl, *args, **kw: befehle.append(befehl))
     w.treue_abgleich = partial(ot.Naht.treue_abgleich, w)

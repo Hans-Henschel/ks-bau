@@ -1249,16 +1249,15 @@ def stand_ableiten(nr, kommentare, ereignisse, kinder, erstfassungen=None, *, la
                 if kind['state'] != 'open' or (gilt != 'Vorhaben' and kind['number'] not in gilt):
                     continue
                 key = (nummer, f'Kind #{kind["number"]}')
-                grund = gruende.get(key)
-                if key in letzte:
-                    daten = letzte[key][1]
-                    if daten['Urteil'] != 'treu':
-                        continue
-                    if grund is None:
-                        grund = _abgleich_veraltet(daten['Beleg'], kind)
-                        if grund is None:
-                            continue
-                stand['kinder_ungeprueft'].append({**ref, 'kind': kind['number'], 'grund': grund})
+                ziel = None
+                if 'body' in kind:
+                    from ticket_sitzung import _ziel_text
+                    ziel = _ziel_text(kind['body'] or '')
+                lauf_kind = letzte.get(key)
+                gilt_noch, grund = kind_urteil_gilt(None if lauf_kind is None else lauf_kind[1],
+                                                    gruende.get(key), key in verworfen, ziel)
+                if not gilt_noch:
+                    stand['kinder_ungeprueft'].append({**ref, 'kind': kind['number'], 'grund': grund})
         fundstelle = fields['Fundstelle']
         if not re.match(r'^orca:[^#~\s]+#', fundstelle):
             status = 'eingeschränkt prüfbar' if re.match(r'^orca:[^#~\s]+~', fundstelle) else 'nicht prüfbar'
@@ -1266,15 +1265,27 @@ def stand_ableiten(nr, kommentare, ereignisse, kinder, erstfassungen=None, *, la
     return stand
 
 
-def _abgleich_veraltet(beleg, kind):
-    """Grund, warum ein „treu“ nicht fuer das heutige Kind-Ziel gilt, sonst None."""
-    if 'body' not in kind:
-        return None
-    from ticket_sitzung import _ziel_text
-    geprueft = _ABGLEICH_ZIEL.search(beleg)
-    if geprueft is not None and geprueft[1] == fingerabdruck(_ziel_text(kind['body'] or '')):
-        return None
-    return '„treu“ ohne passenden Prüfwert zum heutigen Ziel-Stand'
+def kind_urteil_gilt(urteil, ausfall, entwertet, ziel):
+    """Gilt das Kind-Urteil noch? Einzige Entscheidung fuer `stand`, `wieder` und Kind-Start.
+
+    urteil: Felder des zaehlenden Abgleichs oder None; ausfall: Grund eines spaeteren
+    Ausfalls oder None; entwertet: das juengste „treu“ zaehlt nicht; ziel: heutiges Ziel
+    (wie `ticket_sitzung._ziel_text()`) oder None fuer unbekannt.
+    Gibt (gilt, Hinweis): bei „ungeprüft“ der Grund oder None, bei „gilt“ None oder der
+    Vorbehalt, dass der Ziel-Stand nicht geprueft ist.
+    """
+    if urteil is None:
+        return False, ausfall
+    if urteil['Urteil'] != 'treu':
+        return True, None  # Abweichung und „nicht berührt“ bleiben stehen.
+    if ausfall is not None or entwertet:
+        return False, ausfall
+    if ziel is None:
+        return True, 'Ziel-Stand nicht geprüft'
+    geprueft = _ABGLEICH_ZIEL.search(urteil['Beleg'])
+    if geprueft is None or geprueft[1] != fingerabdruck(ziel):
+        return False, '„treu“ ohne passenden Prüfwert zum heutigen Ziel-Stand'
+    return True, None
 
 
 def _stand_text(stand):
@@ -1632,12 +1643,12 @@ def _abgleich_bestand(ticket):
 
 
 def _abgleich_ableiten(ticket, kommentare, events, erstfassungen):
-    """(Formfehler?, zaehlende Abgleiche, juengste Ausfallgruende) wie `stand`."""
-    laeufe, ausfaelle = {}, {}
+    """(Formfehler?, zaehlende Abgleiche, juengste Ausfallgruende, entwertete „treu“) wie `stand`."""
+    laeufe, ausfaelle, entwertet = {}, {}, set()
     # Ein Formfehler nimmt nur den betroffenen Kommentar aus, wie bei `wieder`.
     stand = stand_ableiten(ticket, kommentare, events, [], erstfassungen, laeufe=laeufe, ausfaelle=ausfaelle,
-                           trotz_formfehler=True)
-    return bool(stand['formfehler']), laeufe, ausfaelle
+                           entwertet=entwertet, trotz_formfehler=True)
+    return bool(stand['formfehler']), laeufe, ausfaelle, entwertet
 
 
 def _abgleich_letzter_grund(ticket, nummer, gegenstand):
@@ -1645,7 +1656,8 @@ def _abgleich_letzter_grund(ticket, nummer, gegenstand):
 
 
 def _abgleich_kind_paare(ticket, kind, warnungen):
-    """Paare eines Vorfahren: (Nummer, Zitat, zaehlende Abgleich-Felder oder None, juengster Ausfallgrund)."""
+    """Paare eines Vorfahren: (Nummer, Zitat, zaehlende Abgleich-Felder oder None, juengster
+    Ausfallgrund, „treu“ entwertet?)."""
     kommentare, events, erstfassungen = _abgleich_bestand(ticket)
     paare = []
     for ev in events:
@@ -1659,12 +1671,12 @@ def _abgleich_kind_paare(ticket, kind, warnungen):
             paare.append((ev['nummer'], quelle['felder']['Hans (wörtlich)']))
     if not paare:
         return []
-    formfehler, laeufe, ausfaelle = _abgleich_ableiten(ticket, kommentare, events, erstfassungen)
+    formfehler, laeufe, ausfaelle, entwertet = _abgleich_ableiten(ticket, kommentare, events, erstfassungen)
     if formfehler:
         warnungen.append(f'Treue-Abgleich #{ticket}: Formfehler im Stand; siehe `stand {ticket}`')
     gegenstand = f'Kind #{kind}'
     return [(n, zitat, laeufe[n, gegenstand][1] if (n, gegenstand) in laeufe else None,
-             ausfaelle.get((n, gegenstand))) for n, zitat in paare]
+             ausfaelle.get((n, gegenstand)), (n, gegenstand) in entwertet) for n, zitat in paare]
 
 
 def treue_abgleich_kind_start(nr, body, *, zeitlimit=None, programm=None):
@@ -1693,20 +1705,21 @@ def treue_abgleich_kind_start(nr, body, *, zeitlimit=None, programm=None):
                 warnungen.append(f'Treue-Abgleich: Vorfahr #{ticket} nicht gelesen: '
                                  + ' '.join(str(exc).splitlines()))
                 continue
-            for nummer, zitat, bisher, ausfall in paare:
+            for nummer, zitat, bisher, ausfall, entwertet in paare:
                 name, alt = f'#{ticket} E{nummer}', ''
-                if bisher is not None:
-                    urteil = bisher['Urteil']
+                gilt_noch, _ = kind_urteil_gilt(bisher, ausfall, entwertet, ziel)
+                urteil = None if bisher is None else bisher['Urteil']
+                if urteil == 'treu' and gilt_noch:
+                    uebersprungen += 1
+                    continue
+                if urteil not in (None, 'treu'):
+                    # Bleibt stehen; nur ein geaendertes Ziel wird zusaetzlich geprueft.
                     geprueft = _ABGLEICH_ZIEL.search(bisher['Beleg'])
                     if geprueft is not None and geprueft[1] == fingerabdruck(ziel):
-                        if urteil == 'treu':
-                            uebersprungen += 1
-                        else:
-                            warnungen.append(f'Treue-Abgleich {name} gegen Kind #{kind}: {urteil} (bekannt); '
-                                             "es gilt Hans' Wortlaut")
+                        warnungen.append(f'Treue-Abgleich {name} gegen Kind #{kind}: {urteil} (bekannt); '
+                                         "es gilt Hans' Wortlaut")
                         continue
-                    if urteil != 'treu':
-                        alt = f' (bisher „{urteil}“ zu anderem oder unbekanntem Ziel-Stand)'
+                    alt = f' (bisher „{urteil}“ zu anderem oder unbekanntem Ziel-Stand)'
                 if abbruch is None and monotonic() - beginn >= ABGLEICH_BUDGET_SEKUNDEN:
                     abbruch = f'nach {ABGLEICH_BUDGET_SEKUNDEN} s'
                 if abbruch is not None:

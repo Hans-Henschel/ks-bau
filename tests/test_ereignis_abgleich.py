@@ -11,8 +11,11 @@ import orca_ticket as ot
 import test_ereignis_form as form
 from test_ereignis_form import argv, kommentar
 from test_orca_ticket import FakeAuf
+import test_wieder_ereignisse
+from test_wieder_ereignisse import komm, seite
 
 welt = form.welt
+wieder_welt = test_wieder_ereignisse.welt
 
 
 @pytest.fixture(autouse=True)
@@ -1190,3 +1193,71 @@ def test_formfehler_am_vorfahren_wiederholt_keinen_abgleich(kind_gh, modell):
         warnungen, _zusatz = e.treue_abgleich_kind_start(2700, ZIEL)
         assert len(warnungen) == 1 and 'Formfehler' in warnungen[0]
     assert len(modell.aufrufe) == 1 and kind_gh.schreibungen == 1
+
+
+# Bestand -> (Kind ungeprueft laut `stand`, Anzeige von `wieder`, Kind-Start ruft das Modell)
+GLEICH = {
+    'treu-passend': (False, 'Kind #2700 treu', False),
+    'treu-altes-ziel': (True, 'Kind #2700 ungeprüft', True),
+    'treu-ohne-pruefwert': (True, 'Kind #2700 ungeprüft', True),
+    'treu-spaeterer-ausfall': (True, 'Kind #2700 ungeprüft (neuer Lauf nicht gelaufen)', True),
+    'treu-entwertet': (True, 'Kind #2700 ungeprüft', True),
+    # Die Abweichung bleibt stehen; der Start prueft das geaenderte Ziel zusaetzlich (wie bisher).
+    'abweichung-altes-ziel': (False, 'Kind #2700 umgedeutet', True),
+    'nicht-beruehrt': (False, 'Kind #2700 nicht berührt', False),
+    'nur-ausfall': (True, 'Kind #2700 nicht gelaufen', True),
+    'nichts': (True, 'keiner', True),
+}
+
+
+@pytest.mark.parametrize('bestand', GLEICH)
+def test_start_stand_und_wieder_urteilen_gleich(wieder_welt, monkeypatch, modell, capsys, bestand):
+    """RED: Die drei Leser urteilen verschieden darueber, ob ein Kind-„treu“ noch gilt."""
+    ungeprueft, anzeige, ruft = GLEICH[bestand]
+
+    def lauf(urteil=None, ziel=ZIEL):
+        beleg = 'Probe' + (' · Ziel: ' + e.fingerabdruck(ziel) if ziel else '')
+        ergebnis = ([f'Urteil: {urteil}', 'Beleg: ' + beleg] if urteil
+                    else ['Abgleich nicht gelaufen: Probe'])
+        return '\n'.join(['## Abgleich zu E1 · 2026-12-25', 'Modell: Probe', 'Gegenstand: Kind #2700',
+                          *ergebnis, 'Zustand: offen'])
+    laeufe = {'treu-passend': [lauf('treu')], 'treu-altes-ziel': [lauf('treu', 'Altes Ziel')],
+              'treu-ohne-pruefwert': [lauf('treu', None)],
+              'treu-spaeterer-ausfall': [lauf('treu'), lauf()], 'treu-entwertet': [lauf('treu')],
+              'abweichung-altes-ziel': [lauf('umgedeutet', 'Altes Ziel')],
+              'nicht-beruehrt': [lauf('nicht berührt')], 'nur-ausfall': [lauf()], 'nichts': []}[bestand]
+
+    class Github(form.Github):
+        def __call__(self, args, zeit=None, eingabe=None):
+            if '/sub_issues?' in args[1]:
+                kind = {'number': 2700, 'state': 'open', 'title': 'Probe', 'body': ZIEL,
+                        'repository_url': 'https://api.github.com/repos/' + e._repo()}
+                return json.dumps([[kind]]), None
+            return super().__call__(args, zeit, eingabe)
+    gh = Github()
+    gh.eltern[2700] = {'number': 7}
+    monkeypatch.setattr(e, '_gh', gh)
+    _ereignis(gh, 1, 'Bot eins')
+    for body in laeufe:
+        gh.kommentare.append(kommentar(body, len(gh.kommentare) + 1))
+    if bestand == 'treu-entwertet':  # Spaeter bearbeitet, ohne belegte Erstfassung.
+        gh.kommentare.append(kommentar('umgeschrieben', len(gh.kommentare) + 1))
+        gh.kommentare[-1]['updated_at'] = '2026-12-25T11:00:00Z'
+
+    assert e.main(['stand', '7', '--json']) == 0
+    stand = json.loads(capsys.readouterr().out)
+    assert [x['kind'] for x in stand['kinder_ungeprueft']] == ([2700] if ungeprueft else [])
+
+    wieder_welt.reflog = None
+    wieder_welt.vorfahren = [seite(7, [
+        komm(c['id'], c['body'], c['created_at'],
+             c['updated_at'] if c['updated_at'] != c['created_at'] else None) for c in gh.kommentare])]
+    monkeypatch.setattr(wieder_welt.ts, '_ticket_nr_aus_ordner', lambda cwd: '2700')
+    monkeypatch.setattr(wieder_welt.ts, '_wieder_ticket_lesen',
+                        lambda nr, kurz: ({'body': ZIEL, 'comments': []}, None))
+    zeile = [z for z in wieder_welt.lauf().splitlines() if z.startswith('- E1')]
+    assert [z.split(' · ')[-1] for z in zeile] == ['Abgleich: ' + anzeige]
+
+    modell.antwort = {'urteil': 'treu', 'beleg_wortlaut': 'Bot', 'beleg_deutung': 'Bot'}
+    e.treue_abgleich_kind_start(2700, ZIEL)
+    assert len(modell.aufrufe) == int(ruft)

@@ -356,3 +356,20 @@ def test_wieder_kind_treu_mit_spaeterem_ausfall_ist_ungeprueft(welt):
     zeile = [z.split(" · ")[-1] for z in welt.lauf().splitlines() if z.startswith("- E1")]
     assert zeile == ["Abgleich: Kind #201 ungeprüft (neuer Lauf nicht gelaufen), "
                      "Lesart treu (neuer Lauf nicht gelaufen)"]
+
+
+@pytest.mark.parametrize("ticket,anzeige", [
+    ({"body": "## Ziel\nAltes Ziel", "comments": []}, "treu"),
+    ({"body": "## Ziel\nNeues Ziel", "comments": []}, "ungeprüft"),
+    (None, "treu (Ziel-Stand nicht geprüft)")])
+def test_wieder_vergleicht_heutiges_ziel(welt, monkeypatch, ticket, anzeige):
+    """RED: `wieder` zeigt „treu“, obwohl sich das Ziel seitdem geaendert hat oder nicht lesbar ist."""
+    beleg = "Beleg: Probe · Ziel: " + ereignis.fingerabdruck("Altes Ziel")
+    welt.vorfahren = [seite(100, [
+        komm(1, ereignistext(1)),
+        komm(20, abgleichtext(1, "Kind #201", "treu").replace("Beleg: Probe", beleg))])]
+    monkeypatch.setattr(welt.ts, "_wieder_ticket_lesen",
+                        lambda nr, kurz: (ticket, None if ticket else "HTTP 502"))
+    zeile = [z.split(" · ")[-1] for z in welt.lauf().splitlines() if z.startswith("- E1")]
+    assert zeile == ["Abgleich: Kind #201 " + anzeige]
+    assert len(welt.aufrufe) == 1                    # der Ticket-Text kostet keine weitere Abfrage
