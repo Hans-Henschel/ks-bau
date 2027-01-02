@@ -44,3 +44,5 @@
 01:10:13 5476 > tests/test_verteiler.py::test_ungeeignetes_nebenprodukt_kostet_nicht_das_ergebnis[versioniert]
 01:10:21 5476 < tests/test_verteiler.py::test_ungeeignetes_nebenprodukt_kostet_nicht_das_ergebnis[versioniert]
 01:10:21 5476 > tests/test_verteiler.py::test_ungeeignetes_nebenprodukt_kostet_nicht_das_ergebnis[geheimnis]
+01:10:29 5476 < tests/test_verteiler.py::test_ungeeignetes_nebenprodukt_kostet_nicht_das_ergebnis[geheimnis]
+01:10:29 5476 > tests/test_verteiler.py::test_abbrechen_ticket_nur_eigenes_ticket
