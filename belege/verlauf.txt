@@ -43,3 +43,9 @@
    weg (5596, 6444, 'python.exe', 'running', 4, 0, 3)
 01:09:45 cpu=98.6 frei_mb=12688 swap%=0.0 n=153 runner={'Runner.Listener.exe': (4308, 'running', 1), 'Runner.Worker.exe': (5688, 'running', 4)}
 01:09:52 cpu=99.8 frei_mb=12610 swap%=0.0 n=166 runner={'Runner.Listener.exe': (4308, 'running', 1), 'Runner.Worker.exe': (5688, 'running', 4)}
+01:10:00 cpu=99.6 frei_mb=12561 swap%=0.0 n=165 runner={'Runner.Listener.exe': (4308, 'running', 1), 'Runner.Worker.exe': (5688, 'running', 4)}
+   weg (9180, 7484, 'python.exe', 'running', 14, 0, 3)
+   weg (5448, 2516, 'python.exe', 'running', 31, 0, 5)
+   weg (7484, 4564, 'python.exe', 'running', 4, 0, 3)
+   weg (2608, 3148, 'sh.exe', 'running', 11, 0, 1)
+   weg (2516, 9180, 'python.exe', 'running', 4, 0, 3)
