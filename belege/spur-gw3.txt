@@ -42,3 +42,7 @@
 02:31:23 9892 > tests/test_verteiler.py::test_ungeeignetes_nebenprodukt_kostet_nicht_das_ergebnis[genannt]
 02:31:28 9892 < tests/test_verteiler.py::test_ungeeignetes_nebenprodukt_kostet_nicht_das_ergebnis[genannt]
 02:31:28 9892 > tests/test_verteiler.py::test_ungeeignetes_nebenprodukt_kostet_nicht_das_ergebnis[versioniert]
+02:31:33 9892 < tests/test_verteiler.py::test_ungeeignetes_nebenprodukt_kostet_nicht_das_ergebnis[versioniert]
+02:31:33 9892 > tests/test_verteiler.py::test_ungeeignetes_nebenprodukt_kostet_nicht_das_ergebnis[geheimnis]
+02:31:38 9892 < tests/test_verteiler.py::test_ungeeignetes_nebenprodukt_kostet_nicht_das_ergebnis[geheimnis]
+02:31:38 9892 > tests/test_verteiler.py::test_abbrechen_ticket_nur_eigenes_ticket

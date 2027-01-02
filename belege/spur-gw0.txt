@@ -586,3 +586,5 @@
 02:31:26 8148 > tests/test_verteiler.py::test_programmstarts_ohne_sichtbares_fenster
 02:31:31 8148 < tests/test_verteiler.py::test_programmstarts_ohne_sichtbares_fenster
 02:31:31 8148 > tests/test_verteiler.py::test_rundlauf_neu_geloescht_umlaut
+02:31:36 8148 < tests/test_verteiler.py::test_rundlauf_neu_geloescht_umlaut
+02:31:36 8148 > tests/test_verteiler.py::test_unveraenderter_crlf_checkout_ist_kein_konflikt
