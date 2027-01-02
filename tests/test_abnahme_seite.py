@@ -37,6 +37,7 @@ class GitHub:
         self.schreibaufrufe, self.dazwischen, self.ohne_inhalt = [], None, set()
         self.fassung = {"README.md": 1}
         self.aufrufe = []
+        self.nachrichten, self.nach_schreiben = [], {}
 
     def ticket(self, nr, titel="Erfundenes Ticket", state="OPEN", eltern=None, bilanz=None, kommentare=()):
         t = {"number": nr, "title": titel, "state": state, "comments": list(kommentare),
@@ -75,6 +76,8 @@ class GitHub:
             if d.get("sha") != (str(self.fassung[datei]) if datei in self.dateien else None):
                 return 1, "", "gh: is at other sha (HTTP 409)"
             self.schreiben(datei, base64.b64decode(d["content"]).decode("utf-8"))
+            self.nachrichten.append(d["message"])
+            self.nach_schreiben.pop(datei, lambda: None)()
             return 0, "{}", ""
         pfad = args[1]
         if "/sub_issues" in pfad:
@@ -242,6 +245,12 @@ def test_ab2_zurueckstellen_auf_offen(gh, von):
     assert eintragen(5) == 0
     if von == "abgenommen":
         assert abnehmen(5) == 0
+    if von == "abgenommen":                                       # AB-P2: geschlossen bleibt die Abnahme stehen
+        gh.tickets[5]["state"] = "CLOSED"
+        vorher = gh.dateien["10.md"]
+        assert ab.main(["eintragen", "5", "--seite", "10", "--zustand", "offen"]) == 1
+        assert gh.dateien["10.md"] == vorher
+        gh.tickets[5]["state"] = "OPEN"
     assert ab.main(["eintragen", "5", "--seite", "10", "--zustand", "offen"]) == 0
     seite = gh.seite()
     assert seite.zeile(5).zustand == "offen" and seite.zeile(5).satz == "Neu gebaut" and not seite.bilanzen
@@ -526,3 +535,161 @@ def test_ab2_wortgleiche_bilanz_behaelt_abnahme(gh, capsys):
     assert eintragen(5) == 0
     assert gh.seite().zeile(5).zustand == "neu" and gh.seite().bilanzen[5].wort == ""
     assert "Neuere Bilanz" in capsys.readouterr().out
+
+
+def test_abp2_abgenommen_wird_nie_still_entfernt(gh, capsys):
+    assert eintragen(5) == 0 and abnehmen(5) == 0
+    gh.ticket(20, "Erfundener Planer")
+    assert ab.main(["text", "20", "--text", "Kopf"]) == 0
+    gh.tickets[5].update(state="CLOSED", closedAt="2027-01-02T00:00:00Z")
+    vorher = dict(gh.dateien)
+    gh.schreibaufrufe.clear()
+    for mehr in (["--seite", "10", "--zustand", "offen"], ["--seite", "10", "--zustand", "geparkt"],
+                 ["--seite", "20", "--zustand", "offen", "--umziehen"]):
+        capsys.readouterr()
+        assert ab.main(["eintragen", "5", *mehr]) == 1, mehr
+        err = capsys.readouterr().err
+        assert "passt so" in err and "Nächster Schritt" in err and "eintragen 5" in err
+    assert gh.schreibaufrufe == [] and gh.dateien == vorher
+
+
+@pytest.mark.parametrize("fall", ["offen", "geparkt", "umzug"])
+def test_abp2_wieder_geoeffnet_nimmt_abnahme_laut_zurueck(gh, capsys, fall):
+    # Fehler: ein wieder geoeffnetes Ticket bleibt fuer immer "abgenommen" oder verliert Hans' Satz ohne Meldung.
+    assert eintragen(5) == 0 and abnehmen(5) == 0              # Ticket 5 ist auf GitHub offen
+    wort = gh.seite().bilanzen[5].wort
+    ziel, zustand, mehr = 10, "geparkt" if fall == "geparkt" else "offen", []
+    if fall == "umzug":
+        gh.ticket(20, "Erfundener Planer")
+        assert ab.main(["text", "20", "--text", "Kopf"]) == 0
+        ziel, mehr = 20, ["--umziehen"]
+    gh.nachrichten.clear()
+    capsys.readouterr()
+    assert ab.main(["eintragen", "5", "--seite", str(ziel), "--zustand", zustand, *mehr]) == 0
+    aus = capsys.readouterr().out
+    assert "Abnahme von #5 (10.md) entfällt" in aus and wort in aus and "Neuere Bilanz" not in aus
+    assert any(wort in n for n in gh.nachrichten)
+    assert gh.seite(ziel).zeile(5).zustand == zustand and 5 not in gh.seite(ziel).bilanzen
+    assert "passt so" not in gh.dateien["10.md"]
+    assert ab.main(["pruefen", str(ziel)]) == 0
+
+
+def test_abp2_entfallene_abnahme_wird_vor_der_uebersicht_gemeldet(gh, capsys):
+    # Fehler: nach einem spaeteren Schreibfehler verschwindet die Abnahme ohne Meldung.
+    gh.ticket(20, "Erfundener Planer")
+    assert ab.main(["text", "20", "--text", "Kopf"]) == 0
+    for nr, ziel, mehr in ((5, 10, []), (6, 20, ["--umziehen"])):
+        assert eintragen(nr) == 0 and abnehmen(nr, wort="Wort %d" % nr) == 0
+        wort = gh.seite().bilanzen[nr].wort
+        gh.stand(gh.tickets[nr], "FERTIG: zweite Fassung", kennung=2)
+        gh.nach_schreiben["%d.md" % ziel] = lambda: gh.ohne_inhalt.add("README.md")   # die Uebersicht scheitert
+        gh.nachrichten.clear()
+        capsys.readouterr()
+        assert eintragen(nr, *mehr, seite=ziel) == 1
+        aus = capsys.readouterr().out
+        assert "Abnahme von #%d (10.md) entfällt" % nr in aus and wort in aus
+        assert gh.seite(ziel).zeile(nr).zustand == "neu"
+        gh.ohne_inhalt.clear()
+        assert eintragen(nr, *mehr, seite=ziel) == 0
+        if mehr:   # beim Umzug nimmt erst die alte Seite die Abnahme weg: ihre Commit-Nachricht traegt den Satz
+            assert gh.seite().zeile(nr) is None
+        assert any(wort in n for n in gh.nachrichten)
+
+
+@pytest.mark.parametrize("fall", ["andere_bilanz", "anderes_wort", "auf_der_zielseite"])
+def test_abp2_zweite_abnahme_wird_beim_zusammenfuehren_gemeldet(gh, capsys, fall):
+    # Fehler: beim Zusammenfuehren verschwindet die zweite, abweichende Abnahme still.
+    gh.ticket(20, "Erfundener Planer")
+    assert ab.main(["text", "20", "--text", "Kopf"]) == 0
+    assert eintragen(5) == 0 and abnehmen(5, wort="Wort alt") == 0
+    alt = gh.seite().bilanzen[5].wort
+    gh.ohne_inhalt.add("10.md")                  # waehrend 10.md unlesbar ist, entsteht die zweite Abnahme
+    if fall != "anderes_wort":
+        gh.stand(gh.tickets[5], "FERTIG: zweite Fassung", kennung=2)
+    assert eintragen(5, seite=20) == 0 and abnehmen(5, wort="Wort neu") == 0
+    gh.ohne_inhalt.clear()
+    neu = gh.seite(20).bilanzen[5].wort
+    # Ziel 10: die abweichende, aeltere Abnahme liegt auf der Zielseite selbst.
+    ziel = 10 if fall == "auf_der_zielseite" else 20
+    gh.nachrichten.clear()
+    capsys.readouterr()
+    assert eintragen(5, "--umziehen", seite=ziel) == 0
+    aus = capsys.readouterr().out
+    assert "Abnahme von #5 (10.md) entfällt" in aus and alt in aus and neu not in aus
+    assert any(alt in n for n in gh.nachrichten)
+    assert gh.seite(ziel).bilanzen[5].wort == neu
+    assert gh.seite(30 - ziel).zeile(5) is None
+
+
+def test_abp2_ticket_steht_nur_auf_einer_seite(gh, capsys):
+    gh.ticket(20, "Erfundener Planer")
+    gh.ticket(30, "Erfundene Kaputte")
+    for n in ("20", "30"):
+        assert ab.main(["text", n, "--text", "Kopf"]) == 0
+    assert eintragen(5) == 0 and abnehmen(5) == 0
+    wort = gh.seite().bilanzen[5].wort
+    gh.schreiben("30.md", "von Hand zerschrieben\n")             # fremde unlesbare Seite: nur Meldung
+    gh.schreibaufrufe.clear()
+    capsys.readouterr()
+    assert eintragen(5, seite=20) == 1
+    assert "10.md" in capsys.readouterr().err and gh.schreibaufrufe == []
+    # Abbruch zwischen den beiden Seiten: doppelt, nie verloren.
+    gh.nach_schreiben["20.md"] = lambda: gh.ohne_inhalt.add("10.md")
+    assert eintragen(5, "--umziehen", seite=20) == 1
+    assert "30.md" in capsys.readouterr().err
+    gh.ohne_inhalt.clear()
+    assert gh.seite(10).zeile(5) and gh.seite(20).zeile(5).zustand == "abgenommen"
+    assert gh.seite(20).bilanzen[5].wort == wort
+    # Doppelt: abnehmen bricht ab und nennt beide Seiten.
+    gh.schreibaufrufe.clear()
+    assert abnehmen(5) == 1
+    err = capsys.readouterr().err
+    assert "10.md" in err and "20.md" in err and gh.schreibaufrufe == []
+    assert eintragen(5, "--umziehen", seite=20) == 0
+    assert gh.seite(10).zeile(5) is None and 5 not in gh.seite(10).bilanzen
+    assert gh.seite(20).zeile(5).zustand == "abgenommen" and gh.seite(20).bilanzen[5].wort == wort
+    # Geaenderte Bilanz: die Abnahme zieht nicht mit; das Ziel wird vor der alten Seite geschrieben.
+    gh.stand(gh.tickets[5], "FERTIG: zweite Fassung", kennung=2)
+    gh.schreibaufrufe.clear()
+    assert eintragen(5, "--umziehen", seite=10) == 0
+    assert gh.schreibaufrufe.index("10.md") < gh.schreibaufrufe.index("20.md")
+    assert gh.seite(20).zeile(5) is None
+    assert gh.seite(10).zeile(5).zustand == "neu" and gh.seite(10).bilanzen[5].wort == ""
+    # Zurueckstellen zieht Bereich und Satz mit; je fremder Seite nur eine Lesung.
+    gh.aufrufe.clear()
+    assert ab.main(["eintragen", "5", "--seite", "20", "--zustand", "offen", "--umziehen"]) == 0
+    assert gh.seite(20).zeile(5).satz == "Neu gebaut" and gh.seite(10).zeile(5) is None
+    assert sum(a[1].endswith("/30.md?ref=abnahme") for a in gh.aufrufe) == 1
+
+
+def test_abp2_verworfenes_ticket_laesst_sich_austragen(gh, capsys):
+    gh.ticket(7, eltern=10)
+    assert ab.main(["eintragen", "7", "--seite", "10", "--zustand", "offen", "--bereich", "Rest",
+                    "--satz", "in Arbeit"]) == 0
+    assert eintragen(5) == 0
+
+    def entfernen(nr, grund="verworfen, doppelt angelegt"):
+        return ab.main(["entfernen", str(nr), "--seite", "10", "--grund", grund])
+
+    gh.schreibaufrufe.clear()
+    assert entfernen(7) == 1                                       # noch offen
+    gh.tickets[5].update(state="CLOSED", closedAt="2027-01-02T00:00:00Z", comments=[])
+    assert entfernen(5) == 1                                       # "neu", auch ohne Abschluss-Stand
+    gh.stand(gh.tickets[5], BILANZ)
+    assert abnehmen(5) == 0
+    gh.tickets[5]["comments"].clear()
+    gh.schreibaufrufe.clear()
+    assert entfernen(5) == 1                                       # "abgenommen"
+    gh.tickets[7].update(state="CLOSED", closedAt="2027-01-02T00:00:00Z")
+    gh.stand(gh.tickets[7], "FERTIG: doch fertig")
+    assert entfernen(7) == 1                                       # traegt einen Abschluss-Stand
+    gh.tickets[7]["comments"].clear()
+    assert entfernen(7, "  ") == 2
+    assert gh.schreibaufrufe == []
+    capsys.readouterr()
+    assert ab.main(["pruefen", "10"]) == 1
+    assert "entfernen 7 --seite 10 --grund" in capsys.readouterr().out
+    gh.nachrichten.clear()
+    assert entfernen(7) == 0
+    assert gh.seite().zeile(7) is None and gh.seite().zeile(5).zustand == "abgenommen"
+    assert "verworfen, doppelt angelegt" in gh.nachrichten[0]

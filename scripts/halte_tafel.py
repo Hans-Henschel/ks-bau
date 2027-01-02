@@ -447,12 +447,31 @@ def wirksam(ticket_daten, tafel_daten, ticket_grund=None, tafel_grund=None):
     return erg, meldungen
 
 
-def _eltern_nummer(daten):
-    """Nummer des Eltern-Tickets aus der REST-Antwort (`parent_issue_url`; null = kein Eltern-Ticket).
-    GitHub liefert das Feld immer; fehlt es, ist die Antwort unvollstaendig: ValueError, nie "kein Eltern-Ticket"."""
+def _eltern_nachfragen(nr, ende):
+    """`.../issues/<nr>/parent`: API-Adresse des Eltern-Tickets oder None. Nur die 404 "No parent issue found"
+    heisst "kein Eltern-Ticket"; jede andere unklare Antwort ist ein ValueError."""
+    import json
+    from welle_merge import TICKET_REPO
+    rest = LESE_ZEIT if ende is None else ende - time.monotonic()
+    if rest <= 0:
+        raise ValueError("Zeitgrenze erreicht")
+    roh, grund = _gh(["api", "repos/%s/issues/%d/parent" % (TICKET_REPO, nr)], rest)
+    if roh is None:
+        if getattr(grund, "art", None) == "404" and "No parent issue found" in grund:
+            return None
+        raise ValueError("#%d Eltern-Verweis: %s" % (nr, grund))
+    antwort = json.loads(roh)
+    if not isinstance(antwort, dict) or type(antwort.get("number")) is not int or antwort["number"] <= 0:
+        raise ValueError("#%d Eltern-Verweis: Antwort ohne Ticket-Nummer" % nr)
+    return "%s/issues/%d" % (antwort.get("repository_url"), antwort["number"])
+
+
+def _eltern_nummer(daten, nr, ende=None):
+    """Nummer des Eltern-Tickets von `nr` (`parent_issue_url`; null = kein Eltern-Ticket).
+    GitHub laesst das Feld bei Tickets ohne Eltern weg; dann entscheidet `/parent`, und `daten` merkt die Antwort."""
     from welle_merge import TICKET_REPO
     if "parent_issue_url" not in daten:
-        raise ValueError("Eltern-Verweis fehlt in der Antwort")
+        daten["parent_issue_url"] = _eltern_nachfragen(nr, ende)
     url = daten["parent_issue_url"]
     if url is None:
         return None
@@ -475,16 +494,18 @@ def planer_suchen(nr, ticket_daten, ende=None, gelesen=None):
 
     Alles None: kein Planer. `grund` gesetzt: Kette oder Marken nicht lesbar, oder ein Kreis - nie "kein Planer".
     `ende` ist die Frist nach `time.monotonic()`; `gelesen` ({nr: Daten}) erspart doppelte Lesungen eines Laufs."""
-    kette, daten = {int(nr)}, ticket_daten
+    kind, daten = int(nr), ticket_daten
+    kette = {kind}
     gelesen = {} if gelesen is None else gelesen
     try:
         while True:
-            eltern = _eltern_nummer(daten)
+            eltern = _eltern_nummer(daten, kind, ende)
             if eltern is None:
                 return None, None, None
             if eltern in kette:
                 return None, None, "Kreis in der Eltern-Kette bei #%d" % eltern
             kette.add(eltern)
+            kind = eltern
             daten = gelesen.get(eltern)
             if daten is None:
                 rest = LESE_ZEIT if ende is None else ende - time.monotonic()

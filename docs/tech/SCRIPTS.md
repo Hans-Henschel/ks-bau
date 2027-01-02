@@ -1278,7 +1278,7 @@ Text (Zweck, Aufrufe, Exit-Codes, Dateiformen, Risiken und Grenzen): [docs/tech/
 
 ## Abnahme-Seiten — `scripts/abnahme_seite.py` *(SYS-KOMMUNIKATION-01 AB-2, #6418)*
 
-Text: [docs/tech/scripts/11zg_abnahme_seite.md](scripts/11zg_abnahme_seite.md) — `text` · `eintragen` · `abnehmen` · `pruefen` (liest nur); führt die Seiten auf dem Zweig `abnahme` in kalter-stern, Form ist Vertrag mit #6288.
+Text: [docs/tech/scripts/11zg_abnahme_seite.md](scripts/11zg_abnahme_seite.md) — `text` · `eintragen` · `entfernen` · `abnehmen` · `pruefen` (liest nur); führt die Seiten auf dem Zweig `abnahme` in kalter-stern, Form ist Vertrag mit #6288.
 
 ## 1. Standard-Checks (Befehle, keine Skripte)
 

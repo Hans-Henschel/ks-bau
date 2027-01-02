@@ -1322,6 +1322,10 @@ class Naht:
                 if (args[0] == "api" and eingabe is None
                         and type(exc.__cause__) is self.legacy.GitHubZeitueberschreitung):
                     return None, self.tafel._GH_ZEITUEBERSCHREITUNG % zeit
+                # #6418: diese eine 404 heisst "kein Eltern-Ticket", in der Form von `halte_tafel._gh`.
+                if (args[0] == "api" and eingabe is None and args[-1].endswith("/parent")
+                        and "No parent issue found (HTTP 404)" in str(exc)):
+                    return None, self.tafel.GhGrund(str(exc), "404")
                 raise
 
         out, err = io.StringIO(), io.StringIO()
