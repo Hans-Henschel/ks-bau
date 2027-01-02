@@ -240,3 +240,7 @@
 02:32:35 10044 > tests/test_verteiler.py::test_vorgemerkt_und_zurueckgesetzt_laesst_sich_packen[True]
 02:32:36 10044 < tests/test_verteiler.py::test_vorgemerkt_und_zurueckgesetzt_laesst_sich_packen[True]
 02:32:36 10044 > tests/test_verteiler.py::test_aenderung_in_derselben_sekunde_reist_mit[packen]
+02:32:40 10044 < tests/test_verteiler.py::test_aenderung_in_derselben_sekunde_reist_mit[packen]
+02:32:40 10044 > tests/test_verteiler.py::test_aenderung_in_derselben_sekunde_reist_mit[worker]
+02:32:45 10044 < tests/test_verteiler.py::test_aenderung_in_derselben_sekunde_reist_mit[worker]
+02:32:45 10044 > tests/test_verteiler.py::test_unveraenderte_dateien_werden_nicht_gelesen
