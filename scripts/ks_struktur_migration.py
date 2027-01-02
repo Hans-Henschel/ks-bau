@@ -762,6 +762,10 @@ ANDERS = {"neu": "alt", "alt": "neu"}
 # Ein gerade verschobener Ordner steht nicht sofort in Orcas Liste: hoechstens 3 Lesungen, also 4 s je Ticket.
 ORCA_LESUNGEN = 3
 ORCA_PAUSE_S = 2
+# `umbenennen`: nach einem Neustart liest Orca alle Eintraege neu ein. Was Git in einem angemeldeten Repo nennt,
+# wird je Durchgang (Merken vor dem Umzug, Nachziehen danach) hoechstens 90 s erwartet, dann bleibt es offen.
+# Gemessen: bereit nach rund 10 s bei 6 Eintraegen; hans-mini fuehrt 120.
+ORCA_EINLESEN_S = 90
 # Papier zuerst: in dieser Reihenfolge wird gemessen und verschoben.
 SEITEN = (("Papier", wurzeln.PAPIER_ORDNERNAME), ("Code", wurzeln.CODE_ORDNERNAME))
 _PAPIER_ABSCHNITT = re.compile(r"^## Papier[ \t]*\r?$.*?(?=^## |\Z)", re.MULTILINE | re.DOTALL)
@@ -1572,10 +1576,19 @@ def pruefe_reihenfolge(projekt, nach, schliessen=False):
                                befehl_umbenennen(wurzeln.PAPIER_ORDNERNAME, nach, schliessen=schliessen))
 
 
-def befehl_umbenennen(projekt, nach, bekannt=(), schliessen=False):
-    return "%s umbenennen --projekt %s --nach %s%s%s --ja-echt" % (
+def datei_wort(name):
+    """Ein Dateiname fuer `--abweichung-bestaetigt`: mit fuehrendem Strich laese argparse ihn als Schalter."""
+    return ps_wort("./" + name if name.startswith("-") else name)
+
+
+def befehl_bestaetigt(dateien):
+    return " --abweichung-bestaetigt %s" % " ".join(map(datei_wort, dateien)) if dateien else ""
+
+
+def befehl_umbenennen(projekt, nach, bekannt=(), schliessen=False, bestaetigt=()):
+    return "%s umbenennen --projekt %s --nach %s%s%s --ja-echt%s" % (
         AUFRUF, projekt, nach, "".join(" --bekannt %s" % ps_wort(p) for p in bekannt),
-        " --orca-schliessen" if schliessen else "")
+        " --orca-schliessen" if schliessen else "", befehl_bestaetigt(bestaetigt))
 
 
 def umgesetzt(pfad, u, steht):
@@ -1948,9 +1961,8 @@ def pruefe_inventar(naht, u, vergleich, streng, bestaetigt=(), weiter=""):
         versioniert = set(naht.git("ls-files", "-z", cwd=u.ziel).stdout.split("\0"))
         moeglich = [n for n in abweichung if not n.endswith("/") and n not in versioniert]
         abweichung = [n for n in abweichung if n not in moeglich or n not in bestaetigt]
-        if abweichung and moeglich:
-            handgriff += "; ist der Verlust gewollt: %s --abweichung-bestaetigt %s" % (
-                weiter, " ".join(map(ps_wort, moeglich)))
+        if set(abweichung) & set(moeglich):     # sonst bewirkt der Schalter nichts mehr
+            handgriff += "; ist der Verlust gewollt: %s%s" % (weiter, befehl_bestaetigt(moeglich))
     if abweichung:
         raise Vorbedingung("Inventar weicht ab: %s" % ", ".join(abweichung), handgriff)
     if dazu:
@@ -1984,15 +1996,21 @@ def verlauf_kopieren(u):
             raise Vorbedingung("Claude-Verlauf: %s" % ergebnis["status"], "den Rest im Projekte-Ordner pruefen")
 
 
-def lies_repos(naht, orte):
-    """{normierter Pfad: Repo-Eintrag} der Orca-Repos dieses Rechners; zwei Repos an einem der `orte` sind
-    ein Abbruch."""
+def repo_liste(naht):
+    """Die Orca-Repos dieses Rechners, jedes mit Pfad und Id."""
     daten = naht.orca("repo", "list")
     repos = daten.get("repos") if isinstance(daten, dict) else None
     if not (isinstance(repos, list) and all(
             isinstance(r, dict) and isinstance(r.get("path"), str) and isinstance(r.get("id"), str) and r["id"]
             for r in repos)):
         raise Vorbedingung("Orca-Antwort unlesbar (repo list)", "orca repo list --json --environment local")
+    return repos
+
+
+def lies_repos(naht, orte):
+    """{normierter Pfad: Repo-Eintrag} der Orca-Repos dieses Rechners; zwei Repos an einem der `orte` sind
+    ein Abbruch."""
+    repos = repo_liste(naht)
     for ort in orte:
         gleiche = [r["id"] for r in repos if gleicher_pfad(r["path"], ort)]
         if len(gleiche) > 1:
@@ -2014,37 +2032,100 @@ def repo_teil(eintrags_id):
     return eintrags_id.split("::", 1)[0]
 
 
+class Bestand:
+    """Was Orca angemeldet hat und Git dort nennt; je Lesung neu, gelesen erst bei Bedarf."""
+
+    def __init__(self, naht):
+        self.naht, self._repos = naht, None
+
+    def repos(self):
+        if self._repos is None:
+            self._repos = {r["id"]: r for r in repo_liste(self.naht)}
+        return self._repos
+
+    def versteckt(self, repo_id):
+        return bool(self.repos().get(repo_id, {}).get("hiddenAt"))
+
+    def kommt(self, repo_id, ordner):
+        """True: der Ordner steht und Git nennt ihn in einem angemeldeten Repo, Orca liest ihn also noch ein.
+        Ist `repo_id` nicht mehr angemeldet oder dessen Grundkopie weg, zaehlt ein sichtbares Repo an der
+        Grundkopie des Ordners. Nicht messbar zaehlt als True."""
+        if not os.path.isdir(ordner):
+            return False
+        try:
+            repo = self.repos().get(repo_id)
+            if repo is not None and os.path.isdir(repo["path"]):
+                grundkopien = [repo["path"]]
+            else:
+                gemeinsam = ot.git_common_dir(self.naht, ordner)
+                if gemeinsam is None:
+                    return True
+                grundkopien = [r["path"] for r in self.repos().values()
+                               if not r.get("hiddenAt") and gleicher_pfad(os.path.join(r["path"], ".git"), gemeinsam)]
+            return any(ot.norm(ordner) in baeume(self.naht, p) for p in grundkopien)
+        except MESSFEHLER:
+            return True
+
+
 def lies_orca_angaben(naht, u):
     """Vor der ersten Wirkung: Ticket-Nummer, Anzeigename und Eltern (als Pfad) jedes Eintrags des bewegten
     Repos, dazu die Eltern der Kinder aus anderen Repos. Die Neuanmeldung vergibt eine neue Repo-Id und damit
     neue, leere Eintraege. `repo`/`eltern_repo` None: das bewegte Repo. Nennt die Eltern-Id eine weggefallene
     alte Id, gilt der bleibende Eintrag mit demselben Pfad; fuehrt die Liste auch den nicht, wird der Verweis
-    nicht uebernommen."""
+    nicht uebernommen. Einen Eltern-Eintrag, den Orca noch einliest (`Bestand.kommt`), wartet es ab; nach
+    `ORCA_EINLESEN_S` ist das ein Abbruch."""
     repo = lies_repos(naht, (u.quelle,)).get(ot.norm(u.quelle))
     if repo is None:
         return []
-    erg = []
+    ende = time.monotonic() + ORCA_EINLESEN_S
+    while True:
+        erg, wartet, entfaellt = orca_merken(naht, u, repo["id"])
+        if not wartet:
+            break
+        if time.monotonic() >= ende:
+            raise Vorbedingung("Orca hat diese Eltern-Eintraege noch nicht eingelesen: %s" % ", ".join(wartet),
+                               ORCA_LISTE + ", dann derselbe Befehl")
+        time.sleep(ORCA_PAUSE_S)
+    for eltern, pfad in entfaellt:
+        sag("Hinweis: Orca fuehrt den Eltern-Eintrag %s von %s nicht mehr; Verweis entfaellt" % (eltern, pfad))
+    return erg
+
+
+def orca_merken(naht, u, repo_id):
+    """Eine Lesung: (Angaben, noch erwartete Eltern-Pfade, entfallende Verweise als (Eltern, Pfad))."""
+    erg, wartet, entfaellt = [], [], []
+    bestand = Bestand(naht)
     liste = lies_orca(naht, (u.quelle, u.ziel))
     gefuehrt = {(repo_teil(e["id"]), ot.norm(e["path"])) for e in liste}
+
+    def am_ziel(pfad):
+        return ot.norm(umgesetzt(pfad, u, u.ziel))
+
+    def steht(traeger, eltern):
+        return any(r == traeger and am_ziel(p) == am_ziel(eltern) for r, p in gefuehrt)
+
     for e in liste:
-        eigen = repo_teil(e["id"]) == repo["id"]
+        eigen = repo_teil(e["id"]) == repo_id
         eltern_id = e.get("parentWorktreeId")
         eltern = ot.worktree_pfad_teil(eltern_id)
         traeger = None if eltern is None else repo_teil(eltern_id)
-        if eltern is not None and (traeger, ot.norm(eltern)) not in gefuehrt:
+        kommt = False
+        if eltern is not None and not steht(traeger, eltern):
             # Die Grundkopie zaehlt am Ziel-Pfad: ihr alter Eintrag nennt noch den anderen.
-            bleibend = {r for r, p in gefuehrt
-                        if ot.norm(umgesetzt(p, u, u.ziel)) == ot.norm(umgesetzt(eltern, u, u.ziel))}
-            if len(bleibend) == 1:
+            bleibend = {r for r, p in gefuehrt if am_ziel(p) == am_ziel(eltern)}
+            kommt = bestand.kommt(traeger, umgesetzt(eltern, u, u.steht))
+            # Ein angemeldetes, sichtbares Repo, das den Eintrag noch einliest, geht dem gleichen Pfad
+            # unter einer anderen Id vor.
+            if len(bleibend) == 1 and not (kommt and traeger in bestand.repos() and not bestand.versteckt(traeger)):
                 (traeger,) = bleibend
-        eltern_repo = None if eltern is None or traeger == repo["id"] else traeger
+        eltern_repo = None if eltern is None or traeger == repo_id else traeger
         if not eigen and (eltern is None or eltern_repo is not None):
             continue
-        if eltern is not None and not any(
-                r == traeger and ot.norm(umgesetzt(p, u, u.ziel)) == ot.norm(umgesetzt(eltern, u, u.ziel))
-                for r, p in gefuehrt):
-            sag("Hinweis: Orca fuehrt den Eltern-Eintrag %s von %s nicht mehr; Verweis entfaellt"
-                % (eltern, e["path"]))
+        if eltern is not None and not steht(traeger, eltern):
+            if kommt:
+                wartet.append(eltern)
+            else:
+                entfaellt.append((eltern, e["path"]))
             eltern = eltern_repo = None
         wert = {"pfad": e["path"], "repo": None if eigen else repo_teil(e["id"]),
                 "linkedIssue": e.get("linkedIssue") if eigen else None,
@@ -2053,7 +2134,7 @@ def lies_orca_angaben(naht, u):
                 "eltern": eltern, "eltern_repo": eltern_repo}
         if any(wert[k] for k in ("linkedIssue", "displayName", "eltern")):
             erg.append(wert)
-    return erg
+    return erg, wartet, entfaellt
 
 
 def angaben_zusammen(frueher, jetzt, u):
@@ -2072,24 +2153,38 @@ def angaben_zusammen(frueher, jetzt, u):
     return list(erg.values())
 
 
-def orca_angaben(eintraege, u, vorher, neues_repo, nur_luecken=False, quell_repo=None):
+def orca_angaben(eintraege, u, vorher, neues_repo, nur_luecken=False, quell_repo=None, bestand=None):
     """(offene `worktree set`-Aufrufe, je Aufruf: sind Eintrag und Eltern in Orca da?, Eintraege ohne
-    gefuehrten Eltern-Eintrag, selbst nicht gefuehrte Eintraege anderer Repos als (Pfad, Angaben)). Verglichen
-    wird am Eintrag des Repos (Id-Anfang), nicht nur am Pfad. Ohne `eintraege` sind es die Ersatz-Befehle.
-    Nicht gefuehrte Eintraege des bewegten Repos bleiben Aufrufe: Orca hat den Baum nur noch nicht gelesen.
+    gefuehrten Eltern-Eintrag, selbst nicht mehr gefuehrte Eintraege als (Pfad, Angaben)). Verglichen wird am
+    Eintrag des Repos (Id-Anfang), nicht nur am Pfad. Ohne `eintraege` und `bestand` sind es die
+    Ersatz-Befehle. Was Orca noch einliest (`Bestand.kommt`), bleibt ein Aufruf. Fehlt ein gemerktes anderes
+    Repo, gilt der eine sichtbare Eintrag am selben Pfad; mehrere bleiben offen.
 
     `nur_luecken`: Orcas heutige Werte sind neuer als `vorher` und bleiben stehen. Eine Luecke ist: kein
     Wert, automatischer Name, Eltern im Quell-Repo `quell_repo` oder nicht mehr gefuehrt."""
     da = {(repo_teil(e["id"]), ot.norm(e["path"])): e for e in eintraege if e.get("hostId") == "local"}
     ids = {e["id"] for e in da.values()}
     aufrufe, vorhanden, ohne_eltern, weg = [], [], [], []
+
+    def finde(repo_id, pfad, gemerkt):
+        """(Eintrag oder None, mehrdeutig). `gemerkt`: die Id stammt aus dem Journal, nicht vom bewegten Repo."""
+        eintrag = da.get((repo_id, ot.norm(pfad)))
+        if eintrag is not None or bestand is None or not gemerkt:
+            return eintrag, False
+        andere = [e for (r, p), e in da.items()
+                  if p == ot.norm(pfad) and r != quell_repo and not bestand.versteckt(r)]
+        return (andere[0], False) if len(andere) == 1 else (None, len(andere) > 1)
+
+    def erwartet(repo_id, pfad):
+        return bestand is not None and bestand.kommt(repo_id, pfad)
+
     for w in vorher:
         pfad = umgesetzt(w["pfad"], u, u.ziel)
         if eintraege and not os.path.isdir(pfad):       # Baum inzwischen entfernt
             continue
         repo = w["repo"] or neues_repo
-        eintrag = da.get((repo, ot.norm(pfad)))
-        if eintraege and eintrag is None and w["repo"]:
+        eintrag, mehrdeutig = finde(repo, pfad, w["repo"] is not None)
+        if bestand is not None and eintrag is None and not mehrdeutig and not erwartet(repo, pfad):
             weg.append((pfad, w))
             continue
         ist = eintrag or {}
@@ -2102,13 +2197,14 @@ def orca_angaben(eintraege, u, vorher, neues_repo, nur_luecken=False, quell_repo
             schalter += ["--display-name", w["displayName"]]
         if w["eltern"]:
             eltern_repo, eltern_pfad = w["eltern_repo"] or neues_repo, umgesetzt(w["eltern"], u, u.ziel)
-            eltern = da.get((eltern_repo, ot.norm(eltern_pfad)))
+            eltern, eltern_offen = finde(eltern_repo, eltern_pfad, w["eltern_repo"] is not None)
             eltern_id = eltern["id"] if eltern else "%s::%s" % (eltern_repo, eltern_pfad)
             haelt = ist.get("parentWorktreeId")
             neuer = nur_luecken and haelt in ids and repo_teil(haelt) != quell_repo
             if haelt != eltern_id and not neuer:
                 # Fehlt auch der Eintrag selbst, ist Orca nur noch nicht so weit: der Verweis bleibt offen.
-                if eltern is None and eintrag is not None:
+                if (eltern is None and eintrag is not None and not eltern_offen
+                        and not erwartet(eltern_repo, eltern_pfad)):
                     ohne_eltern.append((eltern_pfad, pfad))
                 else:
                     schalter += ["--parent-worktree", "id:" + eltern_id]
@@ -2128,18 +2224,24 @@ class OrcaOffen(Vorbedingung):
 
 
 def ziehe_angaben_nach(naht, u, vorher, neues_repo, nur_luecken, quell_repo):
-    """Nur Fehlendes und Abweichendes setzen, dann gegenlesen. Neue Eintraege stehen erst mit Verzug da;
-    ein Eltern-Eintrag oder ein Eintrag eines anderen Repos, der auch nach der letzten Lesung fehlt, haelt den
-    Schritt nicht offen."""
+    """Nur Fehlendes und Abweichendes setzen, dann gegenlesen. Neue Eintraege stehen erst mit Verzug da: was
+    Orca noch einliest, wird bis `ORCA_EINLESEN_S` erwartet und haelt danach den Schritt offen. Was Git oder
+    Orca nicht mehr kennt, ist nach `ORCA_LESUNGEN` Lesungen nur ein Hinweis."""
     if not vorher:
         return
 
     def lies():
-        return orca_angaben(lies_orca(naht, (u.quelle, u.ziel)), u, vorher, neues_repo, nur_luecken, quell_repo)
+        return orca_angaben(lies_orca(naht, (u.quelle, u.ziel)), u, vorher, neues_repo, nur_luecken, quell_repo,
+                            Bestand(naht))
 
-    for lesung in range(1, ORCA_LESUNGEN + 1):
+    ende, lesung = time.monotonic() + ORCA_EINLESEN_S, 0
+    while True:
+        lesung += 1
         aufrufe, vorhanden, ohne_eltern, weg = lies()
-        if (all(vorhanden) and not ohne_eltern and not weg) or lesung == ORCA_LESUNGEN:
+        if all(vorhanden):
+            if (not ohne_eltern and not weg) or lesung >= ORCA_LESUNGEN:
+                break
+        elif time.monotonic() >= ende:
             break
         time.sleep(ORCA_PAUSE_S)
     for aufruf, setzbar in zip(aufrufe, vorhanden):
@@ -2283,7 +2385,8 @@ def ziehe_grundkopie(naht, u, trees, bekannt, schliessen=False, bestaetigt=()):
             grund = str(exc)
         lage, griff = orca_nicht_bereit()
         sag("%s (%s) | Handgriff: %s, dann %s"
-            % (lage, grund, griff, befehl_umbenennen(u.projekt, u.nach, bekannt, schliessen)), sys.stderr)
+            % (lage, grund, griff, befehl_umbenennen(u.projekt, u.nach, bekannt, schliessen, bestaetigt)),
+            sys.stderr)
         return False
 
     begonnen, geschlossen, orca_da = False, False, True
@@ -2364,13 +2467,13 @@ def ziehe_grundkopie(naht, u, trees, bekannt, schliessen=False, bestaetigt=()):
                 sys.stderr)
         for zeile in ersatz_befehle(u, schritt, j["versteckt"], ids, angaben):
             sag("Ersatz:  %s" % zeile, sys.stderr)
-        zeige_wege(u.projekt, u.nach, bekannt, schliessen)
+        zeige_wege(u.projekt, u.nach, bekannt, schliessen, bestaetigt)
         return 1 if begonnen else 2
     return 0
 
 
-def zeige_wege(projekt, nach, bekannt, schliessen=False):
-    sag("weiter:  %s" % befehl_umbenennen(projekt, nach, bekannt, schliessen), sys.stderr)
+def zeige_wege(projekt, nach, bekannt, schliessen=False, bestaetigt=()):
+    sag("weiter:  %s" % befehl_umbenennen(projekt, nach, bekannt, schliessen, bestaetigt), sys.stderr)
     sag("zurueck: %s" % befehl_umbenennen(projekt, ANDERS[nach], bekannt, schliessen), sys.stderr)
 
 
@@ -2412,7 +2515,7 @@ def umbenennen(naht, projekt, nach, bekannt, ja_echt, schliessen=False, bestaeti
 def _umbenennen(naht, projekt, nach, bekannt, ja_echt, schliessen, bestaetigt):
     def abbruch(grund):
         sag("ABBRUCH %s, nichts geaendert: %s" % (projekt, grund), sys.stderr)
-        zeige_wege(projekt, nach, bekannt, schliessen)
+        zeige_wege(projekt, nach, bekannt, schliessen, bestaetigt)
         return 2
 
     try:
@@ -2437,7 +2540,8 @@ def _umbenennen(naht, projekt, nach, bekannt, ja_echt, schliessen, bestaetigt):
             sag("%s: Grund: %s" % (projekt, grund), sys.stderr)
         return abbruch("%d Bedingungen nicht erfuellt" % len(gruende))
     if not ja_echt:
-        sag("VORSCHAU, nichts veraendert. Ausfuehren: %s" % befehl_umbenennen(projekt, nach, bekannt, schliessen))
+        sag("VORSCHAU, nichts veraendert. Ausfuehren: %s"
+            % befehl_umbenennen(projekt, nach, bekannt, schliessen, bestaetigt))
         return 0
     ergebnis = ziehe_grundkopie(naht, u, trees, bekannt, schliessen, bestaetigt)
     if ergebnis == 0:
@@ -2485,7 +2589,7 @@ def main(argv=None, naht=None) -> int:
     naht = Lokal(ot.Naht() if naht is None else naht)
     if a.befehl == "umbenennen":
         return umbenennen(naht, a.projekt, a.nach, a.bekannt, a.ja_echt, a.orca_schliessen,
-                          a.abweichung_bestaetigt)
+                          [n.removeprefix("./") for n in a.abweichung_bestaetigt])
     if a.befehl == "verschieben":
         return verschieben(naht, a.ticket, a.nach, a.ja_echt)
     if a.befehl in ("umstellen", "zurueck"):
