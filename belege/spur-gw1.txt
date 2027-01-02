@@ -776,3 +776,5 @@
 01:10:16 5900 > tests/test_verteiler.py::test_langer_pfad_in_der_vorgabe_kopie
 01:10:26 5900 < tests/test_verteiler.py::test_langer_pfad_in_der_vorgabe_kopie
 01:10:26 5900 > tests/test_verteiler.py::test_beendeter_auftrag_blockiert_keinen_neuen[fertig]
+01:10:36 5900 < tests/test_verteiler.py::test_beendeter_auftrag_blockiert_keinen_neuen[fertig]
+01:10:36 5900 > tests/test_verteiler.py::test_beendeter_auftrag_blockiert_keinen_neuen[abgebrochen]
