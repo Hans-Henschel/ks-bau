@@ -47,3 +47,4 @@
    weg (4064, 8316, 'python.exe', 'running', 4, 0, 3)
    weg (3584, 6168, 'firefox.exe', 'running', 10, 0, 4)
    weg (6168, 2704, 'default-browser-agent.exe', 'running', 7, 0, 4)
+01:18:51 cpu=98.5 frei_mb=12589 swap%=0.0 n=159 runner={'Runner.Listener.exe': (1488, 'running', 1), 'Runner.Worker.exe': (2312, 'running', 6)}

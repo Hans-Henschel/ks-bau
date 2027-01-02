@@ -536,3 +536,7 @@
 01:18:26 1728 > tests/test_verteiler.py::test_jeder_zustandswechsel_haelt_ein_offenes_ende_fest[wiedereinstieg]
 01:18:39 1728 < tests/test_verteiler.py::test_jeder_zustandswechsel_haelt_ein_offenes_ende_fest[wiedereinstieg]
 01:18:39 1728 > tests/test_verteiler.py::test_jeder_zustandswechsel_haelt_ein_offenes_ende_fest[wiederholung_403]
+01:18:44 1728 < tests/test_verteiler.py::test_jeder_zustandswechsel_haelt_ein_offenes_ende_fest[wiederholung_403]
+01:18:44 1728 > tests/test_verteiler.py::test_jeder_zustandswechsel_haelt_ein_offenes_ende_fest[wiederholung_fehler]
+01:18:50 1728 < tests/test_verteiler.py::test_jeder_zustandswechsel_haelt_ein_offenes_ende_fest[wiederholung_fehler]
+01:18:50 1728 > tests/test_verteiler.py::test_jeder_zustandswechsel_haelt_ein_offenes_ende_fest[beendet_lost]
