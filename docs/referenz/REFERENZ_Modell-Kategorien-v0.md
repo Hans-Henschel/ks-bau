@@ -278,6 +278,8 @@ haelt ihre feste Wahl mit dieser Dokumentation gleich (#5536).
 | zweck | fundstelle | cli | model |
 |-------|------------|-----|-------|
 | Ereignis-Abgleich | scripts/ereignis.py:ABGLEICH_MODELL | claude | claude-haiku-5-5 |
+| Ideen-Auswertung | tools/ideen_eingang/einstellung.json:auswertung_modell | claude | claude-haiku-5-5 |
+| Regelwirkungs-Messung (alle Provider) | scripts/bench/regelwirkung/promptfooconfig.yaml:providers/config.modell | claude | claude-haiku-5-5 |
 | Bestands-Review | scripts/bench/review/review_bench.py:FULL/gpt-5.6-sol | codex | gpt-5.6-sol |
 | Bestands-Review | scripts/bench/review/review_bench.py:FULL/gpt-5.6-terra | codex | gpt-5.6-terra |
 | Bestands-Review | scripts/bench/review/review_bench.py:FULL/gpt-5.6-luna | codex | gpt-5.6-luna |

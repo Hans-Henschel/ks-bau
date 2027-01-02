@@ -7,6 +7,9 @@ import pytest
 import cli_adapter as ca
 import modellkarte as mk
 import verteiler
+from test_verteiler import welt as _transport_welt
+
+transport_welt = _transport_welt
 
 
 class StartGrenze(Exception):
@@ -48,6 +51,11 @@ def test_direktstart_ohne_freigabe_abgewiesen(welt, capsys, monkeypatch):
     assert ca.cmd_run(args(freigabe_ausnahme="Messung")) == ca.EX_USAGE
     assert "Karte fehlt" in capsys.readouterr().err
     # Auch die fruehe Alias-Aufloesung darf keinen Karten-Traceback ausloesen.
+    def trace(fn, a):
+        assert a.model == "haiku", "Unlesbare Karte laesst den Namen unveraendert"
+        assert not any(n.startswith("_startname_") for n in vars(a))
+        return fn(a)
+    monkeypatch.setattr(ca, "_mit_trace", trace)
     assert ca.main(["run", "--cli", "claude", "--model", "haiku",
                     "--prompt-file", "nicht-gelesen.txt", "--lauf-rolle", "helfer"]) == ca.EX_USAGE
     assert "Freigabe-Riegel" in capsys.readouterr().err
@@ -70,12 +78,10 @@ def test_papier_helfer_bleibt_offen(welt, monkeypatch):
         gesehen.append((a.model, ca._trace_felder(a, mit_kontingent=False)["model"]))
         return fn(a)
     monkeypatch.setattr(ca, "_mit_trace", trace)
-    vorher = len(gelesen)
     with pytest.raises(StartGrenze):
         ca.main(["run", "--cli", "claude", "--model", "haiku",
                  "--prompt-file", "nicht-gelesen.txt", "--helfer-lauf"])
     assert gesehen == [("claude-haiku-5-5", "claude-haiku-5-5")]
-    assert len(gelesen) == vorher + 1, "Alias vor Mitschrift und Riegel teilen eine Karte"
 
 
 def test_messung_nur_mit_grund(welt, capsys):
@@ -102,7 +108,7 @@ def test_ausnahme_oeffnet_keine_pruef_rolle(welt):
         ca.cmd_run(args(model="opus", lauf_rolle="pruefer-audit", claude_code_review=True))
 
 
-def test_verteilter_lauf_prueft_vor_dem_absenden(welt, monkeypatch):
+def test_verteilter_lauf_prueft_vor_dem_absenden(transport_welt, welt, monkeypatch):
     args, _, _ = welt
     aufrufe = []
     monkeypatch.setattr(verteiler, "aktiv", lambda: aufrufe.append("aktiv") or True)
@@ -113,6 +119,50 @@ def test_verteilter_lauf_prueft_vor_dem_absenden(welt, monkeypatch):
     befehl = ca._verteiler_befehl(a, Path.cwd())
     assert befehl[befehl.index("--freigabe-ausnahme") + 1] == "Messzweck"
     assert "--freigabe-ausnahme" in verteiler.MITSCHRIFT_ARGUMENTE
+
+    # Echter Eingang und packen(): Alias darf weder Parser noch Identitaet brechen.
+    # Nur die Transport-/Modellgrenze ersetzen; keine Worker oder Modelle starten.
+    monkeypatch.delenv("KS_FAKE_CLI", raising=False)
+    ticket = transport_welt["ticket"]
+    monkeypatch.setattr(verteiler, "ROOT", transport_welt["klon"])
+    monkeypatch.setattr(verteiler, "verteiler_ticket", lambda _: ticket)
+    monkeypatch.setattr(verteiler, "projekt_ticket", lambda *a: False)
+    prompt = ticket / "prompt.txt"
+    prompt.write_text("Papier zusammenfassen", encoding="utf-8")
+    befehle, akten, worker, interne = [], [], [], []
+    def vertreten(argv, **kwargs):
+        befehle.append(argv)
+        akten.append(verteiler.packen(argv, ticket_ordner=kwargs["ticket_ordner"]))
+        return 0, "", ""
+    monkeypatch.setattr(verteiler, "vertreten", vertreten)
+    def trace(fn, a):
+        interne.append([n for n in vars(a) if n.startswith("_startname_")])
+        # Auch kuenftige interne Werte duerfen nie Worker-Schalter werden.
+        a._intern = "nicht transportieren"
+        return fn(a)
+    monkeypatch.setattr(ca, "_mit_trace", trace)
+    for modell, ausnahme in (("haiku", None), ("claude-haiku-5-5", None),
+                            ("haiku", "Messzweck"), ("claude-haiku-5-5", "Messzweck")):
+        argv = ["run", "--cli", "claude", "--model", modell,
+                "--prompt-file", str(prompt), "--helfer-lauf"]
+        if ausnahme:
+            argv += ["--freigabe-ausnahme", ausnahme]
+        assert ca.main(argv) == 0
+        befehl = befehle[-1]
+        assert befehl[befehl.index("--model") + 1] == "claude-haiku-5-5"
+        assert not any(s.startswith("---") for s in befehl)
+        assert ("--freigabe-ausnahme" in befehl) == bool(ausnahme)
+        if ausnahme:
+            assert befehl[befehl.index("--freigabe-ausnahme") + 1] == ausnahme
+        # main baut den echten run-Parser; an der Trace-Grenze vor Modellstart halten.
+        with monkeypatch.context() as mp:
+            mp.setattr(ca, "_mit_trace", lambda fn, a: worker.append(a) or 0)
+            assert ca.main(befehl[2:]) == 0
+        assert worker[-1].model == "claude-haiku-5-5"
+        assert worker[-1].freigabe_ausnahme == ausnahme
+    assert interne == [[], [], [], []]
+    assert len({a["auftrag"] for a in akten}) == 1
+    assert len({a["fingerabdruck"] for a in akten}) == 1
 
 
 def test_aufrufer_nennen_ihren_grund(welt, monkeypatch):

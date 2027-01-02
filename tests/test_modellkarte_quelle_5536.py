@@ -513,6 +513,15 @@ def test_feste_einzweck_modelle_stehen_in_der_karte(monkeypatch, tmp_path):
                 if cli == "opencode" and not datei.endswith("/review_bench.py"):
                     namen.append((f"/{label}/T2", model + "#high"))
             erwartet.extend((f"scripts/{datei}:FULL{suffix}", cli, m) for suffix, m in namen)
+    einstellung = json.loads((ROOT / "tools/ideen_eingang/einstellung.json").read_text(encoding="utf-8"))
+    erwartet.append(("tools/ideen_eingang/einstellung.json:auswertung_modell",
+                     "claude", einstellung["auswertung_modell"]))
+    import yaml
+    config = yaml.safe_load((ROOT / "scripts/bench/regelwirkung/promptfooconfig.yaml").read_text(encoding="utf-8"))
+    # Alle Provider teilen heute ein Modell; die eine Karten-Zeile deckt jeden ab.
+    for model in {p["config"]["modell"] for p in config["providers"]}:
+        erwartet.append(("scripts/bench/regelwirkung/promptfooconfig.yaml:providers/config.modell",
+                         "claude", model))
     saetze = mk.einzweck_modelle()
     assert all(s["zweck"] for s in saetze)
     assert {(s["fundstelle"], s["cli"], s["model"]) for s in saetze} == set(erwartet)

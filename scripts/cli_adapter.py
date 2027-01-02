@@ -6254,7 +6254,7 @@ def _verteiler_befehl(args, ticket):
     if getattr(args, "workspace_root", None) is None and "REPO_ROOT" in os.environ:
         argv.extend(["--workspace-root", os.environ["REPO_ROOT"]])
     for name, wert in vars(args).items():
-        if name == "cmd" or wert is None or wert is False:
+        if name == "cmd" or name.startswith("_") or wert is None or wert is False:
             continue
         schalter = "--" + name.replace("_", "-")
         if wert is True:
@@ -6307,14 +6307,10 @@ def cmd_run(args):
             rolle = "helfer" if getattr(args, "helfer_lauf", False) else "bauer"
         ausnahme = getattr(args, "freigabe_ausnahme", None)
         try:
-            kartenfehler = getattr(args, "_startname_kartenfehler", None)
-            if kartenfehler is not None:
-                raise kartenfehler
             urteil = modellkarte.darf_starten(
                 rolle, args.cli, args.model,
                 claude_code_review=getattr(args, "claude_code_review", False),
-                freigabe_ausnahme=ausnahme,
-                karte=getattr(args, "_startname_karte", None))
+                freigabe_ausnahme=ausnahme)
         except (modellkarte.ModellkarteError, OSError, UnicodeError) as exc:
             sys.stderr.write(f"FEHLER (Freigabe-Riegel): Rolle {rolle}, Modell "
                              f"{args.cli}/{args.model}: Modellkarte unlesbar: {exc}; "
@@ -7584,11 +7580,9 @@ def _startname_setzen(args):
             and not os.environ.get("KS_FAKE_CLI")):
         import modellkarte
         try:
-            args._startname_karte = modellkarte.kategorie_quelle()
-            args.model = modellkarte.agent_alias(args.model, karte=args._startname_karte)
-        except (modellkarte.ModellkarteError, OSError, UnicodeError) as exc:
-            # Die benannte Ablehnung gehoert in den Riegel, nicht vor die Huelle.
-            args._startname_kartenfehler = exc
+            args.model = modellkarte.agent_alias(args.model)
+        except (modellkarte.ModellkarteError, OSError, UnicodeError):
+            # Name bleibt stehen; der Riegel liest selbst und lehnt benannt ab.
             return
     aufgabe = getattr(args, "aufgabe", None)
     grund: str | None = model_registry.startgrund(args.model, aufgabe=aufgabe)
