@@ -240,9 +240,13 @@
             "Read(*.key)",
             "Read(**/*.key)",
             "Read(//g/config.txt)",
-            "Read(~/.pi/agent/auth.json)"
+            "Read(~/.pi/agent/auth.json)",
+            "Read(~/.codex/auth.json)",
+            "Read(~/.claude/.credentials.json)",
+            "Read(~/AppData/Roaming/orca/claude-profiles/*/home/.credentials.json)",
+            "Read(~/AppData/Roaming/GitHub CLI/hosts.yml)"
           ],
-          "zusatz": "acht Einträge, erzeugt aus `scripts/hooks/deny_policy.json`"
+          "zusatz": "zwölf Einträge, erzeugt aus `scripts/hooks/deny_policy.json`"
         },
         {
           "marke": "Haken andere",
@@ -277,11 +281,13 @@
         }
       ],
       "melder": [],
-      "luecke": "in Claude, OpenCode und Antigravity nur das Lese-Werkzeug, nicht die Shell; Codex ohne Schutz; übrige Anmeldungen, SSH, AWS, Azure fehlen; Ausgeben, Weitergeben und Konto anlegen erkennt nichts; ob die Haken der anderen Werkzeuge auf jedem Rechner eingehängt sind, ist ungeprüft (Codex liest sie aus der Benutzer-Datei)",
+      "luecke": "in Claude Lese-Werkzeug und einfache Shell-Befehle wie `cat`, nicht Programm-Code, der die Datei selbst öffnet; in OpenCode und Antigravity nur das Lese-Werkzeug, nicht die Shell; in der Pi-Shell nur ausgeschriebene Pfade (auch mit `~`), nicht Variablen wie `$HOME` oder `$env:APPDATA`, nicht Platzhalter, nicht ein vorheriges `cd` in den Ordner, nicht Befehle in Backticks und nicht Pfade mit maskiertem Leerzeichen oder nur teilweise in Anführungszeichen; Codex ohne Schutz (Haken auf dem Bau-Rechner geparkt, Auslöser: erste Codex-Ticket-Sitzung dort, Review 2027-02-01); SSH, AWS, Azure, `opencode.db` und Anmeldungen weiterer Programme bewusst nicht gesperrt (Entscheid 2027-01-01); Ausgeben, Weitergeben und Konto anlegen erkennt nichts; ob die Haken der anderen Werkzeuge auf jedem Rechner eingehängt sind, ist ungeprüft (Codex liest sie aus der Benutzer-Datei)",
       "tests": [
         "tests/test_mainfolder.py",
         "tests/test_vortest_hook.py",
-        "tests/test_pi_gate_adapter_shell.py"
+        "tests/test_pi_gate_adapter_shell.py",
+        "tests/test_agy_hooks_e712d.py",
+        "scripts/hooks/tests/test_generate_deny_policy.sh"
       ],
       "saetze": [
         "b0be386045d4",
@@ -2129,6 +2135,10 @@
     {"werkzeug": "read", "muster": "*.key", "gehoert_zu": "zugangsdaten-nicht-anfassen"},
     {"werkzeug": "read", "muster": "G:/config.txt", "gehoert_zu": "zugangsdaten-nicht-anfassen"},
     {"werkzeug": "read", "muster": "~/.pi/agent/auth.json", "gehoert_zu": "zugangsdaten-nicht-anfassen"},
+    {"werkzeug": "read", "muster": "~/.codex/auth.json", "gehoert_zu": "zugangsdaten-nicht-anfassen"},
+    {"werkzeug": "read", "muster": "~/.claude/.credentials.json", "gehoert_zu": "zugangsdaten-nicht-anfassen"},
+    {"werkzeug": "read", "muster": "~/AppData/Roaming/orca/claude-profiles/*/home/.credentials.json", "gehoert_zu": "zugangsdaten-nicht-anfassen"},
+    {"werkzeug": "read", "muster": "~/AppData/Roaming/GitHub CLI/hosts.yml", "gehoert_zu": "zugangsdaten-nicht-anfassen"},
     {"werkzeug": "edit", "muster": "*/Bau_System/*", "gehoert_zu": "hauptordner-hand-edit"},
     {"werkzeug": "edit", "muster": "*/kalter-stern/_haupt/*", "gehoert_zu": "hauptordner-hand-edit"},
     {"werkzeug": "edit", "muster": "*/ks-bau/_haupt/*", "gehoert_zu": "hauptordner-hand-edit"},

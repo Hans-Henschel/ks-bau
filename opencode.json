@@ -36,7 +36,11 @@
       "*.env.defaults": "allow",
       "*.key": "deny",
       "G:/config.txt": "deny",
-      "~/.pi/agent/auth.json": "deny"
+      "~/.pi/agent/auth.json": "deny",
+      "~/.codex/auth.json": "deny",
+      "~/.claude/.credentials.json": "deny",
+      "~/AppData/Roaming/orca/claude-profiles/*/home/.credentials.json": "deny",
+      "~/AppData/Roaming/GitHub CLI/hosts.yml": "deny"
     },
     "bash": {
       "*": "allow",

@@ -114,6 +114,9 @@ expect = re.compile(r"^(?:" + "|".join(alts) + r")$", re.IGNORECASE)
 assert secret._SECRET_NAME.pattern == expect.pattern, "secret.py-Muster weicht von deny_policy.json ab"
 assert secret._is_secret("G:/config.txt") is True
 assert secret._is_secret(".env.example") is False
+# W12-D3 (#6038): Anmelde-Ort von Codex gesperrt, harmlose Nachbar-Datei frei (Entscheid 2027-01-01).
+assert secret._is_secret("~/.codex/auth.json") is True
+assert secret._is_secret("~/.codex/config.toml") is False
 EOF
 gt_note_result $? "secret.py laedt Muster 1:1 aus deny_policy.json"
 
