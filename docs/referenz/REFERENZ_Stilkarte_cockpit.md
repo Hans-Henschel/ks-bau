@@ -1,39 +1,41 @@
 # Stilkarte · Cockpit
 
 ## Zweck
-Stand und Aufgaben auf einen Blick; Einzelheiten erreichbar, Eingaben korrigierbar.
+Stand/Aufgaben im Blick; Details erreichbar, Eingaben korrigierbar.
 
 ## Farben
-Entwurf A — Wert → Einsatz:
-- #0a0e14 Hintergrund · #121820 Tafel · #161e28 Eingabebereich
-- #243040 Trennung · #1b2531 leise Trennung · #1d2733 Balkengrund
-- #d5dde7 Text · #8fa0b4 Nebeninfo · #6cb0ff Verweis
-- #5aa9ff Hauptaktion/Fokus · #3fcf6e positive Änderung · #f0b43c offen · #ff7d78 Fehler
-- #0e141b Feld · #5d6f85 Feldrand · #f2f6fa Kennzahl · #08111d Hauptknopftext
-- #f0b43c66 Hinweisrand · #22303f Rückmeldung / #3d5167 Rand · #eef3f8 Meldung · #8cc4ff Rücknahme
+Wert → Einsatz:
+- bg #0a0e14 Hintergrund · panel #121820 Tafel · panel2 #161e28 Eingabebereich
+- line #243040 Trennung · soft #1b2531 leise Trennung · track #1d2733 Balkengrund
+- text #d5dde7 Text · muted #8fa0b4 Nebeninfo · link #6cb0ff Verweis
+- info #5aa9ff Aktion/Fokus · ok #3fcf6e Erfolg · warn #f0b43c offen · bad #ff7d78 Fehler
+- feld #0e141b Feld · rand #5d6f85 Feldrand · #f2f6fa Kennzahl · #08111d Hauptknopftext
+- #f0b43c66 Hinweisrand · #22303f Rückmeldung/#3d5167 Rand · #eef3f8 Meldung · #8cc4ff Rücknahme
 
-Für Neues: muted/bad aus A statt #8394a8/#ff5d57 der Startseite; deren CSS bleibt unverändert.
-`body`: Verlauf oben links, `radial-gradient(1200px 500px at 10% -10%,#14203a 0,transparent 60%)` über Hintergrund.
+Neues: muted/bad aus A statt #8394a8/#ff5d57 der Startseite; deren CSS bleibt unverändert.
+`body`: `radial-gradient(1200px 500px at 10% -10%,#14203a 0,transparent 60%)` über Hintergrund.
 
 ## Schrift und Maße
 Inter, „Segoe UI“, system-ui, sans-serif; tabellarische Ziffern.
 A: Text 14px/1,5; Nebeninfo 12,5px; Zeilentitel 15px/600; Abschnitt 16px/600; Kennzahl 60px/1,1/650.
-Rahmen max. 1080px, seitlich 24px; oben 32px Abstand; Zeilen ≥44px, Spaltabstand 18px.
+Rahmen ≤1080px, seitlich 24px, oben innen 10px; unter Kopf 26px, unter Kopfzone 28px.
 Tafel: Radius 12px, Rand 1px; Eingabebereich: Radius 10px, innen 14px/16px.
 
 ## Bausteine
-- Kopf: „← Zur Übersicht“, Bereich/Seitenname, „Alle Seiten“, Nachbarn, Stand; Kennzahlen vor Liste. Nachbarreiter (`.kopf nav span`): Pillen, aktiv blau umrandet.
-- Liste: Suche, Reihenfolge, Ansicht; Gruppen anfangs offen; Volltexte einzeln/alle auf/zu. Umsortieren erhält Suche und offene Einträge.
+- Kopf: „← Zur Übersicht“, Bereich/Seitenname, „Alle Seiten“, Nachbarn, Stand.
+- Nachbarn `.dk-nachbarn a`: Rand 1px var(--line), Radius 20px, innen 3px/11px, 11,5px var(--muted); aktiv Text/Rand var(--info), Fläche rgba(90,169,255,.12).
+- A-Kopfzone `.a-oben`: links Kennzahl, rechts offener Hinweis (Frage/Handlung, Warnrand); `minmax(300px,5fr) 7fr`, Spalt 32px; darunter Liste.
+- Liste: Suche, Reihenfolge, Ansicht; Gruppen offen; Volltexte einzeln/alle auf/zu; Sortieren erhält Suche/offene Einträge.
 - Kurzzeile: aktuelle Kurzfassung, sonst Rohtext mit „Rohtext“/„Kurzfassung veraltet“; Volltext auf Klick.
-- Volltext: in Zeile aufklappbar oder `fenster-rahmen`: Titel, Kurztext, klappbarer Langtext, Schließen.
-- Tafel: ruhige Fläche; Zeile mit Name, Balken, Wert, Aktion; Eingabe darunter.
-- Knöpfe: Haupt blau, Höhe ≥36px, innen 6px/14px, Radius 8px; leise Nebenfarbe, ≥32px, 4px/8px, Radius 6px.
-- Feld: Höhe 36px, Radius 8px, Rand 1px; Zahlen rechts, Zahlenfeld 112px breit; Fokus blau, Fehler rot mit Text.
-- Offener Hinweis: über Liste, Frage und Handlung zusammen, Warnrand.
-- Rückmeldung: unten „Rückgängig“, Änderung an Kennzahl, frühere Eingaben klappbar.
+- Volltext: klappbar oder `fenster-rahmen`: Titel, Kurztext, klappbarer Langtext, Schließen.
+- Tafelzeile `.zeile`: Name/Balken/Wert/Aktion, `200px 1fr 116px 112px`, Spalt 18px, ≥44px hoch; 8px-Balken; Eingabe darunter.
+- Schmal: ≤820px Kopfzone einspaltig, Spalt 24px; ≤600px Zeile `1fr auto 104px`, Spalt 8px, Balken darunter über volle Breite.
+- Knöpfe Haupt/leise: blau/Nebenfarbe, ≥36px/≥32px hoch; innen 6px/14px und 4px/8px; Radien 8px/6px.
+- Feld: 36px hoch, Radius 8px, Rand 1px; Zahlen rechts, Breite 112px (≤600px: 104px); Fokus blau, Fehler rot mit Text.
+- Rückmeldung: „Rückgängig“ unten, Kennzahländerung, frühere Eingaben klappbar.
 
 ## So nicht
-Keine Textwand, Farbe ohne Bedeutungshilfe, gleichlautenden Hauptaktionen oder Kürzung ohne Volltextzugang. B/C nicht gewählt.
+Keine Textwand oder Kürzung ohne Volltext.
 
 ## Herkunft der Wahl
-Der Bauherr: A, 2026-12-31; Cockpit-Vorhaben: `ENTWURF_W16_abo_eingabe.html` + `_a.png`; W14 E2/Kurzzeile. Bestand: `glance.yml` (detail-kopf/-liste, fenster-rahmen), `cockpit.css`, `abo_eingabe.css`.
+Bauherr: A, 2026-12-31. Quellen: Bild im Papier-Ordner, W16 A, W14 E2/Kurzzeile, Cockpit-Dateien.

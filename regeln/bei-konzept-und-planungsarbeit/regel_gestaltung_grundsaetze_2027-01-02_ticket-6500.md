@@ -21,7 +21,7 @@ Bei neuen oder geänderten Oberflächen dienen diese Grundsätze als Orientierun
 6. Farbe trägt eine wiederkehrende Bedeutung, die zusätzlich als Wort, Zeichen oder Form erkennbar ist.
 7. Gleiche Dinge sehen über die Oberflächen hinweg gleich aus.
 
-**Anwendung:** Im Regelfall leiten die Grundsätze neue Seiten, Fenster, Spielbildschirme und Änderungen daran, auch Kleinkram ohne eigenen Entwurf; Chat-Antworten und tägliche Inhalte ohne neuen Aufbau haben eigene Regeln.
+**Anwendung:** Im Regelfall leiten die Grundsätze neue Seiten, Fenster, Spielbildschirme und Änderungen daran, auch Kleinkram ohne eigenen Entwurf; Chat-Antworten haben eigene Regeln; tägliche Inhalte ohne neuen Aufbau gehören nicht dazu.
 
 **Stil je Projekt:** Die Stilkarte unter `docs/referenz/REFERENZ_Stilkarte_<projekt>.md` trägt Farben, Schrift, Maße und Bausteine aus gewählten Bildern; `regeln/vorlage_stilkarte.md` liefert das Gerüst, die Cockpit-Karte das erste Beispiel.
 Sie dient Menschen und Entwurfs-Helfern, nicht einem Werkzeug als Eingabe.
