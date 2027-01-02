@@ -118,3 +118,5 @@
 00:59:49 8412 > tests/test_verteiler.py::test_alte_zuweisung_neben_uebernommenem_ergebnis_bleibt_gemerkt[running]
 00:59:59 8412 < tests/test_verteiler.py::test_alte_zuweisung_neben_uebernommenem_ergebnis_bleibt_gemerkt[running]
 00:59:59 8412 > tests/test_verteiler.py::test_alte_zuweisung_neben_uebernommenem_ergebnis_bleibt_gemerkt[stumm]
+01:00:10 8412 < tests/test_verteiler.py::test_alte_zuweisung_neben_uebernommenem_ergebnis_bleibt_gemerkt[stumm]
+01:00:10 8412 > tests/test_verteiler.py::test_alte_zuweisung_neben_uebernommenem_ergebnis_bleibt_gemerkt[beendet]
