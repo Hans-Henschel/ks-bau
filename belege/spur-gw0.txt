@@ -584,3 +584,7 @@
 01:10:12 8384 > tests/test_verteiler.py::test_packen_frischt_den_echten_index_nicht_auf[False]
 01:10:14 8384 < tests/test_verteiler.py::test_packen_frischt_den_echten_index_nicht_auf[False]
 01:10:15 8384 > tests/test_verteiler.py::test_packen_frischt_den_echten_index_nicht_auf[True]
+01:10:17 8384 < tests/test_verteiler.py::test_packen_frischt_den_echten_index_nicht_auf[True]
+01:10:17 8384 > tests/test_verteiler.py::test_programmstarts_ohne_sichtbares_fenster
+01:10:24 8384 < tests/test_verteiler.py::test_programmstarts_ohne_sichtbares_fenster
+01:10:24 8384 > tests/test_verteiler.py::test_rundlauf_neu_geloescht_umlaut
