@@ -22,6 +22,7 @@
       "ToolSearch",
       "Read(@@{BOT_ORT_RECHTE}/@@{BOT_HAUPT_ORDNER}/**)",
       "Read(@@{BOT_ORT_RECHTE}/ks-bau-installiert/**)",
+      "Read(@@{IDEEN_EINGANG_RECHTE}/**)",
       "Bash(git -C @@{BOT_ORT_BASH}/@@{BOT_HAUPT_ORDNER} log:*)",
       "Bash(git -C @@{BOT_ORT_BASH}/@@{BOT_HAUPT_ORDNER} show:*)",
       "Bash(git -C @@{BOT_ORT_BASH}/ks-bau-installiert log:*)",
