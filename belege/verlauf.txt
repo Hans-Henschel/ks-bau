@@ -189,3 +189,8 @@
 01:24:01 cpu=100.0 frei_mb=13123 swap%=16.1 n=164 runner={'Runner.Worker.exe': (1412, 'running', 6), 'Runner.Listener.exe': (2020, 'running', 2)}
    weg (4040, 952, 'MsMpEng.exe', 'running', 89, 13, 14)
    weg (2672, 4040, 'DefenderSessionHelper.exe', 'running', 6, 0, 2)
+01:24:08 cpu=95.1 frei_mb=12873 swap%=16.1 n=167 runner={'Runner.Worker.exe': (1412, 'running', 6), 'Runner.Listener.exe': (2020, 'running', 2)}
+   weg (1208, 4040, 'MpCmdRun.exe', 'running', 9, 0, 5)
+   weg (5308, 3756, 'DefenderAiPlatformHost.exe', 'running', 7, 0, 2)
+   weg (1308, 952, 'MsMpEng.exe', 'running', 19, 0, 9)
+   weg (3756, 952, 'MpDefenderCoreService.exe', 'running', 33, 1, 12)
