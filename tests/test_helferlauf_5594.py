@@ -13,7 +13,6 @@ from tests.test_melde_weg_2_4403 import SID, Welt, orca_db
 
 keine_sichtbare_landung = melde.keine_sichtbare_landung     # Autouse-Fixture auch fuer diese Datei
 BLOCKER = "BLOCKER: Der Shell-Befehl wurde gesperrt."
-MARKEN = ["KS_SELBSTLAUF_STILL", "KS_AGY_PRUEFER", "KS_OC_SITZUNG_ART"]
 FELDER = {"zeit", "cwd", "session_id", "ereignis", "schritt", "orca", "orca_anbieter", "umgebungs_chat",
           "transcript_feld", "werkzeug"}
 
@@ -53,13 +52,31 @@ def test_codex_exec_ohne_stille_marke_bleibt_still(tmp_path, monkeypatch, capsys
     assert [z["schritt"] for z in messzeilen(welt)] == [4]
 
 
-def test_agy_pruefer_nur_mit_env_bleibt_still(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("datenbank", ["da", "fehlt"])
+def test_agy_pruefer_feld_still_auch_ohne_datenbank(tmp_path, monkeypatch, capsys, datenbank):
     welt = Welt(tmp_path, monkeypatch)
-    monkeypatch.setenv("KS_AGY_PRUEFER", "1")
-    out1, err = welt.hook(capsys, "Die Prüfung ist durch.")          # ohne Marke: kein Zurueckschicken
-    out2, _ = welt.hook(capsys, BLOCKER)
-    assert still(welt, out1 + out2), err
-    assert "Marke KS_AGY_PRUEFER" in err
+    if datenbank == "fehlt":
+        (welt.appdata / "orca" / "agent-session-domain.db").unlink()
+    out1, err1 = welt.hook(capsys, "Die Prüfung ist durch.", agy_pruefer=True)   # ohne Marke: kein Zurueckschicken
+    out2, err2 = welt.hook(capsys, BLOCKER, agy_pruefer=True)
+    assert still(welt, out1 + out2), err1 + err2
+    monkeypatch.setenv("KS_SELBSTLAUF_STILL", "1")                                # bleibt Umgebungs-Marke
+    out3, err3 = welt.hook(capsys, BLOCKER)
+    assert still(welt, out3), err3
+    for err, marke in ((err2, "KS_AGY_PRUEFER"), (err3, "KS_SELBSTLAUF_STILL")):
+        zeile, = [z for z in err.splitlines() if "Marke %s" % marke in z]
+        assert ("Orca-Datenbank nicht lesbar" in zeile) is (datenbank == "fehlt")
+
+
+@pytest.mark.parametrize("datenbank", ["da", "fehlt"])
+@pytest.mark.parametrize("marke, wert", [("KS_AGY_PRUEFER", "1"), ("KS_OC_SITZUNG_ART", "sub")])
+def test_geerbte_werkzeug_marke_in_fremdem_werkzeug_meldet(tmp_path, monkeypatch, capsys, marke, wert, datenbank):
+    welt = Welt(tmp_path, monkeypatch)
+    if datenbank == "fehlt":
+        (welt.appdata / "orca" / "agent-session-domain.db").unlink()
+    monkeypatch.setenv(marke, wert)                  # geerbt: der Anschluss dieses Werkzeugs gibt kein Feld mit
+    out, err = welt.hook(capsys, BLOCKER)
+    assert out == "" and len(welt.sendungen()) == 1, err
 
 
 def test_schritt5_wird_nur_gemessen_und_sendet(tmp_path, monkeypatch, capsys):
@@ -101,31 +118,47 @@ def test_herkunft_auswertung_falsch_und_leer(tmp_path, monkeypatch, capsys):
     welt.hook(capsys, "ZWISCHENSTAND: x")
     welt.lauf(["--herkunft"], {})
     vorher = capsys.readouterr().out
-    assert "Schritt-5-Treffer: 1" in vorher and "davon falsch: 0" in vorher
+    assert "Schritt-5-Treffer: 1, davon falsch: 0, nicht prüfbar: 0" in vorher
 
     orca_db(welt.appdata, chats=[chat], fruehere=[("chat-1", "claude", SID)])   # Orca kennt sie nachtraeglich
     welt.lauf(["--herkunft"], {})
     nachher = capsys.readouterr().out
-    assert "davon falsch: 1" in nachher
+    assert "Schritt-5-Treffer: 1, davon falsch: 1, nicht prüfbar: 0" in nachher
     assert "Zeitraum:" in nachher and "codex 1" in nachher
-    assert "Codex-Zeilen: 0 mit transcript_feld, 1 ohne" in nachher
+    assert "Codex-Zeilen: transcript_feld ja 0, leer 0, nein 1" in nachher
 
     (welt.appdata / "orca" / "agent-session-domain.db").unlink()
     welt.lauf(["--herkunft"], {})
-    assert "nicht prüfbar: 1" in capsys.readouterr().out
+    assert "Schritt-5-Treffer: 1, davon falsch: 0, nicht prüfbar: 1" in capsys.readouterr().out
+
+
+def test_herkunft_prueft_schritt_3_und_4_nach(tmp_path, monkeypatch, capsys):
+    welt = Welt(tmp_path, monkeypatch)
+    welt.hook(capsys, BLOCKER, session_id="per-marke", agy_pruefer=True)
+    welt.hook(capsys, BLOCKER, session_id="per-transkript", transcript=codex(tmp_path / "r.jsonl", "exec"))
+    welt.lauf(["--herkunft"], {})
+    vorher = capsys.readouterr().out
+    orca_db(welt.appdata, fruehere=[("chat-1", "antigravity", "per-marke"), ("chat-1", "codex", "per-transkript")])
+    welt.lauf(["--herkunft"], {})                                    # Orca kennt beide nachtraeglich
+    nachher = capsys.readouterr().out
+    for schritt in (3, 4):
+        assert "Schritt-%d-Treffer: 1, davon falsch: 0, nicht prüfbar: 0" % schritt in vorher
+        assert "Schritt-%d-Treffer: 1, davon falsch: 1, nicht prüfbar: 0" % schritt in nachher
 
 
 @pytest.mark.parametrize("bekannt", ["jetzt", "frueher"])
-@pytest.mark.parametrize("marke", MARKEN + ["oc_feld", "sdk-cli"])
+@pytest.mark.parametrize("marke", ["KS_SELBSTLAUF_STILL", "agy_feld", "oc_feld", "sdk-cli"])
 def test_orca_bekannter_chat_meldet_trotz_geerbter_marke(tmp_path, monkeypatch, capsys, marke, bekannt):
     welt = Welt(tmp_path, monkeypatch)
     extra, pfad = {}, None
-    if marke == "oc_feld":
+    if marke == "agy_feld":
+        extra = {"agy_pruefer": True}
+    elif marke == "oc_feld":
         extra = {"oc_sitzung_art": "sub"}
     elif marke == "sdk-cli":
         pfad = claude(tmp_path / "t.jsonl", "sdk-cli")
     else:
-        monkeypatch.setenv(marke, "sub" if marke == "KS_OC_SITZUNG_ART" else "1")
+        monkeypatch.setenv(marke, "1")
     out, err = welt.hook(capsys, BLOCKER, transcript=pfad, **extra)      # Kennung unbekannt: still
     assert still(welt, out), err
     if bekannt == "jetzt":
@@ -150,7 +183,7 @@ def test_datenbank_ausfall_meldet_wie_heute(tmp_path, monkeypatch, capsys, zusta
         sperre.execute("BEGIN EXCLUSIVE")
     try:
         with monkeypatch.context() as m:
-            # Nachbesserung Runde 2, Punkt 1: bei unlesbarer Datenbank meldet die AGY-Marke allein (vorher: still).
+            # Eine geerbte AGY-Marke ohne Feld des Anschlusses meldet.
             m.setenv("KS_AGY_PRUEFER", "1")
             out, err = welt.hook(capsys, BLOCKER)
             assert out == "" and len(welt.sendungen()) == 1, err
@@ -179,22 +212,9 @@ def test_meldeweg_worker_sdk_cli_sendet(tmp_path, monkeypatch, capsys, meldeweg,
     assert bool(welt.sendungen() or welt.kommentare()) is gemeldet, err
 
 
-def test_datenbank_unlesbar_agy_marke_allein_meldet(tmp_path, monkeypatch, capsys):
-    welt = Welt(tmp_path, monkeypatch)
-    (welt.appdata / "orca" / "agent-session-domain.db").unlink()
-    monkeypatch.setenv("KS_AGY_PRUEFER", "1")                          # kann geerbt sein: allein meldet sie
-    welt.hook(capsys, BLOCKER)
-    assert len(welt.sendungen()) == 1
-    assert [(z["schritt"], z["orca"]) for z in messzeilen(welt)] == [(6, "unlesbar")]
-    monkeypatch.setenv("KS_SELBSTLAUF_STILL", "1")                     # macht schon heute still
-    out, err = welt.hook(capsys, BLOCKER)
-    assert out == "" and len(welt.sendungen()) == 1, err
-    zeile, = [z for z in err.splitlines() if "Marke KS_SELBSTLAUF_STILL" in z]
-    assert "Orca-Datenbank nicht lesbar (Datei fehlt)" in zeile
-
-
 def test_transcript_feld_zaehlt_den_schluessel(tmp_path, monkeypatch, capsys):
     welt = Welt(tmp_path, monkeypatch)
     welt.hook(capsys, BLOCKER, transcript="")                          # Schluessel da, Wert leer
     welt.hook(capsys, BLOCKER)                                         # Schluessel fehlt
-    assert [z["transcript_feld"] for z in messzeilen(welt)] == ["ja", "nein"]
+    welt.hook(capsys, BLOCKER, transcript=transkript(tmp_path / "t.jsonl", {"type": "user"}))
+    assert [z["transcript_feld"] for z in messzeilen(welt)] == ["leer", "nein", "ja"]

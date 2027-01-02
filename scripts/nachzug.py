@@ -848,15 +848,16 @@ def _orca_frage(sitzung, env_chat):
     return "unbekannt", "", umgebung, None
 
 
-def _stille_marke(daten, orca):
-    """Name der Umgebungs-Marke eines Helfer-Laufs oder None. OpenCode reicht seine zusaetzlich als Feld herein.
-    Bei `orca == "unlesbar"` zaehlt `KS_AGY_PRUEFER` nicht: die Marke kann geerbt sein, im Zweifel melden."""
+def _stille_marke(daten):
+    """Name der Marke eines Helfer-Laufs oder None. Werkzeug-Marken zaehlen nur als Feld des eigenen Anschlusses
+    (`agy_pruefer`: `hooks/agy_stop_adapter.py`, `oc_sitzung_art`: `ks_bericht/index.js`): geerbt sagt die
+    Umgebungs-Variable in einem fremden Werkzeug nichts aus."""
     if os.environ.get(STILL_ENV) == "1":
         return STILL_ENV
-    if orca != "unlesbar" and os.environ.get(AGY_PRUEFER_ENV):
+    if daten.get("agy_pruefer") is True:
         return AGY_PRUEFER_ENV
     schluessel, wert = next(iter(oc_sitzung_art.OC_SUB_ENV.items()))
-    if wert in (os.environ.get(schluessel), daten.get("oc_sitzung_art")):
+    if daten.get("oc_sitzung_art") == wert:
         return schluessel
     return None
 
@@ -887,7 +888,7 @@ def _transkript_herkunft(daten):
 
 def _helferlauf(daten, *, protokoll=True):
     """Reihenfolge (Plan #5594 L1a), erster Treffer gilt: 1 sichere Zeichen des Gespraechs, 2 Orca kennt es
-    (echter Chat), 3 Umgebungs-Marke, 4 Herkunft im Transkript, 5 Orca fuehrt den Chat der Umgebung mit einem anderen
+    (echter Chat), 3 Marke, 4 Herkunft im Transkript, 5 Orca fuehrt den Chat der Umgebung mit einem anderen
     Gespraech (nur gemessen), 6 melden. Helfer sind 1, 3 und 4.
     `protokoll=False` (`--fuellstand`): keine eigene stderr-Zeile, die Kontext-Melder werten jede als
     Versandfehler; die Zeilen aus `_kindlauf()` standen dort schon vorher."""
@@ -911,7 +912,7 @@ def _helferlauf(daten, *, protokoll=True):
         return urteil(1)
     if orca == "bekannt":
         return urteil(2)
-    marke = _stille_marke(daten, orca)
+    marke = _stille_marke(daten)
     if marke:
         zeile(f"Helfer-Lauf (Marke {marke}): keine Meldung{ausfall}")
         return urteil(3)
@@ -927,8 +928,8 @@ def _helferlauf(daten, *, protokoll=True):
 
 
 def _herkunft_auswerten():
-    """`--herkunft`: nur lesende Auswertung der Messzeilen `ereignis=herkunft`. Jede Schritt-5-Kennung wird Orca
-    erneut vorgelegt: inzwischen bekannt heisst, das Urteil "Helfer" waere falsch gewesen."""
+    """`--herkunft`: nur lesende Auswertung der Messzeilen `ereignis=herkunft`. Jede Kennung der Schritte 3, 4 und
+    5 wird Orca erneut vorgelegt: inzwischen bekannt heisst, das Urteil "Helfer" war (5: waere) falsch."""
     try:
         sys.stdout.reconfigure(encoding="utf-8")
     except (AttributeError, ValueError):
@@ -956,15 +957,21 @@ def _herkunft_auswerten():
         return
     zeit = lambda wert: datetime.datetime.fromtimestamp(wert).isoformat(sep=" ", timespec="minutes")
     anbieter = Counter(z.get("orca_anbieter") or z.get("werkzeug") or "unbekannt" for z in zeilen)
-    treffer = [z for z in zeilen if z.get("schritt") == 5]
-    jetzt = Counter(_orca_frage(z.get("session_id"), "")[0] for z in treffer)
     codex = [z for z in zeilen if "codex" in (z.get("werkzeug"), z.get("orca_anbieter"))]
-    mit = sum(z.get("transcript_feld") == "ja" for z in codex)
+    feld = Counter(z.get("transcript_feld") for z in codex)
     print("Zeitraum: %s bis %s" % (zeit(min(z["zeit"] for z in zeilen)), zeit(max(z["zeit"] for z in zeilen))))
     print("Zeilen je Anbieter: " + ", ".join("%s %d" % paar for paar in sorted(anbieter.items())))
-    print("Schritt-5-Treffer: %d" % len(treffer))
-    print("davon falsch: %d, nicht prüfbar: %d" % (jetzt["bekannt"], jetzt["unlesbar"]))
-    print("Codex-Zeilen: %d mit transcript_feld, %d ohne" % (mit, len(codex) - mit))
+    orca = {}                                  # je Kennung eine Abfrage
+    for schritt in (3, 4, 5):
+        jetzt = Counter()
+        for z in (z for z in zeilen if z.get("schritt") == schritt):
+            sid = z.get("session_id")
+            if sid not in orca:
+                orca[sid] = _orca_frage(sid, "")[0]
+            jetzt[orca[sid]] += 1
+        print("Schritt-%d-Treffer: %d, davon falsch: %d, nicht prüfbar: %d"
+              % (schritt, sum(jetzt.values()), jetzt["bekannt"], jetzt["unlesbar"]))
+    print("Codex-Zeilen: transcript_feld ja %d, leer %d, nein %d" % (feld["ja"], feld["leer"], feld["nein"]))
 
 
 @_hook_frist
@@ -992,7 +999,8 @@ def _bericht(daten, *, start=None):
         return
     herkunft = _helferlauf(daten)
     _messung(cwd, _sitzung(daten), "herkunft", **herkunft._asdict(),    # vor jedem Ausstieg; keine Inhalte
-             transcript_feld="ja" if "transcript_path" in daten else "nein",
+             transcript_feld=("nein" if "transcript_path" not in daten else
+                              "ja" if daten["transcript_path"] else "leer"),
              werkzeug="codex" if os.environ.get(HAKEN_WERKZEUG_ENV) == "codex" else "")
     if herkunft.helfer:
         return
