@@ -2802,16 +2802,22 @@ def _station_belege(station, kommentare, namen, fassung):
     return belege, unlesbar
 
 
+def _station_hoechste(belege):
+    """Je Schluessel die hoechste Anzahl EINER Bauteil-Liste (Maximum, keine Summe)."""
+    hoechste = Counter()
+    for _hashes, liste in belege:
+        if liste is not None:
+            hoechste |= liste
+    return hoechste
+
+
 def _station_deckt(belege, fassung, bedarf, neu):
     """(gedeckt, nur_ohne_Liste): gleiche Fassung, oder je Ausloeser reicht die hoechste Anzahl
     EINER Bauteil-Liste an `bedarf`; ein alter Kommentar ohne Liste deckt nur einen neuen Plan."""
     if any(fassung in hashes for hashes, _liste in belege):
         return True, False
     listen = [liste for _hashes, liste in belege if liste is not None]
-    hoechste = Counter()
-    for liste in listen:
-        hoechste |= liste                   # Maximum je Schluessel, keine Summe
-    if listen and not bedarf - hoechste:
+    if listen and not bedarf - _station_hoechste(belege):
         return True, False
     ohne_liste = neu and any(liste is None for _hashes, liste in belege)
     return ohne_liste, ohne_liste
@@ -2846,18 +2852,23 @@ def _station_maengel(station, ordner, basis_sha, plan_namen, kommentare, nr, bef
         # darf von dort kommen: ein Rueckzug nach docs/ wird wie jeder Umzug verglichen.
         if pfad not in kopf_baum or not _bauplan_papier(pfad):
             continue
-        alt = pfad if pfad in basis_baum else next(
-            (a for a, (n, _e) in umzuege.items() if n == pfad and a in basis_baum and ist_plan(a)), None)
+        name = os.path.basename(pfad).casefold()
+        # Netto-Diff und Zweig-Kette koennen mehrere Vorgaenger liefern: gleicher Dateiname zuerst.
+        kandidaten = [pfad] if pfad in basis_baum else sorted(
+            (a for a, (n, _e) in umzuege.items() if n == pfad and a in basis_baum and ist_plan(a)),
+            key=lambda a: (os.path.basename(a).casefold() != name, a))
+        alt = alt_text = None
         try:
             text = _git_fassung(ordner, "HEAD", pfad)
             teile = pruef_zeilen.bauteile_aus_text(text, os.path.basename(pfad))
-            alt_text = None if alt is None else _git_fassung(ordner, basis_sha, alt)
             # Gits Umbenennungs-Fund gilt nur bei gleichem Dateinamen oder gleichem Plan-Ticket.
-            if (alt not in (None, pfad)
-                    and os.path.basename(alt).casefold() != os.path.basename(pfad).casefold()
-                    and not set(gate_vorflug.ticket_nummern(alt_text))
-                    & set(gate_vorflug.ticket_nummern(text))):
-                alt = None
+            for kandidat in kandidaten:
+                inhalt = _git_fassung(ordner, basis_sha, kandidat)
+                if (os.path.basename(kandidat).casefold() == name
+                        or set(gate_vorflug.ticket_nummern(inhalt))
+                        & set(gate_vorflug.ticket_nummern(text))):
+                    alt, alt_text = kandidat, inhalt
+                    break
             alte_teile = None if alt is None else pruef_zeilen.bauteile_aus_text(
                 alt_text, os.path.basename(alt))
         except (ValueError, OSError) as exc:
@@ -2885,12 +2896,15 @@ def _station_maengel(station, ordner, basis_sha, plan_namen, kommentare, nr, bef
         fassung = pruef_zeilen.inhalt_hash(text)
         was = "%s (%s)" % (pfad, "neuer Plan" if neu else "neues muss-Bauteil")
         alte_kennungen = Counter(s for s, kennung in alte_teile or () if kennung)
-        offen = "; ".join(
-            "%s (Anzahl alt %d, neu %d)" % (s, alte_kennungen[s], anzahl[s]) if alte_kennungen[s] else s
-            for s in ausloeser) or "keine muss-Zeile, der Plan selbst"
+
+        def offen(schluessel):
+            return "; ".join(
+                "%s (Anzahl alt %d, neu %d)" % (s, alte_kennungen[s], anzahl[s]) if alte_kennungen[s] else s
+                for s in ausloeser if s in schluessel) or "keine muss-Zeile, der Plan selbst"
+
         if not _kommentare_lesbar(kommentare):
             maengel.append("ABBRUCH: Station %s: Kommentar-Liste von Ticket #%s nicht lesbar - %s, "
-                           "offen: %s." % (station, nr, was, offen))
+                           "offen: %s." % (station, nr, was, offen(bedarf)))
             continue
         belege, unlesbar = _station_belege(station, kommentare, dateinamen, fassung)
         gedeckt, ohne_liste = _station_deckt(belege, fassung, bedarf, neu)
@@ -2931,7 +2945,8 @@ def _station_maengel(station, ordner, basis_sha, plan_namen, kommentare, nr, bef
         maengel.append(
             "ABBRUCH: Station %s fehlt: %s - offen: %s.%s Ausweg: `python scripts/%s.py run …`, dann "
             "`%s --station %s … --plan-doc %s`."
-            % (station, was, offen, "".join(" %s." % g for g in gruende), station, befehl, station, pfad))
+            % (station, was, offen(bedarf - _station_hoechste(belege)),
+               "".join(" %s." % g for g in gruende), station, befehl, station, pfad))
     return maengel, hinweise
 
 
