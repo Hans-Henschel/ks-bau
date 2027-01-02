@@ -160,3 +160,5 @@
 02:30:22 812 > tests/test_verteiler.py::test_aussetzer_nach_fertig_verliert_ergebnis_nicht
 02:30:28 812 < tests/test_verteiler.py::test_aussetzer_nach_fertig_verliert_ergebnis_nicht
 02:30:28 812 > tests/test_verteiler.py::test_verlorene_einreich_antwort_erzeugt_keinen_zweiten_auftrag[True]
+02:30:35 812 < tests/test_verteiler.py::test_verlorene_einreich_antwort_erzeugt_keinen_zweiten_auftrag[True]
+02:30:35 812 > tests/test_verteiler.py::test_verlorene_einreich_antwort_erzeugt_keinen_zweiten_auftrag[False]
