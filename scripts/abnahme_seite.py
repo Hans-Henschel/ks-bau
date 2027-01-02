@@ -370,12 +370,16 @@ def bilanz_lesen(nr, ticket):
 
 
 def ohne_einzelwort(ticket):
-    """True: geschlossen durch die Halte-Tafel. Der Schliess-Kommentar ist der letzte bis zum Schliesszeitpunkt."""
+    """True: geschlossen durch die Halte-Tafel. GitHub-Zeiten haben Sekunden-Aufloesung und nach dem Schliessen kann
+    in derselben Sekunde noch ein Kommentar folgen: Geprueft werden alle Kommentare der Schliess-Sekunde und der
+    letzte davor."""
     if ticket["state"] != "CLOSED":
         return False
     zu = ticket.get("closedAt") or ""
-    davor = [k for k in ticket["comments"] if (k.get("createdAt") or "") <= zu]
-    return bool(davor) and (davor[-1].get("body") or "").startswith(TAFEL_BELEG)
+    zeilen = [(k.get("createdAt") or "", k.get("body") or "") for k in ticket["comments"]]
+    gleich = [body for wann, body in zeilen if wann == zu]
+    davor = [body for wann, body in zeilen if wann < zu]
+    return any(body.startswith(TAFEL_BELEG) for body in gleich + davor[-1:])
 
 
 # --------------------------------------------------------------------------- #

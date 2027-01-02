@@ -2815,18 +2815,13 @@ def loeschfreigabe(stellung, ignoriert, wort, sammel, zustand="OPEN"):
 
     Ein Sammel-Wort ersetzt bei aus/unbekannt niemals das Einzelwort.
 
-    `semi` ohne Hans' Wort raeumt nie (#6418): weder Ordner noch Orca-Rest noch Zweige, gleich ob das Ticket vorher
-    offen oder geschlossen war und woher `semi` kommt. Auch `ende` ohne Ordner fragt diese Funktion.
-
-    Ohne Wort bei schon geschlossenem Ticket (S1) und Tafel an: nur wenn alle ignorierten
+    Ohne Wort bei schon geschlossenem Ticket (S1) und Tafel an/semi: nur wenn alle ignorierten
     Dateien bekannt sind (S4), der Kern-Einbau B1 steht und O1 in der lesbaren Raeum-Liste
     auf raeumen steht; bei `aus` bleibt der Bestand ohne Gate.
 
     Dieselbe Entscheidung traegt Vorschau und Wirkung, damit eine Liste keine
     Loeschung verspricht, die Entscheidung 9 ohne Einzelwort nicht erlaubt.
     """
-    if stellung == "semi" and not wort:
-        return False
     if stellung != "aus" and zu_ohne_wort(zustand, wort):
         return (all(bekannt for _, _, bekannt in ignoriert) and kern_raeum_orte_eingebaut()
                 and o1_raeumen_freigegeben())
@@ -8542,7 +8537,7 @@ def _beenden(naht, b, wort, *, raeumwirkungen, hinweise_ausgegeben, sammel=False
         else:
             if unbekannt:
                 grund = "Unbekannte ignorierte Dateien; Liste an Hans, Loeschen erst mit --hans-wort"
-            elif b.stellung == "an" and zu_ohne_wort(b.zustand, wort):
+            elif b.stellung != "aus" and zu_ohne_wort(b.zustand, wort):
                 warte = KERN_WARTET if not kern_raeum_orte_eingebaut() else LISTE_BLOCKT
                 grund = f"{warte}; Loeschen erst danach oder mit --hans-wort"
             else:
@@ -8858,7 +8853,7 @@ def _ohne_ordner_beenden_markiert(naht, nr, wort, lesend, ort=None, verworfen=Fa
     # Dieselbe Loeschfreigabe wie im Ordner-Weg (#6418): ohne sie bleiben Orca-Rest und lokale Zweige stehen.
     bleibt = ""
     if not lesend and (zweige or klon_zweige or eintrag is not None) and not loeschfreigabe(st, [], wort, False, zustand):
-        if st == "semi":
+        if st == "semi" and zustand == "OPEN":
             grund = f"{herkunft} semi: Loeschen braucht --hans-wort"
         else:
             warte = KERN_WARTET if not kern_raeum_orte_eingebaut() else LISTE_BLOCKT

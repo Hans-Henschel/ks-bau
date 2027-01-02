@@ -16144,9 +16144,11 @@ def test_ab3_andere_wege_unveraendert(tmp_path, monkeypatch, capsys, weg):
 def test_ab3_zweiter_lauf_haelt_die_stellung_des_planers(tmp_path, monkeypatch, capsys, fall, ordner):
     """Fortsetzen eines geschlossenen Tickets ohne Hans' Wort: dieselbe Stellung wie beim Schliessen, nie die Tafel."""
     b, welt = _ab3_welt(tmp_path, monkeypatch)
-    # Raeum-Gates offen, damit nur die Stellung das Loeschen verhindern kann.
-    monkeypatch.setattr(ot, "kern_raeum_orte_eingebaut", lambda pfad=None: True)
-    monkeypatch.setattr(ot, "o1_raeumen_freigegeben", lambda pfad=None: True)
+    # Raeum-Gates offen, damit nur die Stellung das Loeschen verhindern kann. Bei `semi` am Planer sind sie zu:
+    # so bleibt alles stehen, waehrend die Tafel (`aus`, ohne Gate) raeumen wuerde.
+    gates = fall != "planer_semi_tafel_aus"
+    monkeypatch.setattr(ot, "kern_raeum_orte_eingebaut", lambda pfad=None: gates)
+    monkeypatch.setattr(ot, "o1_raeumen_freigegeben", lambda pfad=None: gates)
     tafel, planer = {"planer_semi_tafel_aus": ("aus", "semi"), "planer_aus_tafel_an": ("an", "aus"),
                      "kette_unlesbar": ("aus", "aus")}[fall]
     for nr, wert in ((b.TAFEL, tafel), (b.PLANER, planer)):
@@ -16175,12 +16177,13 @@ def test_ab3_zweiter_lauf_haelt_die_stellung_des_planers(tmp_path, monkeypatch, 
         assert code == 0 and not welt.branch, (code, welt.effects, ausgabe.err)
         return
     # Protokoll-Zeile und Nachzug loeschen nichts.
-    geraeumt = [e for e in welt.effects if e[0] not in ("protokoll", "marke", "board")]
+    geraeumt = [e for e in welt.effects
+                if e[0] not in ("protokoll", "marke", "board") and e[:3] != ("gh", "issue", "comment")]
     assert geraeumt == [] and welt.branch and welt.target.is_dir() == ordner, (welt.effects, ausgabe.err)
     if fall == "kette_unlesbar":
         assert code == 1 and "Nächster Schritt" in ausgabe.err
     else:
-        assert code == 0 and "semi: Loeschen braucht --hans-wort" in ausgabe.out + ausgabe.err
+        assert code == 0 and "Kern-Einbau" in ausgabe.out + ausgabe.err
 
 
 def test_ab3_an_beim_anderen_planer(tmp_path, monkeypatch, capsys):
@@ -16251,11 +16254,13 @@ def test_ab3_alt_ticket_sieht_den_planer(tmp_path, monkeypatch, capsys, fall):
 @pytest.mark.parametrize("ordner", [True, False], ids=["mit_ordner", "ohne_ordner"])
 @pytest.mark.parametrize("zustand", ["OPEN", "CLOSED"])
 @pytest.mark.parametrize("quelle", ["planer", "ticket", "tafel"])
-def test_ab3_semi_raeumt_nie_ohne_wort(tmp_path, monkeypatch, capsys, quelle, zustand, ordner):
+@pytest.mark.parametrize("freigabe", [True, False], ids=["raeum_orte_frei", "raeum_orte_zu"])
+def test_ab3_semi_raeumt_ohne_wort_nur_geschlossene_mit_freigabe(tmp_path, monkeypatch, capsys, quelle, zustand,
+                                                                 ordner, freigabe):
+    """`semi` ohne Hans' Wort: beim Schliessen wird nie geraeumt; ein geschlossenes Ticket nur unter O1."""
     b, welt = _ab3_welt(tmp_path, monkeypatch)
-    # Raeum-Gates offen, damit nur `semi` das Loeschen verhindern kann.
-    monkeypatch.setattr(ot, "kern_raeum_orte_eingebaut", lambda pfad=None: True)
-    monkeypatch.setattr(ot, "o1_raeumen_freigegeben", lambda pfad=None: True)
+    monkeypatch.setattr(ot, "kern_raeum_orte_eingebaut", lambda pfad=None: freigabe)
+    monkeypatch.setattr(ot, "o1_raeumen_freigegeben", lambda pfad=None: freigabe)
     nr = b.FERTIG
     if quelle == "tafel":
         nr = 7010                          # ohne Planer, damit die Tafel gilt
@@ -16285,9 +16290,17 @@ def test_ab3_semi_raeumt_nie_ohne_wort(tmp_path, monkeypatch, capsys, quelle, zu
 
     ausgabe = capsys.readouterr()
     assert code == 0 and welt.zustand(nr) == "CLOSED", ausgabe.err
-    geraeumt = [e for e in welt.effects if e[0] not in ("protokoll", "marke", "board")]
+    if zustand == "CLOSED" and freigabe:
+        if ordner:
+            assert not welt.target.is_dir(), (welt.effects, ausgabe.err)
+        else:
+            assert not welt.branch and len(orca_reste) == 1, (welt.effects, ausgabe.err)
+        return
+    geraeumt = [e for e in welt.effects
+                if e[0] not in ("protokoll", "marke", "board") and e[:3] != ("gh", "issue", "comment")]
     assert geraeumt == [] and orca_reste == [] and welt.branch and welt.target.is_dir() == ordner, welt.effects
-    assert "semi: Loeschen braucht --hans-wort" in ausgabe.out + ausgabe.err
+    grund = "semi: Loeschen braucht --hans-wort" if zustand == "OPEN" else "Kern-Einbau"
+    assert grund in ausgabe.out + ausgabe.err
     if not ordner:                          # Gegenprobe: mit Hans' Wort raeumt derselbe Befehl
         assert lauf("--hans-wort", "ja") == 0, capsys.readouterr().err
         assert not welt.branch and len(orca_reste) == 1
