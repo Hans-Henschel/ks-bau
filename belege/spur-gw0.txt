@@ -624,3 +624,5 @@
 01:22:22 1728 > tests/test_verteiler.py::test_paket_enthaelt_nur_geaenderte_dateien[waehrend_packen]
 01:22:24 1728 < tests/test_verteiler.py::test_paket_enthaelt_nur_geaenderte_dateien[waehrend_packen]
 01:22:24 1728 > tests/test_verteiler.py::test_halbes_uebernehmen_wird_wiedergefunden[nutzdatei]
+01:22:36 1728 < tests/test_verteiler.py::test_halbes_uebernehmen_wird_wiedergefunden[nutzdatei]
+01:22:36 1728 > tests/test_verteiler.py::test_halbes_uebernehmen_wird_wiedergefunden[auftragstext]

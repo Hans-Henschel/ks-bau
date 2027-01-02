@@ -232,3 +232,5 @@
 01:22:24 4532 > tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[Text]
 01:22:29 4532 < tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[Text]
 01:22:29 4532 > tests/test_verteiler.py::test_holen_wird_bei_netzfehler_wiederholt
+01:22:37 4532 < tests/test_verteiler.py::test_holen_wird_bei_netzfehler_wiederholt
+01:22:37 4532 > tests/test_verteiler.py::test_unterordner_als_arbeitsort_packt_keinen_bestand
