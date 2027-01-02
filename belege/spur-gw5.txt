@@ -1,1 +1,2 @@
 01:12:12 9736 start
+01:12:23 9736 > tests/test_verteiler.py::test_workerfehler_nach_modelllauf_endet_mit_null

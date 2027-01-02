@@ -1,1 +1,2 @@
 01:12:12 8884 start
+01:12:23 8884 > tests/test_verteiler.py::test_geheimnis_in_ungeschobenem_commit
