@@ -1957,14 +1957,19 @@ def _agy_inline_settings(profil):
     Profil `bau`: `read_file(*)` + `write_file(*)` + `command(*)` - Bau auf pi-Stufe
     (Hans-Wort 2026-12-07). Schutz gegen Versehen, nicht gegen Absicht.
 
-    Rest bei ausgefallenem Haken: Web-Suche (`search_web` laesst sich nicht sperren),
-    Schluessel-Dateien ausserhalb des Arbeitsordners (nicht in `deny_policy.json`),
-    erst im Lauf entstehende oder in eingebetteten Git-Repos liegende Schluessel-Dateien,
-    Hauptordner abseits der Eltern-Ordner von Arbeitsordner/Steuerbaum; beim Pruefer
-    `rg` auf Ordner mit Punkt oder nur aus Grossbuchstaben; im Bau `cp -t <Hauptordner>`,
-    Ziele mit Leerzeichen, `commit`/`add`/`merge`/`pull` im Hauptordner, verschleierte
-    Shell-Befehle (Skriptdatei, zusammengesetzter Pfad) sowie `git reset --hard` und
-    `git clean` im eigenen Ordner. Jedes andere Profil -> ValueError.
+    Rest bei ausgefallenem Haken: Web-Suche · Lesen von Schluessel-Dateien ausserhalb des
+    Arbeitsordners, die nicht in `deny_policy.json` stehen · Schluessel-Dateien, die erst im
+    Lauf entstehen · Hauptordner fremder Projekte, zu denen weder Arbeitsordner noch
+    Steuerbaum gehoeren · beim Pruefer `rg` auf einen Ordner mit Punkt im Namen · beim
+    Pruefer `rg` auf einen Ordner nur aus Grossbuchstaben oder auf `./.` · Schluessel-Dateien
+    in eingebetteten Git-Repos · beim Bauer alle Schreibbefehle ausserhalb der aufgezaehlten
+    Liste, die Liste deckt den Waechter nicht vollstaendig ab, etwa `cp -t <Hauptordner>`,
+    Ziele mit Leerzeichen sowie `git revert`, `git rebase` und `commit`, `add`, `merge`,
+    `pull` im Hauptordner (Git-Transport gibt auch der Waechter frei) · beim Bauer
+    verschleierte Shell-Befehle (Skriptdatei, zusammengesetzter Pfad) und `git reset --hard`,
+    `git clean` im eigenen Ordner.
+
+    Jedes andere Profil -> ValueError.
     """
     if profil == "lese":
         return {"agentMode": "", "permissions": {
@@ -1985,7 +1990,27 @@ def _agy_inline_settings(profil):
     raise ValueError("cli=agy: Erlaubnis-Profil %r ist nicht gebaut (nur 'lese', 'bau')" % profil)
 
 
-def _agy_bau_sperren(orte):
+def _agy_git_hauptordner(ort):
+    """Ordner ueber dem gemeinsamen `.git` (Hauptordner eines Worktrees), sonst None.
+    None auch, wenn das der Ort selbst oder ein Eltern-Ordner ist (normaler Klon)."""
+    try:
+        res = subprocess.run(
+            ["git", "-C", ort, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+            check=True, env=clean_child_env(extra={"LC_ALL": "C"}), **verborgen_kwargs())
+    except (OSError, subprocess.SubprocessError) as exc:
+        grund = getattr(exc, "stderr", None) or type(exc).__name__
+        # Kein Git installiert oder kein Git-Ordner: still.
+        if not isinstance(exc, FileNotFoundError) and "not a git repository" not in grund:
+            sys.stderr.write("WARNUNG: agy-Hauptordner-Frage an Git gescheitert (%s).\n"
+                             % grund.strip())
+        return None
+    haupt = Path(os.path.realpath(res.stdout.strip())).parent
+    selbst = Path(os.path.realpath(ort))
+    return str(haupt) if haupt.is_dir() and haupt not in (selbst, *selbst.parents) else None
+
+
+def _agy_bau_sperren(orte, geheime_namen):
     """Bau-Sperren: vorhandene Hauptordner, schreibendes `git stash`, Geheimnis-Lesen."""
     _, git_stash, mainfolder, _ = _agy_haken_module()
     namen = [(n,) for n in mainfolder.MAIN_SEGMENTE] + list(mainfolder.GRUNDKOPIE_PAARE)
@@ -1996,6 +2021,7 @@ def _agy_bau_sperren(orte):
                 kandidat = eltern.joinpath(*teile)
                 if kandidat.is_dir() and mainfolder.is_main_path(str(kandidat)):
                     haupt |= {str(kandidat), os.path.realpath(kandidat)}
+    haupt |= set(filter(None, map(_agy_git_hauptordner, dict.fromkeys(orte))))
     # Hauptordner als Regex: absolut je Schreibweise, dazu relative Wege `../…/<Name>`.
     ziele = [_agy_pfad_muster(o.replace("\\", "/").split("/")) for o in sorted(haupt)]
     ziele.append(r"""(?:\.\.[\\/]+)+(?:[^\s"';&|<>\\/.]+[\\/]+)*(?:%s)"""
@@ -2007,8 +2033,9 @@ def _agy_bau_sperren(orte):
     verben = r"restore|checkout|switch|reset|clean|apply"
     befehl = (r"(?:(?:rm|rmdir|rd|del|erase|mv|move|move-item|ren|rename|rename-item|xcopy|"
               r"robocopy|tee|tee-object|touch|truncate|ln|mkdir|md|new-item|ni|remove-item|ri|"
-              r"set-content|sc|add-content|clear-content|out-file|dd|patch|rsync)"
-              r"(?:\.exe)?(?:\s|$)|sed\s+-[a-z]*i|"
+              r"set-content|sc|add-content|clear-content|out-file|dd|patch|rsync|unzip|"
+              r"expand-archive|tar|curl|invoke-webrequest|iwr|wget|unlink|install)"
+              r"(?:\.exe)?(?:\s|$)|sed\s+(?:-[^\s;&|]+\s+)*-[a-z]*i|"
               r"git(?:\.exe)?\s(?:%s\s)?(?:%s)(?:\s|$))" % (teil, verben))
     kopie = r"(?:cp|copy|copy-item)(?:\.exe)?\s"
     umleitung = r""">{1,2}\s*["']?"""
@@ -2021,7 +2048,7 @@ def _agy_bau_sperren(orte):
         + r"""(?:[\\/][^\s"';&|<>]*)?["']?(?:\s+(?:-[^\s;&|]*|\d?>[^\s;|]*))*\s*(?:$|[;&|\r\n)])""",
         umleitung + pfad,
         # Nach cd in den Hauptordner zaehlt jeder spaetere Schreibbefehl.
-        anfang + r"""(?:cd|pushd|set-location)(?:\s+(?:/d|-[a-z]+))?\s+["']?""" + ziel
+        anfang + r"""(?:cd|chdir|sl|pushd|push-location|set-location)(?:\s+(?:/d|-[a-z]+))?\s+["']?""" + ziel
         + r"""(?:[\\/"'][^\s;&|]*)?[\s;&|](?:(?:.*[\s;&|("'{])?(?:%s|%s)|.*%s[^\s&>/\\"'])"""
         % (befehl, kopie, umleitung))
     # `.env.example` & Co. bleiben frei: RE2 kennt kein Lookahead, also echte Endungen.
@@ -2032,8 +2059,11 @@ def _agy_bau_sperren(orte):
               r"""head|tail)(?:\.exe)?|(?:rg|grep|findstr|sed|awk|select-string|sls)(?:\.exe)?"""
               + suche + r""")(?:\s|\s[^;&|\r\n]*[\s/\\"'=<])(?:\.env(?:\.(?:local|development|dev|"""
               r"""production|prod|staging|stage|testing|test|ci|secrets|secret|backup|bak|old|"""
-              r"""orig|override|live|qa|uat|preview|docker)(?:\.local)?)?|[^\s/\\"']*\.(?:key|pem))"""
-              r"""(?:$|[\s"';&|)<>])""")
+              r"""orig|override|live|qa|uat|preview|docker)(?:\.local)?)?|[^\s/\\"']*\.(?:key|pem)"""
+              # dazu die Namen der vorhandenen Geheimnis-Dateien (.key/.pem stehen oben).
+              + "".join("|" + re.escape(n) for n in sorted(geheime_namen)
+                        if not n.lower().endswith((".key", ".pem")))
+              + r""")(?:$|[\s"';&|)<>])""")
     stash = (r"""\bgit(?:\.exe)?(?: +-[^ ;&|]+(?: +(?:"[^"]*"|'[^']*'|[^ ;&|"'-][^ ;&|]*))?)*"""
              r""" +stash(?:\s*(?:$|[;&|)"'<>\r\n])|\s+(?:-|\d?[<>]|(?:%s)\b))"""
              % "|".join(sorted(git_stash.STASH_WRITE_SUBCOMMANDS)))
@@ -2065,7 +2095,7 @@ def _agy_geheimnis_sperren(*ordner):
     """Feste Schluessel-Orte der `deny_policy.json` (`command` immer, `read_file` nur wenn
     vorhanden) und `read_file` auf vorhandene Geheimnis-Dateien in den Ordnern. Eine
     Datei-Sperre auf einen fehlenden Pfad laesst agy jeden Shell-Befehl abbrechen.
-    Gelesen werden nur Namen, nie Inhalte."""
+    Gelesen werden nur Namen, nie Inhalte. Liefert (Sperren, Namen der Ordner-Funde)."""
     gate, _, _, secret = _agy_haken_module()
     policy = json.loads(secret._POLICY_PATH.read_text(encoding="utf-8"))
     feste = [p for res in policy["resources"] if res.get("category") == "secret-location"
@@ -2073,16 +2103,20 @@ def _agy_geheimnis_sperren(*ordner):
     befehle = [_agy_sperre(_agy_pfad_muster(p.removeprefix("~/").split("/"))) for p in feste]
     orte = [os.path.normpath(str(echtes_home()) + p[1:] if p.startswith("~/") else p)
             for p in feste]
+    funde = []
     for wurzel in (str(o) for o in ordner if o):
-        orte += [os.path.normpath(os.path.join(wurzel, name)) for name in _agy_dateinamen(wurzel)
-                 if name and (secret._is_secret(name, cwd=wurzel)
-                              or name.lower().endswith(gate.GEHEIM_ENDUNGEN))]
-    return befehle + ["read_file(%s)" % ort for ort in orte if os.path.exists(ort)]
+        funde += [os.path.normpath(os.path.join(wurzel, name)) for name in _agy_dateinamen(wurzel)
+                  if name and (secret._is_secret(name, cwd=wurzel)
+                               or name.lower().endswith(gate.GEHEIM_ENDUNGEN))]
+    funde = [fund for fund in funde if os.path.exists(fund)]
+    sperren = befehle + ["read_file(%s)" % ort for ort in orte + funde if os.path.exists(ort)]
+    return sperren, {os.path.basename(fund) for fund in funde}
 
 
 def _agy_ort_sperren(profil, arbeitsordner, steuerbaum, werkstueck=None):
-    bau = _agy_bau_sperren((arbeitsordner, steuerbaum)) if profil == "bau" else []
-    return bau + _agy_geheimnis_sperren(arbeitsordner, werkstueck)
+    geheimnis, namen = _agy_geheimnis_sperren(arbeitsordner, werkstueck)
+    bau = _agy_bau_sperren((arbeitsordner, steuerbaum), namen) if profil == "bau" else []
+    return bau + geheimnis
 
 
 def _agy_befehl_erlaubt(argv):

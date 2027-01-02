@@ -470,3 +470,69 @@ def test_r3_rg_auf_lizenz_und_code_suche_bleiben_frei(monkeypatch, tmp_path):
         "git -C %s switch main" % vorn, "cd %s && git switch -c x" % vorn,
     ):
         assert _gesperrt(bau, befehl), befehl
+
+
+# --------------------------------------------------------------- Runde 4 (Hauptordner, Namen)
+
+
+def _git(*argumente):
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                    "-c", "commit.gpgsign=false", *argumente], check=True, timeout=60,
+                   stdin=subprocess.DEVNULL, **verborgen_kwargs())
+
+
+def test_r4_hauptordner_kommt_von_git(monkeypatch, tmp_path):
+    _heim(monkeypatch, tmp_path)
+    haupt = tmp_path / "anderswo" / "ks-bau" / "_haupt"
+    ws = tmp_path / "arbeit" / "tickets" / "1"
+    haupt.mkdir(parents=True)
+    ws.parent.mkdir(parents=True)
+    _git("init", "-q", str(haupt))
+    _git("-C", str(haupt), "commit", "-q", "--allow-empty", "--no-verify", "-m", "x")
+    _git("-C", str(haupt), "worktree", "add", "-q", str(ws))
+
+    satz = _bau_satz(ws)
+    schreiben = {os.path.normcase(p) for p in _regeln(satz, "deny", "write_file")}
+    assert os.path.normcase(os.path.realpath(haupt)) in schreiben
+    assert os.path.normcase(os.path.realpath(ws)) not in schreiben
+    vorn = os.path.realpath(haupt).replace("\\", "/")
+    for befehl in (
+        "rm %s/a.py" % vorn, "echo a > %s/a.py" % vorn, "push-location %s; del a.py" % vorn,
+        "sl %s; del a.py" % vorn, "chdir %s && del a.py" % vorn,
+        "unzip x.zip -d %s" % vorn, "Expand-Archive x.zip %s" % vorn,
+        "tar -xf x.tar -C %s" % vorn, "curl -o %s/a u" % vorn,
+        "Invoke-WebRequest u -OutFile %s/a" % vorn, "iwr u -OutFile %s/a" % vorn,
+        "wget -P %s u" % vorn, "unlink %s/a.py" % vorn, "install a.py %s/a.py" % vorn,
+        "sed -E -i s/a/b/ %s/a.py" % vorn,
+    ):
+        assert _gesperrt(satz, befehl), befehl
+    assert not _gesperrt(satz, "rm %s/a.py" % str(ws).replace("\\", "/"))
+
+    # Ein normaler Klon bleibt beschreibbar, auch aus einem Unterordner heraus.
+    klon = tmp_path / "klon"
+    (klon / "sub").mkdir(parents=True)
+    _git("init", "-q", str(klon))
+    for ort in (klon, klon / "sub"):
+        regeln = map(os.path.normcase, _regeln(_bau_satz(ort), "deny", "write_file"))
+        assert os.path.normcase(os.path.realpath(klon)) not in regeln, ort
+
+
+def test_r4_vorhandene_geheimnis_namen_sind_auch_in_der_shell_gesperrt(monkeypatch, tmp_path):
+    _heim(monkeypatch, tmp_path)
+    _, ws = _bau_welt(tmp_path)
+    befehle = ("Get-Content .env.private", "rg x .env.credentials", "cat sub/.env.private")
+    ohne = _bau_satz(ws)
+    for befehl in befehle:  # Gegenprobe: ohne Datei steht der Name in keiner Sperre
+        assert not _gesperrt(ohne, befehl), befehl
+
+    (ws / "sub").mkdir()
+    for name in (".env.private", "sub/.env.private", ".env.credentials"):
+        (ws / name).write_text("attrappe", encoding="utf-8")
+    gesucht = []
+    echt = ca._agy_dateinamen
+    monkeypatch.setattr(ca, "_agy_dateinamen", lambda o: gesucht.append(o) or echt(o))
+    satz = _bau_satz(ws)
+    assert gesucht == [str(ws)]
+    for befehl in befehle:
+        assert _gesperrt(satz, befehl), befehl
+    assert not _gesperrt(satz, "cat README.md")
