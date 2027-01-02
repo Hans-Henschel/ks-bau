@@ -376,7 +376,7 @@ def test_gueltiges_fertig_echter_kern_genau_eine_sendung(echt):
 def test_echter_kern_marken_block_dann_korrektur_eine_sendung(echt):
     out = echt([zug("ohne Marke"), zug(FERTIG)])
     assert out["schritte"] == [1, 0], out["stderr"]
-    assert "FERTIG:, BLOCKER:" in out["prompts"][0]["text"]
+    assert "nur die Marke fehlt" in out["prompts"][0]["text"]          # #5594 L3
     assert len(out["sends"]) == 1
     assert len(out["gh"]) == 1                      # genau ein Auto-Stand (E1)
 

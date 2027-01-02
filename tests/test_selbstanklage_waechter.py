@@ -281,17 +281,17 @@ def test_leere_eingabe_fail_open(tmp_path):
 
 
 def test_feld_fehlt_und_transkript_nicht_lesbar(tmp_path):
+    # #5594 4e: das Transkript wird nicht mehr gelesen, der leere Zug endet still.
     p = lauf({"hook_event_name": "Stop", "transcript_path": str(tmp_path / "gibt_es_nicht.jsonl")}, tmp_path)
-    # W13-B2 HF29: Transkriptfehler wird nicht mehr still durchgelassen.
-    assert p.returncode == 0 and set(json.loads(p.stdout)) == {"systemMessage"}
-    assert p.stderr.count("\n") == 1
+    kein_block(p)
+    assert p.stderr == ""
 
 
 def test_feld_und_transkript_fehlen(tmp_path):
+    # #5594 4e: ohne Text gibt es nichts zu pruefen; kaputte Eingabe bleibt laut.
     p = lauf({"hook_event_name": "Stop"}, tmp_path)
-    # W13-B2 HF29: fehlende Textquelle meldet den ungeprueften Zug.
-    assert p.returncode == 0 and set(json.loads(p.stdout)) == {"systemMessage"}
-    assert p.stderr.count("\n") == 1
+    kein_block(p)
+    assert p.stderr == ""
 
 
 @pytest.mark.parametrize("text", ["Mein Fehler.", "Du hast recht, die Zahl war falsch."])
@@ -357,6 +357,10 @@ def test_ausfall_ist_laut_und_laesst_durch(tmp_path, eingabe, monkeypatch, capsy
         eingabe = json.dumps({"transcript_path": str(pfad)})
     p = lauf(eingabe, tmp_path, roh=True)
     assert p.returncode == 0
+    if eingabe not in ("{kaputt", "[]"):
+        # #5594 4e: gueltige Eingabe ohne Text ist ein leerer Zug, kein Ausfall.
+        assert p.stdout == p.stderr == ""
+        return
     daten = json.loads(p.stdout)
     assert set(daten) == {"systemMessage"}
     # W13-B2 H17/H18/HF29: lauter Ausfall ist Vertrag, kein wortgetreues Textpraefix.
@@ -399,14 +403,26 @@ def _transkript(tmp_path, text):
 
 
 def test_leeres_feld_transkript_entscheidet(tmp_path):
+    # #5594 4e: das leere Feld entscheidet allein; die alte Nachricht wird nicht erneut bemaengelt.
     pfad = _transkript(tmp_path, "Das war mein Fehler.")
     eingabe = {"stop_hook_active": False, "last_assistant_message": "", "transcript_path": pfad}
-    block(lauf(eingabe, tmp_path))
+    kein_block(lauf(eingabe, tmp_path))
 
 
 def test_transkript_ohne_treffer(tmp_path):
     pfad = _transkript(tmp_path, "Alles gut.")
-    kein_block(lauf({"transcript_path": pfad}, tmp_path))
+    p = lauf({"transcript_path": pfad}, tmp_path)
+    kein_block(p)
+    assert p.stderr == ""
+
+
+@pytest.mark.parametrize("feld", [{}, {"last_assistant_message": ""}, {"last_assistant_message": " \n"}],
+                         ids=["fehlt", "leer", "leerraum"])
+def test_leerer_zug_liest_keine_alte_nachricht(tmp_path, feld):
+    eingabe = dict(feld, stop_hook_active=False, transcript_path=_transkript(tmp_path, "Das war mein Fehler."))
+    p = lauf(eingabe, tmp_path)
+    kein_block(p)
+    assert p.stderr == "" and not (tmp_path / "log" / "waechter.log").exists()
 
 
 def test_log_nicht_schreibbar_blockt_trotzdem(tmp_path):

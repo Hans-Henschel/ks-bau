@@ -187,6 +187,46 @@ def test_offene_aenderung_erst_committen_und_hook_merged_nie(welt):
     assert (welt.mini / "README.md").read_text(encoding="utf-8") == "offen"
 
 
+# --- #5594 L2: Hinweis zu Zugbeginn --------------------------------------------------------------------------
+
+def ticket_eingabe(welt, monkeypatch, capsys, **werte):
+    (welt.mini / "Auftrag.md").write_text(ROLLE_TICKET, encoding="utf-8")
+    return kontext(ereignis(welt, monkeypatch, capsys, **werte))
+
+
+def test_stiller_hinweis_nur_fuer_ticket_rolle(welt, monkeypatch, capsys):
+    assert "Du musst nichts tun" not in (kontext(ereignis(welt, monkeypatch, capsys)) or "")      # Planer
+    assert "leere Antwort" not in (kontext(ereignis(welt, monkeypatch, capsys)) or "")
+    hinweis = ticket_eingabe(welt, monkeypatch, capsys)
+    assert hinweis.startswith("Marke zuerst.") and "ohne ein einziges Zeichen Text" in hinweis
+    assert "Quittung" not in hinweis
+
+
+@pytest.mark.parametrize("fall", ["agent_id", "stille-marke", "oc-unter", "maschine", "sdk-cli"])
+def test_kein_stiller_hinweis_im_helferlauf(welt, monkeypatch, capsys, tmp_path, fall):
+    werte = {"agent_id": {"agent_id": "a1"}, "oc-unter": {"oc_sitzung_art": "sub"},
+             "maschine": {"agent_name": "ks-pruefer"}}.get(fall, {})
+    if fall == "stille-marke":
+        monkeypatch.setenv(nachzug.STILL_ENV, "1")
+    if fall == "sdk-cli":
+        pfad = tmp_path / "t.jsonl"
+        pfad.write_text(json.dumps({"type": "user", "entrypoint": "sdk-cli"}) + "\n", encoding="utf-8")
+        werte = {"transcript_path": str(pfad)}
+    assert ticket_eingabe(welt, monkeypatch, capsys, **werte) is None
+
+
+def test_rueckstand_und_hinweis_in_einer_ausgabe(welt, monkeypatch, capsys):
+    import weck_weiche
+    gemerkt = []
+    monkeypatch.setattr(nachzug, "_ticket_nr", lambda ordner, cwd: "2678")
+    monkeypatch.setattr(weck_weiche, "alt_chat", lambda cwd: False)
+    monkeypatch.setattr(weck_weiche, "ausgabe", lambda nr: ("Abgelegt seit dem letzten Lesen: x", ["k1"]))
+    monkeypatch.setattr(weck_weiche, "gelesen_markieren", lambda nr, ids: gemerkt.append(ids))
+    text = ticket_eingabe(welt, monkeypatch, capsys)              # `kontext` liest genau ein JSON
+    assert "Abgelegt seit dem letzten Lesen: x" in text and nachzug.STILLER_HINWEIS in text
+    assert gemerkt == [["k1"]]
+
+
 # --- A13 -----------------------------------------------------------------------------------------------------
 
 # Achse GL-26b: Haken melden nur, Schreiben nur über --zug (früher: …zieht)
@@ -238,7 +278,8 @@ def test_ticket_sitzung_und_ohne_rolle_bleiben_unberuehrt(welt):
     (welt.mini / "Auftrag.md").write_text(ROLLE_TICKET, encoding="utf-8")
     lauf(["--stop"], {"cwd": str(welt.mini), "session_id": "s1", "background_tasks": []})
     assert welt.head() == kopf
-    assert zeile(lauf([], {"cwd": str(welt.mini), "session_id": "s1"})) is None
+    # #5594 L2: die Ticket-Sitzung bekommt nur den Hinweis zu Zugbeginn, keine Rueckstands-Zeile.
+    assert zeile(lauf([], {"cwd": str(welt.mini), "session_id": "s1"})) == nachzug.STILLER_HINWEIS
     assert not (Path(os.environ["KS_NACHZUG_MERK_ORDNER"])).exists()   # kein Merken, kein Git-Weg
     (welt.mini / "Auftrag.md").write_text("## Erster Schritt\nx\n", encoding="utf-8")   # Rolle nicht eingetragen
     lauf(["--stop"], {"cwd": str(welt.mini), "session_id": "s1", "background_tasks": []})
@@ -259,8 +300,12 @@ def test_fehler_bleiben_stumm_exit0(tmp_path):
     assert p.stdout.strip() == b""
     p = lauf(["--stop"], {"cwd": str(tmp_path), "session_id": "s1", "background_tasks": []})
     assert p.stdout.strip() == b""
-    p = subprocess.run([sys.executable, str(NACHZUG_PY)], input=b"kein json", capture_output=True, cwd=str(REPO),
-                       timeout=60)
+    ordner = tmp_path / "ticket"                                   # #5594 L2: auch im Ticket-Ordner stumm, ohne Marke
+    ordner.mkdir()
+    (ordner / "Auftrag.md").write_text(ROLLE_TICKET, encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if k != "KS_SELBSTLAUF_STILL"}
+    p = subprocess.run([sys.executable, str(NACHZUG_PY)], input=b"kein json", capture_output=True, cwd=str(ordner),
+                       env=env, timeout=60)
     assert p.returncode == 0 and p.stdout.strip() == b""
 
 
@@ -449,7 +494,8 @@ def test_e3_nur_rolle_mini(welt, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(ticket_sitzung, "_lage_text", lambda nr, angebote=False, nachmerken=None, spur=None: aufrufe.append(nr) or ("x", None))
     (welt.mini / "Auftrag.md").write_text(ROLLE_TICKET, encoding="utf-8")
     nachzug._lesen_und_melden({"cwd": str(welt.mini), "session_id": "s1", "prompt": ORCA_POST})
-    assert capsys.readouterr().out == "" and aufrufe == []
+    # #5594 L2: keine Angebote; die Ausgabe ist allein der Hinweis zu Zugbeginn.
+    assert kontext(capsys.readouterr().out.strip()) == nachzug.STILLER_HINWEIS and aufrufe == []
 
 
 def test_e3_nichts_faellig_schweigt_und_loggt_leer(angebote_welt, capsys):
@@ -1021,7 +1067,9 @@ def test_t11_keine_nebenwirkung_inaktive_wege(welt, monkeypatch, capsys, fall):
 
     monkeypatch.setattr(subprocess, "run", kein_git)
     for schalter in (None, "--stop", "--start", "--abruf"):
-        assert ereignis(welt, monkeypatch, capsys, schalter, source="startup", background_tasks=[], **extra) == ""
+        aus = ereignis(welt, monkeypatch, capsys, schalter, source="startup", background_tasks=[], **extra)
+        # #5594 L2: die Ticket-Sitzung bekommt zu Zugbeginn den Hinweis, sonst bleibt jeder Weg stumm.
+        assert kontext(aus) == (nachzug.STILLER_HINWEIS if fall == "ticket" and schalter is None else None)
     assert not Path(nachzug.merk_ordner()).exists()
 
 
@@ -1772,7 +1820,8 @@ def test_t5175_5_echte_sitzung_und_nicht_text_unveraendert(meldung, capsys, extr
         _kommentar_weg(meldung)
     aus, err = meldung.bericht(capsys, "ohne Marke", **extra)
     assert json.loads(aus)["decision"] == "block"
-    assert "Marke zuerst" in json.loads(aus)["reason"]
+    # #5594 L3: nur die Marke fehlt, darum verlangt der Halt keine Neufassung mehr.
+    assert "nur die Marke fehlt" in json.loads(aus)["reason"]
     assert err == ""
     assert meldung.sendungen() == meldung._spur() == []
     aus, err = meldung.bericht(capsys, FERTIG, stop_hook_active=True, **extra)
@@ -2253,7 +2302,8 @@ def test_e710c_orca_kopf_nur_bei_rolle_mini(welt, tmp_path, monkeypatch, capsys)
     monkeypatch.setattr(ticket_sitzung, "_lage_text", lambda nr, angebote=False, nachmerken=None, spur=None: aufrufe.append(nr) or ("x", None))
     (welt.mini / "Auftrag.md").write_text(ROLLE_TICKET, encoding="utf-8")
     nachzug._lesen_und_melden({"cwd": str(welt.mini), "session_id": "s1", "prompt": ORCA_POST})
-    assert capsys.readouterr().out == "" and aufrufe == []
+    # #5594 L2: keine Angebote; die Ausgabe ist allein der Hinweis zu Zugbeginn.
+    assert kontext(capsys.readouterr().out.strip()) == nachzug.STILLER_HINWEIS and aufrufe == []
 
 # W2 #3189: entfernte bzw. umbenannte Test-IDs sind im Commit per Test-entfernt abgemeldet (E3 Leser, E4 Halt-Spur, E2 dauerhafter Beleg).
 
