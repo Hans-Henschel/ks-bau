@@ -208,3 +208,5 @@
 01:21:05 4532 > tests/test_verteiler.py::test_neustart_nach_abgeliefertem_ergebnis_baut_nicht_neu
 01:21:16 4532 < tests/test_verteiler.py::test_neustart_nach_abgeliefertem_ergebnis_baut_nicht_neu
 01:21:16 4532 > tests/test_verteiler.py::test_abgeliefertes_ergebnis_trotz_statusfehler
+01:21:27 4532 < tests/test_verteiler.py::test_abgeliefertes_ergebnis_trotz_statusfehler
+01:21:27 4532 > tests/test_verteiler.py::test_worker_orte_gelangen_nicht_zum_modell
