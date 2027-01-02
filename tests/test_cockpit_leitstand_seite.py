@@ -456,3 +456,203 @@ def test_aufbau_fehler_wird_gemeldet(seite, blatt):
             b._bereit(blatt)
             assert b._regler(blatt, 'Alpha').input_value() == '80', wert
             assert b._karten(blatt) == [10], wert
+
+
+# ---------------------------------------------------------------- W18 E4: Abnahme-Seite im Detail
+
+def _zeile(nr, zustand, satz, ziel='ja', stunde=10, bilanz=None):
+    return {'nr': nr, 'titel': f'Teil {nr}', 'zustand': zustand, 'satz': satz, 'ziel': ziel,
+            'zeit': f'2026-11-28T{stunde:02d}:00:00+01:00', 'bilanz': bilanz}
+
+
+def _bilanz(text, url):
+    return {'bloecke': [{'art': 'titel', 'teile': [{'art': 'text', 'text': 'Erfundene Überschrift'}]},
+                        {'art': 'punkt', 'teile': [{'art': 'fett', 'text': 'fett'}, {'art': 'text', 'text': text}]}],
+            'zeit': '28.11.2026, 09:00 Uhr', 'url': url, 'wort': ''}
+
+
+def _einsetzen(monkeypatch, abnahme, **felder):
+    """Die Daten-Form der Quelle (Seiten-Vertrag E4) in die echte Auswertung einsetzen."""
+    echt = b.cl.bauen
+
+    def bauen(*a, **kw):
+        daten = echt(*a, **kw)
+        for i in daten['initiativen']:
+            i['abnahme'] = abnahme.get(i['nr'])
+        daten.update(felder)
+        return daten
+
+    monkeypatch.setattr(b.cl, 'bauen', bauen)
+
+
+def _zeilen(blatt):
+    return [int(z.get_attribute('id').split('-')[-1]) for z in blatt.locator('#leitstand tr[id^="ls-a-"]').all()]
+
+
+def _wahl(blatt, aktion, wert):
+    blatt.locator(f'#leitstand [data-ls="{aktion}"][data-wert="{wert}"]').click()
+
+
+def test_abnahme_ordnung_filter_suche(seite, blatt, monkeypatch):
+    seiten = {10: {'kopf': 'Erfundener Kopf', 'bereiche': [
+        {'name': 'Eins', 'text': 'Erster Bereich', 'zeilen': [
+            _zeile(11, 'neu', 'Lampe brennt', 'teils · Rest', 8), _zeile(12, 'offen', 'Kompass fehlt', '–', 12)]},
+        {'name': 'Zwei', 'text': 'Zweiter Bereich', 'zeilen': [
+            _zeile(13, 'abgenommen', 'Segel gesetzt', 'ja', 11), _zeile(14, 'geparkt', 'Anker ruht', '–', 9)]}]}}
+    _einsetzen(monkeypatch, seiten, nicht_eingeordnet=[{'nr': 20, 'titel': 'Erfunden Uneingeordnet'}])
+    offen, unter = b._familie({10: [11, 12, 13, 14, 15], 20: [21]})
+    stand = b._stand(seite, offen, unter, b._datei(Alpha=(80, 10)), wartet={12: 'frage'})
+    b._oeffnen(seite, blatt, stand)
+    hinweis = blatt.locator('#ls-neu')
+    assert 'neu, noch nicht eingeordnet' in hinweis.inner_text().lower()
+    assert '#20' in hinweis.inner_text() and 'Erfunden Uneingeordnet' in hinweis.inner_text()
+
+    blatt.locator('#ls-k-10 .titelz').click()
+    detail = blatt.locator('#ls-detail[data-nr="10"]')
+    detail.wait_for()
+    assert _zeilen(blatt) == [11, 12, 13, 14]
+    text = detail.inner_text()
+    assert 'Erfundener Kopf' in text and 'Zweiter Bereich' in text
+    assert detail.locator('.kz b').all_inner_texts() == ['4', '1', '1', '1', '1']
+    assert detail.locator('td.um').all_inner_texts() == ['Teil 15'], 'fehlendes Unter-Ticket'
+
+    for zustand, rest in (('neu', [12, 13, 14]), ('offen', [11, 13, 14]), ('abgenommen', [11, 12, 14]),
+                          ('geparkt', [11, 12, 13])):
+        _wahl(blatt, 'ab-zeigen', zustand)
+        assert _zeilen(blatt) == rest, zustand
+        _wahl(blatt, 'ab-zeigen', zustand)
+    for nur, rest in (('teils', [11]), ('w', [12])):
+        _wahl(blatt, 'ab-nur', nur)
+        assert _zeilen(blatt) == rest, nur
+        _wahl(blatt, 'ab-nur', nur)
+    suche = blatt.locator('#ls-ab-suche')
+    for wort, rest in (('#13', [13]), ('Teil 14', [14]), ('kompass', [12]), ('teils · rest', [11])):
+        suche.fill(wort)
+        assert _zeilen(blatt) == rest, wort
+
+    suche.fill('')
+    _wahl(blatt, 'ab-ordnung', 'neueste')
+    assert _zeilen(blatt) == [12, 13, 14, 11]
+    _wahl(blatt, 'ab-zeigen', 'geparkt')
+    suche.fill('e')
+    vorher = _zeilen(blatt)
+    assert vorher == [12, 13, 11]
+
+    # Tippen in der Suche hält das fällige Auffrischen auf.
+    blatt.clock.fast_forward('04:50')
+    blatt.evaluate('window.__vorher = true')
+    suche.press('End')
+    blatt.clock.fast_forward('00:15')
+    assert blatt.evaluate('window.__vorher') is True, 'Seite lädt beim Tippen neu'
+    b._takt(blatt)
+    blatt.wait_for_function("document.activeElement.id === 'ls-ab-suche'")
+    assert suche.input_value() == 'e' and _zeilen(blatt) == vorher, 'Auswahl nach dem Auffrischen zurückgesetzt'
+
+    # Unbekannte Merker-Form wird verworfen, ein älterer Ansichts-Merker ohne neue Felder trägt.
+    blatt.goto(seite.url + '/assets/daten/leitstand.json')
+    blatt.evaluate("""() => {
+      localStorage.setItem('leitstand-abnahme', JSON.stringify({o: 'quer', aus: 5}));
+      sessionStorage.setItem('leitstand-ansicht', JSON.stringify({eingabe: '', cursor: [0, 0], fokus: '',
+        rest: false, hinweise: false, offen: 10, pfad: [], scroll: 0, scrollVor: 0}));
+    }""")
+    blatt.goto(seite.url + '/leitstand')
+    b._bereit(blatt)
+    assert _zeilen(blatt) == [11, 12, 13, 14]
+
+
+def test_abnahme_bilanz_bleibt_text(seite, blatt, monkeypatch):
+    boese = ' <script>window.__boese=1</script> [Link](https://example.invalid/x) https://example.invalid/y'
+    ticket = 'https://github.com/Hans-Henschel/kalter-stern/issues/'
+    seiten = {10: {'kopf': '', 'bereiche': [{'name': 'Eins', 'text': '', 'zeilen': [
+        _zeile(11, 'neu', boese, bilanz=_bilanz(boese, ticket + '11#issuecomment-1')),
+        _zeile(12, 'neu', 'fremde Herkunft', bilanz=_bilanz('b', 'https://example.invalid/z')),
+        _zeile(13, 'offen', 'ohne Bilanz', '–')]}]},
+        20: {'fehler': '20.md: erfundener Lesefehler'}}
+    _einsetzen(monkeypatch, seiten)
+    offen, unter = b._familie({10: [11, 12, 13], 20: [21]})
+    b._oeffnen(seite, blatt, b._stand(seite, offen, unter, b._datei(Alpha=(80, 10), Beta=(40, 20))))
+    blatt.locator('#ls-k-10 .titelz').click()
+    zeile = blatt.locator('#ls-a-11')
+    zeile.wait_for()
+    assert zeile.get_attribute('aria-expanded') == 'false' and '▸' in zeile.inner_text()
+    assert '▸' not in blatt.locator('#ls-a-13').inner_text()
+    assert blatt.locator('#ls-a-13').get_attribute('tabindex') is None
+
+    zeile.locator('td').nth(2).click()
+    bilanz = blatt.locator('#ls-b-11')
+    bilanz.wait_for()
+    assert boese.strip() in bilanz.inner_text() and 'Erfundene Überschrift' in bilanz.inner_text()
+    assert bilanz.locator('a').evaluate_all('l => l.map(e => e.href)') == [ticket + '11#issuecomment-1']
+    assert blatt.locator('#leitstand script, #leitstand img, #leitstand a[href*="example"]').count() == 0
+    assert blatt.evaluate('window.__boese') is None
+
+    blatt.locator('#ls-a-12').focus()
+    blatt.keyboard.press('Enter')
+    assert blatt.locator('#ls-b-12').count() == 1
+    assert blatt.locator('#ls-b-12 a').count() == 0, 'fremder Herkunfts-Link ist verlinkt'
+    b._takt(blatt)
+    assert bilanz.is_visible() and blatt.locator('#ls-b-12').is_visible(), 'Bilanz nach dem Auffrischen zu'
+    zeile.focus()
+    blatt.keyboard.press('Enter')
+    assert bilanz.count() == 0
+
+    blatt.locator('#ls-zurueck').click()
+    blatt.locator('#ls-k-20 .titelz').click()
+    detail = blatt.locator('#ls-detail[data-nr="20"]')
+    detail.wait_for()
+    assert '20.md: erfundener Lesefehler' in detail.locator('.abnahme').inner_text()
+    assert detail.locator('.abnahme a').get_attribute('href').endswith('/blob/abnahme/20.md')
+    assert detail.locator('td.um').count() == 1 and detail.locator('tr[id^="ls-a-"]').count() == 0
+
+
+def test_browser_zurueck_und_vorwaerts(seite, blatt):
+    offen, unter = b._familie({10: [11], 20: [21]})
+    offen[10]['blockiert_von'] = [20]
+    b._ausgeliefert(seite, b._stand(seite, offen, unter, b._datei(Alpha=(80, 10), Beta=(40, 20))))
+    blatt.goto(seite.url + '/uebersicht')
+    blatt.goto(seite.url + '/leitstand')
+    b._bereit(blatt)
+
+    def steht(nr):
+        if nr is None:
+            blatt.locator('#ls-k-10').wait_for(timeout=5000)
+            assert blatt.locator('#ls-detail').count() == 0 and blatt.locator('#ls-mix').is_visible()
+        else:
+            blatt.locator(f'#ls-detail[data-nr="{nr}"]').wait_for(timeout=5000)
+        assert blatt.url.endswith('/leitstand'), blatt.url
+
+    blatt.locator('#ls-k-10 .titelz').click()
+    blatt.locator('#ls-detail [data-ls="verbindung"][data-nr="20"]').click()
+    steht(20)
+    for schritt, nr in ((blatt.go_back, 10), (blatt.go_back, None), (blatt.go_forward, 10),
+                        (blatt.go_forward, 20)):
+        schritt()
+        steht(nr)
+
+    # Nach dem Neuladen gilt derselbe Verlauf; Esc und „zurück“ gehen ihn wie der Browser-Knopf.
+    blatt.reload()
+    b._bereit(blatt)
+    steht(20)
+    blatt.keyboard.press('Escape')
+    steht(10)
+    blatt.wait_for_function('history.state.ls.offen === 10')
+    blatt.locator('#ls-zurueck').click()
+    steht(None)
+    blatt.wait_for_function('history.state.ls.offen === null')
+    blatt.go_forward()
+    steht(10)
+    blatt.go_back()
+    steht(None)
+    blatt.go_back()
+    blatt.wait_for_url('**/uebersicht')
+
+    # Frischer Besuch mit gemerkter offener Initiative: „zurück“ bleibt auf der Seite.
+    blatt.goto(seite.url + '/leitstand')
+    b._bereit(blatt)
+    blatt.locator('#ls-k-20 .titelz').click()
+    blatt.goto(seite.url + '/uebersicht')
+    blatt.goto(seite.url + '/leitstand')
+    b._bereit(blatt)
+    steht(20)
+    blatt.locator('#ls-zurueck').click()
+    steht(None)

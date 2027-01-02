@@ -8,6 +8,7 @@ import re
 import subprocess
 from datetime import datetime, timezone
 
+import abnahme_seite as ab
 import cockpit_erzeuger as ce
 import cockpit_leitstand as cl
 import cockpit_quellen as cq
@@ -46,7 +47,9 @@ class Gh:
     """Beantwortet genau die lesenden Abrufe der Quelle; Seitengröße 100 wie GitHub."""
 
     def __init__(self, offen=(), unter=None, zu=(), prs=(), bau_prs=(), inhalt=None, datei_antwort=None,
-                 alte=None):
+                 alte=None, abnahme=()):
+        # `abnahme`: {Dateiname: Blob} des Zweigs `abnahme`, None = Zweig fehlt.
+        self.abnahme = None if abnahme is None else dict(abnahme)
         self.offen, self.unter, self.zu = list(offen), unter or {}, list(zu)
         self.alte = alte or {}  # nur per Nummer lesbar (außerhalb des Fensters): {nr: Eltern-Nummer}
         self.prs = {TICKETS: list(prs), BAU: list(bau_prs)}
@@ -68,6 +71,11 @@ class Gh:
         if "nodes(ids:" in query:
             return self._antwort({"nodes": [self._unter(v) for k, v in felder if k == "ids[]"]})
         repo = werte["owner"] + "/" + werte["repo"]
+        if "object(expression:" in query:
+            assert repo == TICKETS and '"abnahme:"' in query
+            baum = None if self.abnahme is None else {"entries": [
+                {"name": n, "type": "blob", "object": o} for n, o in self.abnahme.items()]}
+            return self._antwort({"repository": {"object": baum}})
         if "issue(number:" in query:
             return self._nach_nummer(args, [int(n) for n in re.findall(r"t(\d+): issue\(", query)])
         if "pullRequests(" in query:
@@ -327,3 +335,90 @@ def test_seitenfortsetzung_ist_fehler(stelle):
         gh.offen[1]["blockedBy"]["totalCount"] = 51
     with pytest.raises(ValueError, match="unvollständig"):
         lesen(gh)
+
+
+# ---------------------------------------------------------------- W18 E4: Abnahme-Seiten
+
+def blob(inhalt, **abweichend):
+    return dict({"byteSize": len(inhalt.encode("utf-8")), "isTruncated": False, "isBinary": False, "text": inhalt},
+                **abweichend)
+
+
+def abnahme_zeile(nr, zustand, satz="Satz", ziel="ja", titel=None):
+    zeit = datetime.fromisoformat("2026-11-28T10:00:00+01:00")
+    return ab.Zeile(nr, zustand, ab.zelle(satz), ab.zelle(ziel), zeit, ab.name_bereinigen(titel or f"Teil {nr}"))
+
+
+def abnahme_text(nr, bereiche, kopf="", bilanzen=None):
+    seite = ab.Seite(nr, f"Vorhaben {nr}", ab.absatz(kopf), bereiche, dict(bilanzen or {}))
+    return ab.ausgeben(seite)
+
+
+def bilanz(nr, text="Fertig.", wort=""):
+    return ab.Bilanz(f"Teil {nr}", f"{ab.ticket_url(nr)}#issuecomment-{nr}", text, wort,
+                     "28.11.2026, 09:00 Uhr")
+
+
+def test_abnahme_datei_vollstaendig():
+    wort = "**Abgenommen am 28.11.2026, 12:00 — Hans’ Wort:** „&lt;passt>“"
+    bereiche = [
+        ab.Bereich(ab.name_bereinigen("Bau <eins>"), ab.absatz("# 3 <Stück> offen"), [
+            abnahme_zeile(11, "neu", "a | b \\ <c>", "teils · <Rest> | offen", "Titel <x>"),
+            abnahme_zeile(12, "offen", ziel="–")]),
+        ab.Bereich("Zwei", ab.absatz("\\roh bleibt"), [
+            abnahme_zeile(13, "abgenommen"), abnahme_zeile(14, "geparkt", ziel="–")])]
+    markdown = "## Kopf\n\nText mit **fett** und `code`\n\n- Punkt <b>"
+    text = abnahme_text(10, bereiche, "> Wozu <das> dient",
+                        {11: bilanz(11, markdown), 13: bilanz(13, wort=wort)})
+    d = lesen(familie(abnahme={"10.md": blob(text), "README.md": blob("egal")}))
+    a = nach_nr(d)[10]["abnahme"]
+    assert a["kopf"] == "> Wozu <das> dient"
+    assert [(b["name"], b["text"]) for b in a["bereiche"]] == [
+        ("Bau <eins>", "# 3 <Stück> offen"), ("Zwei", "\\roh bleibt")]
+    zeilen = [z for b in a["bereiche"] for z in b["zeilen"]]
+    assert [(z["nr"], z["zustand"]) for z in zeilen] == [
+        (11, "neu"), (12, "offen"), (13, "abgenommen"), (14, "geparkt")]
+    assert {k: zeilen[0][k] for k in ("titel", "satz", "ziel", "zeit")} == {
+        "titel": "Titel <x>", "satz": "a | b \\ <c>", "ziel": "teils · <Rest> | offen",
+        "zeit": "2026-11-28T10:00:00+01:00"}
+    assert zeilen[1]["bilanz"] is None and zeilen[3]["bilanz"] is None
+    erste = zeilen[0]["bilanz"]
+    assert [b["art"] for b in erste["bloecke"]] == ["titel", "absatz", "punkt"]
+    assert {"art": "fett", "text": "fett"} in erste["bloecke"][1]["teile"]
+    assert "".join(t["text"] for t in erste["bloecke"][2]["teile"]) == "Punkt <b>"
+    assert (erste["zeit"], erste["url"], erste["wort"]) == (
+        "28.11.2026, 09:00 Uhr", f"{ab.ticket_url(11)}#issuecomment-11", "")
+    assert zeilen[2]["bilanz"]["wort"] == "Abgenommen am 28.11.2026, 12:00 — Hans’ Wort: „<passt>“"
+    assert d["hinweise"] == []
+
+
+def test_abnahme_fehlt_oder_unlesbar():
+    def seite_(nr):
+        return abnahme_text(nr, [ab.Bereich("Eins", "", [abnahme_zeile(nr + 1, "offen")])])
+
+    offen = [ticket(nr, unter=1) for nr in (10, 20, 30, 40, 50)]
+    unter = {nr: [kind(nr + 1)] for nr in (10, 20, 30, 40, 50)}
+    dateien = {"10.md": blob(seite_(10)), "30.md": blob(seite_(30) + "von Hand ergänzt\n"),
+               "40.md": blob(seite_(40)[:40], isTruncated=True),
+               "50.md": blob("", isBinary=True, text=None, byteSize=9), "999.md": blob(seite_(999))}
+    d = lesen(Gh(offen=offen, unter=unter, abnahme=dateien))
+    i = nach_nr(d)
+    assert [z["nr"] for z in i[10]["abnahme"]["bereiche"][0]["zeilen"]] == [11]
+    assert i[20]["abnahme"] is None
+    for nr, wort in ((30, "nicht lesbar"), (40, "gekürzt"), (50, "UTF-8")):
+        assert set(i[nr]["abnahme"]) == {"fehler"}, i[nr]["abnahme"]
+        assert f"{nr}.md" in i[nr]["abnahme"]["fehler"] and wort in i[nr]["abnahme"]["fehler"]
+    assert len(d["hinweise"]) == 1 and "999.md" in d["hinweise"][0]
+
+    d = lesen(Gh(offen=offen, unter=unter, abnahme=None))
+    assert [x["abnahme"] for x in d["initiativen"]] == [None] * 5
+    assert len(d["hinweise"]) == 1 and "Zweig `abnahme` fehlt" in d["hinweise"][0]
+
+
+def test_nicht_eingeordnete_initiative():
+    offen = [ticket(nr, unter=1) for nr in (10, 20, 30, 40)]
+    gut = datei(schwerpunkte=[{"name": "A", "gewicht": 1, "direkt": [10], "rand": [40]}], bereiche={"B": [20]})
+    d = lesen(Gh(offen=offen, inhalt=gut))
+    assert d["nicht_eingeordnet"] == [{"nr": 30, "titel": "Vorhaben 30"}]
+    d = lesen(Gh(offen=offen, inhalt="kein json"))
+    assert d["datei"]["fehler"] and d["nicht_eingeordnet"] == []

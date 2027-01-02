@@ -141,6 +141,51 @@ body:has(#leitstand) #ks-kopfzahlen .k{flex:1 1 40%;min-width:0}
 #leitstand .detail .tbl td.stand{white-space:normal}
 #leitstand .detail .tbl td.stand small{display:block;font-size:11px;color:var(--warn)}
 
+/* W18 E4: Abnahme-Seite im Detail, nach dem freigegebenen Muster. */
+#leitstand .detail.breit{grid-template-columns:minmax(0,1fr)}
+#leitstand .detail .unten{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start;min-width:0}
+#leitstand .abnahme.ks-fehler{white-space:pre-wrap}
+#leitstand .kz{display:flex;gap:8px;flex-wrap:wrap;margin-top:6px}
+#leitstand .kz>div{display:flex;align-items:baseline;gap:6px;border:1px solid var(--line);border-left:3px solid var(--info);border-radius:8px;padding:1px 10px}
+#leitstand .kz b{font-size:19px;color:var(--info)}
+#leitstand .kz span{font-size:11px;color:var(--muted)}
+#leitstand #ls-neu .zeile{overflow-wrap:anywhere}
+#leitstand .akopf{margin-top:8px;max-width:150ch;overflow-wrap:anywhere}
+#leitstand .leiste{display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center;padding:5px 10px;background:var(--panel2);border-bottom:1px solid var(--line);border-radius:0 9px 0 0}
+#leitstand .ls-grp{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+#leitstand .ls-grp>span{font-size:10.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin-right:2px}
+#leitstand .ls-grp .btn{padding:1px 9px;color:var(--muted)}
+#leitstand .ls-grp .btn[aria-pressed=true]{background:var(--info-bg);border-color:var(--info-bd);color:var(--text)}
+#leitstand .ls-grp .btn[aria-disabled=true]{cursor:default;border-style:dashed;color:var(--warn)}
+#leitstand input[type=search]{margin-left:auto;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:2px 9px;width:190px;min-width:0;font-size:12px}
+#leitstand .abt>.legende{padding:5px 10px;font-size:12px;border-bottom:1px solid var(--line)}
+#leitstand .tbl.ab{font-size:12px}
+#leitstand .tbl.ab col.a-z{width:104px}
+#leitstand .tbl.ab col.a-s{width:28%}
+#leitstand .tbl.ab col.a-g{width:17%}
+#leitstand .tbl.ab col.a-d{width:92px}
+#leitstand .tbl.ab td{white-space:normal;overflow-wrap:anywhere;vertical-align:top;padding:3px 8px}
+#leitstand .tbl.ab td.a-d{white-space:nowrap}
+#leitstand .tbl.ab tr.klick[aria-expanded=true]{background:var(--panel2)}
+#leitstand .tbl.ab tr.bereich td{background:var(--bg);padding:10px 12px 11px;border-bottom:1px solid var(--line)}
+#leitstand .tbl.ab tr.bereich b{display:block;font-size:11.5px;text-transform:uppercase;letter-spacing:.07em;margin-bottom:3px}
+#leitstand .tbl.ab tr.bereich span{display:block;max-width:150ch;line-height:1.5}
+#leitstand .tbl.ab tr.luecke td{height:30px;padding:0;background:var(--bg);border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+#leitstand .tbl.ab .pf{display:inline-block;width:10px;color:var(--muted)}
+#leitstand .tbl.ab .tk{font-weight:600;white-space:nowrap}
+#leitstand .tbl.ab .pill.geparkt{border-style:dashed}
+#leitstand .tbl.ab td.warte{color:var(--warn)}
+#leitstand .tbl.ab tr.bil>td{padding:8px 14px 14px 112px;background:var(--bg)}
+#leitstand .orig{max-width:110ch;font-size:12.5px;line-height:1.5}
+#leitstand .orig p,#leitstand .orig blockquote,#leitstand .orig pre{margin:0 0 6px;white-space:pre-wrap;overflow-wrap:anywhere}
+#leitstand .orig h4{margin:10px 0 4px;font-size:13px;white-space:pre-wrap}
+#leitstand .orig blockquote{border-left:3px solid var(--line);padding-left:10px}
+#leitstand .orig .b-punkt{padding-left:14px;text-indent:-10px}
+#leitstand .orig .b-punkt::before{content:"• "}
+#leitstand .orig .b-nummer{padding-left:14px}
+#leitstand .orig .wort{font-weight:600}
+#leitstand .orig code{font:11.5px "Cascadia Mono",Consolas,monospace;background:var(--mute-bg);border-radius:4px;padding:0 3px}
+
 @media(max-width:1200px){#leitstand .karten{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:1100px){#leitstand .raster,#leitstand .detail{grid-template-columns:minmax(0,1fr)}}
 @media(min-width:641px) and (max-width:1000px){#leitstand .regler{grid-template-columns:repeat(3,minmax(0,1fr))}}
@@ -149,4 +194,15 @@ body:has(#leitstand) #ks-kopfzahlen .k{flex:1 1 40%;min-width:0}
 #leitstand .bk .r{flex:1 1 100%;margin-left:0}
 #leitstand input[type=text]{flex:1 1 100%}
 #leitstand .tbl td,#leitstand .tbl th{padding-left:4px;padding-right:4px}
+#leitstand .detail .unten{grid-template-columns:minmax(0,1fr)}
+#leitstand input[type=search]{flex:1 1 100%;margin-left:0}
+/* Fünf Spalten passen schmal nicht nebeneinander: je Zeile Zustand und Stand oben, darunter die Texte. */
+#leitstand .tbl.ab,#leitstand .tbl.ab tbody{display:block}
+#leitstand .tbl.ab colgroup,#leitstand .tbl.ab thead{display:none}
+#leitstand .tbl.ab tr{display:grid;grid-template-columns:minmax(0,1fr) auto;padding:4px 6px;border-bottom:1px solid var(--line-soft)}
+#leitstand .tbl.ab td{border:0;grid-column:1 / -1;padding:1px 4px}
+#leitstand .tbl.ab td.a-z{grid-column:1;grid-row:1}
+#leitstand .tbl.ab td.a-d{grid-column:2;grid-row:1}
+#leitstand .tbl.ab tr.bereich,#leitstand .tbl.ab tr.bil,#leitstand .tbl.ab tr.luecke{padding:0}
+#leitstand .tbl.ab tr.bil>td{padding:8px 10px 10px}
 }

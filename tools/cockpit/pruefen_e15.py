@@ -1476,6 +1476,13 @@ Z5_LEITSTAND_KNOEPFE = (
      "else if (aktion === 'vorgabe') zurVorgabe();", 'Regler auf Vorgabe (Browser-Speicher)'),
     ("root.addEventListener('click', klick);",
      "root.addEventListener('click', klick);", 'Klicks am Seitenrahmen: Ansicht umstellen'),
+    # W18 E4: Ordnung und Filter der Abnahme-Seite.
+    ("const ordnung = (wert, text) => element('button', {type: 'button', id: 'ls-ab-o-' + wert, class: 'btn', 'data-ls': 'ab-ordnung', 'data-wert': wert, 'aria-pressed': String(s.o === wert)}, text);",
+     "else if (aktion === 'ab-ordnung') abOrdnung(b.dataset.wert);", 'Abnahme-Seite ordnen (Browser-Speicher)'),
+    ("const zeigen = wert => element('button', {type: 'button', id: 'ls-ab-z-' + wert, class: 'btn', 'data-ls': 'ab-zeigen', 'data-wert': wert, 'aria-pressed': String(!s.aus.includes(wert))}, wert);",
+     "else if (aktion === 'ab-zeigen') abZeigen(b.dataset.wert);", 'Zustand ein-/ausblenden (Browser-Speicher)'),
+    ("const nur = (wert, an, text, grund) => element('button', {type: 'button', id: 'ls-ab-n-' + wert, class: 'btn', 'data-ls': 'ab-nur', 'data-wert': wert, 'aria-pressed': String(an), 'aria-disabled': grund === null ? null : 'true', title: grund}, text);",
+     "else if (aktion === 'ab-nur') abNur(b.dataset.wert);", 'Nur teils / wartet zeigen (Browser-Speicher)'),
 )
 
 

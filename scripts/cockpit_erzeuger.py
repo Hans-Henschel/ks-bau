@@ -109,10 +109,16 @@ REAL_KACHEL = {'text': str, 'kopf_zusatz': str, 'fehler': str,
     'zeilen': [{'name': str, 'wert': str}]}
 LS_TAG = {"d": TAG, "n": int, "nrs": [int]}
 LS_WOCHE = {"von": TAG, "bis": TAG, "n": int}
+# W18 E4: Abnahme-Seite je Initiative: None (keine Datei), {"fehler": …} oder der gelesene Inhalt.
+LS_BLOCK = {"art": ("titel", "absatz", "punkt", "nummer", "tabellenzeile", "code", "zitat"),
+            "teile": [{"art": ("text", "fett", "code"), "text": str}]}
+LS_ABNAHME = {"kopf": str, "bereiche": [{"name": str, "text": str, "zeilen": [{
+    "nr": int, "titel": str, "zustand": ("neu", "offen", "abgenommen", "geparkt"), "satz": str, "ziel": str,
+    "zeit": ISO, "bilanz": nullable({"bloecke": [LS_BLOCK], "zeit": str, "url": str, "wort": str})}]}]}
 LS_INITIATIVE = {"nr": int, "titel": str, "text": str, "rolle": ("Planer", "Manager", "Ticket"),
     "eltern": nullable(int), "bereich": nullable(str), "dringlichkeit": nullable(str),
     "fokus": {str: ("direkt", "rand")}, "angelegt": ISO, "geaendert": ISO, "blockiert_von": [int],
-    "fertig": int, "gesamt": int, "geschlossen7": int,
+    "fertig": int, "gesamt": int, "geschlossen7": int, "abnahme": nullable(({"fehler": str}, LS_ABNAHME)),
     "unter": [{"nr": int, "titel": str, "zu": bool, "zu_am": nullable(TAG), "geparkt": bool, "laeuft": bool}],
     "wf": nullable(int), "wm": nullable(int), "tage7": [LS_TAG], "wochen9": [LS_WOCHE]}
 RB_TEIL = {"lesbar": bool, "grund": str, "geprueft_um": ISO}
@@ -136,6 +142,7 @@ SCHEMATA = {
     "leitstand": {"stand_tag": TAG, "offen_gesamt": int,
         "datei": {"fehler": nullable(str), "hinweise": [str]},
         "schwerpunkte": [{"name": str, "gewicht": ZAHL}], "initiativen": [LS_INITIATIVE],
+        "nicht_eingeordnet": [{"nr": int, "titel": str}],
         "wartet": nullable({"anzahl": int, "frage": int, "marke": int, "aussen_frage": int,
                             "aussen_marke": int, "alle": {str: ("frage", "marke")}}),
         "wartet_grund": nullable(str), "ausserhalb": {"tage7": [LS_TAG], "wochen9": [LS_WOCHE]},
