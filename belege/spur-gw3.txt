@@ -8,3 +8,5 @@
 00:59:10 6192 > tests/test_verteiler.py::test_zugangsdaten_der_server_adresse_reisen_nicht[https]
 00:59:23 6192 < tests/test_verteiler.py::test_zugangsdaten_der_server_adresse_reisen_nicht[https]
 00:59:23 6192 > tests/test_verteiler.py::test_veralteter_tracking_zweig_ist_kein_nachweis
+00:59:28 6192 < tests/test_verteiler.py::test_veralteter_tracking_zweig_ist_kein_nachweis
+00:59:28 6192 > tests/test_verteiler.py::test_geloeschte_datei_ist_nicht_sauber[False]
