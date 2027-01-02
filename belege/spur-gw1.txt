@@ -616,3 +616,7 @@
 01:22:42 2860 > tests/test_verteiler.py::test_holen_scheitert_ist_ablehnung
 01:22:46 2860 < tests/test_verteiler.py::test_holen_scheitert_ist_ablehnung
 01:22:46 2860 > tests/test_verteiler.py::test_beendet_ohne_ergebnis_ist_eigener_fehler
+01:22:50 2860 < tests/test_verteiler.py::test_beendet_ohne_ergebnis_ist_eigener_fehler
+01:22:50 2860 > tests/test_verteiler.py::test_neues_origin_main_bricht_wiederfinden_nicht
+01:22:56 2860 < tests/test_verteiler.py::test_neues_origin_main_bricht_wiederfinden_nicht
+01:22:56 2860 > tests/test_verteiler.py::test_wiederfinden_nach_fingerabdruck
