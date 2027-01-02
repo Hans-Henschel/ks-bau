@@ -60,3 +60,5 @@
 01:11:25 4944 > tests/test_verteiler.py::test_veralteter_tracking_zweig_ist_kein_nachweis
 01:11:30 4944 < tests/test_verteiler.py::test_veralteter_tracking_zweig_ist_kein_nachweis
 01:11:30 4944 > tests/test_verteiler.py::test_geloeschte_datei_ist_nicht_sauber[False]
+01:11:41 4944 < tests/test_verteiler.py::test_geloeschte_datei_ist_nicht_sauber[False]
+01:11:41 4944 > tests/test_verteiler.py::test_geloeschte_datei_ist_nicht_sauber[True]

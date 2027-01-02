@@ -164,3 +164,5 @@
 01:11:15 2964 > tests/test_verteiler.py::test_abbruch_vor_dem_einreichen_haelt[im_einreichen]
 01:11:28 2964 < tests/test_verteiler.py::test_abbruch_vor_dem_einreichen_haelt[im_einreichen]
 01:11:28 2964 > tests/test_verteiler.py::test_neustart_wartet_auf_ende_des_alten_laufs
+01:11:42 2964 < tests/test_verteiler.py::test_neustart_wartet_auf_ende_des_alten_laufs
+01:11:42 2964 > tests/test_verteiler.py::test_neustart_bei_verlorenem_rechner_bleibt_auffindbar[nur_liste]
