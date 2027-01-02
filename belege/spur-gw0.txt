@@ -546,3 +546,33 @@
 00:47:17 7056 > tests/test_verteiler.py::test_alte_zuweisung_neben_uebernommenem_ergebnis_bleibt_gemerkt[lost]
 00:47:25 7056 < tests/test_verteiler.py::test_alte_zuweisung_neben_uebernommenem_ergebnis_bleibt_gemerkt[lost]
 00:47:25 7056 > tests/test_verteiler.py::test_alte_zuweisung_neben_uebernommenem_ergebnis_bleibt_gemerkt[running]
+00:47:33 7056 < tests/test_verteiler.py::test_alte_zuweisung_neben_uebernommenem_ergebnis_bleibt_gemerkt[running]
+00:47:33 7056 > tests/test_verteiler.py::test_alte_zuweisung_neben_uebernommenem_ergebnis_bleibt_gemerkt[stumm]
+00:47:41 7056 < tests/test_verteiler.py::test_alte_zuweisung_neben_uebernommenem_ergebnis_bleibt_gemerkt[stumm]
+00:47:41 7056 > tests/test_verteiler.py::test_alte_zuweisung_neben_uebernommenem_ergebnis_bleibt_gemerkt[beendet]
+00:47:48 7056 < tests/test_verteiler.py::test_alte_zuweisung_neben_uebernommenem_ergebnis_bleibt_gemerkt[beendet]
+00:47:48 7056 > tests/test_verteiler.py::test_von_hand_geloeschte_datei_kommt_nicht_wieder[liste_erst_stumm]
+00:47:48 7056 < tests/test_verteiler.py::test_von_hand_geloeschte_datei_kommt_nicht_wieder[liste_erst_stumm]
+00:47:48 7056 > tests/test_verteiler.py::test_von_hand_geloeschte_datei_kommt_nicht_wieder[vertreter_schreibt]
+00:47:48 7056 < tests/test_verteiler.py::test_von_hand_geloeschte_datei_kommt_nicht_wieder[vertreter_schreibt]
+00:47:48 7056 > tests/test_verteiler.py::test_von_hand_geloeschte_datei_kommt_nicht_wieder[vertreter_marke]
+00:47:48 7056 < tests/test_verteiler.py::test_von_hand_geloeschte_datei_kommt_nicht_wieder[vertreter_marke]
+00:47:48 7056 > tests/test_verteiler.py::test_von_hand_geloeschte_datei_kommt_nicht_wieder[folge_stopp]
+00:47:48 7056 < tests/test_verteiler.py::test_von_hand_geloeschte_datei_kommt_nicht_wieder[folge_stopp]
+00:47:48 7056 > tests/test_verteiler.py::test_verteiler_laden_bei_umgeleitetem_stderr_mit_einer_puls_kopie[import adapter_puls]
+00:47:48 7056 < tests/test_verteiler.py::test_verteiler_laden_bei_umgeleitetem_stderr_mit_einer_puls_kopie[import adapter_puls]
+00:47:48 7056 > tests/test_verteiler.py::test_verteiler_laden_bei_umgeleitetem_stderr_mit_einer_puls_kopie[from scripts import adapter_puls]
+00:47:49 7056 < tests/test_verteiler.py::test_verteiler_laden_bei_umgeleitetem_stderr_mit_einer_puls_kopie[from scripts import adapter_puls]
+00:47:49 7056 > tests/test_verteiler.py::test_verteiler_laden_bei_umgeleitetem_stderr_mit_einer_puls_kopie[import verteiler]
+00:47:49 7056 < tests/test_verteiler.py::test_verteiler_laden_bei_umgeleitetem_stderr_mit_einer_puls_kopie[import verteiler]
+00:47:49 7056 > tests/test_verteiler.py::test_verteiler_laden_bei_umgeleitetem_stderr_mit_einer_puls_kopie[from scripts import verteiler]
+00:47:49 7056 < tests/test_verteiler.py::test_verteiler_laden_bei_umgeleitetem_stderr_mit_einer_puls_kopie[from scripts import verteiler]
+00:47:49 7056 > tests/test_w5_pruef_kommentar.py::test_beispiel_1_urteil_ohne_planaenderung
+00:47:50 7056 < tests/test_w5_pruef_kommentar.py::test_beispiel_1_urteil_ohne_planaenderung
+00:47:50 7056 > tests/test_w5_pruef_kommentar.py::test_beispiel_2_geaenderter_plan_ohne_freigabe
+00:47:50 7056 < tests/test_w5_pruef_kommentar.py::test_beispiel_2_geaenderter_plan_ohne_freigabe
+00:47:50 7056 > tests/test_wackler_w2_beispiele.py::test_w2_b1_fehler5_kind_fehlt_in_frischer_liste_ist_schon_beendet
+00:47:50 7056 < tests/test_wackler_w2_beispiele.py::test_w2_b1_fehler5_kind_fehlt_in_frischer_liste_ist_schon_beendet
+00:47:50 7056 > tests/test_wackler_w2_beispiele.py::test_w2_b2_fehler5_kind_steht_noch_in_frischer_liste_bleibt_ueberlebt
+00:47:50 7056 < tests/test_wackler_w2_beispiele.py::test_w2_b2_fehler5_kind_steht_noch_in_frischer_liste_bleibt_ueberlebt
+00:47:50 7056 > tests/test_verteiler.py::test_aenderung_am_unveraenderten_bestand_ist_konflikt
