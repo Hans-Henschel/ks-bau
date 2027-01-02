@@ -1194,7 +1194,7 @@ def repo_name_aktuell(repo, gh, *, ordner=None, fehler=WurzelFehler) -> str:
     still unter dem alten Namen weiter."""
     if repo is not None and len(code_repo_varianten(repo)) == 1:
         return repo
-    schluessel = (("repo", repo.casefold()) if repo is not None
+    schluessel = (("repo", code_repo_varianten(repo)[0].casefold()) if repo is not None     # beide Namen: ein Repo
                   else ("ordner", os.path.normcase(os.path.abspath(ordner or os.getcwd()))))
     with _REPO_SPERRE:
         if schluessel not in _REPO_GEMERKT:

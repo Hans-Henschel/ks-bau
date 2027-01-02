@@ -220,6 +220,16 @@ def test_name_nicht_abfragbar_bricht_laut_ab(wer, ansicht, monkeypatch, tmp_path
     assert len(gh.ansichten()) == 2 and len(gh.suchen()) == 1
 
 
+def test_beide_schreibweisen_eine_abfrage():
+    """Faengt: `ks-bau` und `bothends` desselben Eigentuemers loesen im selben Prozess zwei Namensabfragen aus."""
+    gh = _Gh()
+    for repo in (ALT, NEU, ALT.upper()):
+        assert wurzeln.repo_name_aktuell(repo, lambda args: gh(*args)) == NEU
+    assert len(gh.ansichten()) == 1
+    wurzeln.repo_name_aktuell("anderer/ks-bau", lambda args: gh(*args))
+    assert len(gh.ansichten()) == 2                      # anderer Eigentuemer ist ein anderes Repo
+
+
 def test_herzschlag_takt_fragt_namen_neu(monkeypatch):
     """Faengt: ein langer Prozess behaelt den alten Namen ueber Takte, oder fragt je Takt mehrfach."""
     gh = _Gh(json.dumps({"nameWithOwner": ALT}))
@@ -297,7 +307,8 @@ def test_messdaten_raeumen_kennt_beide_namen(tmp_path, monkeypatch):
     monkeypatch.setattr(mr, "projekt_freigegeben", lambda *a: True)
     monkeypatch.setattr(mr, "_lokaler_wiederanlauf",
                         lambda *a, **kw: wiederanlauf.append(set(kw["projekt_tickets"])) or [])
-    for name, passt in ((NEU, True), (ALT, True), ("anderer/bothends", False), ("Hans-Henschel/anderes", False)):
+    for name, passt in ((NEU, True), (ALT, True), ("anderer/bothends", False), ("anderer/ks-bau", False),
+                        ("Hans-Henschel/anderes", False)):
         herkunft[0] = name
         tickets = mr.umgebung(gh=lambda url: [], wiederherstellen=True)[0]
         assert ("ks-bau" not in tickets.projekt_fehler) is passt, (name, tickets.projekt_fehler)

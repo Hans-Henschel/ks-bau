@@ -2407,9 +2407,11 @@ def _repo_name(klon):
 
 
 def _name_passt(projekt, repo):
-    """Herkunft `<Eigentuemer>/<Repo>` zum Projektordner; nur das Code-Projekt kennt den zweiten Namen (#6506)."""
-    return (repo.split("/")[1] == projekt
-            or (projekt == wurzeln.CODE_ORDNERNAME and wurzeln.repo_passt(repo, wurzeln.CODE_REPO)))
+    """Herkunft `<Eigentuemer>/<Repo>` zum Projektordner. Das Code-Projekt nimmt beide Namen an, beide nur
+    unter dem Eigentuemer des Code-Repos (#6506); andere Projekte vergleichen wie bisher den Repo-Namen."""
+    if projekt == wurzeln.CODE_ORDNERNAME:
+        return wurzeln.repo_passt(repo, wurzeln.CODE_REPO)
+    return repo.split("/")[1] == projekt
 
 
 def _quellen_historie(runtime, repos, aufgegeben=()):
