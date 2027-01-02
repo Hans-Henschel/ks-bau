@@ -28,3 +28,5 @@
 00:59:43 8664 > tests/test_verteiler.py::test_halbes_uebernehmen_ohne_auftrag_in_der_liste[vorhanden-uebernehmen]
 00:59:52 8664 < tests/test_verteiler.py::test_halbes_uebernehmen_ohne_auftrag_in_der_liste[vorhanden-uebernehmen]
 00:59:52 8664 > tests/test_verteiler.py::test_halbes_uebernehmen_ohne_auftrag_in_der_liste[fehlt-vertreten]
+01:00:01 8664 < tests/test_verteiler.py::test_halbes_uebernehmen_ohne_auftrag_in_der_liste[fehlt-vertreten]
+01:00:01 8664 > tests/test_verteiler.py::test_halbes_uebernehmen_ohne_auftrag_in_der_liste[fehlt-uebernehmen]
