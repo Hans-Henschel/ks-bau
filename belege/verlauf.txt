@@ -58,3 +58,8 @@
    weg (2468, 3172, 'sh.exe', 'running', 11, 0, 7)
 01:09:18 cpu=98.8 frei_mb=12502 swap%=0.0 n=168 runner={'Runner.Listener.exe': (5656, 'running', 1), 'Runner.Worker.exe': (9080, 'running', 4)}
    weg (7080, 944, 'svchost.exe', 'running', 28, 1, 10)
+01:09:26 cpu=99.2 frei_mb=12511 swap%=0.0 n=169 runner={'Runner.Listener.exe': (5656, 'running', 1), 'Runner.Worker.exe': (9080, 'running', 4)}
+   weg (3460, 3456, 'python.exe', 'running', 4, 0, 3)
+   weg (3456, 6268, 'python.exe', 'running', 14, 0, 3)
+   weg (2220, 3460, 'python.exe', 'running', 31, 0, 5)
+   weg (6268, 5428, 'python.exe', 'running', 4, 0, 3)
