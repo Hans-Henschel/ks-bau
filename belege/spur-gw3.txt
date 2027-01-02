@@ -4,3 +4,5 @@
 02:30:29 3724 > tests/test_verteiler.py::test_ordner_wird_zur_datei_und_umgekehrt[abbruch-datei_ordner]
 02:30:39 3724 < tests/test_verteiler.py::test_ordner_wird_zur_datei_und_umgekehrt[abbruch-datei_ordner]
 02:30:39 3724 > tests/test_verteiler.py::test_zugangsdaten_der_server_adresse_reisen_nicht[http]
+02:30:53 3724 < tests/test_verteiler.py::test_zugangsdaten_der_server_adresse_reisen_nicht[http]
+02:30:53 3724 > tests/test_verteiler.py::test_zugangsdaten_der_server_adresse_reisen_nicht[https]
