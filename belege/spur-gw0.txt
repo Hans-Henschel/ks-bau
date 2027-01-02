@@ -40,3 +40,5 @@
 01:00:30 5548 > tests/test_verteiler.py::test_unverwandter_server_holt_keine_fremde_historie
 01:00:34 5548 < tests/test_verteiler.py::test_unverwandter_server_holt_keine_fremde_historie
 01:00:34 5548 > tests/test_verteiler.py::test_gleichzeitige_auftraege_holen_origin_ohne_stoerung
+01:00:40 5548 < tests/test_verteiler.py::test_gleichzeitige_auftraege_holen_origin_ohne_stoerung
+01:00:40 5548 > tests/test_verteiler.py::test_gleichzeitiges_packen_schreibt_nacheinander
