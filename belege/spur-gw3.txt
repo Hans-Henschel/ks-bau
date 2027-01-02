@@ -66,3 +66,5 @@
 01:22:57 968 > tests/test_verteiler.py::test_neustart_bei_verlorenem_rechner_bleibt_auffindbar[im_ticket]
 01:23:18 968 < tests/test_verteiler.py::test_neustart_bei_verlorenem_rechner_bleibt_auffindbar[im_ticket]
 01:23:18 968 > tests/test_verteiler.py::test_abbruch_waehrend_des_wartens_oder_packens_haelt[beim_packen]
+01:23:33 968 < tests/test_verteiler.py::test_abbruch_waehrend_des_wartens_oder_packens_haelt[beim_packen]
+01:23:33 968 > tests/test_verteiler.py::test_abbruch_waehrend_des_wartens_oder_packens_haelt[beim_warten]
