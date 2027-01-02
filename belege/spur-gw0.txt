@@ -604,3 +604,5 @@
 02:34:09 7688 > tests/test_verteiler.py::test_uebernehmen_nach_abbruch_wiederholbar
 02:34:18 7688 < tests/test_verteiler.py::test_uebernehmen_nach_abbruch_wiederholbar
 02:34:18 7688 > tests/test_verteiler.py::test_gleichnamige_runtime_datei_zweier_auftraege
+02:34:33 7688 < tests/test_verteiler.py::test_gleichnamige_runtime_datei_zweier_auftraege
+02:34:33 7688 > tests/test_verteiler.py::test_geheimnis_in_eingabe_und_beigabe_wird_nicht_geschoben
