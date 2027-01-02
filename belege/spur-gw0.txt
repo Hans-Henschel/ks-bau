@@ -1,2 +1,8 @@
 01:07:24 728 start
 01:07:28 728 > tests/test_verteiler.py::test_ohne_transport_server_wird_nichts_geschoben[None]
+01:07:31 728 < tests/test_verteiler.py::test_ohne_transport_server_wird_nichts_geschoben[None]
+01:07:31 728 > tests/test_verteiler.py::test_ohne_transport_server_wird_nichts_geschoben[]
+01:07:33 728 < tests/test_verteiler.py::test_ohne_transport_server_wird_nichts_geschoben[]
+01:07:33 728 > tests/test_verteiler.py::test_ohne_transport_server_wird_nichts_geschoben[  ]
+01:07:36 728 < tests/test_verteiler.py::test_ohne_transport_server_wird_nichts_geschoben[  ]
+01:07:36 728 > tests/test_verteiler.py::test_ohne_transport_server_wird_nichts_geschoben[7]
