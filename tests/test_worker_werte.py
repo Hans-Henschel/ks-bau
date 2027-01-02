@@ -154,7 +154,8 @@ def test_ausgelieferte_auftraege_sind_mit_vorgaben_lesbar(tmp_path, monkeypatch)
              SPIEL_REPO_2='Spiel-Zwei', SPIEL_TITEL_2='Spiel Zwei',
              ERNTE_TICKET='4716', ERNTE_STAND_SPIEL_1='a123456',
              ERNTE_STAND_SPIEL_2='b123456', ERNTE_STAND_PAPIER='c123456',
-             ERNTE_PROJEKTE='`Spiel-Eins`, `Spiel-Zwei`, `beispiel-projekt`')
+             ERNTE_PROJEKTE='`Spiel-Eins`, `Spiel-Zwei`, `beispiel-projekt`',
+             IDEEN_EINGANG_ORT='Z:/Kunst Ort/Ideen-Eingang')
     for routine in ('wackler', 'runner', 'schlange', 'prueftermin', 'fixdienst',
                     'orte-bericht', 'orte-raeumen', 'spielwissen',
                     'deadcode', 'systemzustand', 'pakete', 'pr-tag', 'regeln', 'vorschlaege',

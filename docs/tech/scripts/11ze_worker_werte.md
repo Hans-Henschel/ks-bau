@@ -169,9 +169,11 @@ Ortsstruktur darunter (`Bau_System`, `Bau_System.fremd`, `ks-bau-installiert`)
 bleibt wie bei den Bot-Rollen bestehen.
 Zusätzlich ohne Vorgabe: `WERKZEUG_REPO` (Konto/Name des Werkzeug-Repos),
 `SPIEL_TITEL_2` (abweichender Anzeigename), `ERNTE_STAND_SPIEL_1`,
-`ERNTE_STAND_SPIEL_2` und `ERNTE_STAND_PAPIER` (Start-Commits der Erststand-Tabelle)
-sowie `ERNTE_PROJEKTE` (einzeilige Projekt-Liste samt Backticks für den Fall,
-dass der Bot die Projekte nicht auflisten kann). Nur im jeweiligen Muster
+`ERNTE_STAND_SPIEL_2` und `ERNTE_STAND_PAPIER` (Start-Commits der Erststand-Tabelle),
+`ERNTE_PROJEKTE` (einzeilige Projekt-Liste samt Backticks für den Fall,
+dass der Bot die Projekte nicht auflisten kann) sowie `IDEEN_EINGANG_ORT`
+(Ablage-Ordner des Ideen-Eingangs als `X:/Beispiel/Ideen-Eingang` für
+`morgen-briefing.md`; passend zu `IDEEN_EINGANG_RECHTE` als `//x/Beispiel/Ideen-Eingang`). Nur im jeweiligen Muster
 benutzte Namen müssen beim Einsetzen gefüllt sein. Produktnamen, Herkunfts-Nummern
 und feste Ausgabe-Zeilen bleiben Text.
 
@@ -261,8 +263,10 @@ mitgeliefert; der Review-Bot hat keine solche Rechte-Datei. Zusätzlich ohne Vor
 `SPIEL_REPO_1`, `SPIEL_REPO_2` (Spiel-Ordner bzw. Repo-Namen),
 `BOT_ORT_BASH` (System-Ort als `X:/Beispiel`), `BOT_ORT_RECHTE`
 (derselbe Ort als `//x/Beispiel`), `BOT_SCHREIBSPERRE_ORT_RECHTE`
-(übergeordneter gesperrter Schreibbereich) und `BOT_GESPERRTE_KONFIG_RECHTE`
-(zusätzlich gegen Lesen gesperrter Einzelpfad). Pfade ohne abschließenden Schrägstrich
+(übergeordneter gesperrter Schreibbereich), `BOT_GESPERRTE_KONFIG_RECHTE`
+(zusätzlich gegen Lesen gesperrter Einzelpfad) und `IDEEN_EINGANG_RECHTE`
+(Ablage-Ordner des Ideen-Eingangs als `//x/Beispiel/Ideen-Eingang`; zugehöriger
+Prompt-Pfad `IDEEN_EINGANG_ORT` als `X:/Beispiel/Ideen-Eingang`). Pfade ohne abschließenden Schrägstrich
 und ohne Anführungszeichen eintragen; die übrigen Pfadteile stehen im Muster.
 `einsetzen()` prüft jeden benutzten Namen mit Endung `_RECHTE`: genau ein
 kleiner Laufwerksbuchstabe in `//x/Ordner`, nur Schrägstriche, nicht am Ende,

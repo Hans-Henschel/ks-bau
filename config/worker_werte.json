@@ -29,6 +29,14 @@
       "zweck": "Einzelpfad einer zusaetzlich gegen Lesen gesperrten lokalen Konfiguration, in Rechte-Schreibweise.",
       "vorgabe": null
     },
+    "IDEEN_EINGANG_ORT": {
+      "zweck": "Ablage-Ordner des Ideen-Eingangs fuer Bot-Prompts, Schreibweise X:/Ordner/Ideen-Eingang ohne abschliessenden Schraegstrich.",
+      "vorgabe": null
+    },
+    "IDEEN_EINGANG_RECHTE": {
+      "zweck": "Derselbe Ablage-Ordner fuer Read-Rechte des Spaeher-Bots, Schreibweise //x/Ordner/Ideen-Eingang ohne abschliessenden Schraegstrich.",
+      "vorgabe": null
+    },
     "WERKZEUG_REPO": {
       "zweck": "Werkzeug-Repo in der Form Konto/Name fuer den Neuerungen-Bericht des Bots.",
       "vorgabe": null
