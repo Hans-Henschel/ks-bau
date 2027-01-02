@@ -1,2 +1,6 @@
 01:12:12 8884 start
 01:12:23 8884 > tests/test_verteiler.py::test_geheimnis_in_ungeschobenem_commit
+01:12:28 8884 < tests/test_verteiler.py::test_geheimnis_in_ungeschobenem_commit
+01:12:28 8884 > tests/test_verteiler.py::test_atomare_akten_wiederholen_windows_sperren
+01:12:31 8884 < tests/test_verteiler.py::test_atomare_akten_wiederholen_windows_sperren
+01:12:31 8884 > tests/test_verteiler.py::test_git_repo_im_ignorierten_ordner_sperrt_das_packen_nicht[runtime]

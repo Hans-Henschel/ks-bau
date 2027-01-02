@@ -1,2 +1,4 @@
 01:12:12 1244 start
 01:12:23 1244 > tests/test_verteiler.py::test_abgeliefertes_ergebnis_trotz_statusfehler
+01:12:30 1244 < tests/test_verteiler.py::test_abgeliefertes_ergebnis_trotz_statusfehler
+01:12:30 1244 > tests/test_verteiler.py::test_worker_orte_gelangen_nicht_zum_modell
