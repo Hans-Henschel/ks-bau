@@ -40,12 +40,19 @@ def _allow_read_file_settings(tmp_path):
     return settings
 
 
+def _lese_satz():
+    """#6530: Profil `lese` samt den Geheimnis-Sperren des Arbeitsordners."""
+    satz = ca._agy_inline_settings("lese")
+    satz["permissions"]["deny"] += ca._agy_ort_sperren("lese", os.getcwd(), ca._REPO_ROOT)
+    return json.dumps(satz)
+
+
 def test_agy_argv_grundform_stream_format():
     """E3 Teil 2: agy startet mit `--output-format stream-json` (nicht mehr `json`);
     die Auftrags-Uebergabe bleibt UNVERAENDERT `-p` (agy liest stdin nicht, B1)."""
     argv = ca._agy_argv("agy", "gemini-3.6-flash-low", prompt_text="Hallo", timeout=60)
     assert argv == ["agy", "--model", "gemini-3.6-flash-low", "--output-format",
-                    "stream-json", "--settings", json.dumps(ca._agy_inline_settings("lese")),
+                    "stream-json", "--settings", _lese_satz(),
                     "--print-timeout", "60s", "-p", "Hallo"]
 
 
@@ -57,7 +64,7 @@ def test_agy_argv_zeitgrenze_immer_ausdruecklich_null():
     for wert in (0, None):
         argv = ca._agy_argv("agy", "m", prompt_text="Hallo", timeout=wert)
         assert argv == ["agy", "--model", "m", "--output-format", "stream-json",
-                        "--settings", json.dumps(ca._agy_inline_settings("lese")),
+                        "--settings", _lese_satz(),
                         "--print-timeout", "0s", "-p", "Hallo"]
 
 

@@ -103,8 +103,13 @@ def test_6053_agy_startet_im_steuerbaum(tmp_path, prompt, monkeypatch, capsys, a
     monkeypatch.setattr(ca, "_agy_git_lokal_sauber", lambda ort: (True, None))
     monkeypatch.setattr(ca, "_resolve_bin", lambda cli: "fake-bin")
     monkeypatch.delenv("KS_FAKE_CLI", raising=False)
+    monkeypatch.setattr(ca, "AGY_PROMPT_DIR", tmp_path / "agy")
+    # #6530: der Ladebeleg zaehlt die Home-Haken ab; die des Rechners gehoeren nicht zum Test.
+    monkeypatch.setattr(ca, "echtes_home", lambda: tmp_path / "heim")
     def spawn(argv, stdin_text, timeout, **kw):
         gesehen.append((argv, kw))
+        # #6530: ohne Ladebeleg im Protokoll zaehlt ein agy-Pruefer-Lauf nicht.
+        Path(argv[argv.index("--log-file") + 1]).write_text("loaded 1 named hooks\n")
         return "ok", "", 0
     monkeypatch.setattr(ca, "_spawn", spawn)
     rc = ca.cmd_run(_args(prompt, cli="agy", model="agy/probe", pruef_art=art,
@@ -115,7 +120,8 @@ def test_6053_agy_startet_im_steuerbaum(tmp_path, prompt, monkeypatch, capsys, a
     erwartet = steuer if fremd else ziel
     assert Path(kw["cwd"]) == erwartet
     assert haken_orte == [erwartet]
-    assert "command(*)" in json.loads(argv[argv.index("--settings") + 1])["permissions"]["allow"]
+    assert any(r.startswith("command(regex:") for r in
+               json.loads(argv[argv.index("--settings") + 1])["permissions"]["allow"])
     assert all(str(werk).replace("\\", "/") not in a.replace("\\", "/") for a in argv)
     err = capsys.readouterr().err
     zeile = next(z for z in err.splitlines() if "[S1-1]" in z)

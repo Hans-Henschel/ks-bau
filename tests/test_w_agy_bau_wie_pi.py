@@ -17,7 +17,8 @@ if _SCRIPTS not in sys.path:
 
 import cli_adapter as ca  # noqa: E402
 
-BAU_SATZ = {"permissions": {"allow": ["read_file(*)", "write_file(*)", "command(*)"]}}
+BAU_SATZ = {"permissions": {"allow": ["read_file(*)", "write_file(*)", "command(*)"],
+                            "deny": []}}  # orts-abhaengige Sperren kommen erst im argv dazu
 MODELL = "agy/gemini-4-neon-medium"
 
 
@@ -54,7 +55,9 @@ def test_b1_bau_argv_traegt_genau_ein_settings_ohne_home_datei(monkeypatch, tmp_
     argv = ca._agy_argv("agy", MODELL, prompt_text="x", bau_modus=True,
                         workspace_root=str(ws))
     assert argv.count("--settings") == 1
-    assert json.loads(argv[argv.index("--settings") + 1]) == BAU_SATZ
+    satz = json.loads(argv[argv.index("--settings") + 1])
+    assert set(satz) == {"permissions"}
+    assert satz["permissions"]["allow"] == BAU_SATZ["permissions"]["allow"]
     assert "--dangerously-skip-permissions" not in argv
     assert not fehlt.exists()
 
