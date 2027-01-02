@@ -646,8 +646,10 @@ def befehl_eintragen(a):
             raise Fehler("#%d: Seite %d.md zeigt schon einen neueren Kommentar als der gelesene Abschluss-Stand. "
                          "Nichts geschrieben. Nächster Schritt: denselben Befehl noch einmal." % (a.nr, a.seite))
         if bilanz is not None and alt is not None and alt.zustand == ABGENOMMEN:
-            if (bisher.url, bisher.text) == (bilanz.url, bilanz.text):
-                abnahme.append("bleibt")
+            if bisher.text == bilanz.text:
+                # Wortgleich, auch unter neuem Kommentar: die Abnahme gilt weiter, Link und Zeit ziehen nach.
+                abnahme.append("bleibt" if bisher.url == bilanz.url else "nachgezogen")
+                bisher.url, bisher.zeit = bilanz.url, bilanz.zeit
                 return seite
             abnahme.append("entfaellt")
         alt_bereich = next((b.name for b in seite.bereiche if alt in b.zeilen), None)
@@ -663,9 +665,10 @@ def befehl_eintragen(a):
         return seite
 
     _seite_und_uebersicht(a.seite, aenderung, "Abnahme-Seite %d: #%d %s" % (a.seite, a.nr, zustand))
-    if abnahme == ["bleibt"]:
+    if abnahme in (["bleibt"], ["nachgezogen"]):
         print("#%d ist auf Seite %d.md schon „abgenommen“ mit derselben Bilanz: Zeile und Hans’ Wort bleiben "
-              "unverändert." % (a.nr, a.seite))
+              "unverändert.%s" % (a.nr, a.seite,
+                                  " Herkunfts-Link nachgezogen." if abnahme == ["nachgezogen"] else ""))
         return 0
     print("#%d als „%s“ auf Seite %d.md." % (a.nr, zustand, a.seite))
     if abnahme == ["entfaellt"]:

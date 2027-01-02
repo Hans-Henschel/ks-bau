@@ -16224,9 +16224,9 @@ def test_ab3_alt_ticket_sieht_den_planer(tmp_path, monkeypatch, capsys, fall):
     monkeypatch.setattr(ot, "code_seite", lambda naht: SimpleNamespace(repo="erfunden/code"))
     huellen, echt_stellung = [], ot.abschluss_stellung
 
-    def gemerkt(naht, nr):
+    def gemerkt(naht, nr, zustand):
         huellen.append(type(naht))
-        return echt_stellung(naht, nr)
+        return echt_stellung(naht, nr, zustand)
 
     monkeypatch.setattr(ot, "abschluss_stellung", gemerkt)
     if fall == "kette_unlesbar":
@@ -16364,3 +16364,36 @@ def test_ab3_semi_am_anderen_rechner_raeumt_nichts(tmp_path, monkeypatch):
 
     assert welt.zustand(b.FERTIG) == "CLOSED" and welt.branch, welt.effects
     assert "semi: Loeschen braucht --hans-wort" in text
+
+
+@pytest.mark.parametrize("ordner", [True, False], ids=["mit_ordner", "ohne_ordner"])
+@pytest.mark.parametrize("zustand,freigabe", [("CLOSED", True), ("CLOSED", False), ("OPEN", False)],
+                         ids=["zu_o1_frei", "zu_o1_zu", "offen_o1_zu"])
+def test_ab3_geschlossen_unter_planer_aus_braucht_o1(tmp_path, monkeypatch, capsys, zustand, freigabe, ordner):
+    """Planer `aus`, Tafel `an`, ohne Hans' Wort: ein schon geschlossenes Ticket wird nur unter O1 geraeumt; der erste
+    Lauf auf ein offenes schliesst und raeumt wie gebaut."""
+    b, welt = _ab3_welt(tmp_path, monkeypatch)
+    monkeypatch.setattr(ot, "kern_raeum_orte_eingebaut", lambda pfad=None: freigabe)
+    monkeypatch.setattr(ot, "o1_raeumen_freigegeben", lambda pfad=None: freigabe)
+    if zustand == "OPEN":
+        welt.eintragen(b.FERTIG, b.PLANER)
+    else:
+        welt.github.tickets[b.FERTIG].update(state="CLOSED", closedAt="2027-01-01T12:00:00Z")
+    welt.zweig = "ticket/%d-test" % b.FERTIG
+    welt.ziele = [(welt.target, welt.zweig)]
+    if not ordner:
+        _ab3_ohne_ordner(welt)
+        welt.branch = True                 # gelandeter Rest-Zweig
+    capsys.readouterr()
+
+    code = welt.ende(b.FERTIG) if ordner else _ab3_ende_ohne_ordner(welt, b.FERTIG)
+
+    ausgabe = capsys.readouterr()
+    assert code == 0 and welt.zustand(b.FERTIG) == "CLOSED", ausgabe.err
+    if zustand == "OPEN" or freigabe:
+        assert not (welt.target.is_dir() if ordner else welt.branch), (welt.effects, ausgabe.err)
+        return
+    geraeumt = [e for e in welt.effects
+                if e[0] not in ("protokoll", "marke", "board") and e[:3] != ("gh", "issue", "comment")]
+    assert geraeumt == [] and (welt.target.is_dir() if ordner else welt.branch), welt.effects
+    assert "Kern-Einbau" in ausgabe.out + ausgabe.err
