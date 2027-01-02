@@ -191,6 +191,30 @@ def test_ruhen_ohne_ordner_alt_aus_ks_bau_baum_bricht_ab(tmp_path, monkeypatch, 
     """T7-93: Alt/None aus ks-bau darf weder Ruhe-Vermerk schreiben noch laeuft abnehmen."""
     w = _Ordnerlos(tmp_path, monkeypatch, weg=weg)
     w.marken = ["laeuft"]
+    # V7 (#6533): Weg `alt` bricht nicht mehr mit dem Ersatz-Aufruf ab, sondern setzt in kalter-stern fort;
+    # der Lauf endet hier am ersten fetch, vor jeder Wirkung.
+    if weg == "alt":
+        original_git, original_gh = w.git, w.gh
+
+        def git(*args, **kw):
+            if args[:2] == ("fetch", "origin"):
+                assert Path(kw["cwd"]) == w.papier_haupt
+                raise ot.Abbruch("ALT-WEG ERREICHT")
+            return original_git(*args, **kw)
+
+        def gh(*args):
+            if args[:2] == ("issue", "view") and "state,labels,comments" in args:
+                return json.dumps({"state": "OPEN", "labels": [{"name": m} for m in w.marken],
+                                   "comments": [{"body": b, "createdAt": "2026-12-16T10:00:00Z"}
+                                                for b in w.kommentare]})
+            return original_gh(*args)
+
+        monkeypatch.setattr(w, "git", git)
+        monkeypatch.setattr(w, "gh", gh)
+        with pytest.raises(ot.Abbruch, match="ALT-WEG ERREICHT"):
+            ot.ruhen_ohne_ordner(w, "2118", "ja", ordnerlos_erlaubt=True)
+        assert w.effects == [] and w.marken == ["laeuft"]
+        return
     with pytest.raises(ot.Abbruch) as exc:
         ot.ruhen_ohne_ordner(w, "2118", "ja", ordnerlos_erlaubt=True)
     assert "ruhen --ticket 2118" in str(exc.value)
