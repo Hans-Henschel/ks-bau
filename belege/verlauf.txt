@@ -22,3 +22,6 @@
    weg (2592, 4244, 'python.exe', 'running', 4, 0, 3)
    weg (2028, 6356, 'git-receive-pack.exe', 'running', 9, 0, 4)
    weg (4984, 800, 'WmiPrvSE.exe', 'running', 25, 2, 7)
+00:48:27 cpu=99.6 frei_mb=12440 swap%=0.0 n=181 runner={'Runner.Listener.exe': (7488, 'running', 1), 'Runner.Worker.exe': (8232, 'running', 4)}
+   weg (1352, 8420, 'python.exe', 'running', 4, 0, 3)
+   weg (5508, 1352, 'python.exe', 'running', 13, 0, 5)
