@@ -780,3 +780,5 @@
 02:31:59 9084 > tests/test_verteiler.py::test_beendeter_auftrag_blockiert_keinen_neuen[abgebrochen]
 02:32:03 9084 < tests/test_verteiler.py::test_beendeter_auftrag_blockiert_keinen_neuen[abgebrochen]
 02:32:03 9084 > tests/test_verteiler.py::test_statusfehler_nach_dem_schieben_beendet_den_lauf[status]
+02:32:11 9084 < tests/test_verteiler.py::test_statusfehler_nach_dem_schieben_beendet_den_lauf[status]
+02:32:11 9084 > tests/test_verteiler.py::test_statusfehler_nach_dem_schieben_beendet_den_lauf[aufraeumen]
