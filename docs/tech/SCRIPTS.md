@@ -1225,7 +1225,7 @@ Ablauf des echten Umzugs (#3517) als Schritt-Liste: `docs/referenz/REFERENZ_Umzu
 - `scripts/ks_claude_verlauf.py` (Claude-Verlauf, 8.8): [docs/tech/scripts/11w_ks_claude_verlauf.md](scripts/11w_ks_claude_verlauf.md)
 - `scripts/ks_umzugs_probe.py` (Umzugs-Probe, 8.9): [docs/tech/scripts/11x_ks_umzugs_probe.md](scripts/11x_ks_umzugs_probe.md)
 - `scripts/ks_struktur_migration.py` (Ort neuer Ticket-Ordner umschalten, mit Rückweg, W-KSBAU-6 B′8.2a; `verschieben` zieht ruhende Ticket-Ordner um, B′8.2b-V; `umbenennen` bringt eine Grundkopie samt Git-Verweisen an den neuen Ort und zurück, B′8.2b): [docs/tech/scripts/11zf_ks_struktur_migration.md](scripts/11zf_ks_struktur_migration.md)
-- `scripts/ks_umzug_fenster.py` (der ganze Umzug beider Projektordner im ruhigen Fenster in einem Aufruf, `--zurueck` führt zurück; hält Herzschlag und Sammler selbst an und stellt sie danach wie vorher): Abschnitt darin in [11zf](scripts/11zf_ks_struktur_migration.md)
+- `scripts/ks_umzug_fenster.py` (der ganze Umzug beider Projektordner im ruhigen Fenster in einem Aufruf, `--zurueck` führt zurück; hält Herzschlag und Sammler selbst an und stellt sie danach wie vorher; Befehlsausgaben stehen im Protokoll): Abschnitt darin in [11zf](scripts/11zf_ks_struktur_migration.md)
 
 ## Produkt/Papier-Sortierung — `scripts/ks_bau_sortierung.py` *(W-KSBAU-3.1, #3545)*
 

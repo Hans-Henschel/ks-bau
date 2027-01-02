@@ -4,23 +4,19 @@ Testgrenze: faengt falsche Reihenfolge, fehlende Zustimmung, verlorenen Vorzusta
 faengt nicht Orca, Aufgabenplanung, Rechte und echte Datei-Sperren (nachgebaut; die zeigt die razer-Probe).
 Alles in tmp_path mit gesetztem KS_SYSTEM_ORT; Prozesse, Aufgaben, Orca und Kindprogramme sind nachgebaut,
 die Reihenfolge-Logik des Herzschlags (`herzschlag_umstellen.Umstellung`) ist die echte. Nur der
-Abbruch-Test startet eigene kleine Prozesse.
+Ausgabe-Test startet ein eigenes kleines Programm.
 """
-import _thread
 import json
 import os
 import sys
 import tempfile
-import threading
 from pathlib import Path
 from types import SimpleNamespace
 
-import psutil
 import pytest
 
 import herzschlag_umstellen as hu
 import ks_umzug_fenster as uf
-from tests import _prozess as prozess
 from tests import test_umzug_zwei_orte as zwei_orte
 from tests.test_wurzeln_ticket_papier import git, repo
 
@@ -119,7 +115,6 @@ class Rechner:
         self.antworten = ["ja"]
         self.gruende = {}               # Projekt -> Gruende der Messung
         self.rot = set()                # (Skript, Wort in den Argumenten oder None) mit Exit 1
-        self.probe_abbruch = False
         self.sammler_da = True
         self.pid_datei = SAMMLER_PID
         self.sperre = False
@@ -127,7 +122,6 @@ class Rechner:
         # Der Schalter haengt nicht am Ort der Grundkopie: ohne Vorgabe steht er immer auf "neu".
         self.schalter = {}              # Projekt -> Wort in Schritt 1
         self.schalter_danach = {}       # Projekt -> Wort von `pruefen`
-        self.ordner_namen = ["4611", "7", "8", "9"]
 
     def cwd(self):
         return str(self.welt.ort)
@@ -144,9 +138,6 @@ class Rechner:
 
     def lage(self, projekt):
         return self.schalter.get(projekt, "neu")
-
-    def ordner(self, haupt):
-        return [str(self.welt.dach / n) for n in self.ordner_namen]
 
     def sammler_pid(self, haupt):
         return self.pid_datei
@@ -165,7 +156,7 @@ class Rechner:
     def pause(self, sekunden):
         self.folge.append("pause")
 
-    def kind(self, argv, sag, frei=False, abbrechbar=False):
+    def kind(self, argv, sag, merke):
         skript, args = Path(argv[1]), argv[2:]
         self.kinder.append((skript, args))
         name = skript.stem
@@ -186,8 +177,6 @@ class Rechner:
             self.aussen.link_aktiv = True           # `einrichten` schaltet ein
         if name == "herzschlag_dauer":
             self.sperre = args[-1] == "an"
-        if name == "ks_umzugs_probe" and self.probe_abbruch:
-            raise KeyboardInterrupt
         return 0, ""
 
     def gelaufen(self, name):
@@ -243,7 +232,7 @@ def test_ohne_ja_bleibt_alles_wie_es_war(umgebung, antwort):
     assert all(alt.is_dir() and not neu.exists() for alt, neu in orte(umgebung).values())
 
 
-def test_zweiter_start_nach_abbruch_setzt_fort(umgebung, capsys):
+def test_zweiter_start_nach_abbruch_setzt_fort(umgebung, monkeypatch, capsys):
     lege_an(umgebung)
     r = Rechner(umgebung)
     r.rot = {("ks_struktur_migration", "kalter-stern")}
@@ -257,12 +246,18 @@ def test_zweiter_start_nach_abbruch_setzt_fort(umgebung, capsys):
     # `pruefen` endet mit Exit 0, nennt aber das falsche Wort: das haelt an.
     r.rot, r.antworten, r.liste, r.kinder = set(), ["ja"], ["spaetere Liste"], []
     r.schalter_danach = {"ks-bau": "alt"}
-    assert uf.main([], naht=r) == 1
+    # Der halb umgezogene Ordner (Journal nach "neu", nicht fertig) haelt in Schritt 1 nicht am Schalter an.
+    r.schalter = {"kalter-stern": "nicht messbar"}
+    halb = {"nach": "neu", "schritte": {"ordner": "geplant"}, "baeume_offen": False}
+    with monkeypatch.context() as m:
+        m.setattr(uf.sm, "lies_journal", lambda projekt: halb if projekt == "kalter-stern" else None)
+        assert uf.main([], naht=r) == 1
+    r.schalter = {}
     umzuege = [a[a.index("--projekt") + 1] for _, a in r.gelaufen("ks_struktur_migration") if a[0] == "umbenennen"]
     assert umzuege == ["kalter-stern"] and not r.gelaufen("codex_haken_einrichten")
     assert sicherung(umgebung, "umzug_fenster.json").read_text(encoding="utf-8") == vorzustand
 
-    r.schalter_danach, r.antworten = {}, ["ja", "nein"]
+    r.schalter_danach, r.antworten = {}, ["ja"]
     assert uf.main([], naht=r) == 0
     assert not sicherung(umgebung, "umzug_fenster.json").exists()
     assert [d.read_text(encoding="utf-8") for d in abgelegt(umgebung)] == [vorzustand]
@@ -285,9 +280,8 @@ def test_rueckweg_nach_halbem_umzug_kommt_ans_ende(umgebung, gescheitert):
     assert not sicherung(umgebung, "umzug_fenster.json").exists()
 
 
-@pytest.mark.parametrize("lage", ["rot", "uebersprungen", "abgebrochen", "ohne ordner", "vorher gesperrt",
-                                  "vorher aus", "keine aufgabe", "kein herzschlag"])
-def test_herzschlag_geht_nach_jeder_m1_lage_an(umgebung, monkeypatch, capsys, lage):
+@pytest.mark.parametrize("lage", ["lief", "vorher gesperrt", "vorher aus", "keine aufgabe", "kein herzschlag"])
+def test_herzschlag_steht_danach_wie_vorher(umgebung, monkeypatch, capsys, lage):
     lege_an(umgebung)
     r = Rechner(umgebung)
     if lage == "kein herzschlag":           # und kein Sammler: dann braucht es auch LF_BASIC nicht
@@ -298,26 +292,15 @@ def test_herzschlag_geht_nach_jeder_m1_lage_an(umgebung, monkeypatch, capsys, la
         assert "LF_BASIC" not in capsys.readouterr().out
         return
     r.aussen.laeuft = 2
-    r.antworten = ["ja", "nein" if lage == "uebersprungen" else ""]
-    r.rot = {("ks_umzugs_probe", "probe")} if lage == "rot" else set()
-    r.probe_abbruch = lage == "abgebrochen"
     r.sperre = lage == "vorher gesperrt"
     r.aussen.aktiv = lage != "vorher aus"
     r.aussen.vorhanden = lage != "keine aufgabe"
-    if lage == "ohne ordner":
-        r.ordner_namen = ["4611", "7"]
 
     assert uf.main([], naht=r) == 0
     erster = r.folge.index("ks_struktur_migration ks-bau")
     assert r.folge.count("takt laeuft") == (0 if lage == "keine aufgabe" else 2)
     assert all(i < erster for i, w in enumerate(r.folge) if w.startswith("takt"))
     assert r.folge.index("beenden %d" % HERZ_PID) < erster
-    probe = r.gelaufen("ks_umzugs_probe")
-    assert bool(probe) == (lage not in ("uebersprungen", "ohne ordner"))
-    if probe:
-        args = probe[0][1]
-        gewaehlt = [Path(args[i + 1]).name for i, a in enumerate(args) if a == "--arbeitsordner"]
-        assert gewaehlt == ["7", "8"]
     befehl = str(orte(umgebung)["ks-bau"][1] / "scripts" / "herzschlag_umstellen.py")
     aus = capsys.readouterr().out
     if lage in ("vorher gesperrt", "vorher aus", "keine aufgabe"):
@@ -334,11 +317,11 @@ def test_zurueck_in_umgekehrter_reihenfolge_vom_alten_ort(umgebung):
     lege_an(umgebung, neu=True)
     r = Rechner(umgebung, neu=True)
     alt, neu = orte(umgebung)["ks-bau"]
-    nach_dem_umzug = ("codex_haken_einrichten", "herzschlag_umstellen", "link_fuer_hans", "ks_ort_abgleich")
+    nach_dem_umzug = ("codex_haken_einrichten", "herzschlag_umstellen", "link_fuer_hans")
 
     def orte_der_aufrufe():
         erg = [s for s, a in r.kinder if s.stem in nach_dem_umzug or a[:1] == ["abgleichen"]]
-        assert len(erg) == 5
+        assert len(erg) == 4
         return {s.parent for s in erg}
 
     assert not sicherung(umgebung, "umzug_fenster.json").exists()
@@ -349,9 +332,9 @@ def test_zurueck_in_umgekehrter_reihenfolge_vom_alten_ort(umgebung):
     for davor in ("takt ruht", "beenden %d" % HERZ_PID, "otel_collector stop"):
         assert r.folge.index(davor) < umzuege[0]
     assert orte_der_aufrufe() == {alt / "scripts"}
-    assert not r.gelaufen("ks_umzugs_probe") and len(r.fragen) == 1
+    assert len(r.fragen) == 1
 
-    r.kinder, r.antworten = [], ["ja", "nein"]
+    r.kinder, r.antworten = [], ["ja"]
     assert uf.main([], naht=r) == 0
     assert orte_der_aufrufe() == {neu / "scripts"}
     assert len(abgelegt(umgebung)) == 2 and r.aussen.link_aktiv
@@ -387,7 +370,6 @@ def test_lauf_aus_grundkopie_bricht_ab_aus_arbeitsbaum_nicht(umgebung):
 def test_schlussmeldung_nennt_nur_bestaetigten_herzschlag(umgebung, capsys):
     lege_an(umgebung)
     r = Rechner(umgebung)
-    r.antworten = ["ja", "nein"]
     r.rot = {("herzschlag_umstellen", None)}
 
     assert uf.main([], naht=r) == 1
@@ -406,30 +388,37 @@ def test_schlussmeldung_nennt_nur_bestaetigten_herzschlag(umgebung, capsys):
 
 
 @pytest.mark.timeout(60)                        # haengt `kind`, endet der Lauf rot statt nie
-def test_abbruch_der_probe_beendet_ihre_unterprogramme(tmp_path, monkeypatch):
-    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
-    marke = tmp_path / "zu_ende_gelaufen"
-    probe = tmp_path / "probe.py"
-    probe.write_text(
-        "import pathlib, subprocess, sys, time\n"
-        "enkel = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'],\n"
-        "                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
-        "print(enkel.pid, flush=True)\n"
-        "time.sleep(20)\n"
-        "pathlib.Path(sys.argv[1]).write_text('x')\n", encoding="utf-8")
-    griffe, strg_c = [], threading.Timer(0.5, _thread.interrupt_main)
+def test_befehlsausgabe_steht_im_protokoll_und_nur_bei_fehlern_am_schirm(umgebung, monkeypatch, capsys):
+    monkeypatch.setattr(uf, "MELDE_S", 0)       # jeder Takt gilt als faellig
+    programm = umgebung.ort / "befehl.py"
+    programm.write_text(
+        "import sys, time\n"
+        "for i in range(40):\n"
+        "    print('zeile-%02d-ä' % i, flush=True)\n"
+        "print('fehlerkanal', file=sys.stderr, flush=True)\n"
+        "time.sleep(0.5)\n"                     # laenger als ein Takt
+        "sys.exit(int(sys.argv[1]))\n", encoding="utf-8")
+    alle = ["zeile-%02d-ä" % i for i in range(40)] + ["fehlerkanal"]
 
-    def sag(zeile):
-        griffe.append(prozess.halte(int(zeile)))
-        strg_c.start()                          # kommt, waehrend auf die naechste Zeile gewartet wird
+    class Echt(Rechner):
+        kind = uf.Naht.kind
 
-    with prozess.griffe_bis_testende():
-        try:
-            with pytest.raises(KeyboardInterrupt):
-                uf.Naht.kind(None, [sys.executable, str(probe), str(marke)], sag, abbrechbar=True)
-            assert not marke.exists(), "Strg+C wirkte erst, als die Probe von selbst zu Ende war"
-            assert griffe[0].zustand() == prozess.TOT, griffe[0].meldung()
-        finally:
-            strg_c.cancel()
-            if griffe and griffe[0].zustand() == prozess.LEBT:
-                psutil.Process(griffe[0].pid).kill()
+    f = uf.Fenster(Echt(umgebung), False)
+    f.protokoll.beginne()
+
+    def am_schirm():
+        aus = capsys.readouterr().out.splitlines()
+        return aus, [z.strip() for z in aus if z.strip() in alle]
+
+    f.muss([sys.executable, str(programm), "0"], "gescheitert")
+    aus, befehlszeilen = am_schirm()
+    assert aus and not befehlszeilen            # nur die eigene Meldung, dass der Befehl noch laeuft
+
+    with pytest.raises(uf.Halt):
+        f.muss([sys.executable, str(programm), "1"], "gescheitert")
+    aus, befehlszeilen = am_schirm()
+    assert befehlszeilen == alle[-15:]
+    assert any(str(f.protokoll.pfad) in z for z in aus)
+
+    protokoll = Path(f.protokoll.pfad).read_text(encoding="utf-8")
+    assert all(protokoll.count(zeile) == 2 for zeile in alle)       # je Lauf genau einmal

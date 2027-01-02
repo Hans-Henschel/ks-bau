@@ -14,12 +14,11 @@ import argparse
 import datetime
 import json
 import os
-import queue
 import re
 import subprocess
 import sys
 import tempfile
-import threading
+import time
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -30,7 +29,6 @@ if _SKRIPTE not in sys.path:
 import psutil  # noqa: E402
 
 import herzschlag_umstellen as hu  # noqa: E402
-import ks_ort_git as og  # noqa: E402
 import ks_struktur_migration as sm  # noqa: E402
 import link_fuer_hans as link  # noqa: E402
 import orca_ticket as ot  # noqa: E402
@@ -43,8 +41,13 @@ CODE, PAPIER = wurzeln.CODE_ORDNERNAME, wurzeln.PAPIER_ORDNERNAME
 OPENCODE_PAUSE_S = 15
 # 100000 | Plan B'8, Schritt 2 | eine abgeschnittene Liste gilt als Fehler, nie still gekuerzt.
 LISTEN_GRENZE = "100000"
-# 0,2 s | eigene Wahl | so oft schaut der Hauptthread nach Strg+C, waehrend ein Programm laeuft.
+# 0,2 s | eigene Wahl | so oft schaut das Skript nach Strg+C, waehrend ein Programm laeuft.
 TAKT_S = 0.2
+# 20 s | Auftrag P-B'8-9 Runde 4 | so oft meldet sich ein laufender Befehl; er wird nie abgebrochen.
+MELDE_S = 20
+# 15 | Auftrag P-B'8-9 Runde 4 | so viele letzte Zeilen eines gescheiterten Befehls stehen auf dem
+# Schirm; alle stehen im Protokoll.
+FEHLER_ZEILEN = 15
 SHELLS = ("cmd.exe", "powershell.exe", "pwsh.exe", "bash.exe")
 _TICKET = re.compile(r"(?:worktrees|ks-bau|kalter-stern)/(\d+)(?![\w.-])")
 _HALTER = re.compile(r"^(?:Prozess haelt |Befehlszeile nennt ).*\bPID (\d+)")
@@ -55,22 +58,6 @@ FEHLER = sm.MESSFEHLER + hu.FEHLER + (subprocess.SubprocessError, psutil.Error, 
 
 class Halt(Exception):
     """Ein Schritt ist nicht gelungen; der Text ist der Satz an Hans."""
-
-
-def _beende_baum(pid):
-    """Beendet das Programm samt allen Unterprogrammen und wartet ihr Ende ab."""
-    try:
-        wurzel = psutil.Process(pid)
-        wurzel.suspend()                    # startet waehrenddessen nichts Neues
-        baum = [*wurzel.children(recursive=True), wurzel]
-    except psutil.NoSuchProcess:
-        return
-    for prozess in baum:
-        try:
-            prozess.kill()
-        except psutil.Error:                # schon weg; das Warten darunter ist der Beleg
-            pass
-    psutil.wait_procs(baum)
 
 
 class Naht:
@@ -100,9 +87,6 @@ class Naht:
         except sm.FEHLER:
             return "nicht messbar"
 
-    def ordner(self, haupt):
-        return og.eigene_gesunde_ordner(haupt)
-
     def sammler_pid(self, haupt):
         """Die Nummer aus der PID-Datei des Sammlers (`otel_collector.py`) oder None."""
         try:
@@ -125,57 +109,34 @@ class Naht:
     def pause(self, sekunden):
         self.aussen.schlaf(sekunden)
 
-    def kind(self, argv, sag, frei=False, abbrechbar=False):
-        """(Exit, Ausgabe). `frei`: das Programm erbt die Konsole. Sonst liest ein Thread die Zeilen, und der
-        Hauptthread wartet in kurzen Abstaenden (Windows unterbricht ein wartendes Lesen nicht). Strg+C
-        beendet nur ein `abbrechbar`es Programm samt Unterprogrammen; jedes andere laeuft erst zu Ende (ein
-        halb beendeter Umzug liesse Orca zu)."""
-        env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
-        ort = tempfile.gettempdir()             # Arbeitsordner ausserhalb beider Projektordner
-        if frei:
-            # Nicht `subprocess.run`: das beendet das Kind bei Strg+C, mitten in seinem Aufraeumen.
-            with subprocess.Popen(argv, cwd=ort, env=env) as p:
-                abgebrochen = False
-                while True:
+    def kind(self, argv, sag, merke):
+        """(Exit, Ausgabe). Die Ausgabe geht in eine Datei statt auf den Schirm und danach an `merke`; kein
+        aufgerufener Befehl liest eine Eingabe. Strg+C beendet das Programm nie (ein halb beendeter Umzug
+        liesse Orca zu): es laeuft zu Ende, erst dann kommt der Abbruch."""
+        env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8:backslashreplace"}
+        abgebrochen = False
+        with tempfile.TemporaryFile() as ausgabe:
+            # Arbeitsordner ausserhalb beider Projektordner.
+            with subprocess.Popen(argv, cwd=tempfile.gettempdir(), env=env, stdin=subprocess.DEVNULL,
+                                  stdout=ausgabe, stderr=subprocess.STDOUT, **verborgen_kwargs()) as p:
+                gemeldet = time.monotonic()
+                while p.returncode is None:
                     try:
-                        p.wait()
-                        break
+                        try:
+                            p.wait(TAKT_S)
+                        except subprocess.TimeoutExpired:
+                            if time.monotonic() - gemeldet >= MELDE_S:
+                                gemeldet = time.monotonic()
+                                sag("  läuft noch ...")
                     except KeyboardInterrupt:
                         abgebrochen = True
-            if abgebrochen:
-                raise KeyboardInterrupt
-            return p.returncode, ""
-        env["PYTHONIOENCODING"] = "utf-8:backslashreplace"
-        zeilen, abgebrochen = [], False
-        with subprocess.Popen(argv, cwd=ort, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT, **verborgen_kwargs()) as p:
-            eingang = queue.Queue()
-
-            def lies():
-                for roh in p.stdout:
-                    eingang.put(roh)
-                eingang.put(None)
-
-            threading.Thread(target=lies, daemon=True).start()
-            while True:
-                try:
-                    try:
-                        roh = eingang.get(timeout=TAKT_S)
-                    except queue.Empty:
-                        continue
-                    if roh is None:
-                        break
-                    zeilen.append(roh.decode("utf-8", errors="replace").rstrip("\r\n"))
-                    sag("    " + zeilen[-1])
-                except KeyboardInterrupt:
-                    if abbrechbar:
-                        _beende_baum(p.pid)
-                        raise
-                    abgebrochen = True
-                    sag("Bitte warten: dieser Schritt läuft erst zu Ende, dann halte ich an.")
+                        sag("Bitte warten: dieser Schritt läuft erst zu Ende, dann halte ich an.")
+            ausgabe.seek(0)
+            text = ausgabe.read().decode("utf-8", errors="replace")
+        merke(text)
         if abgebrochen:
             raise KeyboardInterrupt
-        return p.returncode, "\n".join(zeilen)
+        return p.returncode, text
 
 
 def _satz(grund):
@@ -196,7 +157,7 @@ def _satz(grund):
         was = "Eine Änderung wartet noch auf Übernahme."
     else:
         was = "Etwas steht noch im Weg%s." % wo
-    return "%s (Genau: %s)" % (was, grund)
+    return "%s (%s)" % (was, grund)
 
 
 class Fenster:
@@ -232,8 +193,8 @@ class Fenster:
         alt, neu = self.paar(projekt)
         da = [p for p in (alt, neu) if wurzeln.pfad_steht(p)]
         if len(da) != 1:
-            raise Halt("Der Projektordner %s ist nicht eindeutig zu finden (%s / %s). Bitte in der Sitzung "
-                       "melden." % (projekt, alt, neu))
+            raise Halt("Ich finde den Projektordner %s nicht eindeutig. Bitte in der Sitzung melden (%s / %s)."
+                       % (projekt, alt, neu))
         return da[0]
 
     def umzug(self, projekt):
@@ -244,11 +205,23 @@ class Fenster:
         """Aufruf eines Skripts aus dem Projektordner ks-bau, dort wo er jetzt steht."""
         return [sys.executable, str(Path(self.steht(CODE)) / "scripts" / name), *args]
 
-    def lauf(self, argv, **kw):
-        return self.n.kind(argv, self.sag, **kw)
+    def lauf(self, argv):
+        """(Exit, Ausgabe) eines Befehls. Die Ausgabe steht im Protokoll; nur wenn er scheitert, stehen
+        ihre letzten Zeilen auch auf dem Schirm."""
+        def merke(text):
+            for zeile in text.splitlines():
+                self.protokoll.zeile("    " + zeile)
 
-    def muss(self, argv, was, **kw):
-        if self.lauf(argv, **kw)[0] != 0:
+        rc, text = self.n.kind(argv, self.sag, merke)
+        if rc != 0:
+            self.sag("Ein Befehl ist gescheitert. Seine letzten Zeilen:")
+            for zeile in text.splitlines()[-FEHLER_ZEILEN:]:
+                sm.sag("    " + zeile)          # steht schon im Protokoll
+            self.sag("Alles steht im Protokoll: %s" % self.protokoll.pfad)
+        return rc, text
+
+    def muss(self, argv, was):
+        if self.lauf(argv)[0] != 0:
             raise Halt(was)
 
     def herzschlag(self):
@@ -265,7 +238,7 @@ class Fenster:
     def abfrage(self, *args):
         rc, aus, fehl = self.n.aussen.schtasks("/query", *args)
         if rc != 0:
-            raise Halt("Die Aufgabenliste von Windows ist nicht lesbar: %s" % fehl[:200])
+            raise Halt("Die Aufgabenliste von Windows ist nicht lesbar (%s)." % fehl[:200])
         return aus
 
     def linkdienst(self):
@@ -317,7 +290,8 @@ class Fenster:
         dauerhaft = (self.n.aussen.dauerhaft("KS_SYSTEM_ORT") or "").strip()
         liste = []
         if not dauerhaft or not hu._gleich(dauerhaft, ort):
-            liste.append("Die Einstellung KS_SYSTEM_ORT ist in diesem Fenster anders als dauerhaft gespeichert.")
+            liste.append("In diesem Fenster gilt ein anderer Hauptordner als der gespeicherte. Bitte ein neues "
+                         "Fenster öffnen (KS_SYSTEM_ORT).")
         haupt = self.steht(CODE)
         if self.n.git("symbolic-ref", "--short", "HEAD", cwd=haupt).stdout.strip() != "main":
             liste.append("Der Projektordner ks-bau steht nicht auf dem Hauptstand (main).")
@@ -326,11 +300,13 @@ class Fenster:
         eigene, gruende = self.eigene_pids(), []
         for projekt in (CODE, PAPIER):
             u = self.umzug(projekt)
-            # Der Schalter sagt nur, wo NEUE Ticket-Ordner entstehen: der Rueckweg braucht ihn nicht.
-            wort = "neu" if self.zurueck else self.n.lage(projekt)
+            # Der Schalter sagt nur, wo NEUE Ticket-Ordner entstehen: der Rueckweg braucht ihn nicht. Bei
+            # halbem Umzug ist er nicht verlaesslich messbar; `umziehen` verlangt danach "neu".
+            halb = u.journal is not None and u.journal["nach"] == "neu" and not u.fertig
+            wort = "neu" if self.zurueck or halb else self.n.lage(projekt)
             if wort != "neu":
-                liste.append('Der Schalter für neue Ticket-Ordner von %s steht auf "%s" statt "neu". Zuerst: '
-                             'python "%s" umstellen --projekt %s --ja-echt'
+                liste.append('Der Schalter für neue Ticket-Ordner von %s steht auf "%s" statt "neu". Zuerst '
+                             'diesen Befehl eingeben: python "%s" umstellen --projekt %s --ja-echt'
                              % (projekt, wort, Path(self.n.skripte) / "ks_struktur_migration.py", projekt))
             if u.steht != u.quelle or u.baeume_offen:
                 continue                    # schon am Ziel oder halb: `umbenennen` setzt selbst fort
@@ -345,8 +321,8 @@ class Fenster:
                   for pid in self.sammler() if pid != datei]
         liste += ["Codex läuft noch (Nummer %d). Bitte beenden." % pid for pid in self.codex()]
         if not os.environ.get("LF_BASIC", "").strip() and (self.sammler() or self.vorzustand().get("sammler")):
-            self.sag("ACHTUNG: Die Einstellung LF_BASIC fehlt in diesem Fenster. Der Sammler lässt sich ohne "
-                     "sie nicht wieder einschalten.")
+            self.sag("ACHTUNG: In diesem Fenster fehlt eine Einstellung, ohne die sich der Sammler nicht wieder "
+                     "einschalten lässt (LF_BASIC).")
         if liste:
             self.sag("Das steht noch im Weg. Ich habe nichts verändert:")
             for zeile in liste:
@@ -424,16 +400,17 @@ class Fenster:
                 self.n.pause(OPENCODE_PAUSE_S)
                 rc, aus = self.lauf(argv)
             if rc != 0:
-                raise Halt("Der Projektordner %s ist nicht fertig umgezogen. Oben steht der Grund." % projekt)
+                raise Halt("Der Projektordner %s ist nicht fertig umgezogen. Die Zeilen darüber nennen den Grund."
+                           % projekt)
         if self.zurueck:                    # Massstab sind Platte und Journal, nicht der Schalter
             if not all(self.umzug(p).fertig for p in reihe):
                 raise Halt("Nicht beide Projektordner stehen fertig am alten Ort.")
             return
         rc, aus = self.lauf([sys.executable, str(Path(self.n.skripte) / "ks_struktur_migration.py"), "pruefen"])
         if rc != 0 or not all(re.search(r"^%s: neu\b" % p, aus, re.M) for p in (CODE, PAPIER)):
-            raise Halt('Die Prüfung nach dem Umzug ist nicht in Ordnung: für beide Projekte muss "neu" stehen.')
+            raise Halt('Nach dem Umzug steht nicht für beide Projekte "neu". Bitte in der Sitzung melden.')
 
-    # --- Schritte 7 bis 11 ---
+    # --- Schritte 7 bis 10 ---
     def codex_haken(self):
         self.sag("Schritt 7: Ich stelle die Codex-Einstellungen auf den Ordner um.")
         if self.codex():
@@ -441,48 +418,16 @@ class Fenster:
         self.muss(self.skript("codex_haken_einrichten.py", "--schreiben"),
                   "Die Codex-Einstellungen ließen sich nicht umstellen.")
 
-    def probe(self):
-        """Ueberspringbar: rot, uebersprungen oder abgebrochen haelt Schritt 9 nie auf."""
-        self.sag("Schritt 8: Der Umzug ist fertig. Jetzt käme eine Probe, die 10 bis 30 Minuten dauert "
-                 "(geschätzt). Bitte öffne solange nichts. Schließt du das Fenster währenddessen, bleibt der "
-                 "Herzschlag aus, bis du dieses Skript wieder startest.")
-        self.protokoll.offen = False        # waehrend der Probe wird nichts unter <Ort> geschrieben
-        try:
-            if self.frage("Enter = Probe starten, \"nein\" = überspringen. Strg+C bricht nur die Probe ab.") \
-                    not in ("", "ja"):
-                self.sag("Probe übersprungen. Nur der nächste Ausbau-Schritt bleibt gesperrt.")
-                return
-            haupt = self.paar(PAPIER)[1]
-            eigen = Path(self.n.skripte).parent
-            ordner = [o for o in self.n.ordner(haupt) if Path(o).name != eigen.name][:2]
-            if len(ordner) < 2:
-                self.sag("Probe übersprungen: es gibt keine zwei passenden Arbeitsordner. Nur der nächste "
-                         "Ausbau-Schritt bleibt gesperrt.")
-                return
-            argv = self.skript("ks_umzugs_probe.py", "probe", "--wegwerf-ort",
-                               tempfile.mkdtemp(prefix="ks_umzugsprobe_"), "--quelle-haupt", haupt)
-            for o in ordner:
-                argv += ["--arbeitsordner", o]
-            rc = self.lauf([*argv, "--ks-bau-ticket", str(eigen)], abbrechbar=True)[0]
-            self.sag("Die Probe ist in Ordnung." if rc == 0 else
-                     "Die Probe ist NICHT in Ordnung. Nur der nächste Ausbau-Schritt bleibt gesperrt.")
-        except KeyboardInterrupt:
-            self.sag("Probe abgebrochen. Ich mache weiter.")
-        except Exception as exc:  # noqa: BLE001 - die Probe darf den Herzschlag nie aus lassen
-            self.sag("Die Probe konnte nicht laufen: %s. Ich mache weiter." % exc)
-        finally:
-            self.protokoll.beginne()
-
     def herzschlag_an(self):
         """Umgestellt wird nur, was vorher lief (Aufgabe an, Sperre frei); "an" heisst nur Exit 0 von
         `herzschlag_umstellen.py`. Jeder andere Vorzustand wird nur wiederhergestellt."""
         aufgabe, gesperrt = self.vor["aufgabe"], self.vor["gesperrt"]
         if aufgabe == "keine" and not self.vor["laeuft"]:
-            self.sag("Schritt 9: Auf diesem Rechner gibt es keinen Herzschlag. Übersprungen.")
+            self.sag("Schritt 8: Auf diesem Rechner gibt es keinen Herzschlag. Übersprungen.")
             self.herz = "nicht eingerichtet"
             return
         umstellen = aufgabe == "an" and not gesperrt
-        self.sag("Schritt 9: Ich %s." % ("schalte den Herzschlag wieder ein" if umstellen
+        self.sag("Schritt 8: Ich %s." % ("schalte den Herzschlag wieder ein" if umstellen
                                          else "stelle den Herzschlag so ein wie vorher"))
         self.herz = "nicht bestätigt"
         self.muss(self.skript("herzschlag_dauer.py", "sperre", "an" if gesperrt else "aus"),
@@ -491,18 +436,19 @@ class Fenster:
             self.schalte(hu.AUFGABE, True)
             fertig = False
             try:
-                self.muss(self.skript("herzschlag_umstellen.py"), "Der Herzschlag ist nicht bestätigt.", frei=True)
+                self.muss(self.skript("herzschlag_umstellen.py"), "Der Herzschlag ist nicht bestätigt.")
                 fertig = True
             finally:
                 if not fertig:
                     self.schalte(hu.AUFGABE, False)
-                    self.herz = ("AUS (die Windows-Aufgabe ist jetzt ausgeschaltet; was die Ausgabe darüber zu "
-                                 "ihr sagt, ist überholt)")
+                    self.herz = ("AUS (die Windows-Aufgabe ist jetzt ausgeschaltet; was die Zeilen darüber zu "
+                                 "ihr sagen, ist überholt)")
             self.herz = "an"
             return
         if aufgabe != "keine":
             self.schalte(hu.AUFGABE, aufgabe == "an")
-        self.herz = ('wie vorher (Aufgabe %s, Sperre %s)%s. Vor dem nächsten Einschalten: python "%s"'
+        self.herz = ('wie vorher (Aufgabe %s, Sperre %s)%s. Bevor du ihn einschaltest, diesen Befehl eingeben: '
+                     'python "%s"'
                      % ("nicht eingerichtet" if aufgabe == "keine" else aufgabe, "an" if gesperrt else "aus",
                         "; der laufende Herzschlag wurde beendet" if self.vor["laeuft"] else "",
                         self.skript("herzschlag_umstellen.py")[1]))
@@ -512,9 +458,9 @@ class Fenster:
         """Sammler und Link-Dienst unabhaengig voneinander; was scheitert, wird am Ende gemeinsam gemeldet."""
         fehler = []
         if not self.vor["sammler"]:
-            self.sag("Schritt 10: Der Sammler lief vorher nicht. Übersprungen.")
+            self.sag("Schritt 9: Der Sammler lief vorher nicht. Übersprungen.")
         else:
-            self.sag("Schritt 10: Ich starte den Sammler wieder.")
+            self.sag("Schritt 9: Ich starte den Sammler wieder.")
             if self.lauf(self.skript("otel_collector.py", "abgleichen"))[0] != 0:
                 fehler.append("Der Sammler läuft NICHT wieder. Der Grund steht weiter oben.")
         dienst = self.vor["linkdienst"]
@@ -530,16 +476,6 @@ class Fenster:
                         "; er bleibt wie vorher ausgeschaltet" if dienst == "aus" else ""))
         if fehler:
             raise Halt(" ".join(fehler))
-
-    def schluss(self):
-        ort = os.environ.get("KS_SYSTEM_ORT", "").strip()
-        self.sag("Schritt 11: Letzte Prüfung. Was sie nennt, ist nur ein Hinweis.")
-        self.lauf(self.skript("ks_ort_abgleich.py", "pruefen", "--ort", ort))
-        self.sag("Noch von Hand anzusehen: Windows-Aufgaben, die die Prüfung oben nennt, und der Bau-Dienst "
-                 "(Einstellung KS_RUNNER_SPERRPFAD), falls es ihn auf diesem Rechner gibt.")
-        self.sag("Fertig. Öffne als Erstes #4611. Das alte Orca-Projekt bleibt eingetragen. In #4611 danach "
-                 "an einem Ticket mit offenem Chat prüfen: orca_ticket.py ende --ticket <Nummer> --pruefen "
-                 "muss den Chat nennen.")
 
     # --- Ablauf ---
     def lauf_alles(self):
@@ -559,11 +495,9 @@ class Fenster:
         self.sammler_aus()
         self.umziehen()
         self.codex_haken()
-        if not self.zurueck:
-            self.probe()
         self.herzschlag_an()
         self.dienste()
-        self.schluss()
+        self.sag("Schritt 10: Fertig. Öffne als Erstes #4611.")
         # Nach ganzem Lauf nimmt der naechste neu auf; die alte Datei bleibt mit Zeitstempel liegen.
         self.vorzustand_datei.rename(self.vorzustand_datei.with_name(
             "umzug_fenster_%s.json" % datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")))
@@ -610,7 +544,7 @@ def main(argv=None, naht=None) -> int:
     try:
         f = Fenster(Naht() if naht is None else naht, a.zurueck)
     except FEHLER as exc:
-        sm.sag("ANGEHALTEN, nichts verändert: %s" % exc)
+        sm.sag("ANGEHALTEN, nichts verändert. Bitte in der Sitzung melden (%s)." % exc)
         return 2
     try:
         return f.lauf_alles()
@@ -619,7 +553,7 @@ def main(argv=None, naht=None) -> int:
     except Halt as exc:
         f.halt_melden(str(exc))
     except Exception as exc:  # noqa: BLE001 - Hans braucht auch dann Stand und Befehle
-        f.halt_melden("Unerwarteter Fehler: %s: %s" % (type(exc).__name__, exc))
+        f.halt_melden("Unerwarteter Fehler. Bitte in der Sitzung melden (%s: %s)." % (type(exc).__name__, exc))
     finally:
         f.sag(f.zustand())
     return 1 if f.geaendert else 2
