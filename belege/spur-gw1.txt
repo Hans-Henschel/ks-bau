@@ -726,3 +726,5 @@
 00:59:56 4048 > tests/test_verteiler.py::test_fehlermeldung_nennt_datei_und_schritt[groesse]
 01:00:00 4048 < tests/test_verteiler.py::test_fehlermeldung_nennt_datei_und_schritt[groesse]
 01:00:00 4048 > tests/test_verteiler.py::test_fehlermeldung_nennt_datei_und_schritt[konflikt]
+01:00:09 4048 < tests/test_verteiler.py::test_fehlermeldung_nennt_datei_und_schritt[konflikt]
+01:00:09 4048 > tests/test_verteiler.py::test_vorgabe_fuer_klon_und_arbeitsordner
