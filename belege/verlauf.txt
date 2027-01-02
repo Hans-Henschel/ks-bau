@@ -4,3 +4,6 @@
    weg (948, 940, 'svchost.exe', 'running', 12, 0, 4)
    weg (892, 8868, 'powershell.exe', 'running', 104, 1, 20)
 00:46:27 cpu=99.2 frei_mb=12715 swap%=0.0 n=166 runner={'Runner.Listener.exe': (6324, 'running', 1), 'Runner.Worker.exe': (8868, 'running', 4)}
+00:46:44 cpu=98.1 frei_mb=12675 swap%=0.0 n=164 runner={'Runner.Listener.exe': (6324, 'running', 1), 'Runner.Worker.exe': (8868, 'running', 4)}
+   weg (1752, 612, 'python.exe', 'running', 4, 0, 3)
+   weg (612, 3392, 'node.exe', 'running', 38, 0, 12)
