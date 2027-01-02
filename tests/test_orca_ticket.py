@@ -10520,7 +10520,7 @@ def _repo(pfad, kennung=KS_KENNUNG):
     return {"id": pfad, "path": pfad, "kind": "git", "gitRemoteIdentity": {"canonicalKey": kennung}}
 
 
-RAZER_KLON_DATEN = r"C:\ks\Bau_System"      # Wert aus config/rechner.json (razer.klon), vom Altcode uebernommen
+RAZER_KLON_DATEN = r"C:\ks\kalter-stern\_haupt"  # Wert aus config/rechner.json (razer.klon), razer ist umgezogen
 RAZER_SSH_DATEN = "hansh@razer"                 # Wert aus config/rechner.json (razer.fern_zugang)
 
 
@@ -10685,6 +10685,20 @@ def test_klon_abfrage_mehrdeutig_bricht_laut_ab_mit_kandidaten_und_hinweis():
     assert "D:/a/Bau_System" in text and "E:/b/Bau_System" in text
     assert "Orca-Anmeldung berichtigen" in text and "Rechner mini" in text
     assert "repo add/remove" not in text
+
+
+def test_klon_pfad_uebergeht_das_ausgeblendete_alte_projekt():
+    """P-B′8-6 Punkt 9: nach dem Umzug fuehrt Orca das alte Projekt ausgeblendet neben dem neuen.
+    Faengt nicht: ob Orca am echten Rechner `hiddenAt` setzt."""
+    alt = dict(_repo("D:/ks/Bau_System"), hiddenAt=1)
+    neu = _repo("D:/ks/kalter-stern/_haupt")
+    for repos in ([alt, neu], [neu, alt]):
+        assert ot.klon_pfad(_KlonNaht(repos=repos), "mini") == neu["path"]
+    assert ot.klon_pfad(_KlonNaht(repos=[alt]), "mini") == alt["path"]
+    zweiter = _repo("E:/ks/kalter-stern/_haupt")
+    with pytest.raises(ot.Abbruch) as exc:
+        ot.klon_pfad(_KlonNaht(repos=[alt, neu, zweiter]), "mini")
+    assert neu["path"] in str(exc.value) and zweiter["path"] in str(exc.value)
 
 
 def test_klon_abfrage_null_treffer_bricht_laut_ab():

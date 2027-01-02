@@ -1326,6 +1326,7 @@ def test_settings_genau_zwei_neue_wege_deny_unveraendert():
         "Read(.env)", "Read(**/.env)", "Read(.env.*)", "Read(**/.env.*)", "Read(*.key)", "Read(**/*.key)",
         "Read(//g/config.txt)", "Read(~/.pi/agent/auth.json)", "Edit(//**/01_Bau_System/Bau_System/**)",
         "Edit(//**/kalter-stern/_haupt/**)",  # B′8.1
+        "Edit(//**/ks-bau/_haupt/**)",  # P-B′8-5
         # SYS-REVIEWBOT-01 B2 (#4979): Deny-Zusatz vertretung_schalter (Bauplan E1, Zusatz nicht tragend)
         "Bash(*vertretung_schalter.py an*)", "Bash(*vertretung_schalter.py aus*)",
         "Bash(*vertretung_schalter an*)", "Bash(*vertretung_schalter aus*)",
