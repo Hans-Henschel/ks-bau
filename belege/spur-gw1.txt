@@ -794,3 +794,5 @@
 01:21:25 8536 > tests/test_verteiler.py::test_wiederfinden_bei_neuem_papierordner[False]
 01:21:47 8536 < tests/test_verteiler.py::test_wiederfinden_bei_neuem_papierordner[False]
 01:21:47 8536 > tests/test_verteiler.py::test_wiederfinden_bei_neuem_papierordner[True]
+01:22:08 8536 < tests/test_verteiler.py::test_wiederfinden_bei_neuem_papierordner[True]
+01:22:08 8536 > tests/test_verteiler.py::test_wiederfinden_bei_neuen_papierpfaden
