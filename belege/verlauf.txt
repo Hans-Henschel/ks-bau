@@ -1,3 +1,7 @@
 01:07:01 cpu=27.6 frei_mb=13543 swap%=0.0 n=151 runner={'Runner.Listener.exe': (5656, 'running', 1), 'Runner.Worker.exe': (9080, 'running', 4)}
    angehalten (92, 4, '', 'stopped', 0, 0, 0)
    angehalten (5576, 732, 'backgroundTaskHost.exe', 'stopped', 16, 0, 7)
+01:07:09 cpu=15.3 frei_mb=13719 swap%=0.0 n=154 runner={'Runner.Listener.exe': (5656, 'running', 1), 'Runner.Worker.exe': (9080, 'running', 4)}
+   weg (6160, 944, 'svchost.exe', 'running', 23, 0, 8)
+   weg (6440, 7072, 'MoUsoCoreWorker.exe', 'running', 24, 0, 11)
+   weg (2436, 9080, 'powershell.exe', 'running', 103, 1, 20)
