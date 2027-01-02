@@ -123,3 +123,6 @@
    weg (7332, 5796, 'git-receive-pack.exe', 'running', 10, 0, 4)
    weg (5796, 6688, 'sh.exe', 'running', 11, 0, 7)
 02:33:53 cpu=98.5 frei_mb=12717 swap%=9.0 n=158 runner={'Runner.Worker.exe': (1768, 'running', 4), 'Runner.Listener.exe': (2664, 'running', 1)}
+02:34:00 cpu=99.4 frei_mb=12730 swap%=9.0 n=156 runner={'Runner.Worker.exe': (1768, 'running', 4), 'Runner.Listener.exe': (2664, 'running', 1)}
+   weg (8156, 6884, 'MoUsoCoreWorker.exe', 'running', 24, 0, 10)
+   weg (2828, 944, 'svchost.exe', 'running', 29, 0, 10)
