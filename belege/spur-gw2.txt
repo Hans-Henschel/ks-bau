@@ -224,3 +224,7 @@
 02:33:13 812 > tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[Pfad]
 02:33:17 812 < tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[Pfad]
 02:33:17 812 > tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[JSON]
+02:33:21 812 < tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[JSON]
+02:33:21 812 > tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[Auftrag]
+02:33:24 812 < tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[Auftrag]
+02:33:24 812 > tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[Arbeitsort]

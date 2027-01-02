@@ -118,3 +118,10 @@
 02:33:13 cpu=99.8 frei_mb=12581 swap%=0.0 n=159 runner={'Runner.Listener.exe': (4592, 'running', 1), 'Runner.Worker.exe': (9212, 'running', 4)}
 02:33:20 cpu=99.4 frei_mb=12545 swap%=0.0 n=163 runner={'Runner.Listener.exe': (4592, 'running', 1), 'Runner.Worker.exe': (9212, 'running', 4)}
    weg (2384, 3876, 'MpCmdRun.exe', 'running', 12, 0, 5)
+02:33:28 cpu=99.7 frei_mb=12639 swap%=1.3 n=163 runner={'Runner.Listener.exe': (4592, 'running', 1), 'Runner.Worker.exe': (9212, 'running', 4)}
+   weg (2740, 2556, 'provtool.exe', 'running', 19, 1, 6)
+   weg (2448, 1492, 'python.exe', 'running', 4, 0, 3)
+   weg (5276, 2448, 'python.exe', 'running', 31, 0, 5)
+   weg (3716, 944, 'svchost.exe', 'running', 57, 4, 30)
+   weg (2484, 5060, 'python.exe', 'running', 4, 0, 3)
+   weg (1492, 2484, 'python.exe', 'running', 14, 0, 3)
