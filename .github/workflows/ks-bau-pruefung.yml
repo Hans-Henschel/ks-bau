@@ -125,6 +125,7 @@ jobs:
           Copy-Item .github\diag\listen.json $ziel
           git checkout -- .
           $py = $env:KS_PY
+          & uv pip install --python $py py-spy | Out-Host
           $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = "`"$py`" -X utf8 $ziel\waechter.py $env:ZWEIG"; CurrentDirectory = $ziel }
           Write-Host "Waechter: rc=$($r.ReturnValue) pid=$($r.ProcessId)"
           Start-Sleep 5
