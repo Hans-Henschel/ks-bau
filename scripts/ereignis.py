@@ -1197,9 +1197,12 @@ def stand_ableiten(nr, kommentare, ereignisse, kinder, erstfassungen=None, *, la
         abnahme = None
         if lauf is not None:
             urteil = lauf[1]['Urteil']
+        # Zu blosser Zustimmung entsteht nie ein Urteil: die Abnahme zaehlt dann ab dem Ereignis selbst.
+        if lauf is not None or _nur_zustimmung(fields['Hans (wörtlich)']):
+            nach = positionen[cid if lauf is None else lauf[0]]
             for ac, q in quellen:
                 if (q['nummer'] in ersetzt or q['altform'] or positionen[ac] <= grenze
-                        or positionen[ac] <= positionen[lauf[0]]):
+                        or positionen[ac] <= nach):
                     continue
                 qrolle = next(k.removeprefix('Lesart ') for k in q['felder'] if k.startswith('Lesart '))
                 if rolle is not None and qrolle != rolle:
@@ -1220,7 +1223,7 @@ def stand_ableiten(nr, kommentare, ereignisse, kinder, erstfassungen=None, *, la
         if nummer in ersetzt:
             continue
         ref = {'id': ev['id'], 'kommentar': cid}
-        if lesart_pflicht and lauf is None:
+        if lesart_pflicht and lauf is None and abnahme is None:
             stand['ungeprueft'].append({**ref,
                 'grund': gruende.get((nummer, 'Lesart'))})
         for (en, gegenstand), (ac, daten) in letzte.items():
@@ -1243,15 +1246,35 @@ def stand_ableiten(nr, kommentare, ereignisse, kinder, erstfassungen=None, *, la
                         'abnahme_abgleich': eigener_lauf[1]['Urteil'] if eigener_lauf else 'entfällt'})
         if pflicht and gilt is not None:
             for kind in kinder:
-                if (kind['state'] == 'open' and (gilt == 'Vorhaben' or kind['number'] in gilt)
-                        and (nummer, f'Kind #{kind["number"]}') not in letzte):
-                    stand['kinder_ungeprueft'].append({**ref, 'kind': kind['number'],
-                        'grund': gruende.get((nummer, f'Kind #{kind["number"]}'))})
+                if kind['state'] != 'open' or (gilt != 'Vorhaben' and kind['number'] not in gilt):
+                    continue
+                key = (nummer, f'Kind #{kind["number"]}')
+                grund = gruende.get(key)
+                if key in letzte:
+                    daten = letzte[key][1]
+                    if daten['Urteil'] != 'treu':
+                        continue
+                    if grund is None:
+                        grund = _abgleich_veraltet(daten['Beleg'], kind)
+                        if grund is None:
+                            continue
+                stand['kinder_ungeprueft'].append({**ref, 'kind': kind['number'], 'grund': grund})
         fundstelle = fields['Fundstelle']
         if not re.match(r'^orca:[^#~\s]+#', fundstelle):
             status = 'eingeschränkt prüfbar' if re.match(r'^orca:[^#~\s]+~', fundstelle) else 'nicht prüfbar'
             stand['nicht_pruefbar'].append({**ref, 'fundstelle': fundstelle, 'status': status})
     return stand
+
+
+def _abgleich_veraltet(beleg, kind):
+    """Grund, warum ein „treu“ nicht fuer das heutige Kind-Ziel gilt, sonst None."""
+    if 'body' not in kind:
+        return None
+    from ticket_sitzung import _ziel_text
+    geprueft = _ABGLEICH_ZIEL.search(beleg)
+    if geprueft is not None and geprueft[1] == fingerabdruck(_ziel_text(kind['body'] or '')):
+        return None
+    return '„treu“ ohne passenden Prüfwert zum heutigen Ziel-Stand'
 
 
 def _stand_text(stand):

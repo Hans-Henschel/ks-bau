@@ -346,3 +346,13 @@ def test_wieder_zeigt_urteil_statt_vorhanden(welt):
                       "E2": "Abgleich: Kind #201 nicht gelaufen", "E3": "Abgleich: keiner",
                       "E4": "Abgleich: keiner",
                       "E5": "Abgleich: Lesart verkleinert (neuer Lauf nicht gelaufen)"}
+
+
+def test_wieder_kind_treu_mit_spaeterem_ausfall_ist_ungeprueft(welt):
+    """RED: `wieder` zeigt fuer das Kind weiter „treu“, obwohl der neue Lauf ausfiel."""
+    laeufe = [(1, "Kind #201", "treu"), (1, "Kind #201", None), (1, "Lesart", "treu"), (1, "Lesart", None)]
+    welt.vorfahren = [seite(100, [komm(1, ereignistext(1))]
+                            + [komm(20 + i, abgleichtext(*lauf)) for i, lauf in enumerate(laeufe)])]
+    zeile = [z.split(" · ")[-1] for z in welt.lauf().splitlines() if z.startswith("- E1")]
+    assert zeile == ["Abgleich: Kind #201 ungeprüft (neuer Lauf nicht gelaufen), "
+                     "Lesart treu (neuer Lauf nicht gelaufen)"]

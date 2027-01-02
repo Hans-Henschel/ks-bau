@@ -7604,6 +7604,9 @@ def _wieder_abgleich_teil(abgleiche, nummer, nr):
         if key in laeufe:
             wert = laeufe[key][1]["Urteil"]
             if key in ausfaelle and key not in entwertet:
+                # Das Kind-Ziel kann sich seit dem "treu" geaendert haben; die Lesart nicht.
+                if wert == "treu" and gegenstand != "Lesart":
+                    wert = "ungeprüft"
                 wert += " (neuer Lauf nicht gelaufen)"
         elif key in entwertet:
             wert = "ungeprüft"
