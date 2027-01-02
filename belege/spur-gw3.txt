@@ -104,3 +104,5 @@
 02:36:38 3724 > tests/test_verteiler.py::test_halbes_uebernehmen_mit_loeschung[False]
 02:36:52 3724 < tests/test_verteiler.py::test_halbes_uebernehmen_mit_loeschung[False]
 02:36:52 3724 > tests/test_verteiler.py::test_halbes_uebernehmen_mit_loeschung[True]
+02:37:06 3724 < tests/test_verteiler.py::test_halbes_uebernehmen_mit_loeschung[True]
+02:37:06 3724 > tests/test_verteiler.py::test_genannte_datei_in_anderer_grossschreibung
