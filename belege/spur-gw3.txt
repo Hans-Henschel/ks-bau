@@ -32,3 +32,5 @@
 01:19:11 4396 > tests/test_verteiler.py::test_unlesbare_datei_gilt_nicht_als_geloescht[nicht_datei]
 01:19:19 4396 < tests/test_verteiler.py::test_unlesbare_datei_gilt_nicht_als_geloescht[nicht_datei]
 01:19:19 4396 > tests/test_verteiler.py::test_unlesbare_datei_gilt_nicht_als_geloescht[lesen]
+01:19:26 4396 < tests/test_verteiler.py::test_unlesbare_datei_gilt_nicht_als_geloescht[lesen]
+01:19:26 4396 > tests/test_verteiler.py::test_ungeeignetes_nebenprodukt_kostet_nicht_das_ergebnis[gross]
