@@ -132,3 +132,9 @@
    weg (4748, 3004, 'MpSigStub.exe', 'running', 11, 1, 5)
 01:21:10 cpu=99.8 frei_mb=12879 swap%=13.3 n=165 runner={'Runner.Listener.exe': (1488, 'running', 2), 'Runner.Worker.exe': (2312, 'running', 6)}
    weg (2956, 1580, 'sh.exe', 'running', 11, 0, 7)
+01:21:17 cpu=99.9 frei_mb=12899 swap%=13.3 n=156 runner={'Runner.Listener.exe': (1488, 'running', 2), 'Runner.Worker.exe': (2312, 'running', 6)}
+   weg (10204, 8928, 'python.exe', 'running', 4, 0, 3)
+   weg (9512, 4396, 'python.exe', 'running', 4, 0, 3)
+   weg (1808, 3840, 'MpCmdRun.exe', 'running', 12, 0, 8)
+   weg (8928, 9512, 'python.exe', 'running', 14, 0, 3)
+   weg (5116, 10204, 'python.exe', 'running', 31, 0, 4)
