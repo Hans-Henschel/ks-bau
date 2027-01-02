@@ -451,7 +451,10 @@ def test_kontingent_ohne_konto_meldet_laut(monkeypatch, capsys):
     monkeypatch.setattr(gegencheck, "konto", lambda *_a, **_k: None)
     meldung = P.sperre_konto_bei_kontingent(
         {"model": "claude-opus-5-5-medium", "cli": "agy"},
+        # #6084 W-MW-12c: die Attrappe braucht denselben Anbieter-Beleg wie der Adapter.
         {"abbruch_grund": "kontingent_erschoepft",
+         "strukturierter_fehler_art": "provider",
+         "strukturierter_fehler_text": "Individual quota reached. Resets in 158h32m55s.",
          "stderr_tail": "Individual quota reached. Resets in 158h32m55s."})
     assert meldung and "kein Konto ableitbar" in meldung
     assert "kein Konto ableitbar" in capsys.readouterr().err

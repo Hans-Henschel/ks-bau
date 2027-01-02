@@ -500,7 +500,7 @@ def sperre_konto_bei_kontingent(modell, meta):
     try:
         import gegencheck  # noqa: PLC0415
         gebremst = gegencheck.ist_gleichzeitig_bremse(meta)
-        if not gebremst and not _KONTINGENT_MUSTER.search(beleg):
+        if not gebremst and not gegencheck.ist_anbieter_absage(meta)[0]:
             return None
         konto = gegencheck.konto(modell.get("model"), cli=modell.get("cli"))
         if not konto:

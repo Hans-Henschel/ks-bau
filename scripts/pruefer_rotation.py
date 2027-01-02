@@ -813,6 +813,7 @@ def merke_erfolg(konto, pfad=None, melder=None, jetzt=None):
         # Endliche, abgelaufene Huelle wird nur vom Schreiber gelesen.
         alt.update(bis=jetzt, grund="", beleg="")
         alt.pop("seit", None)
+        alt.pop("fenster_ende", None)
         return _ablegen(pfad, os.path.dirname(pfad), lies(pfad), sperren, melder)
 
 

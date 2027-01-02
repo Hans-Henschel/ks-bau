@@ -123,12 +123,18 @@ def test_limit_beleg_ohne_eigene_uhr(welt, monkeypatch, tmp_path, r3_fall):
         assert len(geschrieben) == 1
         nachher = pr.lies_sperren(pfad, auch_abgelaufene=True)["commandcode"]
         assert nachher["gemeldet"] == felder["gemeldet"]
-        assert nachher["fenster_ende"] == felder["fenster_ende"]
+        # #6084 W-MW-12c Runde 4: Erfolg beendet auch das alte Anbieterfenster.
+        assert "fenster_ende" not in nachher
         assert nachher["akte_gemeldet"] == felder["akte_gemeldet"]
         assert nachher["akte_unterdrueckt"] == 1
         assert nachher["akte_zaehler"][felder["akte_gemeldet"]] == 1
         assert nachher["akte_zeit"][felder["akte_gemeldet"]] == START + 120
         assert pr.lies_sperren(pfad) == {}
+        neu = finding(LEER + " Resets in 7 days")
+        gc._merke_kontingent_sperren([neu], pfad=pfad, jetzt=START + 180,
+                                    melder=lambda t: None)
+        assert pr.lies_sperren(pfad)["commandcode"]["fenster_ende"] == START + 180 + 7 * TAG
+        assert neu["fenster_ende"] == gc._iso_kurz(START + 180 + 7 * TAG)
 
     # 24 h begrenzen ausschliesslich Meldedoppel. Eine int-Uhr darf keinen
     # zweiten Schluessel erzeugen, wenn der gespeicherte Start float wurde.
@@ -273,6 +279,23 @@ def test_konsumenten_ohne_sonderausschluss(welt, monkeypatch, tmp_path, capsys):
     with monkeypatch.context() as grenze:
         grenze.syspath_prepend(str(Path(build.__file__).parent / "bench" / "pruefreihe2"))
         pb = importlib.import_module("pruefgut_bau")
+        # #6084 W-MW-12c Runde 4: Text allein ist kein Anbieter-Beleg.
+        for wort in ("rate limit", "429", "quota"):
+            pfad = str(tmp_path / ("pruefgut-text-" + wort.replace(" ", "-") + ".json"))
+            grenze.setenv(pr.SPEICHER_ENV, pfad)
+            assert pb.sperre_konto_bei_kontingent(
+                dict(cli=A[0], model=A[1]),
+                dict(finding(), strukturierter_fehler_art="local",
+                     strukturierter_fehler_text=wort, stderr_tail=wort,
+                     abbruch_grund=wort)) is None
+            assert pr.lies_sperren(pfad) == {}
+        for text, grund in ((LEER, "kontingent_erschoept"),
+                            (beispiele.BREMSE, pr.GRUND_BREMSE)):
+            pfad = str(tmp_path / ("pruefgut-belegt-" + grund + ".json"))
+            grenze.setenv(pr.SPEICHER_ENV, pfad)
+            assert pb.sperre_konto_bei_kontingent(
+                dict(cli=A[0], model=A[1]), finding(text))
+            assert pr.lies_sperren(pfad)["commandcode"]["grund"] == grund
         pfad = str(tmp_path / "pruefgut-rang.json")
         grenze.setenv(pr.SPEICHER_ENV, pfad)
         gc._merke_kontingent_sperren(
@@ -339,7 +362,8 @@ def test_konsumenten_ohne_sonderausschluss(welt, monkeypatch, tmp_path, capsys):
 
     monkeypatch.setattr(ws.Aussen, "waehle", worker_wahl)
     merke(welt, A, LEER)
-    # Graph-Pins bleiben bestehen, gleich ob Paar, Eskalation oder Aufrufer.
+    # #6084 W-MW-12c Runde 4: automatische Pins geben leere Konten frei;
+    # ausdrueckliche Aufrufer-Pins bleiben, inklusive ihrer Denkstufe.
     # Git-Unterlagen und Fremd-CLI sind Grenzen, Node und Kontozuordnung echt.
     merke(welt, G, GO_LIMIT)
     with monkeypatch.context() as grenze:
@@ -357,21 +381,54 @@ def test_konsumenten_ohne_sonderausschluss(welt, monkeypatch, tmp_path, capsys):
                      workspace_root=str(tmp_path), prompt_file="", native="claude",
                      build_model=B[1], pruefer_paar_bauer=B[1],
                      pruefer_paar_fest=[(0, *A), (1, *G)])
-        for quelle in ("paar", "eskalation", "aufrufer"):
-            capsys.readouterr()
-            gp.pruefen_node(dict(
-                state,
-                pruefer_override=[] if quelle == "paar" else [(0, *A), (1, *G)],
-                effort_override=[(0, "high"), (1, "low")],
-                aufrufer_vorgaben={
-                    "pruefer_override": [(0, *A)] if quelle == "aufrufer" else [],
-                    "effort_override": []}))
-            pins = [aufrufe[-1][i + 1] for i, arg in enumerate(aufrufe[-1])
-                    if arg == "--pruefer-override"]
-            assert pins == ["0=%s:%s" % A, "1=%s:%s" % G]
-            efforts = [aufrufe[-1][i + 1] for i, arg in enumerate(aufrufe[-1])
-                       if arg == "--effort-slot"]
-            assert efforts == ["0=high", "1=low"]
+        stand_lesen = ks.lies
+        gelesen = []
+        grenze.setattr(ks, "lies", lambda: gelesen.append(1) or stand_lesen())
+        for messung in ("fehlt", "alt", "neu", "leer", "leer-ohne-merker"):
+            if messung == "leer-ohne-merker":
+                pr.merke_erfolg("commandcode", pfad=welt["pfad"])
+            grenze.setitem(welt["uhr"], "t", START + 60)
+            grenze.setitem(welt["stand"], "zeilen", [] if messung == "fehlt" else [
+                beispiele.zeile("Command Code", 100 if messung.startswith("leer") else 40,
+                                START + 30 if messung == "neu" else START - 30,
+                                START + TAG)])
+            for quelle in ("paar", "eskalation", "aufrufer", "nur-aufrufer", "ohne"):
+                gelesen.clear()
+                capsys.readouterr()
+                gp.pruefen_node(dict(
+                    state,
+                    pruefer_paar_fest=[] if quelle == "ohne" else state["pruefer_paar_fest"],
+                    pruefer_override=[] if quelle in ("paar", "ohne") else [(0, *A), (1, *G)],
+                    effort_override=[(0, "high"), (1, "low")],
+                    aufrufer_vorgaben={
+                        "pruefer_override": ([(0, *A), (1, *G)] if quelle == "nur-aufrufer"
+                                             else [(0, *A)] if quelle == "aufrufer" else []),
+                        "effort_override": []}))
+                pins = [aufrufe[-1][i + 1] for i, arg in enumerate(aufrufe[-1])
+                        if arg == "--pruefer-override"]
+                a_bleibt = quelle in ("aufrufer", "nur-aufrufer") or messung == "neu"
+                erwartet = ([] if quelle == "ohne" else
+                            (["0=%s:%s" % A] if a_bleibt else []) +
+                            (["1=%s:%s" % G] if quelle == "nur-aufrufer" else []))
+                assert pins == erwartet, (messung, quelle, pins)
+                efforts = [aufrufe[-1][i + 1] for i, arg in enumerate(aufrufe[-1])
+                           if arg == "--effort-slot"]
+                assert efforts == (["0=high", "1=low"] if quelle in ("nur-aufrufer", "ohne")
+                                   else ["0=high"] if a_bleibt else [])
+                assert len(gelesen) == (0 if quelle in ("nur-aufrufer", "ohne") else 1)
+                meldung = capsys.readouterr().err
+                if quelle != "ohne" and not a_bleibt:
+                    assert "commandcode" in meldung and "0" in meldung
+                if quelle not in ("nur-aufrufer", "ohne"):
+                    assert "opencode-go" in meldung and "1" in meldung
+        # Bremse ist kein Leer-Merker: automatische Pins bleiben.
+        grenze.setitem(welt["stand"], "zeilen", [])
+        pr.merke_erfolg("commandcode", pfad=welt["pfad"])
+        merke(welt, A, beispiele.BREMSE)
+        gp.pruefen_node(dict(state, pruefer_paar_fest=[(0, *A)]))
+        assert "--pruefer-override" in aufrufe[-1]
+    welt["uhr"]["t"] = START
+    merke(welt, A, LEER)
     welt["stand"]["lesbar"] = False
     for rolle in ("bauer", "pruefer"):
         meldungen, statistik = [], {}

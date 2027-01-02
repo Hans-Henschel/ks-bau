@@ -2738,7 +2738,22 @@ def pruefen_node(state: GraphState) -> dict:
     vorgaben = state.get("aufrufer_vorgaben")
     ausdruecklich = {tuple(e) for e in vorgaben["pruefer_override"]} if vorgaben else set()
     freie_slots = set()
+    if any(tuple(e) not in ausdruecklich for e in pins):
+        import kontingent_stand
+        import pruefer_rotation
+        stand = kontingent_stand.lies()
+        sperren = pruefer_rotation.lies_sperren()
     for idx, cli, model in pins:
+        if (idx, cli, model) not in ausdruecklich:
+            konto = gegencheck.konto(model, cli=cli)
+            messung = kontingent_stand.bewerte(stand, cli, model, konto)
+            if (messung["status"] == "leer"
+                    or eskalation._merker_rang(konto, sperren, messung) == 2):
+                sys.stderr.write(
+                    "[PRUEFEN] Konto %s leer; automatischer Pruefer-Platz %d "
+                    "wird samt Denkstufe frei gewaehlt.\n" % (konto, int(idx)))
+                freie_slots.add(int(idx))
+                continue
         # #6468: Paar-/Denkstufen-Pins sind keine dauerhafte Ersatz-Wahl.
         # Nur ein belegter Eskalations-Wechsel bleibt fest, damit das gerade
         # ausgefallene Modell nicht sofort wieder nachrueckt.

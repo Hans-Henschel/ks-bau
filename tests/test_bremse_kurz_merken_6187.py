@@ -109,7 +109,11 @@ def test_bremse_zwischen_zwei_leer_meldungen_behaelt_melde_und_aktenfelder(tmp_p
     assert pr.merke_sperre("commandcode", grund=pr.GRUND_BREMSE,
         beleg="kurze Bremse", dauer_s=pr.BREMSE_S, jetzt=nach_ablauf, pfad=pfad)[0]
     bremse = pr.lies_sperren(pfad, jetzt=nach_ablauf)["commandcode"]
-    assert all(bremse[k] == v for k, v in felder.items())
+    # #6084 W-MW-12c Runde 4: Erfolg entfernt das alte Absagefenster,
+    # nur Meldeschluessel und Aktenfelder ueberdauern die anschliessende Bremse.
+    assert "fenster_ende" not in bremse
+    assert {k: bremse[k] for k in felder if k != "fenster_ende"} == {
+        k: v for k, v in felder.items() if k != "fenster_ende"}
 
     erneut = nach_ablauf + 600
     info = {}
