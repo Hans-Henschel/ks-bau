@@ -6,3 +6,4 @@
 01:07:24 cpu=99.8 frei_mb=13414 swap%=0.0 n=149 runner={'Runner.Worker.exe': (772, 'running', 4), 'Runner.Listener.exe': (8420, 'running', 1)}
    weg (5484, 980, 'TrustedInstaller.exe', 'running', 10, 0, 6)
    weg (2888, 720, 'TiWorker.exe', 'running', 27, 2, 5)
+01:07:32 cpu=100.0 frei_mb=12735 swap%=0.0 n=149 runner={'Runner.Worker.exe': (772, 'running', 4), 'Runner.Listener.exe': (8420, 'running', 1)}
