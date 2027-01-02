@@ -25,3 +25,6 @@
 00:47:56 cpu=99.0 frei_mb=13209 swap%=0.0 n=154 runner={'Runner.Worker.exe': (1032, 'running', 4), 'Runner.Listener.exe': (4560, 'running', 1)}
    weg (2160, 2984, 'sh.exe', 'running', 11, 0, 7)
    weg (868, 5020, 'sh.exe', 'running', 11, 0, 7)
+00:48:12 cpu=98.9 frei_mb=13195 swap%=0.0 n=152 runner={'Runner.Worker.exe': (1032, 'running', 4), 'Runner.Listener.exe': (4560, 'running', 1)}
+   weg (4380, 808, 'WmiPrvSE.exe', 'running', 15, 0, 7)
+   weg (3796, 952, 'svchost.exe', 'running', 8, 0, 1)
