@@ -130,3 +130,7 @@
 00:50:05 1584 > tests/test_verteiler.py::test_ersetzen_achtet_auf_pfadgrenze_und_schreibweise[windows]
 00:50:07 1584 < tests/test_verteiler.py::test_ersetzen_achtet_auf_pfadgrenze_und_schreibweise[windows]
 00:50:07 1584 > tests/test_verteiler.py::test_ersetzen_achtet_auf_pfadgrenze_und_schreibweise[json]
+00:50:10 1584 < tests/test_verteiler.py::test_ersetzen_achtet_auf_pfadgrenze_und_schreibweise[json]
+00:50:10 1584 > tests/test_verteiler.py::test_blinde_papiere_liegen_im_blinden_ordner
+00:50:16 1584 < tests/test_verteiler.py::test_blinde_papiere_liegen_im_blinden_ordner
+00:50:16 1584 > tests/test_verteiler.py::test_wiederfinden_bei_neuem_papierordner[False]
