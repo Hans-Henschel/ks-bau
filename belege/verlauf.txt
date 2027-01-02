@@ -5,3 +5,5 @@
    weg (9548, 6924, 'MoUsoCoreWorker.exe', 'running', 24, 0, 11)
    weg (6360, 944, 'svchost.exe', 'running', 23, 0, 8)
    weg (1552, 792, 'smartscreen.exe', 'running', 13, 0, 2)
+00:46:06 cpu=99.7 frei_mb=12693 swap%=0.0 n=156 runner={'Runner.Listener.exe': (1708, 'running', 1), 'Runner.Worker.exe': (1796, 'running', 4)}
+   weg (4704, 944, 'svchost.exe', 'running', 11, 0, 6)
