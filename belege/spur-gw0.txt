@@ -82,3 +82,5 @@
 01:02:48 5548 > tests/test_verteiler.py::test_pfad_vor_satzzeichen_und_andere_grossschreibung[C:\\a\\T]
 01:02:48 5548 < tests/test_verteiler.py::test_pfad_vor_satzzeichen_und_andere_grossschreibung[C:\\a\\T]
 01:02:48 5548 > tests/test_verteiler.py::test_relative_pfade_und_ordnerziele_im_auftrag
+01:02:58 5548 < tests/test_verteiler.py::test_relative_pfade_und_ordnerziele_im_auftrag
+01:02:58 5548 > tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[Pfad]
