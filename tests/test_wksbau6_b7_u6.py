@@ -191,6 +191,30 @@ def test_ruhen_ohne_ordner_alt_aus_ks_bau_baum_bricht_ab(tmp_path, monkeypatch, 
     """T7-93: Alt/None aus ks-bau darf weder Ruhe-Vermerk schreiben noch laeuft abnehmen."""
     w = _Ordnerlos(tmp_path, monkeypatch, weg=weg)
     w.marken = ["laeuft"]
+    # V7 (#6533): Weg `alt` bricht nicht mehr mit dem Ersatz-Aufruf ab, sondern setzt in kalter-stern fort;
+    # der Lauf endet hier am ersten fetch, vor jeder Wirkung.
+    if weg == "alt":
+        original_git, original_gh = w.git, w.gh
+
+        def git(*args, **kw):
+            if args[:2] == ("fetch", "origin"):
+                assert Path(kw["cwd"]) == w.papier_haupt
+                raise ot.Abbruch("ALT-WEG ERREICHT")
+            return original_git(*args, **kw)
+
+        def gh(*args):
+            if args[:2] == ("issue", "view") and "state,labels,comments" in args:
+                return json.dumps({"state": "OPEN", "labels": [{"name": m} for m in w.marken],
+                                   "comments": [{"body": b, "createdAt": "2026-12-16T10:00:00Z"}
+                                                for b in w.kommentare]})
+            return original_gh(*args)
+
+        monkeypatch.setattr(w, "git", git)
+        monkeypatch.setattr(w, "gh", gh)
+        with pytest.raises(ot.Abbruch, match="ALT-WEG ERREICHT"):
+            ot.ruhen_ohne_ordner(w, "2118", "ja", ordnerlos_erlaubt=True)
+        assert w.effects == [] and w.marken == ["laeuft"]
+        return
     with pytest.raises(ot.Abbruch) as exc:
         ot.ruhen_ohne_ordner(w, "2118", "ja", ordnerlos_erlaubt=True)
     assert "ruhen --ticket 2118" in str(exc.value)
@@ -401,7 +425,8 @@ def test_ordnerlos_weg_unlesbare_marken_bricht_ab(tmp_path, monkeypatch, herkunf
 @pytest.mark.parametrize("befehl", ["ende", "ruhen", "auf"])
 def test_ende_ohne_ordner_alt_aufruf_nennt_fehlende_schalter(tmp_path, monkeypatch, befehl):
     """T7-92/cr-4 (auch T7-93): Ersatz-Aufruf nennt Pflichtwort und ausgelassene Schalter."""
-    w = _Ordnerlos(tmp_path, monkeypatch)
+    # V7 (#6533): ruhen bricht aus ks-bau nur noch ohne erkannten Weg (`None`) mit dem Ersatz-Aufruf ab.
+    w = _Ordnerlos(tmp_path, monkeypatch, **({"weg": None} if befehl == "ruhen" else {}))
     if befehl == "ende":
         w.p_reg = True  # #6049: der Ersatzaufruf bleibt bei vorhandenem Papier-Worktree erforderlich.
         with pytest.raises(ot.Abbruch) as exc:

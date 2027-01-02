@@ -69,8 +69,8 @@ def test_fern_code_klon_prueft_neuen_ort(fern):
             naht = welt(FernNaht.ordner(erwartet, pfad))
             with pytest.raises(GrenzeErreicht):
                 lauf(naht, befehl)
-            # V7 (#6466): Herkunft entscheidet fuer ruhen/neustart; ende nimmt immer ks-bau.
-            assert "path:D:/test/" + ("bau" if befehl == "ende" else erwartet) in terminal(naht)
+            # V7 (#6533): Herkunft entscheidet nur noch fuer neustart; ende und ruhen nehmen immer ks-bau.
+            assert "path:D:/test/" + (erwartet if befehl == "neustart" else "bau") in terminal(naht)
     # Werkstueck (Dach auf `.fremd`) und Papier zaehlen nie, auch nicht mit fremdem Zweig.
     for pfad in ("D:/test/Bau_System.fremd/ks-bau/6080", "D:/test/kalter-stern/6080"):
         naht = welt(dict(FernNaht.ordner("alt", pfad), branch="refs/heads/main"))
@@ -363,8 +363,8 @@ def test_fern_code_klon_uebergeht_verwaiste_anmeldung(fern):
             naht = welt(verwaist("alt", pfad))
             with pytest.raises(GrenzeErreicht):
                 lauf(naht, befehl)
-            # V7 (#6466): Herkunfts-Beleg kalter-stern gilt fuer ruhen/neustart; ende nimmt ks-bau.
-            assert "path:D:/test/" + ("bau" if befehl == "ende" else "alt") in terminal(naht)
+            # V7 (#6533): Herkunfts-Beleg kalter-stern gilt fuer neustart; ende und ruhen nehmen ks-bau.
+            assert "path:D:/test/" + ("alt" if befehl == "neustart" else "bau") in terminal(naht)
 
 
 def test_angebote_dauerhafter_ausfall_wiederholt_nichts(ort, tmp_path, monkeypatch, capsys):
@@ -410,8 +410,8 @@ def test_fern_code_klon_zwei_verwaiste_anmeldungen(fern):
             naht = welt(repo, repo)
             with pytest.raises(GrenzeErreicht):
                 lauf(naht, befehl)
-            # V7 (#6466): Herkunft entscheidet fuer ruhen/neustart; ende nimmt immer ks-bau.
-            assert "path:D:/test/" + ("bau" if befehl == "ende" else repo) in terminal(naht)
+            # V7 (#6533): Herkunft entscheidet nur noch fuer neustart; ende und ruhen nehmen immer ks-bau.
+            assert "path:D:/test/" + (repo if befehl == "neustart" else "bau") in terminal(naht)
     naht = welt("alt", "bau")                                     # die Herkunfts-Sperre entscheidet weiter
     with pytest.raises(sot.Abbruch):
         lauf(naht)

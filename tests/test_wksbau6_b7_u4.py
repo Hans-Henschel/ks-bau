@@ -361,6 +361,8 @@ def test_ruhen_kern_reicht_ordnerlos_freigabe_und_fern_ort_durch(tmp_path, monke
                            papier_soll=lambda nr: tmp_path / "papier-fehlt",
                            papier_vorhanden=lambda *a: None)
     monkeypatch.setattr(ot, "worktrees", lambda *a, **k: [ziel])
+    # V7 (#6533): Attrappe ohne git; die Umleitung prueft tests/test_ruhen_alt_ordner_6533.py.
+    monkeypatch.setattr(ot, "ende_naht", lambda naht, nr, **k: naht)
     gesehen = []
     class VorWirkung(Exception):
         pass
