@@ -85,3 +85,7 @@
 01:11:09 cpu=99.5 frei_mb=13288 swap%=0.0 n=153 runner={'Runner.Listener.exe': (944, 'running', 2), 'Runner.Worker.exe': (8956, 'running', 5)}
 01:11:16 cpu=99.3 frei_mb=13291 swap%=0.0 n=155 runner={'Runner.Listener.exe': (944, 'running', 2), 'Runner.Worker.exe': (8956, 'running', 5)}
    weg (1348, 1932, 'WMIADAP.exe', 'running', 12, 0, 2)
+01:11:24 cpu=99.4 frei_mb=13258 swap%=0.0 n=158 runner={'Runner.Listener.exe': (944, 'running', 2), 'Runner.Worker.exe': (8956, 'running', 5)}
+   weg (6400, 2844, 'python.exe', 'running', 4, 0, 3)
+   weg (3376, 6400, 'python.exe', 'running', 13, 0, 5)
+   weg (1144, 4240, 'sh.exe', 'running', 11, 0, 7)
