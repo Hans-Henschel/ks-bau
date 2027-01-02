@@ -2,6 +2,8 @@
 import importlib.util
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -143,6 +145,43 @@ def test_adapter_behaelt_pflichtteile():
         if "  webfetch: true" in source:
             rights += ", WebFetch, WebSearch"
         assert rights in adapter.splitlines()
+
+
+def test_doppelter_task_eintrag_wird_abgewiesen(tmp_path, capsys):
+    # Fehler: Leer-/Kommentarzeilen beenden permission vor task: allow;
+    # doppelte task-Eintraege werden dadurch als synchron akzeptiert.
+    quelle, ziel = welt(tmp_path)
+    path = quelle / "ks-recon-existenz.md"
+    original = path.read_text(encoding="utf-8")
+    # Verschachtelte oder zitierte task-Schluessel duerfen keine kaputte Ausgabe erzeugen.
+    for entry in ("  task:\n    helper: allow\n", '  "task": allow\n', "  'task': allow\n"):
+        text = original.replace("  task: deny\n", entry)
+        path.write_text(text, encoding="utf-8")
+        with pytest.raises(ValueError, match="task"):
+            generator().source_with_task_denied(path)
+        assert lauf(quelle, ziel, "--write") == 2
+        assert "task" in capsys.readouterr().err
+        assert path.read_text(encoding="utf-8") == text
+        assert list(ziel.iterdir()) == []
+    for separator in ("", "\n", "# Rechte\n", "  # Rechte\n"):
+        text = original.replace("  task: deny\n", "  task: deny\n" + separator + "  task: allow\n")
+        path.write_text(text, encoding="utf-8")
+        with pytest.raises(ValueError, match="task"):
+            generator().source_with_task_denied(path)
+        assert lauf(quelle, ziel, "--write") == 2
+        assert "task" in capsys.readouterr().err
+        assert path.read_text(encoding="utf-8") == text
+        assert list(ziel.iterdir()) == []
+    for separator in ("\n", "# Rechte\n", "  # Rechte\n"):
+        text = original.replace("  task: deny\n", separator + "  task: allow\n")
+        path.write_text(text, encoding="utf-8")
+        expected = text.replace("  task: allow\n", "  task: deny\n")
+        assert generator().source_with_task_denied(path).decode("utf-8") == expected
+        assert lauf(quelle, ziel, "--write") == 0
+        assert path.read_text(encoding="utf-8") == expected
+        # Abgesetztes allow darf auch bei schon vorhandenen Adaptern nicht synchron gelten.
+        path.write_text(text, encoding="utf-8")
+        assert lauf(quelle, ziel, "--check") == 1
 
 
 def test_repo_synchron():

@@ -356,7 +356,8 @@ def test_echtes_repo_ist_gruen(grund, monkeypatch, capsys):
     'einordnung_fremd', 'marke', 'sammel', 'testdatei', 'wirkung', 'deckung',
     'block_haken_helferstart_erinnerung', 'block_haken_uebergabe_waechter',
     'block_haken_selbstanklage_waechter', 'block_haken_nachzug_melder',
-    'block_deny', 'block_task', 'block_question', 'block_task_allow',
+    # W13-C3a/V7: task is allowed; question retains whole-tool removal/allow coverage.
+    'block_deny', 'block_question', 'block_question_allow',
     'policy_env-file', 'policy_key-file', 'policy_schluessel-orte',
     'policy_mainfolder-write', 'policy_vertretung-stellen',
     'policy_pruef-stufe-herabsetzen', 'policy_allow',
@@ -479,8 +480,8 @@ def test_richtung_1_meldet_kennung(welt, capsys, fall):
         st = _lesen(root, '.claude/settings.json')
         st['permissions']['deny'].remove(o['deny'][0])
         _schreiben(root, st, '.claude/settings.json')
-    elif fall.startswith('block_task') or fall == 'block_question':
-        tool = 'question' if fall == 'block_question' else 'task'
+    elif fall.startswith('block_question'):
+        tool = 'question'
         k = next(o['gehoert_zu'] for o in daten['opencode_deny'] if o['werkzeug'] == tool)
         oc = _lesen(root, 'opencode.json')
         if fall.endswith('_allow'):
@@ -608,7 +609,8 @@ def test_richtung_1_meldet_kennung(welt, capsys, fall):
 @pytest.mark.parametrize('fall,kennung', [
     ('haken', 'neuer_waechter'), ('deny', 'Read(neu.secret)'),
     ('policy_claude', 'Read(neu.policy)'), ('policy_opencode', 'bash:*neu-policy*'),
-    ('opencode', 'bash:*neu-opencode*'), ('task', 'task'), ('question', 'question'),
+    # W13-C3a/V7: question already covers an unlisted whole-tool deny; no task duplicate.
+    ('opencode', 'bash:*neu-opencode*'), ('question', 'question'),
     ('job', 'neuer-job'), ('adapter', 'scripts/hooks/neuer_gate_adapter.py'),
     ('melder_blockt', 'ruhig_marke'), ('melder_weg', 'wieder_melder'),
     ('haken_doppelt', 'einordnung_waechter'), ('haken_ausserhalb', 'fremder_starter'),
@@ -658,7 +660,7 @@ def test_richtung_2_meldet_nicht_gelistet(welt, capsys, fall, kennung):
         o = _lesen(root, 'opencode.json')
         o['permission']['bash']['*neu-opencode*'] = 'deny'
         _schreiben(root, o, 'opencode.json')
-    elif fall in {'task', 'question'}:
+    elif fall == 'question':
         d = _lesen(root)
         d['opencode_deny'] = [o for o in d['opencode_deny'] if o['werkzeug'] != kennung]
         _schreiben(root, d)

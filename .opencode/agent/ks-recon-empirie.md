@@ -3,6 +3,7 @@ description: Fütter-Fleet-Späher (SYS-RECON-01) — misst selbst statt zu glau
 mode: all
 temperature: 0
 permission:
+  task: deny
   edit: deny
   bash: allow
   webfetch: deny

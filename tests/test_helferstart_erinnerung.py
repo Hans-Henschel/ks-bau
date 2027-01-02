@@ -1,6 +1,6 @@
 """E1-Pruefkern scripts/hooks/helferstart_erinnerung.py (Plan REST-3 §9, Tests 1-14 + Beispiele 1/2/3/5).
 
-Echter Aufruf per Subprozess mit stdin-Pipe. Beispiel 4 (OpenCode `task` = deny) ist
+Echter Aufruf per Subprozess mit stdin-Pipe. Beispiel 4 (OpenCode `task` = allow fuer Lese-, Recherche- und Papier-Helfer, nicht fuer Code-Bau) ist
 Konfiguration (E3, opencode.json) und im Pruefkern nicht testbar -> hier nicht enthalten.
 Der Matcher-Test auf .claude/settings.json gehoert zu E2 (Anschluss) und fehlt bewusst.
 

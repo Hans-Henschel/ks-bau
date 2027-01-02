@@ -3,6 +3,7 @@ description: Fütter-Fleet-Späher (SYS-RECON-01) — findet wörtlich, was zu e
 mode: all
 temperature: 0
 permission:
+  task: deny
   edit: deny
   bash: deny
   webfetch: deny

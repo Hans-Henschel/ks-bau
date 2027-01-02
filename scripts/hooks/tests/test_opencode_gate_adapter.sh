@@ -155,15 +155,15 @@ J=$(printf '%s' "$J" | sed "s#__TMP__#$TMP#g")
 RC=$(run_adapter "$J")
 gt_note_result $([ "$RC" = "0" ] && echo 0 || echo 1) "Harmloser Bash-Befehl -> pass (rc=$RC)"
 
-# 9) irrelevantes Tool (read) -> pass (Adapter prueft nur edit/write/apply_patch/bash)
+# 9) normales Leseziel -> pass (Schluessel-Policy prueft read)
 J='{"tool":"read","args":{"filePath":"__TMP__/prompts/base.md"},"cwd":"__TMP__"}'
 J=$(printf '%s' "$J" | sed "s#__TMP__#$TMP#g")
 RC=$(run_adapter "$J")
-gt_note_result $([ "$RC" = "0" ] && echo 0 || echo 1) "Irrelevantes Tool (read) -> pass (rc=$RC)"
+gt_note_result $([ "$RC" = "0" ] && echo 0 || echo 1) "Normales Leseziel (read, Schluessel-Policy) -> pass (rc=$RC)"
 
-# 10) kaputtes/leeres stdin -> fail-open (rc=0, kein Crash)
+# 10) kaputtes/leeres stdin ohne Gefahrenwort -> pass mit Ausfallmeldung (W13-C3a)
 RC=$(run_adapter "")
-gt_note_result $([ "$RC" = "0" ] && echo 0 || echo 1) "Leeres stdin -> fail-open pass (rc=$RC)"
+gt_note_result $([ "$RC" = "0" ] && echo 0 || echo 1) "Leeres stdin -> pass mit Meldung (rc=$RC)"
 
 echo "== apply_patch (echter opencode-Tool-Name, Feld patchText) =="
 
@@ -191,8 +191,8 @@ gt_note_result $([ "$RC" = "2" ] && echo 0 || echo 1) "Hauptordner-Ziel (opencod
 
 echo "== apply_patch mit fehlendem/leerem Patch-Feld (Schema-Drift-Fall) =="
 
-# 14) apply_patch erkannt, aber patchText-Feld fehlt komplett -> BLOCK (fail-closed, nicht mehr
-# stilles Allow - Ziel ist unbestimmbar, koennte Hauptordner sein)
+# 14) W13-C3a/V7: fehlendes patchText ist Ausfall, ohne Loeschwort kein Halt.
+# Die Gegenprobe unten behaelt den Halt bei Loeschen; keine allgemeine Abschwaechung.
 J=$("$PY" - "$TMP" <<'PYEOF'
 import json, sys
 tmp = sys.argv[1]
@@ -200,9 +200,13 @@ print(json.dumps({"tool": "apply_patch", "args": {"someOtherField": "x"}, "cwd":
 PYEOF
 )
 RC=$(run_adapter "$J")
-gt_note_result $([ "$RC" = "2" ] && echo 0 || echo 1) "apply_patch ohne patchText-Feld -> fail-closed block (rc=$RC)"
+gt_note_result $([ "$RC" = "0" ] && echo 0 || echo 1) "apply_patch ohne patchText-Feld -> pass mit Meldung (rc=$RC)"
+J='{"tool":"apply_patch","args":{"someOtherField":"rm fixture"}}'
+RC=$(run_adapter "$J")
+gt_note_result $([ "$RC" = "2" ] && echo 0 || echo 1) "apply_patch ohne patchText, Loeschwort -> block (rc=$RC)"
 
-# 15) apply_patch erkannt, patchText-Feld vorhanden aber leer -> BLOCK
+# 15) W13-C3a/V7: leeres patchText meldet statt Harmlosem zu sperren;
+# die Loeschwort-Gegenprobe muss weiterhin sperren.
 J=$("$PY" - "$TMP" <<'PYEOF'
 import json, sys
 tmp = sys.argv[1]
@@ -210,7 +214,10 @@ print(json.dumps({"tool": "apply_patch", "args": {"patchText": "   "}, "cwd": tm
 PYEOF
 )
 RC=$(run_adapter "$J")
-gt_note_result $([ "$RC" = "2" ] && echo 0 || echo 1) "apply_patch mit leerem patchText -> fail-closed block (rc=$RC)"
+gt_note_result $([ "$RC" = "0" ] && echo 0 || echo 1) "apply_patch mit leerem patchText -> pass mit Meldung (rc=$RC)"
+J='{"tool":"apply_patch","args":{"patchText":"   ","other":"rm fixture"}}'
+RC=$(run_adapter "$J")
+gt_note_result $([ "$RC" = "2" ] && echo 0 || echo 1) "apply_patch leer, Loeschwort -> block (rc=$RC)"
 
 echo "----------------------------------------"
 gt_summary "test_opencode_gate_adapter (W-NEU-5)"
