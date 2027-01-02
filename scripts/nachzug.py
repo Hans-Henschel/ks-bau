@@ -683,7 +683,8 @@ def _lesen_und_melden(daten):
         block, weck_gelesen = _weck_liste(cwd)
         teile.append(block)
     # OpenCode ruft diesen Weg nicht auf (seine Anschluesse kennen nur `--bericht`/`--fuellstand`).
-    if _rolle(cwd) == "ticket" and not _helferlauf(daten, protokoll=False).helfer:
+    # Ohne lesbare Hook-Eingabe (`daten` leer) gibt es keinen Zugbeginn; kaputtes JSON bleibt stumm.
+    if daten and _rolle(cwd) == "ticket" and not _helferlauf(daten, protokoll=False).helfer:
         teile.append(STILLER_HINWEIS)
     text = "\n".join(t for t in teile if t)
     if text:

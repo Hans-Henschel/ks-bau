@@ -300,8 +300,12 @@ def test_fehler_bleiben_stumm_exit0(tmp_path):
     assert p.stdout.strip() == b""
     p = lauf(["--stop"], {"cwd": str(tmp_path), "session_id": "s1", "background_tasks": []})
     assert p.stdout.strip() == b""
-    p = subprocess.run([sys.executable, str(NACHZUG_PY)], input=b"kein json", capture_output=True, cwd=str(REPO),
-                       timeout=60)
+    ordner = tmp_path / "ticket"                                   # #5594 L2: auch im Ticket-Ordner stumm, ohne Marke
+    ordner.mkdir()
+    (ordner / "Auftrag.md").write_text(ROLLE_TICKET, encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if k != "KS_SELBSTLAUF_STILL"}
+    p = subprocess.run([sys.executable, str(NACHZUG_PY)], input=b"kein json", capture_output=True, cwd=str(ordner),
+                       env=env, timeout=60)
     assert p.returncode == 0 and p.stdout.strip() == b""
 
 
