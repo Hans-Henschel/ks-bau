@@ -142,3 +142,4 @@
    weg (9912, 6288, 'bash.exe', 'running', 8, 0, 3)
 02:34:15 cpu=3.5 frei_mb=13826 swap%=6.8 n=143 runner={'Runner.Worker.exe': (1768, 'running', 4), 'Runner.Listener.exe': (2664, 'running', 1)}
    weg (2648, 796, 'WmiPrvSE.exe', 'running', 14, 0, 7)
+02:34:22 cpu=3.2 frei_mb=13830 swap%=6.8 n=143 runner={'Runner.Worker.exe': (1768, 'running', 4), 'Runner.Listener.exe': (2664, 'running', 1)}
