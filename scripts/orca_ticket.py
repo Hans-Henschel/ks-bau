@@ -748,7 +748,7 @@ class Naht:
                 or bool(CACHE_KOMPONENTEN.intersection(teile))
                 or p.endswith(CACHE_ENDUNGEN))
 
-    # #6418 AB-3: True nur, waehrend `abschluss_stellung()` fuer ein offenes Ticket ohne Hans' Wort liest.
+    # #6418 AB-3: True nur, waehrend `abschluss_stellung()` fuer einen wirkenden Lauf ohne Hans' Wort liest.
     mit_planer = False
 
     def stellung(self, nr):
@@ -3449,15 +3449,23 @@ def ohne_wort_pruefen(naht, nr, herkunft):
                   '--satz "<Satz>" --ziel "ja|teils · <Grund>|nicht geprüft"`, dann `ende` wiederholen')
 
 
-def abschluss_stellung(naht, nr, ohne_wort):
-    """(stellung, herkunft) von `abschluss`. Die Planer-Stufe (#6418 AB-3) wird nur gelesen, wenn `ohne_wort` gilt:
-    ein offenes Ticket soll ohne Hans' Wort geschlossen werden. Alle anderen Wege lesen wie zuvor Ticket und Tafel;
-    ein Lesefehler der Eltern-Kette haelt sie nicht auf."""
-    naht.mit_planer = ohne_wort
+def abschluss_stellung(naht, nr):
+    """(stellung, herkunft) von `abschluss` MIT der Planer-Stufe (#6418 AB-3) fuer einen wirkenden Lauf ohne Hans' Wort,
+    offen wie geschlossen: Fortsetzen gilt dieselbe Stellung wie Schliessen. Alle anderen Wege (`naht.stellung`) lesen
+    wie zuvor Ticket und Tafel; ein Lesefehler der Eltern-Kette haelt sie nicht auf. Hier haelt er alles an."""
+    naht.mit_planer = True
     try:
         return naht.stellung(nr)
+    except Abbruch as exc:
+        raise Abbruch(f"#{nr}: {exc}; nichts geschlossen oder geraeumt. Nächster Schritt: Lesefehler beheben und "
+                      f'wiederholen, oder mit Hans\' Wort `ende --ticket {nr} --hans-wort "<Wortlaut>"`') from exc
     finally:
         naht.mit_planer = False
+
+
+def planer_semi_haelt(stellung, herkunft, wort, zustand):
+    """#6418 AB-3: ein geschlossenes Ticket unter `semi` vom Planer raeumt ohne Hans' Wort nichts."""
+    return zustand == "CLOSED" and not wort and stellung == "semi" and herkunft.startswith("Planer #")
 
 
 def pruefen(naht, ziel, wort, lesend, *, sammel=False, repo_wurzeln=None):
@@ -3474,8 +3482,8 @@ def pruefen(naht, ziel, wort, lesend, *, sammel=False, repo_wurzeln=None):
     nr = ziel.nr
     if nr is None:
         return Befund(ziel, "kein Ticket-Zweig", "nicht zugeordnet", "an", "kein Ticket")
-    # Nur ein solcher Lauf kann ohne Hans' Wort schliessen (Sammel-Laeufe ueberspringen offene Tickets in `beenden`).
-    # Nur er braucht den Zustand vor der Stellung; alle anderen Wege lesen in der bisherigen Reihenfolge.
+    # Nur ein solcher Lauf kann ohne Hans' Wort schliessen oder fortsetzen (Sammel-Laeufe ueberspringen offene Tickets
+    # in `beenden`). Nur er liest die Planer-Stufe, nach dem Zustand; alle anderen Wege in der bisherigen Reihenfolge.
     kann_ohne_wort = not lesend and not wort and not sammel
     if not kann_ohne_wort:
         st, herkunft = naht.stellung(nr)
@@ -3484,7 +3492,7 @@ def pruefen(naht, ziel, wort, lesend, *, sammel=False, repo_wurzeln=None):
         raise Abbruch(f"Ticket #{nr}: ungueltiger Zustand {zustand}")
     ohne_wort = kann_ohne_wort and zustand == "OPEN"
     if kann_ohne_wort:
-        st, herkunft = abschluss_stellung(naht, nr, ohne_wort)
+        st, herkunft = abschluss_stellung(naht, nr)
     try:
         doppelt = zweiter_code_ordner(naht, nr)
     except PfadUnlesbar as exc:
@@ -8307,7 +8315,8 @@ def _beenden(naht, b, wort, *, raeumwirkungen, hinweise_ausgegeben, sammel=False
         if not praxis.frei and not praxis.ausfall:
             raise Abbruch(f"{praxis.ohne_hinweise}; nichts geschlossen, nichts geraeumt")
     unbekannt = any(not bekannt for _, _, bekannt in b.ignoriert)
-    loeschen = (not sperre and not (praxis is not None and praxis.ausfall)
+    planer_semi = planer_semi_haelt(b.stellung, b.herkunft, wort, b.zustand)
+    loeschen = (not sperre and not (praxis is not None and praxis.ausfall) and not planer_semi
                 and loeschfreigabe(b.stellung, b.ignoriert, wort, sammel, b.zustand)
                 and all(loeschfreigabe(b.stellung, w.ignoriert, wort, sammel, b.zustand)
                         for w in b.werkstuecke))
@@ -8534,7 +8543,7 @@ def _beenden(naht, b, wort, *, raeumwirkungen, hinweise_ausgegeben, sammel=False
         else:
             if unbekannt:
                 grund = "Unbekannte ignorierte Dateien; Liste an Hans, Loeschen erst mit --hans-wort"
-            elif b.stellung != "aus" and zu_ohne_wort(b.zustand, wort):
+            elif not planer_semi and b.stellung != "aus" and zu_ohne_wort(b.zustand, wort):
                 warte = KERN_WARTET if not kern_raeum_orte_eingebaut() else LISTE_BLOCKT
                 grund = f"{warte}; Loeschen erst danach oder mit --hans-wort"
             else:
@@ -8789,8 +8798,9 @@ def _ohne_ordner_beenden_markiert(naht, nr, wort, lesend, ort=None, verworfen=Fa
         raise Abbruch(f"Ticket #{nr}: ungueltiger Zustand {zustand}")
     ohne_wort = kann_ohne_wort and zustand == "OPEN"
     if kann_ohne_wort:
-        st, herkunft = abschluss_stellung(naht, nr, ohne_wort)
-        if st == "an":
+        st, herkunft = abschluss_stellung(naht, nr)
+        # Wie in `pruefen()`: nur ein offenes Ticket braucht bei `an` das Wort; ein geschlossenes wird fortgesetzt.
+        if st == "an" and zustand == "OPEN":
             raise Abbruch("Schliessen braucht Hans' Wort")
     if ohne_wort and st != "an":
         ohne_wort_pruefen(naht, nr, herkunft)
@@ -8846,6 +8856,9 @@ def _ohne_ordner_beenden_markiert(naht, nr, wort, lesend, ort=None, verworfen=Fa
             handgriffe_wirken(naht, nr, plan, erzwingen=not semi_wartet and st in ("semi", "aus"))
         return "; ".join(filter(None, (f"#{nr}: Ticket zu, {sperre}", hinweis,
                                       abschluss_nachziehen(naht, nr))))
+    if not lesend and planer_semi_haelt(st, herkunft, wort, zustand):
+        return "; ".join(filter(None, (f"#{nr}: Ticket zu; {herkunft} semi: Loeschen braucht --hans-wort; nichts geraeumt",
+                                      hinweis, abschluss_nachziehen(naht, nr))))
     tor = ""
     weg = None
     praxis = None
