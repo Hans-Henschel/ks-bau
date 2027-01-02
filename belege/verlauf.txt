@@ -183,3 +183,4 @@
    weg (7616, 988, 'svchost.exe', 'running', 29, 0, 10)
    weg (8436, 9636, 'MoUsoCoreWorker.exe', 'running', 24, 0, 10)
 01:23:28 cpu=98.6 frei_mb=13263 swap%=28.9 n=154 runner={'Runner.Listener.exe': (1488, 'running', 2), 'Runner.Worker.exe': (2312, 'running', 6)}
+01:23:35 cpu=97.8 frei_mb=13257 swap%=28.9 n=153 runner={'Runner.Listener.exe': (1488, 'running', 2), 'Runner.Worker.exe': (2312, 'running', 6)}
