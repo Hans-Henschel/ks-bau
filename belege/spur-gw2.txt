@@ -240,3 +240,5 @@
 01:23:01 8312 > tests/test_verteiler.py::test_vorgemerkt_und_zurueckgesetzt_laesst_sich_packen[True]
 01:23:04 8312 < tests/test_verteiler.py::test_vorgemerkt_und_zurueckgesetzt_laesst_sich_packen[True]
 01:23:04 8312 > tests/test_verteiler.py::test_aenderung_in_derselben_sekunde_reist_mit[packen]
+01:23:13 8312 < tests/test_verteiler.py::test_aenderung_in_derselben_sekunde_reist_mit[packen]
+01:23:13 8312 > tests/test_verteiler.py::test_aenderung_in_derselben_sekunde_reist_mit[worker]
