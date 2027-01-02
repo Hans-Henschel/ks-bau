@@ -608,3 +608,7 @@
 02:31:55 4732 > tests/test_verteiler.py::test_geheimnis_beim_worker_laesst_kopie_liegen
 02:32:00 4732 < tests/test_verteiler.py::test_geheimnis_beim_worker_laesst_kopie_liegen
 02:32:00 4732 > tests/test_verteiler.py::test_kopie_nach_schieben_weg_sonst_noch_da
+02:32:05 4732 < tests/test_verteiler.py::test_kopie_nach_schieben_weg_sonst_noch_da
+02:32:05 4732 > tests/test_verteiler.py::test_workerfehler_nach_modelllauf_endet_mit_null
+02:32:09 4732 < tests/test_verteiler.py::test_workerfehler_nach_modelllauf_endet_mit_null
+02:32:09 4732 > tests/test_verteiler.py::test_holen_scheitert_ist_ablehnung

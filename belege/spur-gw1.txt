@@ -792,3 +792,5 @@
 02:31:49 10236 > tests/test_verteiler.py::test_blinde_papiere_liegen_im_blinden_ordner
 02:31:54 10236 < tests/test_verteiler.py::test_blinde_papiere_liegen_im_blinden_ordner
 02:31:54 10236 > tests/test_verteiler.py::test_wiederfinden_bei_neuem_papierordner[False]
+02:32:04 10236 < tests/test_verteiler.py::test_wiederfinden_bei_neuem_papierordner[False]
+02:32:04 10236 > tests/test_verteiler.py::test_wiederfinden_bei_neuem_papierordner[True]
