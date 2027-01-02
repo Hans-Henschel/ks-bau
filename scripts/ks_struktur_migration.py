@@ -1548,16 +1548,27 @@ def lies_umzug(projekt, nach, schliessen=False):
     return u
 
 
+def umzug_halb(projekt, nach):
+    """True: ein Journal gibt es, aber es belegt keinen fertigen Umzug nach `nach`. Ohne Journal ist nie einer
+    begonnen worden; wo die Grundkopie steht, prueft der Aufrufer."""
+    j = lies_journal(projekt)
+    return j is not None and not (j["nach"] == nach and not j["baeume_offen"]
+                                  and all(z == FERTIG[nach] for z in j["schritte"].values()))
+
+
 def pruefe_reihenfolge(projekt, nach, schliessen=False):
-    """Nach neu erst `ks-bau`, zurueck erst `kalter-stern`."""
+    """Nach neu erst `ks-bau`, zurueck erst `kalter-stern`, und zwar fertig: ein halber Umzug des ersten
+    haette nach dem des zweiten keinen Rueckweg mehr."""
     if nach == "neu" and projekt == wurzeln.PAPIER_ORDNERNAME:
         alt, neu = grundkopie_paar(wurzeln.CODE_ORDNERNAME)
-        if wurzeln.pfad_steht(alt) or not wurzeln.pfad_steht(os.path.join(neu, ".git")):
-            raise Vorbedingung("erst ks-bau umbenennen",
+        if (wurzeln.pfad_steht(alt) or not wurzeln.pfad_steht(os.path.join(neu, ".git"))
+                or umzug_halb(wurzeln.CODE_ORDNERNAME, nach)):
+            raise Vorbedingung("erst ks-bau fertig umbenennen",
                                befehl_umbenennen(wurzeln.CODE_ORDNERNAME, nach, schliessen=schliessen))
     if nach == "alt" and projekt == wurzeln.CODE_ORDNERNAME:
-        if wurzeln.pfad_steht(os.path.join(grundkopie_paar(wurzeln.PAPIER_ORDNERNAME)[1], ".git")):
-            raise Vorbedingung("erst kalter-stern zurueckholen",
+        if (wurzeln.pfad_steht(os.path.join(grundkopie_paar(wurzeln.PAPIER_ORDNERNAME)[1], ".git"))
+                or umzug_halb(wurzeln.PAPIER_ORDNERNAME, nach)):
+            raise Vorbedingung("erst kalter-stern fertig zurueckholen",
                                befehl_umbenennen(wurzeln.PAPIER_ORDNERNAME, nach, schliessen=schliessen))
 
 
@@ -1923,21 +1934,30 @@ def schreib_inventar(naht, u):
                  "umbenennen_" + u.projekt)
 
 
-def pruefe_inventar(naht, u, vergleich, streng):
+def pruefe_inventar(naht, u, vergleich, streng, bestaetigt=(), weiter=""):
     """`streng` (Umbenennen in diesem Lauf): jede Abweichung ist ein Fehler. Bei einer Wiederaufnahme kann
-    dazwischen gearbeitet worden sein: dann nur fehlende oder geschrumpfte Dateien."""
+    dazwischen gearbeitet worden sein: dann nur fehlende oder geschrumpfte Dateien, und genau so benannte
+    (`bestaetigt`) gelten als gesehen - nie Ordner oder versionierte Dateien. `weiter`: der Befehl ohne den
+    Schalter."""
     vorher, jetzt = dict(vergleich), dict(inventar(naht, u.ziel))
     verloren = sorted(n for n, g in vorher.items() if n not in jetzt or (g or 0) > (jetzt[n] or 0))
     dazu = sorted(n for n, g in jetzt.items() if n not in vorher or (g or 0) > (vorher[n] or 0))
     abweichung = sorted({*verloren, *dazu}) if streng else verloren
+    handgriff = "die genannten Dateien gegen %s pruefen" % journal_pfad(u.projekt, ".inventar.json")
+    if abweichung and not streng:
+        versioniert = set(naht.git("ls-files", "-z", cwd=u.ziel).stdout.split("\0"))
+        moeglich = [n for n in abweichung if not n.endswith("/") and n not in versioniert]
+        abweichung = [n for n in abweichung if n not in moeglich or n not in bestaetigt]
+        if abweichung and moeglich:
+            handgriff += "; ist der Verlust gewollt: %s --abweichung-bestaetigt %s" % (
+                weiter, " ".join(map(ps_wort, moeglich)))
     if abweichung:
-        raise Vorbedingung("Inventar weicht ab: %s" % ", ".join(abweichung),
-                           "die genannten Dateien gegen %s pruefen" % journal_pfad(u.projekt, ".inventar.json"))
+        raise Vorbedingung("Inventar weicht ab: %s" % ", ".join(abweichung), handgriff)
     if dazu:
         sag("Hinweis: seit dem Umbenennen neu oder gewachsen: %s" % ", ".join(dazu))
 
 
-def pruefe_baeume(naht, u, trees, vergleich):
+def pruefe_baeume(naht, u, trees, vergleich, bestaetigt=(), weiter=""):
     """Nach `git worktree repair` selbst nachsehen: der Exit-Code belegt nichts."""
     handgriff = "git -C \"%s\" worktree list" % u.ziel
     liste = baeume(naht, u.ziel)
@@ -1952,7 +1972,7 @@ def pruefe_baeume(naht, u, trees, vergleich):
     for grund in bed_unveraendert(naht, u.ziel):
         raise Vorbedingung(grund, handgriff)
     if vergleich is not None:
-        pruefe_inventar(naht, u, vergleich, streng=u.steht == u.quelle)
+        pruefe_inventar(naht, u, vergleich, u.steht == u.quelle, bestaetigt, weiter)
 
 
 def verlauf_kopieren(u):
@@ -2054,20 +2074,24 @@ def angaben_zusammen(frueher, jetzt, u):
 
 def orca_angaben(eintraege, u, vorher, neues_repo, nur_luecken=False, quell_repo=None):
     """(offene `worktree set`-Aufrufe, je Aufruf: sind Eintrag und Eltern in Orca da?, Eintraege ohne
-    gefuehrten Eltern-Eintrag). Verglichen wird am Eintrag des Repos (Id-Anfang), nicht nur am Pfad. Ohne
-    `eintraege` sind es die Ersatz-Befehle.
+    gefuehrten Eltern-Eintrag, selbst nicht gefuehrte Eintraege anderer Repos als (Pfad, Angaben)). Verglichen
+    wird am Eintrag des Repos (Id-Anfang), nicht nur am Pfad. Ohne `eintraege` sind es die Ersatz-Befehle.
+    Nicht gefuehrte Eintraege des bewegten Repos bleiben Aufrufe: Orca hat den Baum nur noch nicht gelesen.
 
     `nur_luecken`: Orcas heutige Werte sind neuer als `vorher` und bleiben stehen. Eine Luecke ist: kein
     Wert, automatischer Name, Eltern im Quell-Repo `quell_repo` oder nicht mehr gefuehrt."""
     da = {(repo_teil(e["id"]), ot.norm(e["path"])): e for e in eintraege if e.get("hostId") == "local"}
     ids = {e["id"] for e in da.values()}
-    aufrufe, vorhanden, ohne_eltern = [], [], []
+    aufrufe, vorhanden, ohne_eltern, weg = [], [], [], []
     for w in vorher:
         pfad = umgesetzt(w["pfad"], u, u.ziel)
         if eintraege and not os.path.isdir(pfad):       # Baum inzwischen entfernt
             continue
         repo = w["repo"] or neues_repo
         eintrag = da.get((repo, ot.norm(pfad)))
+        if eintraege and eintrag is None and w["repo"]:
+            weg.append((pfad, w))
+            continue
         ist = eintrag or {}
         schalter, fehlt = [], eintrag is None
         if (w["linkedIssue"] is not None and str(ist.get("linkedIssue")) != str(w["linkedIssue"])
@@ -2092,7 +2116,7 @@ def orca_angaben(eintraege, u, vorher, neues_repo, nur_luecken=False, quell_repo
         if schalter:
             aufrufe.append(set_aufruf(ist.get("id") or "%s::%s" % (repo, pfad), schalter, "id"))
             vorhanden.append(not fehlt)
-    return aufrufe, vorhanden, ohne_eltern
+    return aufrufe, vorhanden, ohne_eltern, weg
 
 
 class OrcaOffen(Vorbedingung):
@@ -2105,7 +2129,8 @@ class OrcaOffen(Vorbedingung):
 
 def ziehe_angaben_nach(naht, u, vorher, neues_repo, nur_luecken, quell_repo):
     """Nur Fehlendes und Abweichendes setzen, dann gegenlesen. Neue Eintraege stehen erst mit Verzug da;
-    ein Eltern-Eintrag, der auch nach der letzten Lesung fehlt, haelt den Schritt nicht offen."""
+    ein Eltern-Eintrag oder ein Eintrag eines anderen Repos, der auch nach der letzten Lesung fehlt, haelt den
+    Schritt nicht offen."""
     if not vorher:
         return
 
@@ -2113,17 +2138,21 @@ def ziehe_angaben_nach(naht, u, vorher, neues_repo, nur_luecken, quell_repo):
         return orca_angaben(lies_orca(naht, (u.quelle, u.ziel)), u, vorher, neues_repo, nur_luecken, quell_repo)
 
     for lesung in range(1, ORCA_LESUNGEN + 1):
-        aufrufe, vorhanden, ohne_eltern = lies()
-        if (all(vorhanden) and not ohne_eltern) or lesung == ORCA_LESUNGEN:
+        aufrufe, vorhanden, ohne_eltern, weg = lies()
+        if (all(vorhanden) and not ohne_eltern and not weg) or lesung == ORCA_LESUNGEN:
             break
         time.sleep(ORCA_PAUSE_S)
     for aufruf, setzbar in zip(aufrufe, vorhanden):
         if setzbar:
             naht.orca(*aufruf)
     if aufrufe:
-        rest, _, ohne_eltern = lies()
+        rest, _, ohne_eltern, weg = lies()
         if rest:
             raise OrcaOffen(rest)
+    for pfad, w in weg:
+        eltern = w["eltern"] and umgesetzt(w["eltern"], u, u.ziel)
+        sag("Hinweis: Orca fuehrt den Eintrag %s nicht mehr; verloren: Nummer %s, Name %s, Eltern %s"
+            % (pfad, w["linkedIssue"] or "-", w["displayName"] or "-", eltern or "-"))
     for eltern, pfad in ohne_eltern:
         sag("Hinweis: Orca fuehrt den Eltern-Eintrag %s von %s nicht mehr; Verweis entfaellt" % (eltern, pfad))
 
@@ -2146,7 +2175,8 @@ def orca_umzug(naht, u, j, ids):
         schreib_journal(u.projekt, j)
         versteckt = None
     if versteckt is None and repos.get(ziel, {}).get("hiddenAt"):
-        versteckt = repos[ziel]["id"]
+        versteckt = j["versteckt"][ziel] = repos[ziel]["id"]    # scheitert `unhide`, nennt es der Ersatz
+        schreib_journal(u.projekt, j)
     if versteckt is not None:
         naht.orca("repo", "unhide", "--repo", "id:" + versteckt)
         if j["versteckt"].pop(ziel, None) is not None:
@@ -2222,7 +2252,7 @@ def notfall_zeile(u, trees):
     return " ".join(['git -C "%s" worktree repair' % u.ziel, *(ps_wort(umgesetzt(p, u, u.ziel)) for p in trees)])
 
 
-def ziehe_grundkopie(naht, u, trees, bekannt, schliessen=False):
+def ziehe_grundkopie(naht, u, trees, bekannt, schliessen=False, bestaetigt=()):
     """Die offenen Schritte. Exit 0 fertig, 1 Fehler (der Schritt bleibt offen). Mit `schliessen` ist die
     Orca-App nur fuer Umbenennen und Verweise zu und wird danach in jedem Fall wieder geoeffnet."""
     j, ids, schritt = neues_journal(u, trees), {}, "ordner"
@@ -2302,7 +2332,8 @@ def ziehe_grundkopie(naht, u, trees, bekannt, schliessen=False):
                 erledigt()
                 # Verglichen wird nur ein eigenes Umbenennen (dieser Lauf oder der abgebrochene davor).
                 umbenannt = u.steht == u.quelle or u.baeume_offen
-                pruefe_baeume(naht, u, trees, lies_inventar(u.projekt) if umbenannt else None)
+                pruefe_baeume(naht, u, trees, lies_inventar(u.projekt) if umbenannt else None, bestaetigt,
+                              befehl_umbenennen(u.projekt, u.nach, bekannt, schliessen))
                 j["baeume_offen"] = False
                 merke(FERTIG[u.nach])
         finally:
@@ -2364,7 +2395,7 @@ def aussen_handgriffe(u):
         sag("Aussen-Handgriff: %s" % zeile)
 
 
-def umbenennen(naht, projekt, nach, bekannt, ja_echt, schliessen=False):
+def umbenennen(naht, projekt, nach, bekannt, ja_echt, schliessen=False, bestaetigt=()):
     """Exit 0: fertig, nichts zu tun oder Vorschau. 2: Abbruch vor der ersten Wirkung. 1: danach."""
     global _PROTOKOLL
     if ja_echt:
@@ -2373,12 +2404,12 @@ def umbenennen(naht, projekt, nach, bekannt, ja_echt, schliessen=False):
         except MESSFEHLER:
             pass            # ohne ableitbaren Ort bricht die Messung unten mit demselben Grund ab
     try:
-        return _umbenennen(naht, projekt, nach, bekannt, ja_echt, schliessen)
+        return _umbenennen(naht, projekt, nach, bekannt, ja_echt, schliessen, bestaetigt)
     finally:
         _PROTOKOLL = None
 
 
-def _umbenennen(naht, projekt, nach, bekannt, ja_echt, schliessen):
+def _umbenennen(naht, projekt, nach, bekannt, ja_echt, schliessen, bestaetigt):
     def abbruch(grund):
         sag("ABBRUCH %s, nichts geaendert: %s" % (projekt, grund), sys.stderr)
         zeige_wege(projekt, nach, bekannt, schliessen)
@@ -2408,7 +2439,7 @@ def _umbenennen(naht, projekt, nach, bekannt, ja_echt, schliessen):
     if not ja_echt:
         sag("VORSCHAU, nichts veraendert. Ausfuehren: %s" % befehl_umbenennen(projekt, nach, bekannt, schliessen))
         return 0
-    ergebnis = ziehe_grundkopie(naht, u, trees, bekannt, schliessen)
+    ergebnis = ziehe_grundkopie(naht, u, trees, bekannt, schliessen, bestaetigt)
     if ergebnis == 0:
         sag("%s: fertig, Grundkopie steht unter %s" % (projekt, u.ziel))
         aussen_handgriffe(u)
@@ -2448,10 +2479,13 @@ def main(argv=None, naht=None) -> int:
     p.add_argument("--ja-echt", action="store_true", help="wirklich umbenennen; ohne: nur Vorschau")
     p.add_argument("--orca-schliessen", action="store_true",
                    help="eine laufende Orca-App fuer das Umbenennen schliessen und wieder oeffnen (nur Windows)")
+    p.add_argument("--abweichung-bestaetigt", nargs="+", action="extend", default=[], metavar="<Datei>",
+                   help="nach einem Abbruch fehlende oder geschrumpfte unversionierte Dateien, genau wie gemeldet")
     a = ap.parse_args(argv)
     naht = Lokal(ot.Naht() if naht is None else naht)
     if a.befehl == "umbenennen":
-        return umbenennen(naht, a.projekt, a.nach, a.bekannt, a.ja_echt, a.orca_schliessen)
+        return umbenennen(naht, a.projekt, a.nach, a.bekannt, a.ja_echt, a.orca_schliessen,
+                          a.abweichung_bestaetigt)
     if a.befehl == "verschieben":
         return verschieben(naht, a.ticket, a.nach, a.ja_echt)
     if a.befehl in ("umstellen", "zurueck"):

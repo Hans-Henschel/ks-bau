@@ -1302,6 +1302,91 @@ def test_wiederaufnahme_am_ziel_ignoriert_befehlszeilen(umgebung):
     assert journal(welt)["schritte"]["orca"] == "geprueft"
 
 
+def test_nicht_mehr_gefuehrter_eintrag_haelt_den_orca_schritt_nicht_auf(umgebung, monkeypatch, capsys):
+    welt = umgebung
+    monkeypatch.setattr(sm, "ORCA_PAUSE_S", 0)
+    r = Rechner(welt)
+    code, neu = r.alt["ks-bau"], r.neu["ks-bau"]
+    sieben, acht = r.baeume["ks-bau"]
+    kind = r.baeume["kalter-stern"][0]
+    r.setze_angaben(r.alt["kalter-stern"], kind, parentWorktreeId=r.eintrag(code, sieben)["id"])
+    r.setze_angaben(code, acht, linkedIssue=8)
+    r.orca_aus = ("repo", "add")
+    assert zieh(r, "ks-bau") == 1
+    r.orca_aus = None
+
+    # Ein Baum des bewegten Repos, den Orca noch nicht eingelesen hat: der Schritt bleibt offen ...
+    r.baeume["ks-bau"].remove(acht)
+    assert zieh(r, "ks-bau") == 1
+    assert journal(welt)["schritte"]["orca"] == "begonnen"
+    r.baeume["ks-bau"].append(acht)
+
+    # ... ein Eintrag eines anderen Repos, dessen Ordner noch steht, ist nur ein Hinweis.
+    r.repos = [x for x in r.repos if x["id"] != "id-kalter-stern"]
+    capsys.readouterr()
+    assert zieh(r, "ks-bau") == 0
+    assert kind.as_posix() in text(capsys) and kind.is_dir()
+    assert journal(welt)["schritte"]["orca"] == "geprueft" and "id-ks-bau" in r.versteckt
+    assert r.eintrag(neu, acht)["linkedIssue"] == 8
+
+
+def test_benannte_inventar_abweichung_laesst_sich_bestaetigen(umgebung, monkeypatch, capsys):
+    welt = umgebung
+    r = Rechner(welt, neue_baeume=False)
+    for name in ("a.log", "b.log"):
+        (r.alt["ks-bau"] / "_runtime" / name).write_text("protokoll", encoding="utf-8")
+    abbruch_mitten(monkeypatch, r, "ks-bau", "neu", "ordner")
+    for name in ("a.log", "b.log"):
+        (r.neu["ks-bau"] / "_runtime" / name).unlink()          # Wegwerf-Dateien in tmp_path
+
+    capsys.readouterr()
+    assert zieh(r, "ks-bau") == 1
+    assert "--nach neu --ja-echt --abweichung-bestaetigt _runtime/a.log _runtime/b.log" in text(capsys)
+    # Nur genau die benannten Dateien zaehlen: weder Platzhalter noch Ordner, und eine reicht nicht.
+    for namen in (["_runtime/*"], ["_runtime"], ["_runtime/a.log"]):
+        assert zieh(r, "ks-bau", "neu", "--abweichung-bestaetigt", *namen) == 1, namen
+    assert zieh(r, "ks-bau", "neu", "--abweichung-bestaetigt", "_runtime/a.log", "_runtime/b.log") == 0
+    heil(r, "ks-bau", "neu")
+    assert journal(welt)["schritte"]["orca"] == "geprueft"
+
+
+def test_ersatz_befehle_blenden_das_ziel_wieder_ein(umgebung, capsys):
+    r = Rechner(umgebung, neue_baeume=False)
+    r.repos.append({"id": "id-vorher", "path": str(r.neu["ks-bau"]), "externalWorktreeVisibility": "hide"})
+    r.versteckt.add("id-vorher")                                # nur Orca weiss davon, kein Journal
+    r.orca_aus = ("repo", "unhide")
+    capsys.readouterr()
+    assert zieh(r, "ks-bau") == 1
+    zeilen = [z for z in text(capsys).splitlines() if z.startswith("Ersatz:")]
+    (ein,) = [i for i, z in enumerate(zeilen) if "repo unhide --repo id:id-vorher" in z]
+    (aus,) = [i for i, z in enumerate(zeilen) if "repo hide --repo id:id-ks-bau" in z]
+    assert ein < aus
+    r.orca_aus = None
+    assert zieh(r, "ks-bau") == 0
+    assert "id-vorher" not in r.versteckt and "id-ks-bau" in r.versteckt
+
+
+def test_kalter_stern_wartet_auf_den_fertigen_umzug_von_ks_bau(umgebung, monkeypatch, capsys):
+    r = Rechner(umgebung, neue_baeume=False)
+    abbruch_mitten(monkeypatch, r, "ks-bau", "neu", "ordner")       # am neuen Ort, Verweise offen
+    capsys.readouterr()
+    assert zieh(r, "kalter-stern") == 2
+    assert "--projekt ks-bau --nach neu --ja-echt" in text(capsys)
+    assert (r.alt["kalter-stern"] / ".git").is_dir()
+    assert zieh(r, "ks-bau") == 0
+    assert zieh(r, "kalter-stern") == 0
+
+    abbruch_mitten(monkeypatch, r, "kalter-stern", "alt", "ordner")  # spiegelbildlich zurueck
+    capsys.readouterr()
+    assert zieh(r, "ks-bau", "alt") == 2
+    assert "--projekt kalter-stern --nach alt --ja-echt" in text(capsys)
+    assert (r.neu["ks-bau"] / ".git").is_dir()
+    assert zieh(r, "kalter-stern", "alt") == 0
+    assert zieh(r, "ks-bau", "alt") == 0
+    for p in PROJEKTE:
+        heil(r, p, "alt")
+
+
 @pytest.mark.parametrize("nach", ["neu", "alt"])
 def test_abbruch_vor_dem_umbenennen_liest_die_baeume_neu(umgebung, monkeypatch, nach):
     welt = umgebung
