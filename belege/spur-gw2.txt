@@ -4,3 +4,5 @@
 01:07:36 4944 > tests/test_verteiler.py::test_abgelehnter_lauf_raeumt_seine_kopie[False]
 01:07:44 4944 < tests/test_verteiler.py::test_abgelehnter_lauf_raeumt_seine_kopie[False]
 01:07:44 4944 > tests/test_verteiler.py::test_abgelehnter_lauf_raeumt_seine_kopie[True]
+01:07:54 4944 < tests/test_verteiler.py::test_abgelehnter_lauf_raeumt_seine_kopie[True]
+01:07:54 4944 > tests/test_verteiler.py::test_ignorierte_ergebnisse_gehen_nicht_verloren[neu]
