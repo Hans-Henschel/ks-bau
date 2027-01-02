@@ -62,3 +62,5 @@
 02:32:44 9892 > tests/test_verteiler.py::test_neustart_wartet_auf_ende_des_alten_laufs
 02:32:53 9892 < tests/test_verteiler.py::test_neustart_wartet_auf_ende_des_alten_laufs
 02:32:53 9892 > tests/test_verteiler.py::test_neustart_bei_verlorenem_rechner_bleibt_auffindbar[nur_liste]
+02:33:02 9892 < tests/test_verteiler.py::test_neustart_bei_verlorenem_rechner_bleibt_auffindbar[nur_liste]
+02:33:02 9892 > tests/test_verteiler.py::test_neustart_bei_verlorenem_rechner_bleibt_auffindbar[im_ticket]
