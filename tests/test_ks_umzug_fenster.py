@@ -123,6 +123,7 @@ class Rechner:
         self.schalter = {}              # Projekt -> Wort in Schritt 1
         self.schalter_danach = {}       # Projekt -> Wort von `pruefen`
         self.strg_c = set()             # Skript, waehrend dessen Strg+C kam (es endet mit Exit 0)
+        self.chats = {}                 # Orca-Kennung -> Eintrag aus `orca agent list`
 
     def cwd(self):
         return str(self.welt.ort)
@@ -134,8 +135,11 @@ class Rechner:
         assert args[:2] == ("worktree", "list"), args
         return {"worktrees": list(self.liste), "truncated": False}
 
-    def messe(self, umzug, bekannt):
+    def messe(self, umzug, bekannt, sag):
         return list(self.gruende.get(umzug.projekt, []))
+
+    def sitzungen(self):
+        return dict(self.chats)
 
     def lage(self, projekt):
         return self.schalter.get(projekt, "neu")
@@ -210,7 +214,9 @@ def test_offener_chat_wird_genannt_und_nichts_geaendert(umgebung, capsys):
     aus = capsys.readouterr().out
     assert "#4611" in aus and not any(str(p) in aus for p in (SAMMLER_PID, HERZ_PID, NACHZUG_PID))
     assert not r.fragen and not r.folge and not r.kinder
-    assert not (umgebung.ort / "_sicherung").exists()
+    # Vor dem "ja" entstehen nur Protokoll und Chat-Liste, weder Orca-Liste noch Vorzustand.
+    assert sorted(p.name.split("_2")[0] for p in (umgebung.ort / "_sicherung").iterdir()) == [
+        "offene_chats", "umzug_fenster.log"]
 
     # Ein Sammler ohne passende PID-Datei und ein falsch stehender Schalter halten schon hier an.
     r.gruende, r.pid_datei, r.schalter = {}, None, {"kalter-stern": "alt"}
@@ -230,6 +236,72 @@ def test_offener_chat_wird_genannt_und_nichts_geaendert(umgebung, capsys):
     assert uf.main([], naht=r) == 2
     aus = capsys.readouterr().out
     assert str(SHELL_PID) in aus and str(HERZ_PID) not in aus and not r.fragen
+
+
+def test_hindernisse_stehen_je_ticket_in_einer_zeile(umgebung, monkeypatch, capsys):
+    """Gefangener Fehler: je Grund eine Zeile mit Kennung; Hans findet nicht, was er schliessen soll."""
+    lege_an(umgebung)
+    r = Rechner(umgebung)
+    dach = umgebung.dach
+
+    def chat(sid, nr):
+        return "erreichbare Sitzung %s in %s" % (sid, dach / str(nr))
+
+    def prozess(nr, pid):
+        return "Prozess haelt %s: python.exe (PID %d)" % (dach / str(nr), pid)
+
+    def graph(nr, pid):
+        return "Bau-Graph laeuft oder ist nicht sicher beendet (PID %d, x) in %s" % (pid, dach / str(nr) / "_runtime")
+
+    locked = "Arbeitsbaum ist locked: %s" % (dach / "6454")
+    r.gruende = {"ks-bau": [
+        chat("ruht-2799", 2799), chat("ruht-878", 878), chat("arbeitet", 4611), chat("ruht-4611", 4611),
+        prozess(878, 7001), "Eltern-Prozess 7002 steht in %s" % (dach / "2799"),
+        "OpenCode hat %s geladen; Abhilfe: x" % (dach / "878"), graph(6288, 7003), prozess(6288, 7004),
+        prozess(5540, 7006), prozess(5540, 7005), prozess(900, 7007), locked,
+        "Prozess haelt %s: python.exe (PID 7008)" % (umgebung.ort / "Bau_System")]}
+    zustaende = {"ruht-2799": "done", "ruht-878": "done", "arbeitet": "waiting", "ruht-4611": "done"}
+    r.chats = {sid: {"state": z, "title": "Titel %s" % sid} for sid, z in zustaende.items()}
+
+    assert uf.main([], naht=r) == 2
+    zeilen = [z.strip()[2:] for z in capsys.readouterr().out.splitlines() if z.startswith("  - ")]
+    nummern = [uf.re.findall(r"#(\d+)", z) for z in zeilen[:4]]
+    assert nummern == [["4611"], ["878", "2799"], ["6288"], ["900", "5540"]]     # arbeitet, ruht, Bau, Programm
+    assert "7005, 7006" in zeilen[3] and "7007" in zeilen[3]
+    schirm = "\n".join(zeilen)
+    assert not any(s in schirm for s in ("7001", "7002", "7004", "ruht-878", "opencode", "OpenCode"))
+    einzeln = zeilen[5:]                                    # nach dem Satz ueber die verdeckten Programme
+    assert len(einzeln) == 2 and locked in einzeln[0] and "7008" in einzeln[1]
+    assert "kurz warten" in einzeln[0]
+
+    sicherung_da = umgebung.ort / "_sicherung"
+    protokoll = (sicherung_da / "umzug_fenster.log").read_text(encoding="utf-8")
+    assert all(g in protokoll for g in r.gruende["ks-bau"])
+    (liste,) = sicherung_da.glob("offene_chats_*.txt")
+    assert [z.split("\t") for z in liste.read_text(encoding="utf-8").splitlines()] == [
+        ["#%d" % nr, "Titel %s" % sid, sid, zustaende[sid]]
+        for nr, sid in ((878, "ruht-878"), (2799, "ruht-2799"), (4611, "arbeitet"), (4611, "ruht-4611"))]
+
+    # `umbenennen` fasst seine Grund-Zeilen genauso zusammen.
+    f = uf.Fenster(r, False)
+    r.kind = lambda argv, sag, merke: (2, "\n".join("ks-bau: Grund: " + g for g in r.gruende["ks-bau"]))
+    f.lauf(["x", "umbenennen"])
+    aus = capsys.readouterr().out
+    assert all(z in aus for z in zeilen[:4]) and "ruht-878" not in aus
+
+    # Nach ganzem Lauf nennt der Schluss-Text die juengste Liste.
+    del r.kind
+    r.gruende = {}
+    assert uf.main([], naht=r) == 0
+    assert str(liste) in capsys.readouterr().out
+
+    # Die echte Naht merkt sich die Chats aus der Abfrage der Messung und meldet sich dabei.
+    echt, gesagt = uf.Naht(), []
+    echt.sm.naht = SimpleNamespace(orca=lambda *args: {"agents": [{"orcaSessionId": "s1", "state": "working"}]})
+    monkeypatch.setattr(uf, "MELDE_S", 0)
+    monkeypatch.setattr(uf.sm, "messe_umzug", lambda naht, *a: (naht.orca("agent", "list") and [], [], {}))
+    echt.messe(None, [], gesagt.append)
+    assert echt.sitzungen()["s1"]["state"] == "working" and len(gesagt) == 1
 
 
 @pytest.mark.parametrize("antwort", ["nein", "", "j"])

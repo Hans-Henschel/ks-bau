@@ -56,6 +56,8 @@ SHELLS = ("cmd.exe", "powershell.exe", "pwsh.exe", "bash.exe")
 _TICKET = re.compile(r"(?:worktrees|ks-bau|kalter-stern)/(\d+)(?![\w.-])")
 _HALTER = re.compile(r"^(?:Prozess haelt |Befehlszeile nennt ).*\bPID (\d+)")
 _PID = re.compile(r"\bPID (\d+)")
+_SITZUNG = re.compile(r"^erreichbare Sitzung (\S+) in ")
+_ELTERN = re.compile(r"^Eltern-Prozess (\d+) steht in ")
 # Alles, was an den Systemgrenzen scheitern kann.
 FEHLER = sm.MESSFEHLER + hu.FEHLER + (subprocess.SubprocessError, psutil.Error, EOFError)
 
@@ -70,6 +72,33 @@ class Naht:
     def __init__(self):
         self.skripte, self.aussen = _SKRIPTE, hu.Aussen()
         self.sm = sm.Lokal(ot.Naht())
+        # Die Messung fragt Orca und die Prozesse je Ordner: dort merkt sich das Skript die Chats (keine
+        # zweite Abfrage) und meldet sich, ohne eigenen Faden.
+        self._chats, self._sag, self._gemeldet = {}, None, time.monotonic()
+        orca, halter = self.sm.orca, self.sm.halter_prozesse
+
+        def orca_mit(*args):
+            self._lebt()
+            daten = orca(*args)
+            if args[:2] == ("agent", "list") and isinstance(daten, dict) and isinstance(daten.get("agents"), list):
+                self._chats.update({a["orcaSessionId"]: a for a in daten["agents"]
+                                    if isinstance(a, dict) and a.get("orcaSessionId")})
+            return daten
+
+        def halter_mit(*args):
+            self._lebt()
+            return halter(*args)
+
+        self.sm.orca, self.sm.halter_prozesse = orca_mit, halter_mit
+
+    def _lebt(self):
+        if self._sag and time.monotonic() - self._gemeldet >= MELDE_S:
+            self._gemeldet = time.monotonic()
+            self._sag("  läuft noch ...")
+
+    def sitzungen(self):
+        """{Orca-Kennung: Eintrag aus `orca agent list`}, so wie die Messung sie gesehen hat."""
+        return dict(self._chats)
 
     def cwd(self):
         return os.getcwd()
@@ -80,9 +109,13 @@ class Naht:
     def orca(self, *args):
         return self.sm.orca(*args)
 
-    def messe(self, umzug, bekannt):
+    def messe(self, umzug, bekannt, sag):
         """Die Gruende der vorhandenen Messung von `umbenennen` (nur lesend)."""
-        return sm.messe_umzug(self.sm, umzug, bekannt, True)[0]
+        self._sag = sag
+        try:
+            return sm.messe_umzug(self.sm, umzug, bekannt, True)[0]
+        finally:
+            self._sag = None
 
     def lage(self, projekt):
         """Das Wort, das `pruefen` fuer den Schalter neuer Ticket-Ordner nennt (nur lesend)."""
@@ -143,11 +176,16 @@ class Naht:
         return p.returncode, text
 
 
+def _ticket(grund):
+    """Die Ticket-Nummer aus dem Pfad eines Grundes oder None."""
+    nummer = _TICKET.search(grund.replace("\\", "/"))
+    return int(nummer[1]) if nummer else None
+
+
 def _satz(grund):
     """Ein Grund der Messung als Satz fuer Hans; der Wortlaut folgt in Klammern."""
-    flach = grund.replace("\\", "/")
-    nummer = _TICKET.search(flach)
-    wo = " im Ticket #%s" % nummer[1] if nummer else ""
+    nummer = _TICKET.search(grund.replace("\\", "/"))
+    wo =" im Ticket #%s" % nummer[1] if nummer else ""
     pid = _PID.search(grund)
     if grund.startswith("erreichbare Sitzung"):
         was = "Ein Chat ist noch offen%s. Bitte schließen." % wo
@@ -159,18 +197,62 @@ def _satz(grund):
         was = "Ein Bau ist noch nicht fertig%s." % wo
     elif grund.startswith("Pull-Request"):
         was = "Eine Änderung wartet noch auf Übernahme."
+    elif grund.startswith("Arbeitsbaum ist locked"):
+        was = "Ein Ordner%s ist gesperrt: Dort wird gerade ein Ticket angelegt oder geprüft, kurz warten." % wo
     else:
         was = "Etwas steht noch im Weg%s." % wo
     return "%s (%s)" % (was, grund)
 
 
-def _grundzeile(zeile):
-    """Eine "Grund:"-Zeile von `umbenennen`; nennt sie ein Ticket oder ein Programm, mit dem Satz aus Schritt 1."""
-    grund = zeile.partition(": Grund: ")[2]
-    if (_TICKET.search(grund.replace("\\", "/")) or _HALTER.search(grund)
-            or grund.startswith("erreichbare Sitzung")):
-        return "Grund: %s" % _satz(grund)
-    return zeile
+def _tickets(nummern):
+    return ", ".join("#%d" % n for n in sorted(nummern))
+
+
+def _in_tickets(nummern):
+    return "in %d Ticket%s" % (len(nummern), "" if len(nummern) == 1 else "s")
+
+
+def _zusammenfassung(gruende, sitzungen):
+    """(Zeilen je Art, einzeln bleibende Zeilen). Je Art steht jedes Ticket nur einmal. Programme, Eltern-Prozesse
+    und geladene OpenCode-Ordner eines Tickets mit offenem Chat oder laufendem Bau werden nicht genannt."""
+    arbeiten, ruhen, offen, bauten, uebrige = set(), set(), set(), set(), []
+    for grund in gruende:
+        nr, sitzung = _ticket(grund), _SITZUNG.search(grund)
+        if nr is not None and sitzung:
+            zustand = sitzungen.get(sitzung[1], {}).get("state")
+            # Ohne bekannten Zustand weder "arbeitet" noch "ruht" behaupten.
+            (arbeiten if zustand in ot.ERREICHBARE_ZUSTAENDE else ruhen if zustand == "done" else offen).add(nr)
+        elif nr is not None and grund.startswith("Bau-Graph laeuft"):
+            bauten.add(nr)
+        else:
+            uebrige.append(grund)
+    belegt, programme, einzeln, verdeckt = arbeiten | ruhen | offen | bauten, {}, [], False
+    for grund in uebrige:
+        nr, prozess = _ticket(grund), _HALTER.search(grund) or _ELTERN.search(grund)
+        if nr in belegt and (prozess or grund.startswith("OpenCode hat ")):
+            verdeckt = True
+        elif nr is not None and prozess:
+            programme.setdefault(nr, set()).add(int(prozess[1]))
+        else:
+            einzeln.append(_satz(grund))
+    ruhen -= arbeiten
+    offen -= arbeiten | ruhen
+    arten = []
+    if arbeiten:
+        arten.append("Chats, die noch arbeiten, bitte warten: %s" % _tickets(arbeiten))
+    if ruhen:
+        arten.append("Chats, die ruhen und zu sein müssen, %s: %s" % (_in_tickets(ruhen), _tickets(ruhen)))
+    if offen:
+        arten.append("Offene Chats, die zu sein müssen, %s: %s" % (_in_tickets(offen), _tickets(offen)))
+    if bauten:
+        arten.append("Laufende Bauten %s, bitte warten: %s" % (_in_tickets(bauten), _tickets(bauten)))
+    if programme:
+        arten.append("Programme in Tickets ohne offenen Chat, bitte beenden: %s" % ", ".join(
+            "#%d (Nummer %s)" % (nr, ", ".join(str(p) for p in sorted(programme[nr]))) for nr in sorted(programme)))
+    if verdeckt:
+        arten.append("Weitere Programme in Tickets mit offenem Chat oder laufendem Bau enden mit ihm; der nächste "
+                     "Start sieht neu nach.")
+    return arten, einzeln
 
 
 class Fenster:
@@ -178,7 +260,7 @@ class Fenster:
         self.n, self.zurueck = naht, zurueck
         self.nach = "alt" if zurueck else "neu"
         self.geaendert = False
-        sicherung = Path(sm.neuer_ort("_sicherung"))
+        sicherung = self.sicherung = Path(sm.neuer_ort("_sicherung"))
         self.vorzustand_datei = sicherung / "umzug_fenster.json"
         self.orca_datei = sicherung / "orca_vor_umzug.json"
         self.protokoll = sm.Protokoll(str(sicherung / "umzug_fenster.log"))
@@ -232,8 +314,12 @@ class Fenster:
             zeilen = text.splitlines()
             letzte = zeilen[-FEHLER_ZEILEN:]
             if "umbenennen" in argv:
-                letzte = ([_grundzeile(z) for z in zeilen if ": Grund: " in z]
-                          or [z for z in zeilen if not z.startswith(UMZUG_STUMM)][-UMZUG_ZEILEN:])
+                gruende = [z.partition(": Grund: ")[2] for z in zeilen if ": Grund: " in z]
+                if gruende:
+                    arten, einzeln = _zusammenfassung(gruende, self.n.sitzungen())
+                    letzte = arten + einzeln
+                else:
+                    letzte = [z for z in zeilen if not z.startswith(UMZUG_STUMM)][-UMZUG_ZEILEN:]
             for zeile in letzte:
                 sm.sag("    " + zeile)          # steht schon im Protokoll
             self.sag("Alles steht im Protokoll: %s" % self.protokoll.pfad)
@@ -307,6 +393,7 @@ class Fenster:
     def pruefen(self):
         """True: nichts steht im Weg. Aendert nichts."""
         self.sag("Schritt 1: Ich prüfe, ob etwas im Weg steht. Noch wird nichts verändert.")
+        self.sag("Bei vielen Ordnern dauert das etwa zwei Minuten.")
         ort = os.environ.get("KS_SYSTEM_ORT", "").strip()
         dauerhaft = (self.n.aussen.dauerhaft("KS_SYSTEM_ORT") or "").strip()
         liste = []
@@ -331,12 +418,16 @@ class Fenster:
                              % (projekt, wort, Path(self.n.skripte) / "ks_struktur_migration.py", projekt))
             if u.steht != u.quelle or u.baeume_offen:
                 continue                    # schon am Ziel oder halb: `umbenennen` setzt selbst fort
-            gruende += self.n.messe(u, self.bekannt())
+            gruende += self.n.messe(u, self.bekannt(), self.sag)
         eigene |= self.eigene_pids()        # die Messung dauert; ein neuer Takt ist auch "eigen"
+        offen = []
         for grund in dict.fromkeys(gruende):
             halter = _HALTER.search(grund)
             if not (halter and int(halter[1]) in eigene):
-                liste.append(_satz(grund))
+                offen.append(grund)
+        sitzungen = self.n.sitzungen()
+        arten, einzeln = _zusammenfassung(offen, sitzungen)
+        liste = arten + liste + einzeln
         datei = self.n.sammler_pid(haupt)
         liste += ["Ein Sammler läuft, den dieses Skript nicht anhalten kann (Nummer %d). Bitte beenden." % pid
                   for pid in self.sammler() if pid != datei]
@@ -345,11 +436,38 @@ class Fenster:
             self.sag("ACHTUNG: In diesem Fenster fehlt eine Einstellung, ohne die sich der Sammler nicht wieder "
                      "einschalten lässt (LF_BASIC).")
         if liste:
+            # Vor dem "ja" schreibt das Skript nur dieses Protokoll und die Liste der offenen Chats.
+            self.protokoll.beginne()
+            for grund in offen:
+                self.protokoll.zeile("Grund: " + grund)
             self.sag("Das steht noch im Weg. Ich habe nichts verändert:")
             for zeile in liste:
                 self.sag("  - " + zeile)
+            chats = self.chatliste(offen, sitzungen)
+            if chats:
+                self.sag("Welche Chats offen sind (zum Wiederöffnen), steht in: %s" % chats)
+            self.sag("Alles Technische steht im Protokoll: %s" % self.protokoll.pfad)
             return False
         return True
+
+    def chatliste(self, gruende, sitzungen):
+        """Schreibt die offenen Chats, je Zeile einer, nach Ticket sortiert; der Pfad oder None."""
+        chats = []
+        for grund in gruende:
+            treffer = _SITZUNG.search(grund)
+            if treffer:
+                chat = sitzungen.get(treffer[1], {})
+                nr = _ticket(grund)
+                titel = " ".join(str(chat.get("title") or "ohne Titel").split())
+                chats.append(((nr is None, nr or 0, treffer[1]), "\t".join(
+                    ("ohne Ticket" if nr is None else "#%d" % nr, titel, treffer[1],
+                     chat.get("state") or "Zustand unbekannt"))))
+        if not chats:
+            return None
+        ziel = self.sicherung / ("offene_chats_%s.txt" % datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f"))
+        ziel.parent.mkdir(parents=True, exist_ok=True)
+        ziel.write_text("".join(zeile + "\n" for _, zeile in sorted(chats)), encoding="utf-8")
+        return ziel
 
     # --- Schritte 2 bis 4 ---
     def vorzustand(self):
@@ -531,6 +649,10 @@ class Fenster:
         self.herzschlag_an()
         self.dienste()
         self.sag("Schritt 10: Fertig%s. Öffne als Erstes #4611." % (", bis auf Codex" if self.codex_offen else ""))
+        listen = sorted(self.sicherung.glob("offene_chats_*.txt"))
+        if listen:
+            self.sag("Welche Chats beim letzten Fund offen waren, steht in: %s (ältere Listen liegen daneben)."
+                     % listen[-1])
         # Nach ganzem Lauf nimmt der naechste neu auf; die alte Datei bleibt mit Zeitstempel liegen.
         self.vorzustand_datei.rename(self.vorzustand_datei.with_name(
             "umzug_fenster_%s.json" % datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")))
