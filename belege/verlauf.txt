@@ -75,3 +75,10 @@
    weg (3164, 9636, 'MoUsoCoreWorker.exe', 'running', 24, 0, 10)
    weg (6604, 988, 'sppsvc.exe', 'running', 17, 1, 10)
 01:19:36 cpu=98.5 frei_mb=12615 swap%=0.0 n=163 runner={'Runner.Listener.exe': (1488, 'running', 2), 'Runner.Worker.exe': (2312, 'running', 6)}
+01:19:44 cpu=97.8 frei_mb=12653 swap%=0.0 n=154 runner={'Runner.Listener.exe': (1488, 'running', 2), 'Runner.Worker.exe': (2312, 'running', 6)}
+   weg (1480, 10060, 'python.exe', 'running', 14, 0, 3)
+   weg (780, 880, 'python.exe', 'running', 31, 0, 6)
+   weg (880, 1480, 'python.exe', 'running', 4, 0, 3)
+   weg (3044, 9808, 'sh.exe', 'running', 11, 0, 7)
+   weg (1916, 8164, 'git-receive-pack.exe', 'running', 8, 0, 4)
+   weg (10060, 1728, 'python.exe', 'running', 4, 0, 3)
