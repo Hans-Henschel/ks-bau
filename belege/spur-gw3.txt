@@ -1,0 +1,12 @@
+00:57:54 4248 start
+00:57:57 4248 > tests/test_verteiler.py::test_abbrechen_ticket_weist_falsche_nummer_ab[ticket-5547-5547]
+00:57:57 4248 < tests/test_verteiler.py::test_abbrechen_ticket_weist_falsche_nummer_ab[ticket-5547-5547]
+00:57:57 4248 > tests/test_verteiler.py::test_abbrechen_ticket_weist_falsche_nummer_ab[abc-None]
+00:57:58 4248 < tests/test_verteiler.py::test_abbrechen_ticket_weist_falsche_nummer_ab[abc-None]
+00:57:58 4248 > tests/test_verteiler.py::test_abbrechen_ticket_weist_falsche_nummer_ab[5547x-None]
+00:57:58 4248 < tests/test_verteiler.py::test_abbrechen_ticket_weist_falsche_nummer_ab[5547x-None]
+00:57:58 4248 > tests/test_verteiler.py::test_abbrechen_ticket_weist_falsche_nummer_ab[-None]
+00:57:58 4248 < tests/test_verteiler.py::test_abbrechen_ticket_weist_falsche_nummer_ab[-None]
+00:57:58 4248 > tests/test_verteiler.py::test_abbrechen_ticket_weist_falsche_nummer_ab[##5547-None]
+00:57:58 4248 < tests/test_verteiler.py::test_abbrechen_ticket_weist_falsche_nummer_ab[##5547-None]
+00:57:58 4248 > tests/test_verteiler.py::test_abholen_laeuft_unter_ablage_sperre

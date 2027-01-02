@@ -1,0 +1,2 @@
+00:57:54 9412 start
+00:57:57 9412 > tests/test_verteiler.py::test_ohne_transport_server_wird_nichts_geschoben[None]
