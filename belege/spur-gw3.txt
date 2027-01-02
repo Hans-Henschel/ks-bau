@@ -126,3 +126,4 @@
 01:23:37 4396 > tests/test_verteiler.py::test_ordner_wird_zur_datei_und_umgekehrt[fremd-ordner_datei]
 01:23:45 4396 < tests/test_verteiler.py::test_ordner_wird_zur_datei_und_umgekehrt[fremd-ordner_datei]
 01:23:45 4396 > tests/test_verteiler.py::test_ordner_wird_zur_datei_und_umgekehrt[fremd-datei_ordner]
+01:23:51 4396 < tests/test_verteiler.py::test_ordner_wird_zur_datei_und_umgekehrt[fremd-datei_ordner]
