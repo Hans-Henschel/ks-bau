@@ -824,3 +824,4 @@
 02:37:02 7696 > tests/test_verteiler.py::test_git_ordner_in_den_ergebnissen[fremd-True]
 02:37:13 7696 < tests/test_verteiler.py::test_git_ordner_in_den_ergebnissen[fremd-True]
 02:37:13 7696 > tests/test_verteiler.py::test_git_ordner_in_den_ergebnissen[_runtime/fremd-True]
+02:37:19 7696 < tests/test_verteiler.py::test_git_ordner_in_den_ergebnissen[_runtime/fremd-True]
