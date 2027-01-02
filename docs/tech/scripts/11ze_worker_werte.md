@@ -281,7 +281,9 @@ Mustern hinter `BOT_ORT_BASH` bzw. `BOT_ORT_RECHTE`. Sie brauchen keinen Eintrag
 `ks-bau/_haupt`). Liegt der Ordner nicht unter dem System-Ort oder ist er nicht
 bestimmbar, bricht der Aufruf laut ab. Ein Eintrag in der Rechner-Datei geht vor
 (ohne Leerzeichen, Laufwerk, `.` und `..`). Die neue Werkzeug-Kopie wird nur mit
-gesetztem `KS_SYSTEM_ORT` erkannt. `gleichlauf` berechnet die beiden Werte ebenso:
+gesetztem `KS_SYSTEM_ORT` erkannt. Fehlt die Variable und ist der über Git gefundene
+Hauptordner die Werkzeug-Kopie selbst (Aufruf aus der Kopie), bricht der Aufruf laut ab,
+statt Rechte auszugeben, die auf keinen Befehl passen. `gleichlauf` berechnet die beiden Werte ebenso:
 Nach einem Umzug meldet er Werkstatt-Texte, die noch den alten Ordner nennen.
 
 ### Nach einem Umzug der Grundkopien
@@ -293,10 +295,12 @@ In dieser Reihenfolge, auf dem Rechner mit Bots und Weckern:
 3. **Wecker:** aus der neuen Werkzeug-Kopie `worker_automationen.py umstellen` (Trockenlauf),
    dann mit `--ausfuehren`. Quelle sind alle alten und neuen Orte beider Grundkopien außer
    dem Ziel. Zeilen „nennt einen Ort, den es nicht gibt“ (Exit 1) von Hand klären.
+   `umstellen --zurueck` lässt einen Wecker aus, dessen Sicherung an diesen Orten Skripte nennt,
+   die es nicht gibt (genannt, Exit 1, die Sicherung bleibt).
 4. **Cockpit:** `python scripts/cockpit_umstellen.py` aus der neuen Kopie.
 5. **Aufgaben:** `python scripts/aufgaben_umstellen.py` (Trockenlauf), dann `--ausfuehren`
-   im Administrator-Fenster. Ein Arbeitsordner unter einem verlassenen Ort zieht auf die Kopie
-   mit; im jetzigen Hauptordner bleibt er stehen.
+   im Administrator-Fenster. Ein Arbeitsordner unter einem alten Ort zieht mit: vom Hauptordner
+   zum jetzigen Hauptordner, von der Werkzeug-Kopie zur jetzigen Kopie (Details in 16.2).
 
 Quelle der Muster ist der Text-Ort: Steht `text_ort` auf `werkstatt`, kommen Schritt 1 und 2
 aus den Werkstatt-Texten; dort müssen die neuen Ordner selbst stehen.

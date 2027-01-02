@@ -78,8 +78,14 @@ def _grundkopie_ordner(name):
     """Pfad der Grundkopie unter dem System-Ort mit `/`; nicht bestimmbar oder ausserhalb: WorkerFehler."""
     import wurzeln
     try:
+        # Wie `wurzeln.loesch_schutz`: ohne Ortsvariable gilt der ueber Git gefundene Hauptordner (`env={}`).
+        # Ist das die Werkzeug-Kopie, waeren beide Werte falsch.
+        if (not any((os.environ.get(n) or '').strip() for n in wurzeln.ENV_SYSTEM_ORT)
+                and wurzeln.ist_werkzeug_klon(wurzeln.systemorte(env={}).hauptordner)):
+            raise WorkerFehler('Wert %s nicht bestimmbar: ohne KS_SYSTEM_ORT gaelte die Werkzeug-Kopie als '
+                               'Hauptordner' % name)
         orte = wurzeln.systemorte()
-        pfad = (orte.hauptordner if name == 'BOT_HAUPT_ORDNER'
+        pfad =(orte.hauptordner if name == 'BOT_HAUPT_ORDNER'
                 else wurzeln.code_grundkopie(orte.fremd_ordner))
     except wurzeln.WurzelFehler as exc:
         raise WorkerFehler('Wert %s nicht bestimmbar: %s' % (name, exc)) from exc

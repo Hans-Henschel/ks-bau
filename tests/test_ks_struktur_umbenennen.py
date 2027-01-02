@@ -54,12 +54,14 @@ class Ps:
         return list(self.r.prozesse)
 
     def Process(self, pid=None):
+        # Der eigene Prozess steht vor der Liste: die echte PID darf nie auf einen vorgegebenen Eintrag treffen
+        # (in einem kleinen PID-Raum galt sonst der fremde Prozess 15 als der eigene Benutzer).
+        if pid in (None, os.getpid()):
+            return SimpleNamespace(pid=pid, username=lambda: "ich", parents=lambda: list(self.r.eltern))
         for p in self.r.prozesse:
             if p.pid == pid:
                 return p
-        if pid not in (None, os.getpid()):
-            raise self.NoSuchProcess(pid)
-        return SimpleNamespace(pid=pid, username=lambda: "ich", parents=lambda: list(self.r.eltern))
+        raise self.NoSuchProcess(pid)
 
 
 def prozess(pid, zeile=(), cwd=None, benutzer="ich", name="x.exe"):
