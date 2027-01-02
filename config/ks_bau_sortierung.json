@@ -53,6 +53,9 @@
     {"muster": ".claude/settings.local.json", "grund": "Tabelle (a): gehoert nicht ins Repo; strikt kein Export, Datei bleibt unangetastet.", "art": "muell"}
   ],
   "einzeln": [
+    {"pfad": "regeln/bei-konzept-und-planungsarbeit/regel_gestaltung_grundsaetze_2027-01-02_ticket-6500.md", "seite": "produkt", "grund": "W2: dauerhafte Gestaltungs-Grundsaetze fuer Oberflaechen, keine Verlaufsspur."},
+    {"pfad": "regeln/vorlage_stilkarte.md", "seite": "produkt", "grund": "W2: wiederverwendbare Vorlage fuer die Stilkarte jedes Projekts."},
+    {"pfad": "docs/referenz/REFERENZ_Stilkarte_cockpit.md", "seite": "produkt", "grund": "W2: dauerhafte Stil-Referenz fuer Cockpit-Entwuerfe, ohne persoenliche Inhalte."},
     {"pfad": "config/verteiler.json", "seite": "produkt", "grund": "SYS-RECHNERFREI-01 E1: Schalter und Werte der Verteiler-Ebene, gelesen von scripts/verteiler.py; ab Werk aus."},
     {"pfad": "config/uebersetzer_freigabe.json", "seite": "produkt", "grund": "W15 E2: Laufzeit-Freigabe je Textsorte, gelesen von scripts/cockpit_kurz.py."},
     {"pfad": "config/typ_altfehler.txt", "seite": "produkt", "grund": "W-AR-3: versionierte Altfehler-Liste fuer das Typ-Tor der zwei Kernskripte; erforderlich fuer den PR-Vergleich."},
