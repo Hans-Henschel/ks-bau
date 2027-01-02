@@ -2,3 +2,4 @@
    angehalten (92, 4, '', 'stopped', 0, 0, 0)
 01:07:09 cpu=15.7 frei_mb=13838 swap%=0.0 n=143 runner={'Runner.Worker.exe': (772, 'running', 4), 'Runner.Listener.exe': (8420, 'running', 1)}
    weg (2004, 772, 'powershell.exe', 'running', 103, 1, 21)
+01:07:17 cpu=90.1 frei_mb=13455 swap%=0.0 n=151 runner={'Runner.Worker.exe': (772, 'running', 4), 'Runner.Listener.exe': (8420, 'running', 1)}
