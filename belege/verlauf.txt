@@ -75,3 +75,6 @@
 02:31:47 cpu=99.4 frei_mb=12565 swap%=0.0 n=159 runner={'Runner.Worker.exe': (1768, 'running', 3), 'Runner.Listener.exe': (2664, 'running', 1)}
 02:31:55 cpu=100.0 frei_mb=12554 swap%=0.0 n=161 runner={'Runner.Worker.exe': (1768, 'running', 3), 'Runner.Listener.exe': (2664, 'running', 1)}
    weg (4456, 944, 'svchost.exe', 'running', 57, 3, 30)
+02:32:02 cpu=100.0 frei_mb=12497 swap%=0.0 n=166 runner={'Runner.Worker.exe': (1768, 'running', 3), 'Runner.Listener.exe': (2664, 'running', 1)}
+   weg (9584, 4444, 'sh.exe', 'running', 11, 0, 3)
+   weg (5544, 9584, 'git-receive-pack.exe', 'running', 10, 0, 3)
