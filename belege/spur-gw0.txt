@@ -618,3 +618,5 @@
 01:22:04 1728 > tests/test_verteiler.py::test_neues_origin_main_bricht_wiederfinden_nicht
 01:22:08 1728 < tests/test_verteiler.py::test_neues_origin_main_bricht_wiederfinden_nicht
 01:22:08 1728 > tests/test_verteiler.py::test_wiederfinden_nach_fingerabdruck
+01:22:14 1728 < tests/test_verteiler.py::test_wiederfinden_nach_fingerabdruck
+01:22:14 1728 > tests/test_verteiler.py::test_paket_enthaelt_nur_geaenderte_dateien[crlf]

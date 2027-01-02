@@ -224,3 +224,7 @@
 01:22:02 4532 > tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[Pfad]
 01:22:07 4532 < tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[Pfad]
 01:22:07 4532 > tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[JSON]
+01:22:13 4532 < tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[JSON]
+01:22:13 4532 > tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[Auftrag]
+01:22:18 4532 < tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[Auftrag]
+01:22:18 4532 > tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[Arbeitsort]
