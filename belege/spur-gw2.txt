@@ -162,3 +162,7 @@
 01:08:25 8956 > tests/test_verteiler.py::test_verlorene_einreich_antwort_erzeugt_keinen_zweiten_auftrag[True]
 01:08:35 8956 < tests/test_verteiler.py::test_verlorene_einreich_antwort_erzeugt_keinen_zweiten_auftrag[True]
 01:08:35 8956 > tests/test_verteiler.py::test_verlorene_einreich_antwort_erzeugt_keinen_zweiten_auftrag[False]
+01:08:45 8956 < tests/test_verteiler.py::test_verlorene_einreich_antwort_erzeugt_keinen_zweiten_auftrag[False]
+01:08:45 8956 > tests/test_verteiler.py::test_gewoehnliches_wort_ist_kein_ziel
+01:08:49 8956 < tests/test_verteiler.py::test_gewoehnliches_wort_ist_kein_ziel
+01:08:49 8956 > tests/test_verteiler.py::test_langes_wort_im_auftrag_stoert_packen_nicht
