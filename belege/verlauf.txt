@@ -4,3 +4,5 @@
    weg (8216, 8956, 'powershell.exe', 'running', 104, 1, 20)
 01:07:30 cpu=89.3 frei_mb=13272 swap%=0.0 n=158 runner={'Runner.Listener.exe': (944, 'running', 1), 'Runner.Worker.exe': (8956, 'running', 4)}
 01:07:38 cpu=99.2 frei_mb=13270 swap%=0.0 n=160 runner={'Runner.Listener.exe': (944, 'running', 1), 'Runner.Worker.exe': (8956, 'running', 4)}
+01:07:45 cpu=99.4 frei_mb=13259 swap%=0.0 n=160 runner={'Runner.Listener.exe': (944, 'running', 1), 'Runner.Worker.exe': (8956, 'running', 4)}
+   weg (3636, 956, 'svchost.exe', 'running', 12, 0, 4)
