@@ -630,3 +630,5 @@
 02:33:47 4328 > tests/test_verteiler.py::test_halbes_uebernehmen_wird_wiedergefunden[auftragstext]
 02:33:59 4328 < tests/test_verteiler.py::test_halbes_uebernehmen_wird_wiedergefunden[auftragstext]
 02:33:59 4328 > tests/test_verteiler.py::test_halbes_uebernehmen_ohne_auftrag_in_der_liste[vorhanden-vertreten]
+02:34:08 4328 < tests/test_verteiler.py::test_halbes_uebernehmen_ohne_auftrag_in_der_liste[vorhanden-vertreten]
+02:34:08 4328 > tests/test_verteiler.py::test_halbes_uebernehmen_ohne_auftrag_in_der_liste[vorhanden-uebernehmen]
