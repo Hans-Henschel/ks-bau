@@ -156,3 +156,5 @@
 02:30:53 3132 > tests/test_verteiler.py::test_leerraum_vor_transport_adresse
 02:30:56 3132 < tests/test_verteiler.py::test_leerraum_vor_transport_adresse
 02:30:56 3132 > tests/test_verteiler.py::test_altes_origin_main_wird_geprueft
+02:31:00 3132 < tests/test_verteiler.py::test_altes_origin_main_wird_geprueft
+02:31:00 3132 > tests/test_verteiler.py::test_aussetzer_nach_fertig_verliert_ergebnis_nicht
