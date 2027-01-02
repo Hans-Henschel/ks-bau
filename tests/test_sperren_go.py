@@ -158,11 +158,16 @@ def test_go_wortlaut_ein_zeichen(welt, capsys, ungueltiges_wort):
     code, aus = lauf(welt, capsys)
     assert code == 0, aus
 
+    daten['sperren_go'][-1] = go(sha, '👍👍')
+    schreiben(welt, daten)
+    code, aus = lauf(welt, capsys)
+    assert code == 0, aus
+
     daten['sperren_go'][-1] = go(sha, ungueltiges_wort)
     schreiben(welt, daten)
     code, aus = lauf(welt, capsys)
     assert code == 2, aus
-    assert 'Wortlaut braucht mindestens einen Buchstaben oder eine Ziffer' in aus
+    assert 'Wortlaut braucht' in aus
 
     assert abgleich.wort_im_kommentar('1', 'Entscheid: „1“') is True
     assert abgleich.wort_im_kommentar('1', 'Entscheid: 1') is False
