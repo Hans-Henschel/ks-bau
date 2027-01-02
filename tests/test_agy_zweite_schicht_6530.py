@@ -291,6 +291,11 @@ def test_r2_alle_command_sperren_treffen_die_ganze_zeile(monkeypatch, tmp_path):
         assert _erlaubt(lese, befehl), befehl
 
     bau = _bau_satz(ws)
+    with open(os.path.join(_ROOT, "scripts", "hooks", "deny_policy.json"), encoding="utf-8") as fh:
+        (schluessel_ort,) = [pfad for eintrag in json.load(fh)["resources"]
+                             if eintrag["category"] == "secret-location"
+                             for pfad in eintrag["opencode_read_deny"]
+                             if not pfad.startswith("~/")]
     for befehl in (
         "git stash", "echo x && git stash && echo y", "echo x\ngit stash\necho y",
         "cd %s && git checkout -- a.py" % vorn, "cd %s\ndel a.py" % vorn,
@@ -306,7 +311,7 @@ def test_r2_alle_command_sperren_treffen_die_ganze_zeile(monkeypatch, tmp_path):
         "echo x; cat .env", "echo x\ncat .env\necho y", "rg KEY .env", "grep -r x sub/a.pem",
         "findstr x .env.local", "sed -n 1p .env", "awk 1 a.key", "Select-String x .env",
         "sls x .env.production",
-        "python t.py ~/.pi/agent/auth.json", "python -c \"open('G:/config.txt')\"",
+        "python t.py ~/.pi/agent/auth.json", "python -c \"open('%s')\"" % schluessel_ort,
     ):
         assert _gesperrt(bau, befehl), befehl
 
