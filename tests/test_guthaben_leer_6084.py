@@ -11,8 +11,10 @@ Beispiel 1 -> test_messung_mit_rest_schlaegt_absage
     schliesst aus. Faengt nicht: ob der Anbieter richtig misst.
 Beispiel 2 -> test_messung_leer_bestimmt_rueckkehr
     Faengt: ein Merker verlaengert die gemessene Rueckkehr oder haelt ein Konto
-    nach neuer Messung mit Rest draussen; Anbieterzeit wird gekappt. Faengt
-    nicht: den Zeit-Wortlaut anderer Anbieter.
+    nach neuer Messung mit Rest draussen; Anbieterzeit wird gekappt; bei
+    unveraenderter Leermessung bleibt das Konto nach dem Reset ausgeschlossen
+    oder ist schon davor waehlbar. Faengt nicht: den Zeit-Wortlaut anderer
+    Anbieter und die Sekunde des Resets selbst.
 Beispiel 3 -> test_ohne_messwert_nur_hinten
     Faengt: ohne Messwert wird ausgeschlossen oder nach fester Frist wieder
     vorn gezogen; eine Bremse ersetzt den Merker ohne Ende. Faengt nicht: wann
@@ -235,6 +237,21 @@ def test_messung_leer_bestimmt_rueckkehr(welt):
     welt["stand"]["zeilen"] = [
         zeile("Command Code", 40, START + STUNDE - MINUTE, reset)]
     pruefe_reihe(welt, pool, ohne_merker, "naechste Messung zeigt Rest")
+
+    # Grenze: dieselbe Leermessung vor und nach dem Reset (hoechstens 24 h alt).
+    welt["stand"]["zeilen"] = [
+        zeile("Command Code", 100, reset - STUNDE, reset)]
+    welt["uhr"]["t"] = reset - MINUTE
+    for weg, (paare, statistik) in wahlen(welt, pool).items():
+        assert paare == [B], ("vor dem Reset", weg)
+    assert bauwahl(welt, [A, A_PI]).model is None
+    welt["uhr"]["t"] = reset + MINUTE
+    # Der laengere Merker darf nach hinten stellen, daher keine Reihenfolge.
+    for weg, (paare, statistik) in wahlen(welt, pool).items():
+        assert sorted(paare) == sorted(pool), ("nach dem Reset", weg)
+        assert not statistik.get("kontingent_leer"), ("nach dem Reset", weg)
+    wahl = bauwahl(welt, [A, A_PI])
+    assert (wahl.cli, wahl.model) in (A, A_PI), "nach dem Reset, waehle-bauer"
 
 
 def test_ohne_messwert_nur_hinten(welt):
