@@ -82,3 +82,6 @@
    weg (2300, 688, 'sh.exe', 'running', 11, 0, 8)
 01:10:12 cpu=98.7 frei_mb=12522 swap%=0.0 n=165 runner={'Runner.Listener.exe': (5656, 'running', 1), 'Runner.Worker.exe': (9080, 'running', 4)}
 01:10:20 cpu=99.1 frei_mb=12451 swap%=0.0 n=186 runner={'Runner.Listener.exe': (5656, 'running', 1), 'Runner.Worker.exe': (9080, 'running', 4)}
+01:10:27 cpu=99.9 frei_mb=12265 swap%=0.0 n=218 runner={'Runner.Listener.exe': (5656, 'running', 1), 'Runner.Worker.exe': (9080, 'running', 4)}
+   weg (5372, 732, 'RuntimeBroker.exe', 'running', 10, 0, 6)
+   weg (3008, 732, 'smartscreen.exe', 'running', 13, 0, 4)
