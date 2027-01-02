@@ -1430,7 +1430,7 @@ def wahl_reihe(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
                     # Der Stand bewertet Modell/Konto zusammen: dieselbe
                     # Route kann fuer eine andere Modellfamilie frei sein.
                     and (k["cli"], k["model"]) not in leere_paare
-                    and k["konto"] not in leer_sperren
+                    and k["rang_sperre"] != 2
                     and k["konto"] not in gesperrte_konten
                     and grund_dagegen(k, ohne_aufruf=True) is None):
                 frueher_moeglich = True

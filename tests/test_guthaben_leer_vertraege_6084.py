@@ -279,6 +279,17 @@ def test_konsumenten_ohne_sonderausschluss(welt, monkeypatch, tmp_path, capsys):
     with monkeypatch.context() as grenze:
         grenze.syspath_prepend(str(Path(build.__file__).parent / "bench" / "pruefreihe2"))
         pb = importlib.import_module("pruefgut_bau")
+        # #6084 W-MW-12c Runde 5: rohe Adapter-Meta haben keine Modellidentitaet.
+        # Echter Pruefgut-Schreiber muss eine belegte Agy-Absage dennoch erkennen.
+        from test_kontingent_agy_3839 import _finding as agy_finding, _AGY
+        pfad = str(tmp_path / "pruefgut-agy.json")
+        grenze.setenv(pr.SPEICHER_ENV, pfad)
+        meta = agy_finding()
+        del meta["cli"], meta["model"]
+        assert pb.sperre_konto_bei_kontingent(
+            dict(cli=_AGY[0], model=_AGY[1]), meta)
+        assert pr.lies_sperren(pfad)[gc.konto(_AGY[1], cli=_AGY[0])][
+            "bis"] == START + 394540
         # #6084 W-MW-12c Runde 4: Text allein ist kein Anbieter-Beleg.
         for wort in ("rate limit", "429", "quota"):
             pfad = str(tmp_path / ("pruefgut-text-" + wort.replace(" ", "-") + ".json"))
@@ -392,7 +403,7 @@ def test_konsumenten_ohne_sonderausschluss(welt, monkeypatch, tmp_path, capsys):
                 beispiele.zeile("Command Code", 100 if messung.startswith("leer") else 40,
                                 START + 30 if messung == "neu" else START - 30,
                                 START + TAG)])
-            for quelle in ("paar", "eskalation", "aufrufer", "nur-aufrufer", "ohne"):
+            for quelle in ("paar", "eskalation", "wechsel", "aufrufer", "nur-aufrufer", "ohne"):
                 gelesen.clear()
                 capsys.readouterr()
                 gp.pruefen_node(dict(
@@ -400,26 +411,36 @@ def test_konsumenten_ohne_sonderausschluss(welt, monkeypatch, tmp_path, capsys):
                     pruefer_paar_fest=[] if quelle == "ohne" else state["pruefer_paar_fest"],
                     pruefer_override=[] if quelle in ("paar", "ohne") else [(0, *A), (1, *G)],
                     effort_override=[(0, "high"), (1, "low")],
+                    # #6084 W-MW-12c Runde 5: belegter Wechsel bleibt bei
+                    # blossem Nachrang fest, nicht bei gemessenem Leerstand.
+                    wechsel_vermerk=([
+                        dict(slot=i, ersatz=dict(cli=c, model=m), herkunft="eskalation")
+                        for i, c, m in ((0, *A), (1, *G))]
+                        if quelle == "wechsel" else []),
                     aufrufer_vorgaben={
                         "pruefer_override": ([(0, *A), (1, *G)] if quelle == "nur-aufrufer"
                                              else [(0, *A)] if quelle == "aufrufer" else []),
                         "effort_override": []}))
                 pins = [aufrufe[-1][i + 1] for i, arg in enumerate(aufrufe[-1])
                         if arg == "--pruefer-override"]
-                a_bleibt = quelle in ("aufrufer", "nur-aufrufer") or messung == "neu"
+                a_bleibt = (quelle in ("aufrufer", "nur-aufrufer")
+                            or messung == "neu"
+                            or quelle == "wechsel" and not messung.startswith("leer"))
+                g_bleibt = quelle in ("nur-aufrufer", "wechsel")
                 erwartet = ([] if quelle == "ohne" else
                             (["0=%s:%s" % A] if a_bleibt else []) +
-                            (["1=%s:%s" % G] if quelle == "nur-aufrufer" else []))
+                            (["1=%s:%s" % G] if g_bleibt else []))
                 assert pins == erwartet, (messung, quelle, pins)
                 efforts = [aufrufe[-1][i + 1] for i, arg in enumerate(aufrufe[-1])
                            if arg == "--effort-slot"]
-                assert efforts == (["0=high", "1=low"] if quelle in ("nur-aufrufer", "ohne")
-                                   else ["0=high"] if a_bleibt else [])
+                assert efforts == (["0=high", "1=low"] if quelle == "ohne" else
+                                   (["0=high"] if a_bleibt else []) +
+                                   (["1=low"] if g_bleibt else []))
                 assert len(gelesen) == (0 if quelle in ("nur-aufrufer", "ohne") else 1)
                 meldung = capsys.readouterr().err
                 if quelle != "ohne" and not a_bleibt:
                     assert "commandcode" in meldung and "0" in meldung
-                if quelle not in ("nur-aufrufer", "ohne"):
+                if quelle not in ("nur-aufrufer", "wechsel", "ohne"):
                     assert "opencode-go" in meldung and "1" in meldung
         # Bremse ist kein Leer-Merker: automatische Pins bleiben.
         grenze.setitem(welt["stand"], "zeilen", [])
@@ -494,18 +515,18 @@ def test_konsumenten_ohne_sonderausschluss(welt, monkeypatch, tmp_path, capsys):
     gc._merke_kontingent_sperren([f], melder=lambda t: None)
     assert pl._freigabe_zeit(f) == ""
     text = pl._nicht_pruefbar_text("nicht pruefbar: Kontingent",
-                                  {"commandcode": ""}, [], [f])
+                                  {"commandcode": ""}, [])
     assert "unbekannt" in text and "24 Stunden" not in text
-    go = finding("Your OpenCode Go limit is used up; balance is empty")
+    # #6084 W-MW-12c Runde 5: ungenutzte Befunde entfallen am Text-Helfer.
     text = pl._nicht_pruefbar_text("nicht pruefbar: Kontingent",
-                                  {"opencode-go": ""}, [], [go])
+                                  {"opencode-go": ""}, [])
     assert "unbekannt" in text and "24 Stunden" not in text
     claude = dict(finding(), cli="claude", model="claude-test", blockers=[])
     assert gc._nicht_pruefbar_nach_lauf([claude]) == "unbekannt"
     assert gc._nicht_pruefbar_nach_lauf(
         [claude, dict(beispiele.erfolg(B), verdict="NO-GO")]) is None
     zeile = "- gegencheck · exit 1 · 0.001 s · " + pl._nicht_pruefbar_text(
-        "nicht pruefbar: Kontingent", {"claude": ""}, [], [claude])
+        "nicht pruefbar: Kontingent", {"claude": ""}, [])
     assert pl.MELDUNG_NICHT_PRUEFBAR.fullmatch(zeile)
     praxis_bericht = dict(findings=[claude], verworfene_befunde=[],
                          exit_verdict=gc.EXIT_VERDICT_LABEL[gc.EX_RUN_ERROR])

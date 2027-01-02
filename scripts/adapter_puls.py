@@ -636,8 +636,8 @@ def reset_dauer_s(text):
     """W7b §E: relative provider reset only; no timezone guess for 'reset at'.
 
     Source: opencode-go 'Resets in 12 days', '11hr 9min' and agy
-    '3h48m6s'. The existing rotation writer caps at 24h; None retains
-    its existing 3h default when the external wording has no usable duration.
+    '3h48m6s'. The rotation writer keeps the provider duration uncapped;
+    None leaves the account at the back without a return time.
     """
     if not isinstance(text, str):
         return None

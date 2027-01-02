@@ -402,11 +402,6 @@ def h4b_frei(modell):
 # Reihenfolge und Reihum-Vermerk kommen aus `pruefer_rotation` (sortiere/reihum/
 # zieh/merke_sperre), die Kandidaten aus `eskalation.kandidaten` — dasselbe
 # Muster wie scripts/build.py. Keine festen Modelle, keine zweite Mechanik.
-_KONTINGENT_MUSTER = re.compile(
-    r"quota|kontingent|resource_exhausted|weekly limit|limit reached|"
-    r"rate.?limit|\b429\b", re.I)
-
-
 def _rotation_melder(text):
     sys.stderr.write(text + "\n")
 
@@ -499,8 +494,9 @@ def sperre_konto_bei_kontingent(modell, meta):
                                       meta.get("abbruch_grund")) if x)
     try:
         import gegencheck  # noqa: PLC0415
-        gebremst = gegencheck.ist_gleichzeitig_bremse(meta)
-        if not gebremst and not gegencheck.ist_anbieter_absage(meta)[0]:
+        finding = dict(meta, cli=modell["cli"], model=modell["model"])
+        gebremst = gegencheck.ist_gleichzeitig_bremse(finding)
+        if not gebremst and not gegencheck.ist_anbieter_absage(finding)[0]:
             return None
         konto = gegencheck.konto(modell.get("model"), cli=modell.get("cli"))
         if not konto:

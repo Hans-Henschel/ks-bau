@@ -4112,7 +4112,7 @@ def ist_anbieter_absage(finding):
     nicht; die Beleg-Laenge bleibt 400 Zeichen.
     Der Unterschied zu `ist_wechsel_fall` bleibt damit gewahrt — der Ersatz IM
     Lauf darf grosszuegig ausloesen (er kostet einen Wechsel), der Merker UEBER
-    Laeufe braucht zusaetzlich den Anbieter-Beleg (er kostet Stunden).
+    Laeufe braucht zusaetzlich den Anbieter-Beleg (er stellt das Konto hinten an).
     """
     ja, achse, _grund = _ist_ersetzbar(finding)
     if not ja or achse != "konto":
@@ -5582,8 +5582,8 @@ def cmd_check(args, register=None):
         if pairing_quelle != "ausfall-registry":
             sperr_bericht["sperr_grund"] = grund
         grund += "; " + zweite_familie_text(keine_zweite_familie)
-        # #3839 E10b: fehlt die zweite Familie NUR wegen des smoke-Ausschlusses
-        # gesperrter Konten, sagt der Bericht es maschinenlesbar (Exit bleibt 1).
+        # #3839 E10b: fehlt die zweite Familie NUR wegen laut Messung leerer
+        # Konten, sagt der Bericht es maschinenlesbar (Exit bleibt 1).
         kontingent_bis = _nicht_pruefbar_ausschluss(
             statistik, pruefer_zahl(getattr(args, "pruef_art", None),
                                     getattr(args, "pruef_stufe", None)))

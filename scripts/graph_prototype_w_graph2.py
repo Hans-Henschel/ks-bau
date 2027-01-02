@@ -2744,24 +2744,25 @@ def pruefen_node(state: GraphState) -> dict:
         stand = kontingent_stand.lies()
         sperren = pruefer_rotation.lies_sperren()
     for idx, cli, model in pins:
+        # #6468: Nur ein belegter Eskalations-Wechsel bleibt fest, damit das
+        # gerade ausgefallene Modell nicht sofort wieder nachrueckt.
+        wechsel_pin = (
+            any(int(i) == int(idx) and c == cli and m == model for i, c, m in overrides)
+            and any(w["slot"] == int(idx) and w["ersatz"] == {"cli": cli, "model": model}
+                    and w.get("herkunft") != "vorrunde"
+                    for w in state.get("wechsel_vermerk") or []))
         if (idx, cli, model) not in ausdruecklich:
             konto = gegencheck.konto(model, cli=cli)
             messung = kontingent_stand.bewerte(stand, cli, model, konto)
             if (messung["status"] == "leer"
-                    or eskalation._merker_rang(konto, sperren, messung) == 2):
+                    or (not wechsel_pin
+                        and eskalation._merker_rang(konto, sperren, messung) == 2)):
                 sys.stderr.write(
                     "[PRUEFEN] Konto %s leer; automatischer Pruefer-Platz %d "
                     "wird samt Denkstufe frei gewaehlt.\n" % (konto, int(idx)))
                 freie_slots.add(int(idx))
                 continue
         # #6468: Paar-/Denkstufen-Pins sind keine dauerhafte Ersatz-Wahl.
-        # Nur ein belegter Eskalations-Wechsel bleibt fest, damit das gerade
-        # ausgefallene Modell nicht sofort wieder nachrueckt.
-        wechsel_pin = (
-            any(int(i) == int(idx) and c == cli and m == model for i, c, m in overrides)
-            and any(w["slot"] == int(idx) and w["ersatz"] == {"cli": cli, "model": model}
-                    and w.get("herkunft") != "vorrunde"
-                    for w in state.get("wechsel_vermerk") or []))
         if ((idx, cli, model) not in ausdruecklich
                 and gegencheck.familie(model) in gegencheck.PRUEFER_NUR_ERSATZ
                 and not wechsel_pin):
