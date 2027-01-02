@@ -2445,7 +2445,8 @@ def _skript_weg(naht):
 def _alt_aufruf(naht, befehl, nr=None, titel=None, *, verworfen=False, lesend=False):
     """U6 F3: Handlauf fuer nicht umleitbare Alt-Faelle; --pruefen bleibt lesend.
 
-    Ende mit altem Ordner laeuft aus ks-bau; ordnerlose Alt-Faelle behalten diesen Hinweis.
+    Ende und ruhen mit altem Ordner laufen aus ks-bau, ruhen beim Weg `alt` auch ordnerlos (#6533);
+    ordnerlose Ende-Alt-Faelle und ruhen ohne erkannten Weg oder bei unlesbarem Klon behalten diesen Hinweis.
 
     Pfad/Titel sind woertliche Argumente; <WORT> bleibt ein nicht ausfuehrbarer Platzhalter.
     """
@@ -2479,7 +2480,7 @@ def _alt_aufruf(naht, befehl, nr=None, titel=None, *, verworfen=False, lesend=Fa
 class _AltEndeNaht:
     """#6049: implizite Git-/PR-Aufrufe ans Papier-Repo; explizite Orte bleiben erhalten.
 
-    Ende aus ks-bau nutzt denselben Abschluss-Kern fuer alte Ordner.
+    Ende und (#6533) ruhen aus ks-bau nutzen ihren vorhandenen Kern fuer alte Ordner.
     Ende-Marken werden an der inneren Naht gebunden, auch fuer deren Methoden.
     """
     def __init__(self, naht):
@@ -2717,30 +2718,9 @@ def worktrees(naht, zeit=None, lesend=False, nr=None, sammel=False):
     return list(ziele.values())
 
 
-def ende_naht(naht, nr, *, lesend=False):
-    """#6466: alte Ordner sichtbar machen; Abschluss-Entscheide bleiben im Kern."""
-    from ticket_sitzung import PAPIER_PROJEKT, WERKZEUG_PROJEKT
-    from welle_merge import TICKET_REPO
-    haupt = Path(naht.grundkopie_pfad(PAPIER_PROJEKT))
-    if not _pfad_steht(haupt / ".git"):
-        return naht            # ohne kalter-stern-Hauptordner kein zusaetzlicher Git-Aufruf
-    if _skript_weg(naht) != "ks-bau":
-        return naht
-    umleitung = _AltEndeNaht(naht)
-    ziele = [z for z in worktrees(umleitung, lesend=lesend, nr=str(nr)) if z.nr == str(nr)
-             # ks-bau-Ordner <nr> ohne Ticket-Zweig (HEAD los, fremder Zweig) zaehlt mit
-             or (z.repo is not None and z.pfad.name == str(nr) and _pfad_steht(z.pfad))]
-    alte = [z for z in ziele if z.repo is None]
-    if not alte:
-        return naht
-    if not any(_pfad_steht(z.pfad) for z in alte):
-        print(f"HINWEIS: Ticket #{nr}: alte Registrierung ohne Ordner; ks-bau-Weg unveraendert",
-              file=sys.stderr)
-        return naht
-    if any(z.repo is not None for z in ziele):
-        raise Abbruch(f"Ticket #{nr}: {len(ziele)} passende Worktrees; Ziel nicht eindeutig: "
-                      + ", ".join(str(z.pfad) for z in ziele))
-    _herkunft_pruefen(naht, haupt, TICKET_REPO)
+def _ks_bau_zweige_gelandet(naht, nr):
+    """Vertrag 8 (#6466): ungelandete oder unlesbare ks-bau-Zweige der Nummer sind ein `Abbruch`."""
+    from ticket_sitzung import WERKZEUG_PROJEKT
     klon = Path(naht.grundkopie_pfad(WERKZEUG_PROJEKT))
     ort = f"lokal/origin ticket/{nr}-*"
     try:
@@ -2764,6 +2744,33 @@ def ende_naht(naht, nr, *, lesend=False):
         raise Abbruch(f"ks-bau-Klon {klon}: {ort} nicht als gelandet lesbar: {exc}; "
                       f"origin/main kann veraltet sein: {nachlesen} (git fetch), dann wiederholen; "
                       "nichts geaendert") from exc
+
+
+def ende_naht(naht, nr, *, lesend=False):
+    """#6466: alte Ordner sichtbar machen (ende, #6533 ruhen); Abschluss-Entscheide bleiben im Kern."""
+    from ticket_sitzung import PAPIER_PROJEKT
+    from welle_merge import TICKET_REPO
+    haupt = Path(naht.grundkopie_pfad(PAPIER_PROJEKT))
+    if not _pfad_steht(haupt / ".git"):
+        return naht            # ohne kalter-stern-Hauptordner kein zusaetzlicher Git-Aufruf
+    if _skript_weg(naht) != "ks-bau":
+        return naht
+    umleitung = _AltEndeNaht(naht)
+    ziele = [z for z in worktrees(umleitung, lesend=lesend, nr=str(nr)) if z.nr == str(nr)
+             # ks-bau-Ordner <nr> ohne Ticket-Zweig (HEAD los, fremder Zweig) zaehlt mit
+             or (z.repo is not None and z.pfad.name == str(nr) and _pfad_steht(z.pfad))]
+    alte = [z for z in ziele if z.repo is None]
+    if not alte:
+        return naht
+    if not any(_pfad_steht(z.pfad) for z in alte):
+        print(f"HINWEIS: Ticket #{nr}: alte Registrierung ohne Ordner; ks-bau-Weg unveraendert",
+              file=sys.stderr)
+        return naht
+    if any(z.repo is not None for z in ziele):
+        raise Abbruch(f"Ticket #{nr}: {len(ziele)} passende Worktrees; Ziel nicht eindeutig: "
+                      + ", ".join(str(z.pfad) for z in ziele))
+    _herkunft_pruefen(naht, haupt, TICKET_REPO)
+    _ks_bau_zweige_gelandet(naht, nr)
     return umleitung
 
 
@@ -5850,7 +5857,9 @@ def _ruhe_vermerk(naht, nr, lage, sicherungen, wort):
     # `sha is None`: reine Marke ohne Kopf (B'7.3b (e): `ks-bau:kein-zweig` haelt den Weg `ks-bau` lesbar, auch wenn die
     # Code-Seite nichts Ungelandetes trug)
     paare = {name if sha is None else f"{name}@{sha}" for _, name, sha in sicherungen} or {RUHE_KEIN_ZWEIG}
-    if any(paare <= m for m in _ruht_marken(lage.kommentare, nr)):
+    alt = isinstance(naht, _AltEndeNaht)        # #6533: dann zaehlt nur ein Vermerk mit `--weg ks-bau`
+    passend = [k for k in lage.kommentare if not alt or "--weg ks-bau" in k["body"]]
+    if any(paare <= m for m in _ruht_marken(passend, nr)):
         return True
     try:
         text = f"<!-- ks-ruht #{nr} {' '.join(sorted(paare))} -->\n"
@@ -5861,7 +5870,8 @@ def _ruhe_vermerk(naht, nr, lage, sicherungen, wort):
                 text += f"Gesichert: {name}@{sha}\n"
         if not sicherungen:
             text += "Kein ungelandeter Zweig, nichts zu sichern.\n"
-        text += f"Wiederaufnahme: python scripts/orca_ticket.py auf {nr}\n"
+        weg = " --weg ks-bau" if alt else ""
+        text += f"Wiederaufnahme: python scripts/orca_ticket.py auf {nr}{weg}\n"
         import absender_vormerkung
         naht.gh("issue", "comment", nr, "--body", absender_vormerkung.mit_sitzungsmarke(text))
     except (Abbruch, OSError, ValueError, KeyError, TypeError) as exc:
@@ -6199,18 +6209,20 @@ def fern_ruhen_vor_ort(naht, nr, wort, ort, *, ordnerlos_erlaubt=False):
 def fern_ruhen(naht, args):
     nr, ort = str(args.ticket), ort_name(args.rechner)
 
-    def lauf(erlaubt, *, repo=None):
+    def lauf(erlaubt):
         aufruf = (f"fern_ruhen_vor_ort(Naht(), {nr!r}, {args.hans_wort!r}, {ort!r}, "
                   f"ordnerlos_erlaubt={erlaubt!r})")
-        return fern_lauf(naht, args.rechner, nr, (fern_ruhen_vor_ort,), aufruf, ort, befehl="ruhen", repo=repo)
+        return fern_lauf(naht, args.rechner, nr, (fern_ruhen_vor_ort,), aufruf, ort, befehl="ruhen", repo="ks-bau")
     try:
         return lauf(False)
     except _FernOrdnerFehlt as exc:
         ordnerlos_pruefen(naht, nr, "ruhen", rest_rechner=exc.umgebung, abwesend=exc.abwesend)
-        weg, hinweis = _ruhe_ordnerlos_weg(naht, nr)
+        weg, hinweis = _ruhe_ordnerlos_weg(naht, nr)    # unklarer Weg bricht hier ab, vor dem zweiten Terminal
+        if weg is None and _skript_weg(naht) == "ks-bau":
+            raise Abbruch(_alt_aufruf(naht, "ruhen", nr))
         if hinweis is not None:
             print(hinweis, file=sys.stderr)
-        return lauf(True, repo="ks-bau" if weg == "ks-bau" else "kalter-stern")
+        return lauf(True)
 
 
 def ruhen(naht, args):
@@ -6229,6 +6241,7 @@ def ruhen(naht, args):
 
 def ruhen_kern(naht, nr, wort, *, fern_ort=None, ordnerlos_erlaubt=False):
     """P2-W7 am Ordner-Rechner; die Rollen-Pruefung bleibt ausschliesslich am Aufrufer."""
+    naht = ende_naht(naht, nr)              # #6533: stehender kalter-stern-Ordner wird sichtbar, samt Sperren
     ziele = [z for z in worktrees(naht, nr=nr) if z.nr == nr]                       # P2
     if len(ziele) > 1:
         raise Abbruch(f"Ticket #{nr}: {len(ziele)} passende Worktrees; Ziel nicht eindeutig")
@@ -6400,6 +6413,19 @@ def ruhen_ohne_ordner(naht, nr, wort, ziel=None, *, ordnerlos_erlaubt=False):
     # Der ks-bau-Kern prueft vollstaendige Fernsicht selbst, sobald BEIDE Seiten ordnerlos sind.
     if _ruhe_ks_bau_ordnerlos(naht, nr):
         return ruhen_ks_bau(naht, nr, wort, ziel, ordnerlos_erlaubt=ordnerlos_erlaubt)
+    if _skript_weg(naht) == "ks-bau":           # #6533: Weg `alt` aus ks-bau, die Reste liegen in kalter-stern
+        from ticket_sitzung import PAPIER_PROJEKT
+        from welle_merge import TICKET_REPO
+        haupt = Path(naht.grundkopie_pfad(PAPIER_PROJEKT))
+        _herkunft_pruefen(naht, haupt, TICKET_REPO)
+        naht = _AltEndeNaht(naht)
+        ziele = [z for z in worktrees(naht, nr=nr) if z.nr == nr]    # bricht auch bei Lesewarnung ab
+        for z in _git_eintraege(naht, haupt):    # HEAD los oder fremder Zweig: in `ziele` unsichtbar
+            if (z.pfad.name == nr or z.nr == nr) and _pfad_steht(z.pfad):
+                raise Abbruch(f"Ticket #{nr}: {z.pfad} steht ohne Ticket-Zweig; nichts geaendert")
+        if len(ziele) > 1:
+            raise Abbruch(f"Ticket #{nr}: {len(ziele)} passende Worktrees; Ziel nicht eindeutig")
+        ziel = ziele[0] if ziele else None
     if not ordnerlos_erlaubt:
         ordnerlos_pruefen(naht, nr, "ruhen")
     merker, gewartet = _WarteMerker(), None
@@ -6512,17 +6538,21 @@ def _ruhe_seiten(naht, nr, ziel):
 
 
 def _ruhe_ks_bau_ordnerlos(naht, nr):
-    """Ordnerloses Ticket: `ks-bau` nach derselben Erkennung wie `ende` (`_ordnerlos_weg()`): Klon-Zweig,
+    """True = Weg `ks-bau`, False = Weg `alt` (oder ohne Beleg aus dem kalter-stern-Skript).
+
+    Ordnerloses Ticket: `ks-bau` nach derselben Erkennung wie `ende` (`_ordnerlos_weg()`): Klon-Zweig,
     Papier-Ordner und Ruhe-Vermerk zusammen, nicht nur der Klon-Zweig (ein Vermerk mit `ks-bau:`-Paar haelt den Weg auch dann, wenn der
     Klon-Zweig schon geraeumt ist).
 
     Nach Raeumung erhalten Marke, Ruhe-Paar oder Zwei-Seiten-Landetelemetrie den ks-bau-Weg.
-    Runde 3 (gc-s1-v0-2 / cr-2): fail-closed. `alt` und unbelegtes `None` fuehren auf den Alt-Weg; jeder `Abbruch` der Erkennung (Klon unlesbar,
+    Runde 3 (gc-s1-v0-2 / cr-2): fail-closed. `alt` fuehrt auf den Alt-Weg (aus ks-bau ueber `_AltEndeNaht`, #6533), unbelegtes
+    `None` nur aus dem kalter-stern-Skript (aus ks-bau: Abbruch); jeder `Abbruch` der Erkennung (Klon unlesbar,
     `ls-remote` scheitert, Vermerk widerspricht dem Fundort, nur ein Papier-Zweig ohne Vermerk und Marke) endet hier vor jeder Wirkung
-    mit dem Handgriff-Text der Weg-Erkennung (Router-Entscheid A, wie `auf` und `ende`). Einzige Ausnahme ist der eindeutige Alt-Befund
-    (`_weg_schon_alt`: Alt-Vermerk ohne `ks-bau:`-Paar bei unlesbarem Klon)."""
+    mit dem Handgriff-Text der Weg-Erkennung (Router-Entscheid A, wie `auf` und `ende`). Einzige Ausnahme, nur aus dem
+    kalter-stern-Skript, ist der eindeutige Alt-Befund (`_weg_schon_alt`: Alt-Vermerk ohne `ks-bau:`-Paar bei unlesbarem Klon);
+    aus ks-bau bricht auch er ab (Sperre wie `ende_naht()`: ein ungelandeter ks-bau-Zweig ist nicht auszuschliessen)."""
     weg, hinweis = _ruhe_ordnerlos_weg(naht, nr)
-    if weg != "ks-bau" and _skript_weg(naht) == "ks-bau":
+    if (weg is None or hinweis is not None) and _skript_weg(naht) == "ks-bau":    # Hinweis = Klon unlesbar
         raise Abbruch(_alt_aufruf(naht, "ruhen", nr))
     if hinweis is not None:
         print(hinweis, file=sys.stderr)
@@ -6535,6 +6565,15 @@ def _ruhe_ordnerlos_weg(naht, nr):
     try:
         weg = _ordnerlos_weg(naht, nr)
     except Abbruch as exc:
+        from ticket_sitzung import WegGemischt
+        # #6533: gelandeter ks-bau-Zweig neben den kalter-stern-Resten; ungelandet oder unlesbar bleibt beim Abbruch unten
+        if (isinstance(exc.__cause__, WegGemischt) and _skript_weg(naht) == "ks-bau"
+                and _weg_schon_alt(naht, nr, [])):
+            try:
+                _ks_bau_zweige_gelandet(naht, nr)
+            except Abbruch:
+                raise exc
+            return "alt", None
         # Sammel-Nachbesserung 2 (cr-3): ein unlesbarer Klon sperrt kein eindeutig altes Ticket (Alt-Vermerk ohne `ks-bau:`-Paar);
         # ein Widerspruch ("nicht eindeutig") und jedes andere Ticket bleiben Abbruch.
         if "nicht bestimmbar" in str(exc) and _weg_schon_alt(naht, nr, []):
@@ -6543,6 +6582,9 @@ def _ruhe_ordnerlos_weg(naht, nr):
             weg = "alt"
         else:
             raise
+    # #6533: fertig geruht ohne jeden Zweig, dann belegt allein der Ruhe-Vermerk den Alt-Weg
+    if weg is None and _skript_weg(naht) == "ks-bau" and _weg_schon_alt(naht, nr, []):
+        weg = "alt"
     return weg, hinweis
 
 
@@ -11232,7 +11274,7 @@ KS_BAU_KLON_HANDGRIFFE = (
 
 
 def fern_code_klon(naht, rechner, nr, worktrees, *, klon=None, repo=None, start=False):
-    """#6080/#6466: Ende immer aus ks-bau; ruhen/neustart behalten die Repo-Wahl.
+    """#6080/#6466/#6533: ende und ruhen geben ks-bau vor; neustart behaelt die Repo-Wahl.
 
     Fuer deren belegte Alt-Tickets zaehlt jedes Dach.
 
