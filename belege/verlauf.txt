@@ -49,3 +49,4 @@
 01:09:31 cpu=99.3 frei_mb=13276 swap%=0.0 n=156 runner={'Runner.Listener.exe': (944, 'running', 1), 'Runner.Worker.exe': (8956, 'running', 5)}
 01:09:39 cpu=99.5 frei_mb=13281 swap%=0.0 n=154 runner={'Runner.Listener.exe': (944, 'running', 1), 'Runner.Worker.exe': (8956, 'running', 5)}
    weg (8796, 812, 'WmiPrvSE.exe', 'running', 15, 0, 7)
+01:09:46 cpu=98.9 frei_mb=13290 swap%=0.0 n=154 runner={'Runner.Listener.exe': (944, 'running', 2), 'Runner.Worker.exe': (8956, 'running', 5)}
