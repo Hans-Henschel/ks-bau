@@ -636,3 +636,5 @@
 02:33:39 8148 > tests/test_verteiler.py::test_halbes_uebernehmen_ohne_auftrag_in_der_liste[fehlt-uebernehmen]
 02:33:45 8148 < tests/test_verteiler.py::test_halbes_uebernehmen_ohne_auftrag_in_der_liste[fehlt-uebernehmen]
 02:33:45 8148 > tests/test_verteiler.py::test_halbes_uebernehmen_ohne_auftrag_in_der_liste[netzfehler-vertreten]
+02:33:51 8148 < tests/test_verteiler.py::test_halbes_uebernehmen_ohne_auftrag_in_der_liste[netzfehler-vertreten]
+02:33:51 8148 > tests/test_verteiler.py::test_git_ordner_in_den_ergebnissen[fremd-True]
