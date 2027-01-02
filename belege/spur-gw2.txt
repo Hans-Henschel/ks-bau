@@ -152,3 +152,7 @@
 01:18:09 8504 > tests/test_verteiler.py::test_fehlende_einstellung_beendet_warten[worker-warten]
 01:18:12 8504 < tests/test_verteiler.py::test_fehlende_einstellung_beendet_warten[worker-warten]
 01:18:12 8504 > tests/test_verteiler.py::test_fehlende_einstellung_beendet_warten[worker-einreichen]
+01:18:18 8504 < tests/test_verteiler.py::test_fehlende_einstellung_beendet_warten[worker-einreichen]
+01:18:18 8504 > tests/test_verteiler.py::test_leerraum_vor_transport_adresse
+01:18:20 8504 < tests/test_verteiler.py::test_leerraum_vor_transport_adresse
+01:18:20 8504 > tests/test_verteiler.py::test_altes_origin_main_wird_geprueft
