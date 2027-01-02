@@ -206,3 +206,7 @@
 02:31:40 10044 > tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[wert-True]
 02:31:45 10044 < tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[wert-True]
 02:31:45 10044 > tests/test_verteiler.py::test_neustart_nach_abgeliefertem_ergebnis_baut_nicht_neu
+02:31:49 10044 < tests/test_verteiler.py::test_neustart_nach_abgeliefertem_ergebnis_baut_nicht_neu
+02:31:49 10044 > tests/test_verteiler.py::test_abgeliefertes_ergebnis_trotz_statusfehler
+02:31:53 10044 < tests/test_verteiler.py::test_abgeliefertes_ergebnis_trotz_statusfehler
+02:31:53 10044 > tests/test_verteiler.py::test_worker_orte_gelangen_nicht_zum_modell
