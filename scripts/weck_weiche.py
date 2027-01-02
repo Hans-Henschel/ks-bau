@@ -89,7 +89,7 @@ def _melde(text):
     try:
         strom = sys.stderr
         if hasattr(strom, "reconfigure"):
-            strom.reconfigure(encoding="utf-8", errors="strict")
+            strom.reconfigure(encoding="utf-8", errors="backslashreplace")
         strom.write(text + "\n")
         strom.flush()
     except Exception:  # Fremder Ausgabestrom, auch geschlossen/ohne Konsole.

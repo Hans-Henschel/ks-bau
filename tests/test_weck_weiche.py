@@ -248,7 +248,7 @@ def test_anhang_geht_nicht_ans_modell(welt, capsys, meldung, entscheid):
     import weck_weiche
     roh = io.BytesIO()
     if meldung == "ascii":
-        strom = io.TextIOWrapper(roh, encoding="ascii")
+        strom = io.TextIOWrapper(roh, encoding="ascii", errors="backslashreplace")
         welt.mp.setattr(weck_weiche.sys, "stderr", strom)
     elif meldung == "defekt":
         class Defekt:
@@ -272,6 +272,14 @@ def test_anhang_geht_nicht_ans_modell(welt, capsys, meldung, entscheid):
     if meldung == "ascii":
         strom.flush()
         assert roh.getvalue().decode("utf-8").splitlines() == [grund]
+        # Die Weiche darf stderr fuer spaetere Herzschlag-Ausgaben nicht verschaerfen.
+        strom.write("\ud83d\n")
+        strom.flush()
+        assert roh.getvalue().decode("utf-8").splitlines() == [grund, r"\ud83d"]
+        # Auch ihre eigene Meldung darf bei einem einzelnen Surrogat nicht verschwinden.
+        weck_weiche._melde("Meldung \ud83d")
+        assert roh.getvalue().decode("utf-8").splitlines() == [
+            grund, r"\ud83d", r"Meldung \ud83d"]
     elif meldung == "utf8":
         assert capsys.readouterr().err.splitlines() == [grund]
     assert argv[5:11] == ["--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands",
