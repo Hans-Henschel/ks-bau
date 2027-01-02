@@ -31,14 +31,19 @@ def _befehls_regexe(satz, art):
     return [r[len("regex:"):] for r in _regeln(satz, art, "command") if r.startswith("regex:")]
 
 
+def _trifft(regex, befehl):
+    """Wie agy (1.6.7 gemessen): `command(regex:...)` muss die GANZE Befehlszeile treffen."""
+    return bool(re.fullmatch(regex, befehl))
+
+
 def _gesperrt(satz, befehl):
-    return any(re.search(r, befehl) for r in _befehls_regexe(satz, "deny"))
+    return any(_trifft(r, befehl) for r in _befehls_regexe(satz, "deny"))
 
 
 def _erlaubt(satz, befehl):
     allow = _befehls_regexe(satz, "allow")
     assert len(allow) == 1, satz["permissions"]["allow"]
-    return bool(re.search(allow[0], befehl)) and not _gesperrt(satz, befehl)
+    return _trifft(allow[0], befehl) and not _gesperrt(satz, befehl)
 
 
 def _satz(argv):
@@ -70,13 +75,26 @@ def _formen_des_waechters():
     yield "TYPE .\\b.txt"
 
 
+def _heim(monkeypatch, tmp_path):
+    """Attrappen-Heim mit fester Schluessel-Datei."""
+    heim = tmp_path / "heim"
+    (heim / ".pi" / "agent").mkdir(parents=True)
+    (heim / ".pi" / "agent" / "auth.json").write_text("attrappe", encoding="utf-8")
+    monkeypatch.setattr(ca, "echtes_home", lambda: heim)
+    return heim
+
+
 def test_regex_deckt_jede_form_des_waechters(tmp_path):
     satz = ca._agy_inline_settings("lese")
     formen = list(_formen_des_waechters())
     for befehl in formen:
         assert gate._pruefe_pruefer_befehl(befehl, str(tmp_path)) is None, befehl
         assert _erlaubt(satz, befehl), befehl
-    assert len(formen) > 300
+    # Jeder Eintrag der Positivlisten kommt in mindestens einer geprueften Form vor.
+    woerter = {w.lower() for f in formen for w in f.split()}
+    listen = (gate.GIT_UNTERBEFEHLE, gate.GIT_SCHALTER, gate.RG_SCHALTER,
+              gate.FINDSTR_SCHALTER, gate.DIR_SCHALTER)
+    assert {s.lower() for liste in listen for s in liste} <= woerter
     assert satz["agentMode"] == ""
 
 
@@ -96,7 +114,8 @@ def test_regex_weist_fremde_befehle_ab(befehl):
     assert _regeln(satz, "deny", "read_url") == ["*"] and _regeln(satz, "deny", "mcp") == ["*"]
 
 
-def test_lese_profil_ohne_haken_sperrt_shell(tmp_path, capsys):
+def test_lese_profil_ohne_haken_sperrt_shell(tmp_path, capsys, monkeypatch):
+    _heim(monkeypatch, tmp_path)
     (tmp_path / "probe.key").write_text("attrappe", encoding="utf-8")
     (tmp_path / "harmlos.txt").write_text("x", encoding="utf-8")
     satz = _satz(ca._agy_argv("agy", "m", prompt_text="x", timeout=0,
@@ -162,13 +181,20 @@ GELADEN = "I0102 loaded 2 named hooks\n"
 AUSFALL = 'E0102 pre-tool hook "jsonhook__ks__PreToolUse_0" failed: timeout\n'
 
 
-def _lauf(monkeypatch, tmp_path, capsys, protokoll, bau=False):
+def _lauf(monkeypatch, tmp_path, capsys, protokoll, bau=False, haken=True, heim_haken=0):
     """Echter cmd_run bis _spawn; die Attrappe schreibt das Protokoll wie agy."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("KS_FAKE_CLI", raising=False)
     monkeypatch.setattr(ca, "AGY_PROMPT_DIR", tmp_path / "agy")
     monkeypatch.setattr(ca, "_resolve_bin", lambda cli: "fake-agy")
-    monkeypatch.setattr(ca, "_agy_haken_aktiv", lambda ort: (True, None))
+    monkeypatch.setattr(ca, "_agy_haken_aktiv", lambda ort: (haken, "Attrappe ohne Haken"))
+    heim = tmp_path / "heim"
+    monkeypatch.setattr(ca, "echtes_home", lambda: heim)
+    if heim_haken:
+        datei = heim / ".gemini" / "config" / "hooks.json"
+        datei.parent.mkdir(parents=True, exist_ok=True)
+        datei.write_text(json.dumps({"h%d" % i: {} for i in range(heim_haken)}),
+                         encoding="utf-8")
     monkeypatch.setattr(ca, "_agy_git_attr_source_ok", lambda: (True, None))
     monkeypatch.setattr(ca, "_agy_git_lokal_sauber", lambda ort: (True, None))
 
@@ -222,3 +248,173 @@ def test_pruefer_lauf_ohne_protokoll_ist_kein_gruen(monkeypatch, tmp_path, capsy
     assert rc == ca.EX_OK and meta["run_status"] == "ok"
     assert meta["agy_waechter"] == {"ausfaelle": 0, "geladen": True, "protokoll": None}
     assert not list((tmp_path / "agy").glob("protokoll_*.log"))
+
+
+# --------------------------------------------------------------- Runde 2 (Voll-Treffer)
+
+
+def _bau_welt(tmp_path):
+    """Hauptordner, Grundkopie und Ticket-Ordner nebeneinander; liefert (haupt, ws)."""
+    haupt = tmp_path / "Bau_System"
+    ws = tmp_path / "Bau_System.worktrees" / "Bau_System" / "1"
+    for ordner in (haupt, tmp_path / "ks-bau" / "_haupt", ws):
+        ordner.mkdir(parents=True)
+    return haupt, ws
+
+
+def _bau_satz(ws):
+    return _satz(ca._agy_argv("agy", "m", prompt_text="x", timeout=0, bau_modus=True,
+                              workspace_root=str(ws), control_root=str(ws)))
+
+
+def _lese_satz_mit_haken(monkeypatch, ws):
+    for name in ("_agy_haken_aktiv", "_agy_git_lokal_sauber"):
+        monkeypatch.setattr(ca, name, lambda ort: (True, None))
+    monkeypatch.setattr(ca, "_agy_git_attr_source_ok", lambda: (True, None))
+    return _satz(ca._agy_argv("agy", "m", prompt_text="x", timeout=0, workspace_root=str(ws),
+                              control_root=str(ws)))
+
+
+def test_r2_alle_command_sperren_treffen_die_ganze_zeile(monkeypatch, tmp_path):
+    _heim(monkeypatch, tmp_path)
+    haupt, ws = _bau_welt(tmp_path)
+    vorn = str(haupt).replace("\\", "/")
+    lese = _lese_satz_mit_haken(monkeypatch, ws)
+    for befehl in (
+        "git log -- ../a.txt x", "type sub/probe.key a.txt",
+        "rg muster .", "rg -n muster sub/", "rg muster a.txt sub", "rg muster -i sub\\",
+        "rg muster a.b/sub",
+    ):
+        assert _gesperrt(lese, befehl), befehl
+    for befehl in ("rg muster a.txt", "rg -n sub a.txt sub/b.py", "rg sub -i x.d/a.txt"):
+        assert _erlaubt(lese, befehl), befehl
+
+    bau = _bau_satz(ws)
+    for befehl in (
+        "git stash", "echo x && git stash && echo y", "echo x\ngit stash\necho y",
+        "cd %s && git checkout -- a.py" % vorn, "cd %s\ndel a.py" % vorn,
+        "pushd %s; echo a > b.txt" % vorn, "Set-Location '%s'; ri a.py" % vorn,
+        "echo x; rm %s/a.py; echo y" % vorn, "echo a > %s/a.py && ls" % vorn,
+        "git -C %s restore a.py" % vorn, "git -C %s checkout main" % vorn,
+        "git -C %s reset --hard" % vorn, "git -C %s clean -fd" % vorn,
+        "git -C %s apply x.patch" % vorn, "git -C %s rm a.py" % vorn,
+        "git -C %s mv a b" % vorn, "md %s/neu" % vorn, "ni %s/a.py" % vorn,
+        "ri %s/a.py" % vorn, "sc %s/a.py x" % vorn, "cp a.py %s/b.py" % vorn,
+        "Copy-Item a.py -Destination %s -Force" % vorn,
+        "rm ../../Bau_System/a.py", "echo a > ..\\..\\01_Agent\\a.py", "del ../x/_haupt/a.py",
+        "echo x; cat .env", "echo x\ncat .env\necho y", "rg KEY .env", "grep -r x sub/a.pem",
+        "findstr x .env.local", "sed -n 1p .env", "awk 1 a.key", "Select-String x .env",
+        "sls x .env.production",
+        "python t.py ~/.pi/agent/auth.json", "python -c \"open('G:/config.txt')\"",
+    ):
+        assert _gesperrt(bau, befehl), befehl
+
+
+def test_r2_keine_sperre_auf_fehlende_pfade(monkeypatch, tmp_path):
+    heim = _heim(monkeypatch, tmp_path)
+    _, ws = _bau_welt(tmp_path)
+    (ws / "sub").mkdir()
+    (ws / "node_modules").mkdir()
+    for name in (".env", "sub/cert.pem", "node_modules/x.key"):
+        (ws / name).write_text("attrappe", encoding="utf-8")
+    satz = _bau_satz(ws)  # kein Git-Ordner: Suche ueber alle Ebenen
+    gelesen = _regeln(satz, "deny", "read_file")
+    feste = gelesen + _regeln(satz, "deny", "write_file")
+    assert all(os.path.exists(p) for p in feste), feste
+    for datei in (ws / ".env", ws / "sub" / "cert.pem", heim / ".pi" / "agent" / "auth.json"):
+        assert str(datei) in gelesen
+    assert str(ws / "node_modules" / "x.key") not in gelesen
+    # Fremd-Audit: das Werkstueck wird zusaetzlich durchsucht.
+    werk = tmp_path / "werk"
+    werk.mkdir()
+    (werk / "w.key").write_text("attrappe", encoding="utf-8")
+    argv = ca._agy_argv("agy", "m", prompt_text="x", timeout=0, workspace_root=str(ws),
+                        werkstueck=str(werk))
+    assert str(werk / "w.key") in _regeln(_satz(argv), "deny", "read_file")
+
+
+def test_r2_zu_lange_befehlszeile_bricht_vor_dem_start_ab(monkeypatch, tmp_path):
+    _heim(monkeypatch, tmp_path)
+    for i in range(600):
+        (tmp_path / ("schluessel_mit_langem_namen_%04d.key" % i)).write_text("a", encoding="utf-8")
+    with pytest.raises(ValueError, match="32000"):
+        ca._agy_argv("agy", "m", prompt_text="x", timeout=0, workspace_root=str(tmp_path))
+
+
+def test_r2_bau_befehle_bleiben_frei(monkeypatch, tmp_path):
+    _heim(monkeypatch, tmp_path)
+    haupt, ws = _bau_welt(tmp_path)
+    vorn = str(haupt).replace("\\", "/")
+    satz = _bau_satz(ws)
+    frei = [
+        "python -m pytest tests/test_x.py -q", "git stash list", "git add .env.example",
+        'git commit -m "stash und reset"', 'python -c "print(d.key)"',
+        "type %s/a.py 2>/dev/null" % vorn, "cp %s/a.py b.py" % vorn, "git checkout -- a.py",
+        "git -C %s status" % vorn, "cat README.md; python tool.py --key x",
+        "cat notes.md %s/a.py" % vorn, "rm a.py; cat %s/a.py" % vorn,
+        "rm ../../Bau_System.worktrees/x",
+    ] + ["cat .env.%s" % e for e in ("example", "sample", "template", "tpl", "dist",
+                                     "default", "defaults")]
+    for befehl in frei:
+        assert not _gesperrt(satz, befehl), befehl
+    assert _gesperrt(satz, "cat .env")  # Gegenprobe: die Sperren sind geladen
+
+
+def test_r2_ladebeleg_zaehlt_home_haken_nicht(monkeypatch, tmp_path, capsys):
+    rc, meta, _ = _lauf(monkeypatch, tmp_path, capsys, GELADEN, heim_haken=2)
+    assert rc == ca.EX_RUN_ERROR and meta["abbruch_grund"] == "agy_waechter_nicht_messbar"
+    assert meta["agy_waechter"]["geladen"] is False
+    rc, meta, _ = _lauf(monkeypatch, tmp_path, capsys, "I0102 loaded 3 named hooks\n",
+                        heim_haken=2)
+    assert rc == ca.EX_OK and meta["agy_waechter"]["geladen"] is True
+    # Ein Ausfall zaehlt auch ohne command-Erlaubnis; ein fehlender Ladebeleg dann nicht.
+    rc, meta, _ = _lauf(monkeypatch, tmp_path, capsys, GELADEN + AUSFALL, haken=False)
+    assert rc == ca.EX_RUN_ERROR and meta["abbruch_grund"] == "agy_waechter_ausfall"
+    rc, meta, _ = _lauf(monkeypatch, tmp_path, capsys, "", haken=False)
+    assert rc == ca.EX_OK and meta["abbruch_grund"] is None
+
+
+def test_r2_protokoll_loeschen_bricht_den_lauf_nicht_ab(monkeypatch, tmp_path, capsys):
+    echt = ca.Path.unlink
+
+    def gesperrt(pfad, *a, **kw):
+        if pfad.name.startswith("protokoll_"):
+            raise PermissionError("belegt")
+        return echt(pfad, *a, **kw)
+
+    monkeypatch.setattr(ca.Path, "unlink", gesperrt)
+    rc, meta, err = _lauf(monkeypatch, tmp_path, capsys, GELADEN)
+    assert rc == ca.EX_OK and meta["run_status"] == "ok"
+    assert "WARNUNG" in err
+    assert meta["agy_waechter"]["protokoll"] in meta["adapter_dateien"]
+
+
+def test_r2_build_meldet_waechter_ausfall(monkeypatch, tmp_path, capsys):
+    import build
+    waechter = {"ausfaelle": 2, "geladen": True, "protokoll": "p.log"}
+    roh_text = build.BUILD_BEGIN + json.dumps({"files": [{"path": "a.py"}]}) + build.BUILD_END
+    umschlag = json.dumps({"raw_output": roh_text,
+                           "meta": {"returncode": 0, "agy_waechter": waechter}})
+    task = tmp_path / "task.txt"
+    task.write_text("Reparatur", encoding="utf-8")
+    args = types.SimpleNamespace(cli="pi", model="testmodell", task_file=str(task),
+                                 out_dir=str(tmp_path), effort=None, timeout=5,
+                                 bau_freigabe_override="Test-Attrappe ohne Modellaufruf")
+    monkeypatch.setattr(build.adapter_puls, "warte_beobachtet",
+                        lambda *a, **kw: (0, umschlag, ""))
+    # Die Zugangsliste des Rechners gehoert nicht zum Geprueften.
+    monkeypatch.setattr("model_registry.pruefe_modellname", lambda *a, **kw: (True, ""))
+    res = build.run_adapter("pi", "testmodell", task, 5)
+    assert "WAECHTER-AUSFALL" in capsys.readouterr().err
+    monkeypatch.setattr(build, "run_adapter", lambda *a, **kw: res)
+    rc = build.cmd_build(args)
+    bericht = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert rc == build.EX_OK and bericht["agy_waechter"] == waechter
+    # Auch in der Bau-Bericht-Datei der Welle.
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, timeout=60,
+                   stdin=subprocess.DEVNULL, **verborgen_kwargs())
+    args.welle_id, args.set_id = "w6530", "set"
+    build.cmd_build(args)
+    (datei,) = tmp_path.rglob("w6530.jsonl")
+    zeile = datei.read_text(encoding="utf-8").splitlines()[-1]
+    assert json.loads(zeile)["agy_waechter"] == waechter

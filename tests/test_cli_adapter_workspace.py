@@ -104,6 +104,8 @@ def test_6053_agy_startet_im_steuerbaum(tmp_path, prompt, monkeypatch, capsys, a
     monkeypatch.setattr(ca, "_resolve_bin", lambda cli: "fake-bin")
     monkeypatch.delenv("KS_FAKE_CLI", raising=False)
     monkeypatch.setattr(ca, "AGY_PROMPT_DIR", tmp_path / "agy")
+    # #6530: der Ladebeleg zaehlt die Home-Haken ab; die des Rechners gehoeren nicht zum Test.
+    monkeypatch.setattr(ca, "echtes_home", lambda: tmp_path / "heim")
     def spawn(argv, stdin_text, timeout, **kw):
         gesehen.append((argv, kw))
         # #6530: ohne Ladebeleg im Protokoll zaehlt ein agy-Pruefer-Lauf nicht.

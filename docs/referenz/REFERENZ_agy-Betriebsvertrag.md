@@ -92,22 +92,35 @@ den Diff selbst aufschlägt" trägt an 1.1.22 **nicht mehr**.
 `--settings` eine **zweite Sperr-Schicht**, die `agy` selbst anwendet, auch wenn der Haken
 ausfällt oder hängt. Seit 1.5.25 lässt `agy` einen Aufruf bei Haken-Ausfall durch.
 
+**Drei gemessene Eigenheiten:** `command(regex:…)` muss die **ganze** Befehlszeile treffen
+(jede `deny`-Regex trägt `.*` an beiden Enden, `(?s)`). Eine Datei-Sperre auf einen fehlenden
+Pfad kann jeden Shell-Befehl scheitern lassen, deshalb `read_file`/`write_file` nur für
+Vorhandenes. `loaded <n> named hooks` zählt die Haken aus `~/.gemini/config/hooks.json` mit.
+
 - **Prüfer (`lese`):** `agentMode: ""`; Shell nur über eine Regex aus den Positivlisten des
   Wächters (`scripts/hooks/agy_gate_adapter.py`); gesperrt sind Schreiben, URL, MCP, `..` als
   Pfadteil und Geheimnis-Namen. Ohne Haken `deny command(*)`.
+- **Prüfer, `rg`:** gesperrt auf `.`, auf einen Wert mit `/` oder `\` am Ende oder ohne Punkt
+  im letzten Pfadteil.
 - **Bauer (`bau`):** `command(*)` bleibt; gesperrt sind Schreiben in die vorhandenen
-  Hauptordner, schreibendes `git stash`, Schreibbefehle mit Hauptordner-Pfad und Lesebefehle
-  auf Geheimnis-Namen.
-- **Beide:** `deny read_file` für die Schlüssel-Orte der `deny_policy.json` und für vorhandene
-  Geheimnis-Dateien im Arbeitsordner (nur feste Pfade, `agy` kennt dafür keine Muster).
+  Hauptordner, schreibendes `git stash`, Schreibbefehle (auch schreibendes Git) mit
+  Hauptordner-Pfad im selben Befehlsteil oder nach `cd` dorthin, und Lesebefehle auf
+  Geheimnis-Namen.
+- **Beide:** feste Schlüssel-Orte der `deny_policy.json` als `command`-Sperre und, wenn
+  vorhanden, als `read_file`; dazu `read_file` auf vorhandene Geheimnis-Dateien (auch `.pem`) im
+  Arbeitsordner, beim Fremd-Audit auch im Werkstück. Ohne Git Suche ohne `.git`, `node_modules`.
 - **Ausfall sichtbar:** jeder Lauf schreibt sein eigenes Protokoll (`--log-file`),
-  `meta.agy_waechter` trägt `ausfaelle`, `geladen`, `protokoll`. Ein Prüfer-Lauf mit Befehlen
-  endet bei Ausfall als `run_error` (`agy_waechter_ausfall`), ohne Ladebeleg als `run_error`
-  (`agy_waechter_nicht_messbar`). Der Bau-Lauf bleibt gültig und meldet den Ausfall laut.
+  `meta.agy_waechter` trägt `ausfaelle`, `geladen`, `protokoll`; `build.py` meldet den Ausfall
+  auf stderr und im Bau-Bericht. Ein Prüfer-Lauf endet bei Ausfall als `run_error`
+  (`agy_waechter_ausfall`), ein Prüfer-Lauf mit Befehlen auch ohne Ladebeleg
+  (`agy_waechter_nicht_messbar`). Der Bau-Lauf bleibt gültig.
+- **Grenze:** Befehlszeilen über 32000 Zeichen (sehr viele Geheimnis-Dateien) starten nicht.
 - **Bleibender Rest bei ausgefallenem Haken:** Web-Suche · Lesen von Schlüssel-Dateien
-  außerhalb des Arbeitsordners, die nicht in `deny_policy.json` stehen · Schlüssel-Dateien,
-  die erst im Lauf entstehen · beim Bauer verschleierte Shell-Befehle (Skriptdatei,
-  zusammengesetzter Pfad) und `git reset --hard`, `git clean` im eigenen Ordner.
+  außerhalb der genannten Ordner, die nicht in `deny_policy.json` stehen · Schlüssel-Dateien,
+  die erst im Lauf entstehen (beim Bauer-Lesebefehl nur die aufgezählten `.env`-Endungen,
+  `.key`, `.pem`) · beim Prüfer `rg` auf einen Ordner mit Punkt im Namen · beim Bauer
+  verschleierte Shell-Befehle (Skriptdatei, zusammengesetzter Pfad) und `git reset --hard`,
+  `git clean` im eigenen Ordner.
 
 **Vorstand #3126 (2026-12-07; der Haken ist seit #6530 nicht mehr die einzige Sperre):** `agy` baut mit Inline-Satz `read_file(*)`/`write_file(*)`/
 `command(*)` auf pi-Stufe; Haken (E1a: feuert ab 1.5.x) sperrt zusätzlich den Hauptordner,
