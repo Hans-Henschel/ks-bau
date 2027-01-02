@@ -57,7 +57,7 @@ _ABGELEHNT = 'abgelehnt'
 DATEI_ARGUMENTE = ('--prompt-file', '--papier-datei', '--stand-ordner')
 WURZEL_ARGUMENTE = ('--workspace-root', '--control-root', '--out-dir')
 WEGLASSEN = ('--main-root', '--puls-datei')
-MITSCHRIFT_ARGUMENTE = ('--pruefung-id', '--wahl-grund')
+MITSCHRIFT_ARGUMENTE = ('--pruefung-id', '--wahl-grund', '--freigabe-ausnahme')
 
 
 class VerteilerFehler(RuntimeError):

@@ -49,7 +49,7 @@ def welt(tmp_path, monkeypatch):
 
 
 def _args(prompt, **extra):
-    basis = dict(cli="opencode", model="glm-5.2", prompt_file=str(prompt), effort=None,
+    basis = dict(cli="opencode", model="opencode-go/glm-5.3-flash", prompt_file=str(prompt), effort=None,
                  timeout=0, set_id="ticket-2678")
     basis.update(extra)
     return Namespace(**basis)

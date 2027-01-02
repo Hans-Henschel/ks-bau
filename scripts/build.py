@@ -400,7 +400,7 @@ def run_adapter(cli, model, prompt_file, timeout, effort=None,
                 welle_id=None, set_id=None, main_root=None, rolle=None,
                 workspace_root=None, control_root=None, lauf_rolle="bauer",
                 bau_versuch=None, bau_stufe=None, bau_wechsel=None, bau_weiterzug=None, out_dir=None,
-                wahl_grund=None):
+                wahl_grund=None, freigabe_ausnahme=None):
     """Ruft cli_adapter.py als Subprozess und liefert ein Ergebnis-Dict.
 
     Returns:
@@ -466,6 +466,8 @@ def run_adapter(cli, model, prompt_file, timeout, effort=None,
             "--erlaube-datei-schreiben"]
     if wahl_grund is not None:
         argv += ["--wahl-grund", wahl_grund]
+    if freigabe_ausnahme is not None:
+        argv += ["--freigabe-ausnahme", freigabe_ausnahme]
     for name, wert in (("bau-versuch", bau_versuch), ("bau-stufe", bau_stufe),
                        ("bau-wechsel", bau_wechsel), ("bau-weiterzug", bau_weiterzug)):
         if wert is not None:
@@ -2480,6 +2482,8 @@ def _cmd_build_inner_lauf(args, task_text, out_dir, welle_id, set_id, main_root,
         # run_adapter-Default `bauer`.
         if getattr(args, "lauf_rolle", None) is not None:
             marker_kwargs["lauf_rolle"] = args.lauf_rolle
+        if getattr(args, "bau_freigabe_override", None) is not None:
+            marker_kwargs["freigabe_ausnahme"] = args.bau_freigabe_override
         for name in ("bau_versuch", "bau_stufe", "bau_wechsel", "bau_weiterzug", "wahl_grund"):
             wert = getattr(args, name, None)
             if wert is not None:

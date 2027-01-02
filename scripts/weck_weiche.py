@@ -203,9 +203,14 @@ def _programm(bin_env=MODELL_BIN_ENV, pfad=None):
 
 def _modell_fragen(text, lauf):
     """('wecken'|'ablegen', Grund-Text); sonst _ModellFehler. `lauf` ist herzschlag._lauf."""
-    import modellkarte
-    _melde(modellkarte.wahl_grund("klassifikator", "claude", MODELL, "claude:anthropic", None,
-                                  freigabe="Weck-Weiche", platz=1, gesamt=1, ausgeschlossen=()))
+    try:
+        import modellkarte
+        _melde(modellkarte.wahl_grund("klassifikator", "claude", MODELL, "claude:anthropic", None,
+                                      freigabe="Weck-Weiche", platz=1, gesamt=1, ausgeschlossen=()))
+    except Exception:
+        # Telemetrie-Grenze: hoechstens diese Zeile verlieren; weder ihr Bau
+        # noch ihr Melder darf das eigentliche Modell-Urteil verhindern.
+        pass
     befehl = [*_programm(), "-p", "--model", MODELL, "--tools", "", "--setting-sources", "",
               "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence",
               "--system-prompt", PROMPT, "--output-format", "json"]

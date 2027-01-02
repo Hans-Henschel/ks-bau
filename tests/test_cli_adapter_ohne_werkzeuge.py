@@ -444,7 +444,10 @@ def _shim_dir(tmp_path):
 def test_beispiel_9_modell_kommt_allein_vom_aufrufer(tmp_path, wert):
     shim = _shim_dir(tmp_path)
     proc, eintraege, huelle = _adapter(
-        ["--ohne-werkzeuge"], tmp_path, mit_fake=False, modell=wert,
+        # Absichtlich erfundene Namen am echten argv-Weg zum lokalen Shim:
+        # Mess-Rolle und Pflicht-Grund, keine Abschwaechung der Namens-Zusage.
+        ["--ohne-werkzeuge", "--lauf-rolle", "messung", "--freigabe-ausnahme",
+         "Offline-Shim: unveraenderte Modellweitergabe pruefen"], tmp_path, mit_fake=False, modell=wert,
         env_zusatz={"PATH": str(shim) + os.pathsep + os.environ.get("PATH", "")})
     assert proc.returncode == 0, (proc.returncode, (proc.stderr or "")[-400:])
     starts = _starts(tmp_path)

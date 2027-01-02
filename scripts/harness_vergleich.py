@@ -679,8 +679,21 @@ def _adapter(cli, modell, prompt, *, slot, timeout_s, effort, workspace_root,
     argv = adapter_argv(cli, modell, pfad, rolle='ks-pruefer', effort=effort,
                         workspace_root=workspace_root, timeout_s=timeout_s,
                         kennung=('3583', slot['welle_id']))
-    for flag, value in (('--anlass', slot['anlass']), ('--lauf-rolle', slot['lauf_rolle'])):
+    # Die Langstack-Vorlage ist eine Messung; der endgueltige Harness-Zweck
+    # und die Rolle werden hier festgelegt, ohne Ausnahme in einer Pruef-Rolle.
+    if '--freigabe-ausnahme' in argv:
+        i = argv.index('--freigabe-ausnahme')
+        del argv[i:i + 2]
+    from modellkarte import darf_starten
+    lauf_rolle = slot['lauf_rolle']
+    if not darf_starten(lauf_rolle, cli, modell).erlaubt:
+        lauf_rolle = 'messung'
+    for flag, value in (('--anlass', slot['anlass']), ('--lauf-rolle', lauf_rolle)):
         argv[argv.index(flag) + 1] = value
+    if lauf_rolle == 'messung':
+        # Auch Modelle mit einer anderen Freigabe nennen hier den Mess-Zweck,
+        # da dieser Lauf ausdruecklich KEINE freigegebene Pruefung ist.
+        argv += ['--freigabe-ausnahme', 'Harness-Vergleich: ' + slot['rolle']]
     argv += ['--pruefung-id', slot['pruefung_id'], '--pruef-art', slot['rolle'],
              '--pruef-versuch', str(slot['versuch']), '--pruef-platz', slot['harness']]
     env = os.environ.copy()
@@ -1501,10 +1514,13 @@ def baupaar(*, ticket, laufwurzel, vorher_commit, auftrag, modell, bauer_familie
                 raise ValueError('Startbaum/Prompt vor Start veraendert')
             slot['status'] = 'gestartet'
             _sichern(journal, state)
+            from modellkarte import ausnahme_argumente
+            ausnahme = ausnahme_argumente('bauer', harness, modell, 'Harness-Vergleich: Bau-Messung')
+            adapter_kw = {'freigabe_ausnahme': ausnahme[1]} if ausnahme else {}
             envelope = adapter(cli=harness, model=modell, prompt_file=prompt_file,
                                timeout=E7_TIMEOUT_S, effort=effort, welle_id=wid,
                                set_id='3583', workspace_root=workspace,
-                               control_root=side, rolle='ks-maschine', lauf_rolle='bauer')
+                               control_root=side, rolle='ks-maschine', lauf_rolle='bauer', **adapter_kw)
             slot['adapter_huelle'] = envelope
             _sichern(side / 'adapter.json', envelope)
             if 'patch' in envelope:

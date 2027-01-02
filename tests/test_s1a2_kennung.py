@@ -149,7 +149,7 @@ class TestAbnahmeReichtDurch(unittest.TestCase):
     def _argv(self, **kw):
         fang = _ArgvFang()
         with mock.patch.object(abnahme_router_matrix, "_run", fang.als_run):
-            abnahme_router_matrix.ask("claude", "m", "frage", 0, **kw)
+            abnahme_router_matrix.ask("claude", "claude-haiku-5-5", "frage", 0, **kw)
         return fang.argv
 
     def test_ohne_kennung_unveraendert(self):

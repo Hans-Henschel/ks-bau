@@ -237,7 +237,7 @@ def test_fertig_weckt_ohne_modell(welt):
     assert welt.modell_aufrufe() == []
 
 
-@pytest.mark.parametrize("meldung", ["utf8", "ascii", "defekt"])
+@pytest.mark.parametrize("meldung", ["utf8", "ascii", "defekt", "grund_defekt", "melden_defekt"])
 @pytest.mark.parametrize("entscheid", ["wecken", "ablegen"])
 def test_anhang_geht_nicht_ans_modell(welt, capsys, meldung, entscheid):
     kopf = "Übergabe von ticket-9 (rechner) an ticket-3119: Stand — kurz\n\nStand ticket-9"
@@ -247,6 +247,12 @@ def test_anhang_geht_nicht_ans_modell(welt, capsys, meldung, entscheid):
     import modellkarte
     import weck_weiche
     roh = io.BytesIO()
+    def kaputt(*a, **kw):
+        raise ValueError("Grund-Zeile defekt")
+    if meldung == "grund_defekt":
+        welt.mp.setattr(modellkarte, "wahl_grund", kaputt)
+    elif meldung == "melden_defekt":
+        welt.mp.setattr(weck_weiche, "_melde", kaputt)
     if meldung == "ascii":
         strom = io.TextIOWrapper(roh, encoding="ascii", errors="backslashreplace")
         welt.mp.setattr(weck_weiche.sys, "stderr", strom)
@@ -267,8 +273,9 @@ def test_anhang_geht_nicht_ans_modell(welt, capsys, meldung, entscheid):
     assert aufruf["cwd_inhalt"] == []
     argv = aufruf["argv"]
     assert argv[:5] == ["-p", "--model", "claude-haiku-5-5", "--tools", ""]
-    grund = modellkarte.wahl_grund("klassifikator", "claude", weck_weiche.MODELL,
-        "claude:anthropic", None, freigabe="Weck-Weiche", platz=1, gesamt=1, ausgeschlossen=())
+    grund = ("" if meldung == "grund_defekt" else modellkarte.wahl_grund(
+        "klassifikator", "claude", weck_weiche.MODELL,
+        "claude:anthropic", None, freigabe="Weck-Weiche", platz=1, gesamt=1, ausgeschlossen=()))
     if meldung == "ascii":
         strom.flush()
         assert roh.getvalue().decode("utf-8").splitlines() == [grund]

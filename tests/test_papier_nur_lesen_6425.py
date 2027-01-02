@@ -23,6 +23,11 @@ from hooks.checks import mainfolder as mf
 @pytest.fixture
 def lauf(tmp_path, monkeypatch):
     monkeypatch.delenv("KS_FAKE_CLI", raising=False)
+    import modellkarte
+    # Nur die Karten-Systemgrenze kennt den synthetischen Testnamen;
+    # die gepruefte Papier-/Werkzeug-Sperre bleibt der echte Adapter-Code.
+    monkeypatch.setattr(modellkarte, "kategorie_quelle", lambda: {
+        ("claude", "probe"): {"freigabe": {"bau", "pruefung", "routing", "code-review"}}})
     monkeypatch.delenv("KS_SPUREN_AN", raising=False)
     monkeypatch.setenv("KS_VERTEILER", "0")
     monkeypatch.chdir(tmp_path)
@@ -95,7 +100,7 @@ def test_claude_keine_leseregel_sonst(lauf, fall):
     run, w = lauf
     extra = {}
     if fall == "rolle":
-        extra["lauf_rolle"] = "router"
+        extra["lauf_rolle"] = "worker"
     elif fall == "gleich":
         w.papier_root = w.workspace_root
     elif fall == "unterhalb":

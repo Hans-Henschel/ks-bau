@@ -732,6 +732,7 @@ class TestErgebnisFelder(TraceHuelleBasis):
             "returncode": 0, "abbruch_grund": None})
         args = self.args()
         args.prompt_file = str(Path(__file__).parent / "gibt-es-nicht-4711.md")
+        args.model = "opencode-go/glm-5.3-flash"  # Freigabe vor dem geprueften Prompt-Rueckweg.
         rc = cli_adapter.cmd_run(args)
         self.assertEqual(rc, cli_adapter.EX_RUN_ERROR)
         self.assertEqual(cli_adapter._LETZTER_LAUF, {},
@@ -1580,7 +1581,7 @@ class TestB2AgyRolleLabel(unittest.TestCase):
         return code, captured.get("argv", [])
 
     def test_agy_startet_und_argv_traegt_keine_rolle(self):
-        code, argv = self._argv_und_exit("agy", "gemini-3.6-flash-low", "ks-pruefer")
+        code, argv = self._argv_und_exit("agy", "agy/gemini-4-neon-medium", "ks-pruefer")
         self.assertEqual(code, cli_adapter.EX_OK,
                          "agy mit --rolle darf NICHT als EX_USAGE abprallen")
         self.assertNotIn("--rolle", argv,

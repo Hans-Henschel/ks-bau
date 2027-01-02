@@ -105,8 +105,8 @@ def test_adapter_treue_falsche_papierzahl_vor_spawn(tmp_path, monkeypatch, capsy
         ordner.mkdir()
         papiere.extend(["--papier-datei", str(_prompt(ordner))])
     assert cli_adapter.main([
-        "run", "--cli", "claude", "--model", "m", "--prompt-file",
-        str(_prompt(tmp_path)), "--pruef-art", "treue", *papiere,
+        "run", "--cli", "claude", "--model", "claude-sonnet-5-6", "--prompt-file",
+        str(_prompt(tmp_path)), "--lauf-rolle", "treue", "--pruef-art", "treue", *papiere,
     ]) == cli_adapter.EX_USAGE
     assert "genau zwei" in capsys.readouterr().err
 
@@ -146,7 +146,13 @@ def test_gegencheck_reicht_plan_bis_zum_adapter(monkeypatch, tmp_path):
     assert gesehen == ["plan", "plan"]
 
 
-def test_run_adapter_reicht_pruef_art_in_adapter_argv(tmp_path):
+@pytest.mark.parametrize(("modell", "gemeldet", "exit_code"), [
+    ("m", "m", 0),
+    ("sonnet", "claude-sonnet-5-6", 0),
+    ("sonnet", "claude-opus-5-6", 1),
+    ("claude-sonnet-5-6", "claude-opus-5-6", 1),
+])
+def test_run_adapter_reicht_pruef_art_in_adapter_argv(tmp_path, modell, gemeldet, exit_code):
     gesehen = {}
 
     class Fertig:
@@ -156,6 +162,7 @@ def test_run_adapter_reicht_pruef_art_in_adapter_argv(tmp_path):
                 "returncode": 0,
                 "stdout": "VERDIKT: GO",
                 "stderr": "",
+                "model": gemeldet,
             }))
             self.stderr = io.StringIO("")
             self.returncode = 0
@@ -172,15 +179,20 @@ def test_run_adapter_reicht_pruef_art_in_adapter_argv(tmp_path):
 
     res = gegencheck.run_adapter(
         "claude",
-        "m",
+        modell,
         _prompt(tmp_path),
         5,
         popen_fn=fake_popen,
         pruef_art="plan",
     )
 
-    assert res["adapter_exit"] == 0
+    assert res["adapter_exit"] == exit_code
+    assert _argv_paar(gesehen["argv"], "--model") == (
+        "claude-sonnet-5-6" if modell == "sonnet" else modell)
+    if exit_code:
+        assert "Adapter-Modell weicht ab" in res["error"]
     assert _argv_paar(gesehen["argv"], "--pruef-art") == "plan"
+    assert "--freigabe-ausnahme" not in gesehen["argv"], "gegencheck oeffnet nie eine Ausnahme"
 
 
 def test_gegencheck_ohne_pruef_art_exit_1_nicht_2(tmp_path):

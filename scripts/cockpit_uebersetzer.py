@@ -427,6 +427,8 @@ def _lauf(ziel, args, zeile):
                     "--claude-setting-sources", "project", "--workspace-root", str(leer),
                     "--control-root", str(leer), "--lauf-rolle", "worker",
                     "--prompt-fassung", kurz.PROMPT_FASSUNG, "--prompt-file", str(prompt_pfad)]
+            from modellkarte import ausnahme_argumente
+            argv += ausnahme_argumente("worker", "claude", kurz.MODELL, "Cockpit-Kurzfassung")
             if not probe and zeile["aufrufe"] == 0:
                 # #5209 Runde 3: vor dem ersten Versand dauerhaft vormerken.
                 # Abbruch/Schreibfehler hinterlassen die Pause; erst nach allen

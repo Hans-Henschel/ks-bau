@@ -760,6 +760,9 @@ def test_papier_opencode_profil_no_vcs_motorpfad(tmp_path):
 
 def test_claude_treue_profil_startet_bis_prozessgrenze(monkeypatch, tmp_path):
     import cli_adapter as ca
+    import modellkarte
+    monkeypatch.setattr(modellkarte, "kategorie_quelle", lambda: {
+        ("claude", "fixture"): {"freigabe": {"pruefung"}}})
     source = tmp_path / "control"
     (source / ".claude").mkdir(parents=True)
     (source / ".mcp.json").write_text('{"mcpServers": {}}', encoding="utf-8")
@@ -809,7 +812,7 @@ def test_claude_treue_profil_startet_bis_prozessgrenze(monkeypatch, tmp_path):
 
     monkeypatch.setattr(ca.subprocess, "Popen", branch_run)
     args = types.SimpleNamespace(cli="claude", model="fixture", prompt_file=str(prompt),
-        effort=None, timeout=0, pruef_art="treue", papier_datei=[str(a), str(b)],
+        effort=None, timeout=0, lauf_rolle="treue", pruef_art="treue", papier_datei=[str(a), str(b)],
         workspace_root=str(job), control_root=str(job))
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -6758,6 +6761,12 @@ def test_e0_export_adapter_argumente_und_aufraeumen(monkeypatch, tmp_path):
 @pytest.mark.parametrize("mehrere", [False, True])
 def test_e0_opencode_overlay_bis_spawn(monkeypatch, tmp_path, pruef_art, mehrere):
     import cli_adapter as ca
+    import modellkarte
+    # Auch die Gegenfaelle erreichen den Plattform-Riegel statt schon am
+    # neuen Freigabe-Riegel fuer den synthetischen Modellnamen zu scheitern.
+    monkeypatch.setattr(modellkarte, "kategorie_quelle", lambda: {
+        (cli, "fixture"): {"freigabe": {"pruefung"}}
+        for cli in ("opencode", "claude", "pi", "agy")})
     job = tmp_path / "job"
     job.mkdir()
     stand = job / "stand"
@@ -6792,7 +6801,7 @@ def test_e0_opencode_overlay_bis_spawn(monkeypatch, tmp_path, pruef_art, mehrere
 
     monkeypatch.setattr(ca, "_spawn", spawn)
     args = types.SimpleNamespace(cli="opencode", model="fixture", prompt_file=str(p),
-        effort=None, timeout=0, pruef_art=pruef_art, papier_datei=[str(p)],
+        effort=None, timeout=0, lauf_rolle=pruef_art, pruef_art=pruef_art, papier_datei=[str(p)],
         workspace_root=str(job), control_root=str(job), stand_ordner=stand, rolle="ks-pruefer")
     out = io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):

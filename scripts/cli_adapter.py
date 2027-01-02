@@ -440,7 +440,7 @@ Ziel um einen fehlenden Spuren-Pfad ergaenzt; abschliessende Schraegstriche
 im Pfad werden entfernt, Abfrage und Fragment bleiben erhalten."""
 
 TRACE_METADATA_FELDER = (
-    "cli", "model", "rolle", "wahl_grund",
+    "cli", "model", "rolle", "wahl_grund", "freigabe_ausnahme",
     "set_id", "welle_id", "anlass", "pruef_art",
     "pruefung_id", "pruef_runde", "pruef_platz", "pruef_versuch",
     "prompt_fassung",
@@ -804,7 +804,7 @@ def _trace_felder(args, *, mit_kontingent=True):
     if rolle:
         felder["rolle"] = rolle
     for name in (
-        "effort", "wahl_grund", "pruefung_id", "pruef_runde", "pruef_platz",
+        "effort", "wahl_grund", "freigabe_ausnahme", "pruefung_id", "pruef_runde", "pruef_platz",
         "pruef_versuch", "prompt_fassung",
         "verbrauch_von", "verbrauch_bis", "verbrauch_nachrichten", "verbrauch_unlesbar",
     ):
@@ -6295,6 +6295,31 @@ def _papier_nur_lesen(args, w):
 
 
 def cmd_run(args):
+    # W-MW-4f: vor Transport und jedem Modellstart, lokal wie auf dem Worker.
+    _LETZTER_LAUF.clear()
+    if not os.environ.get("KS_FAKE_CLI"):
+        import modellkarte
+        rolle = getattr(args, "lauf_rolle", None)
+        if rolle is None:
+            rolle = "helfer" if getattr(args, "helfer_lauf", False) else "bauer"
+        ausnahme = getattr(args, "freigabe_ausnahme", None)
+        try:
+            urteil = modellkarte.darf_starten(
+                rolle, args.cli, args.model,
+                claude_code_review=getattr(args, "claude_code_review", False),
+                freigabe_ausnahme=ausnahme)
+        except (modellkarte.ModellkarteError, OSError, UnicodeError) as exc:
+            sys.stderr.write(f"FEHLER (Freigabe-Riegel): Rolle {rolle}, Modell "
+                             f"{args.cli}/{args.model}: Modellkarte unlesbar: {exc}; "
+                             "freigegebene Modelle nicht bestimmbar; kein Start.\n")
+            return EX_USAGE
+        if not urteil.erlaubt:
+            sys.stderr.write("FEHLER (Freigabe-Riegel): " + urteil.meldung
+                             + "; Aufgabe mit --lauf-rolle angeben; kein Start.\n")
+            return EX_USAGE
+        args.model = urteil.model
+        if ausnahme is not None:
+            sys.stderr.write("FREIGABE-AUSNAHME: " + urteil.meldung + "\n")
     import verteiler
     verteiler_an = verteiler.aktiv()
     pruef_art = getattr(args, "pruef_art", None)
@@ -7583,6 +7608,8 @@ def main(argv=None):
                           "--cli opencode/pi; unbekannter Name = Exit 2 (fail-closed, "
                          "kein stiller Rueckfall auf die Standard-Rolle). Bei "
                          "--cli agy/claude nur Mitschrift-Feld (kein Start-Schalter).")
+    pr.add_argument("--freigabe-ausnahme", default=None, metavar="GRUND",
+                    help="Nicht-leerer Pflicht-Grund fuer eine laute Freigabe-Ausnahme; nie in Pruef-Rollen.")
     pr.add_argument("--wahl-grund", default=None,
                     help="Freiwilliger Grund der Modellwahl fuer die Lauf-Spur.")
     pr.add_argument("--lauf-rolle", default=None, choices=TRACE_LAUF_ROLLEN,

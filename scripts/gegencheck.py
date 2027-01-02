@@ -2980,6 +2980,11 @@ def run_adapter(cli, model, prompt_file, timeout, effort=None, popen_fn=None,
     """
     if werkstueck_ordner is not None and (blind_ordner is not None or papier_ordner is not None):
         raise ValueError("Werkstueck- und Blind-/Papierordner schliessen sich aus")
+    # 4f: Der Adapter startet den vollen Claude-Namen. Vor dem Senden festhalten,
+    # damit der strenge Envelope-Vergleich einen Alias nicht fuer Kartendrift haelt.
+    if cli == "claude":
+        from modellkarte import agent_alias
+        model = agent_alias(model)
     argv = [sys.executable, str(_CLI_ADAPTER), "run",
             "--cli", cli, "--model", model,
             "--prompt-file", str(prompt_file),
