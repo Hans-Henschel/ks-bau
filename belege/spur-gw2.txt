@@ -242,3 +242,7 @@
 02:33:21 10224 > tests/test_verteiler.py::test_aenderung_in_derselben_sekunde_reist_mit[packen]
 02:33:27 10224 < tests/test_verteiler.py::test_aenderung_in_derselben_sekunde_reist_mit[packen]
 02:33:27 10224 > tests/test_verteiler.py::test_aenderung_in_derselben_sekunde_reist_mit[worker]
+02:33:33 10224 < tests/test_verteiler.py::test_aenderung_in_derselben_sekunde_reist_mit[worker]
+02:33:33 10224 > tests/test_verteiler.py::test_unveraenderte_dateien_werden_nicht_gelesen
+02:33:38 10224 < tests/test_verteiler.py::test_unveraenderte_dateien_werden_nicht_gelesen
+02:33:38 10224 > tests/test_verteiler.py::test_aenderung_am_unveraenderten_bestand_ist_konflikt

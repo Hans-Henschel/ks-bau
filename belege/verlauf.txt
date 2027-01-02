@@ -117,3 +117,5 @@
    weg (4920, 796, 'WmiPrvSE.exe', 'running', 16, 0, 7)
    weg (10220, 944, 'svchost.exe', 'running', 9, 0, 3)
    weg (6896, 796, 'WmiPrvSE.exe', 'running', 19, 0, 6)
+02:33:38 cpu=99.1 frei_mb=12759 swap%=9.3 n=161 runner={'Runner.Worker.exe': (1768, 'running', 3), 'Runner.Listener.exe': (2664, 'running', 1)}
+   weg (1712, 796, 'RuntimeBroker.exe', 'running', 11, 0, 7)
