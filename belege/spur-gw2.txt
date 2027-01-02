@@ -88,3 +88,7 @@
 01:01:57 6104 > tests/test_verteiler.py::test_unveraenderter_crlf_checkout_ist_kein_konflikt
 01:02:02 6104 < tests/test_verteiler.py::test_unveraenderter_crlf_checkout_ist_kein_konflikt
 01:02:02 6104 > tests/test_verteiler.py::test_ps1_behaelt_crlf_in_der_kopie
+01:02:08 6104 < tests/test_verteiler.py::test_ps1_behaelt_crlf_in_der_kopie
+01:02:08 6104 > tests/test_verteiler.py::test_zwei_gleichzeitige_packvorgaenge
+01:02:12 6104 < tests/test_verteiler.py::test_zwei_gleichzeitige_packvorgaenge
+01:02:12 6104 > tests/test_verteiler.py::test_packen_frischt_den_echten_index_nicht_auf[True]
