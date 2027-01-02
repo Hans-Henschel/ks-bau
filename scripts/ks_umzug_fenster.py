@@ -48,6 +48,10 @@ MELDE_S = 20
 # 15 | Auftrag P-B'8-9 Runde 4 | so viele letzte Zeilen eines gescheiterten Befehls stehen auf dem
 # Schirm; alle stehen im Protokoll.
 FEHLER_ZEILEN = 15
+# 5 und die Arten | Auftrag P-B'8-9 Runde 5 | scheitert `umbenennen` ohne "Grund:"-Zeile, stehen so viele
+# letzte Zeilen auf dem Schirm, ohne seine eigenen Befehle und Merkzettel.
+UMZUG_ZEILEN = 5
+UMZUG_STUMM = ("weiter:", "zurueck:", "Aussen-Handgriff:", "Hinweis")
 SHELLS = ("cmd.exe", "powershell.exe", "pwsh.exe", "bash.exe")
 _TICKET = re.compile(r"(?:worktrees|ks-bau|kalter-stern)/(\d+)(?![\w.-])")
 _HALTER = re.compile(r"^(?:Prozess haelt |Befehlszeile nennt ).*\bPID (\d+)")
@@ -135,7 +139,7 @@ class Naht:
             text = ausgabe.read().decode("utf-8", errors="replace")
         merke(text)
         if abgebrochen:
-            raise KeyboardInterrupt
+            raise KeyboardInterrupt(p.returncode)
         return p.returncode, text
 
 
@@ -160,6 +164,15 @@ def _satz(grund):
     return "%s (%s)" % (was, grund)
 
 
+def _grundzeile(zeile):
+    """Eine "Grund:"-Zeile von `umbenennen`; nennt sie ein Ticket oder ein Programm, mit dem Satz aus Schritt 1."""
+    grund = zeile.partition(": Grund: ")[2]
+    if (_TICKET.search(grund.replace("\\", "/")) or _HALTER.search(grund)
+            or grund.startswith("erreichbare Sitzung")):
+        return "Grund: %s" % _satz(grund)
+    return zeile
+
+
 class Fenster:
     def __init__(self, naht, zurueck):
         self.n, self.zurueck = naht, zurueck
@@ -171,6 +184,7 @@ class Fenster:
         self.protokoll = sm.Protokoll(str(sicherung / "umzug_fenster.log"))
         self.vor = None
         self.herz = "unverändert"           # Ergebnis fuer die Schlussmeldung; "an" nur nach Exit 0
+        self.codex_offen = None             # Warnung am Ende, wenn Schritt 7 gescheitert ist
 
     def sag(self, text):
         self.protokoll.zeile(text)
@@ -207,15 +221,20 @@ class Fenster:
 
     def lauf(self, argv):
         """(Exit, Ausgabe) eines Befehls. Die Ausgabe steht im Protokoll; nur wenn er scheitert, stehen
-        ihre letzten Zeilen auch auf dem Schirm."""
+        ihre letzten Zeilen (bei `umbenennen` die Gruende) auch auf dem Schirm."""
         def merke(text):
             for zeile in text.splitlines():
                 self.protokoll.zeile("    " + zeile)
 
         rc, text = self.n.kind(argv, self.sag, merke)
         if rc != 0:
-            self.sag("Ein Befehl ist gescheitert. Seine letzten Zeilen:")
-            for zeile in text.splitlines()[-FEHLER_ZEILEN:]:
+            self.sag("Ein Befehl ist gescheitert. Das steht dazu:")
+            zeilen = text.splitlines()
+            letzte = zeilen[-FEHLER_ZEILEN:]
+            if "umbenennen" in argv:
+                letzte = ([_grundzeile(z) for z in zeilen if ": Grund: " in z]
+                          or [z for z in zeilen if not z.startswith(UMZUG_STUMM)][-UMZUG_ZEILEN:])
+            for zeile in letzte:
                 sm.sag("    " + zeile)          # steht schon im Protokoll
             self.sag("Alles steht im Protokoll: %s" % self.protokoll.pfad)
         return rc, text
@@ -255,7 +274,9 @@ class Fenster:
                        % (aufgabe, "einschalten" if an else "ausschalten", fehl[:200]))
 
     def eigene_pids(self):
-        """Herzschlag (samt Nachzug und Terminal) und Sammler: sie haelt das Skript selbst an."""
+        """Herzschlag (samt Nachzug und Terminal) und Sammler: sie haelt das Skript selbst an. Ohne
+        Windows-Aufgabe kennt es das Terminal nicht und kann es nicht schliessen: dann zaehlt es als Hindernis."""
+        mit_aufgabe = self.herzschlag()[1] is not None
         pids = set(self.sammler())
         eintraege = {pid: (name, eltern) for pid, name, eltern in self.n.prozesse()}
         for pid, _, befehl in self.n.aussen.prozesse()[0]:
@@ -263,7 +284,7 @@ class Fenster:
                 continue
             pids.add(pid)
             eltern = eintraege.get(pid, ("", None))[1]
-            while eltern in eintraege and eintraege[eltern][0] in SHELLS and eltern not in pids:
+            while mit_aufgabe and eltern in eintraege and eintraege[eltern][0] in SHELLS and eltern not in pids:
                 pids.add(eltern)
                 eltern = eintraege[eltern][1]
         return pids
@@ -302,7 +323,7 @@ class Fenster:
             u = self.umzug(projekt)
             # Der Schalter sagt nur, wo NEUE Ticket-Ordner entstehen: der Rueckweg braucht ihn nicht. Bei
             # halbem Umzug ist er nicht verlaesslich messbar; `umziehen` verlangt danach "neu".
-            halb = u.journal is not None and u.journal["nach"] == "neu" and not u.fertig
+            halb = u.journal is not None and sm.umzug_halb(projekt, u.journal["nach"])
             wort = "neu" if self.zurueck or halb else self.n.lage(projekt)
             if wort != "neu":
                 liste.append('Der Schalter für neue Ticket-Ordner von %s steht auf "%s" statt "neu". Zuerst '
@@ -353,12 +374,12 @@ class Fenster:
             sm.schreib_json(str(self.vorzustand_datei), stand, "umzug_fenster")
         self.vor = self.vorzustand()
 
-    def herzschlag_aus(self):
+    def herzschlag_aus(self, kopf="Schritt 3: Ich schalte den Herzschlag aus und warte, bis er fertig ist."):
         werkzeug, xml = self.herzschlag()
         if xml is None and not werkzeug.herzschlag_prozesse()[0]:
             self.sag("Schritt 3: Auf diesem Rechner gibt es keinen Herzschlag. Übersprungen.")
             return
-        self.sag("Schritt 3: Ich schalte den Herzschlag aus und warte, bis er fertig ist.")
+        self.sag(kopf)
         self.geaendert = True
         self.herz = "nicht bestätigt"
         if xml is not None:
@@ -420,7 +441,8 @@ class Fenster:
 
     def herzschlag_an(self):
         """Umgestellt wird nur, was vorher lief (Aufgabe an, Sperre frei); "an" heisst nur Exit 0 von
-        `herzschlag_umstellen.py`. Jeder andere Vorzustand wird nur wiederhergestellt."""
+        `herzschlag_umstellen.py`, auch wenn dabei Strg+C kam; sonst geht er wieder ganz aus. Jeder andere
+        Vorzustand wird nur wiederhergestellt."""
         aufgabe, gesperrt = self.vor["aufgabe"], self.vor["gesperrt"]
         if aufgabe == "keine" and not self.vor["laeuft"]:
             self.sag("Schritt 8: Auf diesem Rechner gibt es keinen Herzschlag. Übersprungen.")
@@ -434,16 +456,21 @@ class Fenster:
                   "Die Sperre des Herzschlags ließ sich nicht zurückstellen. Nicht bestätigt.")
         if umstellen:
             self.schalte(hu.AUFGABE, True)
-            fertig = False
+            rc = None
             try:
-                self.muss(self.skript("herzschlag_umstellen.py"), "Der Herzschlag ist nicht bestätigt.")
-                fertig = True
+                rc = self.lauf(self.skript("herzschlag_umstellen.py"))[0]
+            except KeyboardInterrupt as exc:        # `kind` nennt den Exit des zu Ende gelaufenen Befehls
+                rc = exc.args[0] if exc.args else None
+                raise
             finally:
-                if not fertig:
-                    self.schalte(hu.AUFGABE, False)
-                    self.herz = ("AUS (die Windows-Aufgabe ist jetzt ausgeschaltet; was die Zeilen darüber zu "
-                                 "ihr sagen, ist überholt)")
-            self.herz = "an"
+                if rc == 0:
+                    self.herz = "an"
+                else:
+                    self.herzschlag_aus("Der Herzschlag ist nicht bestätigt. Ich schalte ihn wieder aus.")
+                    self.herz = ("AUS (Windows-Aufgabe ausgeschaltet, Sperre gesetzt; was die Zeilen darüber dazu "
+                                 "sagen, ist überholt)")
+            if rc != 0:
+                raise Halt("Der Herzschlag ist nicht bestätigt.")
             return
         if aufgabe != "keine":
             self.schalte(hu.AUFGABE, aufgabe == "an")
@@ -494,14 +521,20 @@ class Fenster:
         self.herzschlag_aus()
         self.sammler_aus()
         self.umziehen()
-        self.codex_haken()
+        try:                                # Herzschlag und Dienste haengen nicht an Codex
+            self.codex_haken()
+        except Halt as exc:
+            self.sag("%s Ich mache mit den übrigen Schritten weiter." % exc)
+            self.codex_offen = ('ACHTUNG: Codex noch NICHT starten. Zuerst diesen Befehl eingeben (fehlt das Recht: '
+                                'in einem Fenster "Als Administrator ausführen"): python "%s" --schreiben'
+                                % self.skript("codex_haken_einrichten.py")[1])
         self.herzschlag_an()
         self.dienste()
-        self.sag("Schritt 10: Fertig. Öffne als Erstes #4611.")
+        self.sag("Schritt 10: Fertig%s. Öffne als Erstes #4611." % (", bis auf Codex" if self.codex_offen else ""))
         # Nach ganzem Lauf nimmt der naechste neu auf; die alte Datei bleibt mit Zeitstempel liegen.
         self.vorzustand_datei.rename(self.vorzustand_datei.with_name(
             "umzug_fenster_%s.json" % datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")))
-        return 0
+        return 1 if self.codex_offen else 0
 
     def befehl(self, zurueck):
         return 'python "%s"%s' % (Path(self.n.skripte) / "ks_umzug_fenster.py", " --zurueck" if zurueck else "")
@@ -556,6 +589,8 @@ def main(argv=None, naht=None) -> int:
         f.halt_melden("Unerwarteter Fehler. Bitte in der Sitzung melden (%s: %s)." % (type(exc).__name__, exc))
     finally:
         f.sag(f.zustand())
+        if f.codex_offen:
+            f.sag(f.codex_offen)
     return 1 if f.geaendert else 2
 
 

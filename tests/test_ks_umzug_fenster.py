@@ -122,6 +122,7 @@ class Rechner:
         # Der Schalter haengt nicht am Ort der Grundkopie: ohne Vorgabe steht er immer auf "neu".
         self.schalter = {}              # Projekt -> Wort in Schritt 1
         self.schalter_danach = {}       # Projekt -> Wort von `pruefen`
+        self.strg_c = set()             # Skript, waehrend dessen Strg+C kam (es endet mit Exit 0)
 
     def cwd(self):
         return str(self.welt.ort)
@@ -162,6 +163,11 @@ class Rechner:
         name = skript.stem
         projekt = args[args.index("--projekt") + 1] if "--projekt" in args else None
         self.folge.append(" ".join(x for x in (name, projekt or (args[0] if args else "")) if x))
+        if name == "herzschlag_umstellen":          # die Schleife startet auch ohne Bestaetigung
+            self.aussen.prozesse_da.append((HERZ_PID, 1, 'python.exe "%s" schleife'
+                                            % skript.with_name("herzschlag_dauer.py")))
+        if name in self.strg_c:
+            raise KeyboardInterrupt(0)
         if any(name == s and (w is None or w in args) for s, w in self.rot):
             return 1, ""
         if name == "ks_struktur_migration" and args[0] == "umbenennen":
@@ -218,6 +224,13 @@ def test_offener_chat_wird_genannt_und_nichts_geaendert(umgebung, capsys):
     assert uf.main([], naht=r) == 2
     assert len(r.fragen) == 1 and not r.folge
 
+    # Ohne Windows-Aufgabe kann niemand das Terminal des Herzschlags schliessen: es steht in der Liste.
+    r.aussen.vorhanden, r.fragen = False, []
+    capsys.readouterr()
+    assert uf.main([], naht=r) == 2
+    aus = capsys.readouterr().out
+    assert str(SHELL_PID) in aus and str(HERZ_PID) not in aus and not r.fragen
+
 
 @pytest.mark.parametrize("antwort", ["nein", "", "j"])
 def test_ohne_ja_bleibt_alles_wie_es_war(umgebung, antwort):
@@ -242,6 +255,15 @@ def test_zweiter_start_nach_abbruch_setzt_fort(umgebung, monkeypatch, capsys):
     assert [z.endswith("--zurueck") for z in befehle] == [False, True]
     vorzustand = sicherung(umgebung, "umzug_fenster.json").read_text(encoding="utf-8")
     liste = sicherung(umgebung, "orca_vor_umzug.json").read_text(encoding="utf-8")
+
+    # Auch ein halber Rueckweg haelt in Schritt 1 nicht am Schalter an: es kommt bis zur Rueckfrage.
+    r.rot, r.antworten, r.fragen = set(), ["nein"], []
+    r.schalter = {"kalter-stern": "nicht messbar"}
+    zurueck_halb = {"nach": "alt", "schritte": {"ordner": "geplant"}, "baeume_offen": False}
+    with monkeypatch.context() as m:
+        m.setattr(uf.sm, "lies_journal", lambda projekt: zurueck_halb if projekt == "kalter-stern" else None)
+        assert uf.main([], naht=r) == 2
+    assert len(r.fragen) == 1
 
     # `pruefen` endet mit Exit 0, nennt aber das falsche Wort: das haelt an.
     r.rot, r.antworten, r.liste, r.kinder = set(), ["ja"], ["spaetere Liste"], []
@@ -375,6 +397,7 @@ def test_schlussmeldung_nennt_nur_bestaetigten_herzschlag(umgebung, capsys):
     assert uf.main([], naht=r) == 1
     assert capsys.readouterr().out.splitlines()[-1].startswith("Herzschlag: AUS")
     assert not r.aussen.aktiv                   # zeigte sonst auf den verschwundenen Ordner
+    assert r.sperre and not r.aussen.prozesse_da    # "AUS" heisst: auch die gestartete Schleife ist weg
 
     # Ein zweiter Start ohne "ja": die Schlussmeldung nennt den offenen Lauf samt Befehl zum Weiterfuehren.
     r.rot, r.antworten = set(), ["nein"]
@@ -385,6 +408,26 @@ def test_schlussmeldung_nennt_nur_bestaetigten_herzschlag(umgebung, capsys):
     assert uf.main([], naht=r) == 0
     assert capsys.readouterr().out.splitlines()[-1].startswith("Herzschlag: an.")
     assert r.aussen.aktiv
+
+    # Strg+C waehrend eines Umstellens, das mit Exit 0 endet: angehalten, aber der Herzschlag bleibt an.
+    r.strg_c, r.antworten = {"herzschlag_umstellen"}, ["ja"]
+    assert uf.main([], naht=r) == 1
+    assert capsys.readouterr().out.splitlines()[-1].startswith("Herzschlag: an.")
+    assert r.aussen.aktiv and not r.sperre and r.aussen.prozesse_da
+
+
+def test_gescheiterter_codex_schritt_laesst_herzschlag_und_dienste_nicht_aus(umgebung, capsys):
+    lege_an(umgebung)
+    r = Rechner(umgebung)
+    r.rot = {("codex_haken_einrichten", None)}
+
+    assert uf.main([], naht=r) == 1
+    assert r.aussen.aktiv and not r.sperre and r.sammler_da
+    assert r.gelaufen("herzschlag_umstellen") and r.gelaufen("link_fuer_hans")
+    assert not sicherung(umgebung, "umzug_fenster.json").exists()
+    letzte = capsys.readouterr().out.splitlines()[-1]           # der eine Befehl steht ganz am Ende
+    assert str(orte(umgebung)["ks-bau"][1] / "scripts" / "codex_haken_einrichten.py") in letzte
+    assert "--schreiben" in letzte
 
 
 @pytest.mark.timeout(60)                        # haengt `kind`, endet der Lauf rot statt nie
@@ -422,3 +465,36 @@ def test_befehlsausgabe_steht_im_protokoll_und_nur_bei_fehlern_am_schirm(umgebun
 
     protokoll = Path(f.protokoll.pfad).read_text(encoding="utf-8")
     assert all(protokoll.count(zeile) == 2 for zeile in alle)       # je Lauf genau einmal
+
+    # `umbenennen`: am Schirm nur die Gruende, sonst die letzten Zeilen ohne seine Befehle und Merkzettel.
+    abbruch = umgebung.ort / "abbruch.py"
+    abbruch.write_text("import sys\nprint(sys.argv[2])\nsys.exit(2)\n", encoding="utf-8")
+    stumm = ["Aussen-Handgriff: a", "Hinweis: b", "weiter:  c", "zurueck: d"]
+
+    def umbenennen(zeilen):
+        f.lauf([sys.executable, str(abbruch), "umbenennen", "\n".join(zeilen)])
+        return capsys.readouterr().out
+
+    aus = umbenennen(["zeile-%d" % i for i in range(7)] + stumm)
+    assert [z.strip() for z in aus.splitlines() if z.strip().startswith("zeile-")] == [
+        "zeile-%d" % i for i in range(2, 7)]
+    assert not any(z in aus for z in stumm)
+    aus = umbenennen(["zeile-0", "ks-bau: Grund: anderes",
+                      "ks-bau: Grund: erreichbare Sitzung s1 in %s" % (umgebung.dach / "4611"), *stumm])
+    assert "anderes" in aus and "#4611" in aus and "zeile-0" not in aus
+    assert not any(z in aus for z in stumm)
+    assert all(z in Path(f.protokoll.pfad).read_text(encoding="utf-8") for z in stumm)
+
+    # Strg+C: der Befehl laeuft zu Ende, der Abbruch nennt seinen Exit.
+    echt, einmal = uf.subprocess.Popen.wait, [True]
+
+    def wait(p, timeout=None):
+        if einmal:
+            einmal.pop()
+            raise KeyboardInterrupt
+        return echt(p, timeout)
+
+    monkeypatch.setattr(uf.subprocess.Popen, "wait", wait)
+    with pytest.raises(KeyboardInterrupt) as ende:
+        f.n.kind([sys.executable, str(programm), "0"], lambda text: None, lambda text: None)
+    assert ende.value.args == (0,)
