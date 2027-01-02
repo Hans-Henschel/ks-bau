@@ -63,3 +63,5 @@
    weg (872, 2564, 'default-browser-agent.exe', 'running', 7, 0, 4)
    weg (7964, 720, 'smartscreen.exe', 'running', 13, 0, 4)
    weg (5752, 7720, 'crashhelper.exe', 'running', 10, 0, 5)
+01:00:34 cpu=98.8 frei_mb=13160 swap%=0.0 n=162 runner={'Runner.Worker.exe': (2636, 'running', 5), 'Runner.Listener.exe': (8952, 'running', 1)}
+   weg (1028, 10196, 'python.exe', 'running', 12, 0, 3)
