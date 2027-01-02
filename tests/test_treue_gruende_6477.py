@@ -92,6 +92,8 @@ def _pruefe_wahl(monkeypatch, welt, capsys, override, kandidaten=None):
     monkeypatch.setattr(pr, "lies_sperren", lambda *a, **kw: {})
     zugaenge = kandidaten or (lambda: _paare([A, B, C]))
     monkeypatch.setattr(gc, "zugangsliste", lambda fn=None: zugaenge())
+    # #6477: agy ist zugelassen; als "nicht zugelassenes Programm" dient die gekuerzte Liste.
+    monkeypatch.setattr(gc, "TREUE_CLIS", tuple(c for c in gc.TREUE_CLIS if c != "agy"))
     # Ersetzt nur die Versions-Probe installierter Programme.
     monkeypatch.setattr(gc, "treue_faehig",
                         lambda cli, *a: (cli in gc.TREUE_CLIS, "Test-Probe"))

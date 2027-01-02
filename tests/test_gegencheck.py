@@ -6526,13 +6526,19 @@ def test_pruefung_freigabe_nur_in_treue_clis(tmp_path):
 
 
 def test_3126_treue_wahl_schliesst_nicht_treue_cli_aus(monkeypatch, tmp_path):
-    """Ein Modell mit `pruefung` auf einer CLI ausserhalb `TREUE_CLIS` (agy/Neon)
-    wird nie als Treue-Pruefer gewaehlt — auch ohne Beleg-Sperre und ohne cli_filter."""
+    """Ein Modell mit `pruefung` auf einer CLI ausserhalb `TREUE_CLIS` wird nie als
+    Treue-Pruefer gewaehlt — auch ohne Beleg-Sperre und ohne cli_filter.
+
+    #6477: agy ist seit der Zulassung in `TREUE_CLIS`; die Aussage wird deshalb mit
+    gekuerzter Liste (ohne agy) geprueft."""
     import modellkarte
     import cli_adapter as ca
 
     _treue_naehte(monkeypatch, "1.19.6")
     neon = ("agy", "agy/gemini-4-neon-medium")
+    ohne_agy = tuple(c for c in ca.TREUE_CLIS if c != "agy")
+    monkeypatch.setattr(ca, "TREUE_CLIS", ohne_agy)
+    monkeypatch.setattr(gc, "TREUE_CLIS", ohne_agy)
     assert neon[0] not in ca.TREUE_CLIS
     karte = modellkarte.kategorie_quelle()
     assert "pruefung" in karte[neon]["freigabe"]

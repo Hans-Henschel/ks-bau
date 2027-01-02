@@ -131,6 +131,23 @@ Vorhandenes. `loaded <n> named hooks` zählt die Haken aus `~/.gemini/config/hoo
   Shell-Befehle (Skriptdatei, zusammengesetzter Pfad) und `git reset --hard`, `git clean`
   im eigenen Ordner.
 
+**Stand #6477 (2027-01-02, `agy` 1.6.7): `agy` ist für die Treue-Prüfung zugelassen.**
+Gemessen: Ein Haken mit `matcher: "*"` weist jeden verbotenen Aufruf ab; fällt er aus oder
+überschreitet er seine Zeitgrenze, lässt `agy` durch. Deshalb:
+
+- Der Wächter kennt einen Treue-Modus (`KS_AGY_TREUE_PAPIERE`, JSON-Liste absoluter Pfade):
+  nur `read_file`/`view_file` auf genau diese Dateien, alles andere und jeder Fehler wird
+  abgewiesen.
+- Der Adapter schreibt `.agents/hooks.json` in den Jobordner, setzt die Liste nur am
+  Kindprozess und startet ohne nachweisbaren Haken nicht. Zeitgrenze dieses Hakens: 45 s
+  (#6530: bis 28 s ohne Programmstarts). Der Treue-Lauf bekommt kein `--add-dir`, sonst
+  täuschte der Haken des Steuerbaums den Ladebeleg vor. `--settings`: `agentMode: ""`,
+  `allow` nur die zwei Papiere, `deny` für Shell, Schreiben, URL, MCP; die Geheimnis-Sperren
+  bleiben. Der Auftrag wird nie in eine Auftragsdatei ausgelagert.
+- Haken-Ausfall oder fehlender Ladebeleg: das Urteil zählt nicht, auch neben einem
+  unbekannten Ereignis. `gegencheck.py` wiederholt denselben Prüfer einmal, danach rückt der nächste nach (ohne Konto-Sperre).
+- `go_nachpruefung` und `go_sichtung` (ganzer Stand-Ordner) bleiben ohne `agy`: nicht gemessen.
+
 **Vorstand #3126 (2026-12-07; der Haken ist seit #6530 nicht mehr die einzige Sperre):** `agy` baut mit Inline-Satz `read_file(*)`/`write_file(*)`/
 `command(*)` auf pi-Stufe; Haken (E1a: feuert ab 1.5.x) sperrt zusätzlich den Hauptordner,
 wenn er im Arbeitsordner liegt. Die Home-Datei wird dafür nicht gelesen. Der Rest dieses
