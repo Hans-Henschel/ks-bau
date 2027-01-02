@@ -116,3 +116,5 @@
 01:01:16 2892 > tests/test_verteiler.py::test_verschwundener_auftrag_endet_benannt[wrapper_startfehler]
 01:01:18 2892 < tests/test_verteiler.py::test_verschwundener_auftrag_endet_benannt[wrapper_startfehler]
 01:01:18 2892 > tests/test_verteiler.py::test_langer_pfad_in_der_vorgabe_kopie
+01:01:24 2892 < tests/test_verteiler.py::test_langer_pfad_in_der_vorgabe_kopie
+01:01:24 2892 > tests/test_verteiler.py::test_beendeter_auftrag_blockiert_keinen_neuen[fertig]
