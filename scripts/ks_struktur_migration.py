@@ -46,7 +46,7 @@ PROJEKTE = (wurzeln.CODE_ORDNERNAME, wurzeln.PAPIER_ORDNERNAME)
 AUFRUF = "python scripts/ks_struktur_migration.py"
 # Jeder AUSGEGEBENE Orca-Befehl zielt wie der ausgefuehrte auf den eigenen Rechner.
 ORCA_LOKAL = ["--json", "--environment", "local"]
-ORCA_LISTE = " ".join(["orca worktree list", *ORCA_LOKAL])
+ORCA_LISTE = " ".join(["orca worktree list", *ORCA_LOKAL, "--limit", str(ot.ORCA_LISTEN_GRENZE)])
 ORCA_HANDGRIFF = " ".join(["Antwort pruefen: orca project setups", *ORCA_LOKAL])
 
 

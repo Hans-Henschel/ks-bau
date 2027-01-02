@@ -1549,7 +1549,8 @@ class _FernNaht:
         self.orca_befehl = orca_befehl
 
     def orca(self, *args):
-        ergebnis, code, hinweis = _orca_json(self.orca_befehl, list(args))
+        from orca_ticket import orca_listen_args
+        ergebnis, code, hinweis = _orca_json(self.orca_befehl, list(orca_listen_args(args)))
         if hinweis is not None:
             raise _FernOrcaFehler(code, hinweis)
         if not isinstance(ergebnis, (dict, list)):

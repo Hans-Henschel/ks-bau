@@ -82,6 +82,19 @@ TICKET_ZWEIG = re.compile(r"^ticket/([1-9][0-9]*)-.+$")
 # Konsequenz: hoechstens zwei Terminal-Abfragen je Sekunde, kein Busy-Polling.
 FERN_LESEPAUSE_S = 0.5
 ORCA_BEFEHL = ("orca",)    # eine Stelle fuer den Programmnamen; der Test setzt sein haengendes Ersatz-Programm
+# 100000: Orca 1.4.329 nahm den Wert am 2027-01-02 lokal und fern an;
+# Konsequenz: darueber greift weiter der Abbruch bei truncated.
+ORCA_LISTEN_GRENZE = 100000
+
+
+def orca_listen_args(args):
+    """Nur Worktree-Listen ohne eigene Grenze vollstaendig anfordern."""
+    if args[:2] == ("worktree", "list") and not any(
+            a == "--limit" or a.startswith("--limit=") for a in args):
+        return (*args, "--limit", str(ORCA_LISTEN_GRENZE))
+    return args
+
+
 UNBEKANNT_BLEIBT = "Ordner bleibt stehen (unbekannte ignorierte Dateien)"
 # GL-39 (#4343) N2: Urteil fuer einen halb geleerten, noch registrierten Rest-Ordner eines gelandeten,
 # geschlossenen Tickets (nur ` D` und bekannte `??`); `ende` stellt ihn im Wirkpfad wieder her und fuehrt
@@ -547,6 +560,7 @@ class Naht:
         je Ticket zaehlt das fuer `lage` als "unbekannt (<Ursache>)", fuer `auf`/`ende` bleibt es
         ein Abbruch. `zeit`: Zeitgrenze des Aufrufers (u. a. `wieder` und Fremd-Markenlisten); ueberschritten ist
         das ebenfalls `OrcaAusfall`."""
+        args = orca_listen_args(args)
         grenze = {} if zeit is None else {"zeit": zeit}
         try:
             daten = json.loads(self.prozess([*getattr(self, "orca_befehl", ORCA_BEFEHL), *args, "--json"], steuer_wurzel(), **grenze).stdout)
@@ -3332,6 +3346,18 @@ def pruefen(naht, ziel, wort, lesend, *, sammel=False, repo_wurzeln=None):
     return werkstuecke_pruefen(naht, b, wort, lesend, sammel, repo_wurzeln)
 
 
+def orca_listen_zahlen(daten):
+    """Diagnose an der Orca-JSON-Grenze; auch kaputte Metadaten werfen nie."""
+    try:
+        geliefert = len(daten["worktrees"]) if isinstance(daten.get("worktrees"), list) else "unbekannt"
+        gesamt = daten.get("totalCount")
+        if type(gesamt) not in (int, float):
+            gesamt = "unbekannt"
+        return f" ({geliefert} von {gesamt} Ordnern geliefert)"
+    except Exception:  # Reine Diagnose darf den eigentlichen Abbruch nie verdecken.
+        return " (unbekannt von unbekannt Ordnern geliefert)"
+
+
 def orca_liste(naht, bei_luecke="Orca-Liste unvollstaendig; keine Loeschung auf unvollstaendiger Grundlage",
                *, lokaler_pfad=None, lokale_id=None, beleg=False):
     """Vollstaendige Orca-Worktree-Antwort samt Metadaten, nach dem Vollstaendigkeits-Guard
@@ -3349,7 +3375,7 @@ def orca_liste(naht, bei_luecke="Orca-Liste unvollstaendig; keine Loeschung auf 
     if daten["truncated"] or (daten["hostScope"]["omittedHostIds"]
                               and not (beleg or lokal_belegt(daten, ordner=lokaler_pfad,
                                                              worktree_id=lokale_id))):
-        exc = Abbruch(bei_luecke)
+        exc = Abbruch(bei_luecke + (orca_listen_zahlen(daten) if daten["truncated"] else ""))
         exc.omitted_hosts = bool(daten["hostScope"]["omittedHostIds"])
         exc.omitted_rechner = ausgelassene_rechner(daten["hostScope"])
         exc.omitted_host_ids = [str(h) for h in daten["hostScope"]["omittedHostIds"]]
@@ -9482,7 +9508,7 @@ def lage_eintraege(naht, bei_luecke, *, spiegel_hinweis=True):
     Loesch-/Startpfade nutzen weiter `orca_liste` unveraendert."""
     daten = naht.orca("worktree", "list")
     if daten["truncated"]:
-        raise Abbruch(bei_luecke)
+        raise Abbruch(bei_luecke + orca_listen_zahlen(daten))
     omitted = daten["hostScope"]["omittedHostIds"]
     selektoren = _EintragHerkunft()
     for e in daten["worktrees"]:
@@ -9523,7 +9549,8 @@ def lage_eintraege(naht, bei_luecke, *, spiegel_hinweis=True):
                 or not isinstance(scope, dict) or not isinstance(fremd.get("worktrees"), list)
                 or not isinstance(scope.get("omittedHostIds"), list)):
             raise Abbruch(f"{bei_luecke}: Nachlade-Liste von Host {host} ({text}) gekuerzt oder "
-                          "unvollstaendig")
+                          "unvollstaendig" + (orca_listen_zahlen(fremd) if isinstance(fremd, dict)
+                                               and fremd.get("truncated") else ""))
         if "hostIds" in scope and scope["hostIds"] != ["local"]:
             raise Abbruch(f"{bei_luecke}: Nachlade-Liste von Host {host} ({text}): "
                           "hostScope.hostIds ist nicht genau ['local']; "
