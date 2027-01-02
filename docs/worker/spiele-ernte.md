@@ -14,7 +14,7 @@ Du siehst einmal pro Woche nach, was in @@{EIGENTUEMER_NAME}' Spielen dazugekomm
 
 ## Begriffe
 
-- `<haupt>` = `@@{BOT_ORT_BASH}/Bau_System.fremd/<repo>/_haupt` (Klon eines Spiels), `<bau>` = `@@{BOT_ORT_BASH}/Bau_System` (Bau-System, Repo `@@{WERKSTATT_NAME}`), `<ksbau>` = `@@{BOT_ORT_BASH}/ks-bau-installiert`. `<Repo-Ordner>` ist `<haupt>` bei Spiel-Dateien und `<bau>` bei Planpapieren. In Befehlen setzt du den vollen Pfad ein.
+- `<haupt>` = `@@{BOT_ORT_BASH}/Bau_System.fremd/<repo>/_haupt` (Klon eines Spiels), `<bau>` = `@@{BOT_ORT_BASH}/@@{BOT_HAUPT_ORDNER}` (Bau-System, Repo `@@{WERKSTATT_NAME}`), `<ksbau>` = `@@{BOT_ORT_BASH}/ks-bau-installiert`. `<Repo-Ordner>` ist `<haupt>` bei Spiel-Dateien und `<bau>` bei Planpapieren. In Befehlen setzt du den vollen Pfad ein.
 - `<repo>`, `<spiel>`: der Repo-Name des Spiels (Tabelle in Schritt 1, neues Spiel: Ordnername unter `Bau_System.fremd`).
 - `<stand>`, `<plan-stand>`: gemerkter Stand des Spiels und seiner Planpapiere (Schritt 1 und 3).
 - `<kopf>`, `<plan-ende>`: die nach dem `fetch` festgehaltene Kennung beim Spiel und beim Bau-System. `<ende>`: Fenster-Ende des Spiels, also `<kopf>`. Bei festem Fenster gelten die Werte der Startzeile.

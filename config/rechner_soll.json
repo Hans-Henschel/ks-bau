@@ -110,7 +110,7 @@
         {"id": "ablage:fremd", "soll": "C:/ks/Bau_System.fremd", "quelle": "docs/belege/rechnerverbund/rv6/w5_messungen/ERGEBNIS_messungen_w5.md M7"}
       ],
       "pfade": [
-        {"id": "pfad:hauptklon", "art": "ordner", "soll_aus": "config/rechner.json:klon", "quelle": "config/rechner.json razer.klon (RV-3-Daten, am Razer nie gemessen)"}
+        {"id": "pfad:hauptklon", "art": "ordner", "soll_aus": "config/rechner.json:klon", "quelle": "config/rechner.json razer.klon (am 2027-01-02 auf razer gesehen)"}
       ],
       "zusaetze": []
     }

@@ -50,7 +50,8 @@
     "edit": {
       "*": "allow",
       "*/Bau_System/*": "deny",
-      "*/kalter-stern/_haupt/*": "deny"
+      "*/kalter-stern/_haupt/*": "deny",
+      "*/ks-bau/_haupt/*": "deny"
     },
     "external_directory": {
       "*": "allow",
