@@ -90,3 +90,6 @@
    weg (8820, 9152, 'python.exe', 'running', 14, 0, 3)
    weg (8872, 8820, 'python.exe', 'running', 4, 0, 3)
    weg (9152, 4248, 'python.exe', 'running', 4, 0, 3)
+01:00:39 cpu=99.4 frei_mb=13141 swap%=0.0 n=155 runner={'Runner.Worker.exe': (3848, 'running', 4), 'Runner.Listener.exe': (4624, 'running', 1)}
+   weg (1996, 948, 'TrustedInstaller.exe', 'running', 10, 0, 7)
+   weg (6396, 736, 'TiWorker.exe', 'running', 21, 5, 11)
