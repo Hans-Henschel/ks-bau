@@ -38,7 +38,8 @@ benutzten Benutzer-`config.toml`. Ausgegeben werden nur Ganzzahlen und Typnamen.
 Soll-Art `haken` (T6109): liest die Haken-Dateien und meldet je Haken "fehlt" oder "anders (Grund)", bei Codex dazu
 aus den `config.toml` daneben "anders: Haken abgeschaltet"; Claude-Zeilen werden wortgleich verglichen (Grund
 "Wortlaut"); ausgegeben werden nur Haken-Namen, nie ein Befehl oder
-Datei-Inhalt. Der Fern-Befehl traegt den Quelltext zlib-gepackt.
+Datei-Inhalt. Die Zeile mit `ort` claude_dateien prueft so die persoenlichen Claude-Einstellungen (Ordnerliste aus
+claude_haken_einrichten.ziele), nur mit Gattung und Profil-Zahl. Der Fern-Befehl traegt den Quelltext zlib-gepackt.
 """
 from __future__ import annotations
 
@@ -61,6 +62,8 @@ from start_hilfe import verborgen_kwargs  # noqa: E402  (einzige Bindung; der Fe
 # T6109: Haken-Liste, Marken und Benutzer-Dateien kommen aus dem Einrichter (keine zweite Liste).
 from codex_haken_einrichten import (KS_MARKE, MARKEN_ADAPTER, VORGABE_DATEI, _vorhanden,  # noqa: E402
                                     codex_dateien, ks_gruppen)
+from claude_haken_einrichten import (_BEKANNTE_ZEILE, _WORT, SKRIPT_MARKE,  # noqa: E402
+                                     _ist_melder, ziele)  # persoenliche Claude-Dateien, Melder-Erkennung
 from wurzeln import KLON_PAAR  # noqa: E402
 SOLL_DATEI = WURZEL / "config" / "rechner_soll.json"
 ABW_DATEI = WURZEL / "config" / "rechner_abweichungen.json"
@@ -83,6 +86,8 @@ HAKEN_BENUTZER = "codex_dateien"
 HAKEN_CLAUDE_ORTE = {".claude/settings.json": "papier", "werkzeug:.claude/settings.json": "klon"}
 HAKEN_GRUENDE = ("Filter", "doppelt", "Zeitgrenze", "Ort", "Skript fehlt", "Wortlaut")
 HAKEN_GATTUNGEN = ("Orca-Laufordner", "Orca-Profil")
+HAKEN_CLAUDE_DATEIEN = "claude_dateien"  # persoenliche Claude-Dateien (claude_haken_einrichten.ziele)
+PERSOENLICH_MUSTER = re.compile(r"(Claude-Benutzer|Orca-Profil(?: [1-9][0-9]*)?): (fehlt|anders): (.+)")
 FESTE_STELLEN_FELDER = ("fundstelle", "art", "grund", "quelle", "stand")
 
 EXIT_OK = 0
@@ -332,7 +337,7 @@ def _haken_frage(z):
         basis = "klon"
     elif quelle.startswith(HAKEN_AUS_PROJEKT):
         skript = quelle[len(HAKEN_AUS_PROJEKT):]
-        if ort not in HAKEN_CLAUDE_ORTE or "auch_suchen_in" in z or not skript:
+        if ort not in (*HAKEN_CLAUDE_ORTE, HAKEN_CLAUDE_DATEIEN) or "auch_suchen_in" in z or not skript:
             return None, "Claude-Haken: unbekannter ort, auch_suchen_in oder leeres Skript"
         marken = ["scripts/hooks/" + skript]
         try:
@@ -347,7 +352,7 @@ def _haken_frage(z):
         for e in erwartet:
             e["skript"] = skript
             e["wortlaut"] = [befehl for ereignis, befehl in roh if ereignis == e["ereignis"]]
-        basis, ort = HAKEN_CLAUDE_ORTE[ort], None
+        basis, ort = HAKEN_CLAUDE_ORTE.get(ort, "persoenlich"), None
     else:
         return None, "erwartet_aus unbekannt"
     if not erwartet:
@@ -636,7 +641,7 @@ def _kind(argv, mit_ausgabe, umgebung=None, mit_fehlerstrom=False):
 # Technik: Der Quelltext dieser Funktion wird im Fern-Weg (ist_fern(), W2-3) mitgesendet, davor der von _kind();
 # sie darf deshalb nur Namen aus dem Klon (`wurzel`, Vorgabe: Arbeitsverzeichnis) und der Standardbibliothek benutzen,
 # nie Namen dieser Datei ausser `verborgen_kwargs`, `_kind`, `_haken_teile`, `_vorhanden`, `codex_dateien` (samt
-# `VORGABE_DATEI` und `Path`) und den HINWEIS-Konstanten, die sammler_quelltext() vor die Funktion setzt.
+# `VORGABE_DATEI` und `Path`), `ziele` und den HINWEIS-Konstanten, die sammler_quelltext() vor die Funktion setzt.
 # `fragen` kommt vom Aufrufer (`fragen_aus_soll()`): programme [ID], befehle [Name], aufgaben [Name],
 # pfade [{id, art, pfad}], einstellungen [{id, ort, schluessel}], ablage (bool), anmeldung [Programm-Name],
 # pakete [{id, pakete: [{name, pin}]}] (RV-6-W2 E4), runner [{id, namen}] (RV-6-W2 E5; fehlt der Schluessel, wird
@@ -686,6 +691,13 @@ def _kind(argv, mit_ausgabe, umgebung=None, mit_fehlerstrom=False):
 # "anders: Haken abgeschaltet" dazu (je Gattung einmal); eine unlesbare `config.toml` dort ist nicht messbar.
 # Lesefehler, fremde Form (auch `command` ohne Text; Codex: nicht zerlegbarer KS-Befehl), gesperrter Ordner und
 # unbestimmbarer Ort (auch: Hauptordner waere der Werkzeug-Klon) sind nicht messbar, nie "fehlt".
+# Klon-Orte (T6109 E6; ohne `ticket_sitzung`, das `psutil` verlangt): KS_FREMD_ABLAGE gilt zuerst, sonst Vorrang wie
+# wurzeln.grundkopie_ort (der Einrichter): der Klon in der abgeleiteten Ablage; `<KS_SYSTEM_ORT>/ks-bau/_haupt` nur,
+# wenn allein er ein Klon ist. Hauptordner ebenso: `<KS_SYSTEM_ORT>/kalter-stern/_haupt` nur ohne Klon in
+# `<KS_SYSTEM_ORT>/Bau_System`, sonst wurzeln.systemorte() (KS_MAIN_ROOT/MAIN_ROOT gehen vor).
+# Persoenliche Claude-Dateien (`basis` persoenlich): je Datei aus ziele() wie Claude, Skript im Werkzeug-Klon; Ist
+# "vorhanden" oder je Datei "<Gattung>[ <Zahl>]: fehlt: ...[ (Datei fehlt)]" bzw. "...: anders: ... (Grund)". Als
+# Eintrag zaehlt nur, was _ist_melder() des Einrichters als Melder erkennt.
 def sammle(fragen, wurzel=None):
     import json
     import os
@@ -1102,7 +1114,7 @@ def sammle(fragen, wurzel=None):
         """KS-Haken einer Datei; None, wenn sie fehlt. Fremde Form wirft ValueError (nie "fehlt").
         `wortlaut` (Claude): Marke ohne Gross/Klein, und eine nicht zerlegbare Zeile bleibt als Fund stehen."""
         try:
-            with open(pfad, encoding="utf-8") as datei:
+            with open(pfad, encoding="utf-8-sig" if wortlaut else "utf-8") as datei:  # Claude-Dateien auch mit BOM
                 daten = json.load(datei)
         except (FileNotFoundError, NotADirectoryError):
             return None
@@ -1135,17 +1147,79 @@ def sammle(fragen, wurzel=None):
                                      "roh": roh})
         return gefunden
 
+    def neuer_klon(ordner, alt):
+        """`<KS_SYSTEM_ORT>/<ordner>/_haupt`, wenn nur dort ein Klon steht und nicht in `alt`, sonst None
+        (Regel wie wurzeln.grundkopie_ort, das im Klon des Zielgeraets fehlen kann)."""
+        ort = os.environ.get("KS_SYSTEM_ORT", "").strip().replace("\\", "/").rstrip("/")
+        pfad = "%s/%s/_haupt" % (ort, ordner)
+        try:
+            return pfad if ort and not _vorhanden(alt + "/.git") and _vorhanden(pfad + "/.git") else None
+        except OSError:  # unlesbares `.git`: es bleibt beim alten Ort
+            return None
+
+    def persoenlich(f, basis):
+        """(Ist, None) oder (None, Hinweis) ueber alle persoenlichen Claude-Dateien; `basis` ist der Werkzeug-Klon."""
+        gesperrt = []
+        dateien = ziele(os.environ, gesperrt)
+        if gesperrt:
+            return None, "Benutzer-Ordner gesperrt"
+        profile = sum(gattung == "Orca-Profil" for _, gattung in dateien)
+        teile, nummer = [], 0
+        for pfad, gattung in dateien:
+            if gattung == "Orca-Profil" and profile > 1:
+                nummer += 1
+                gattung = "%s %d" % (gattung, nummer)
+            try:
+                funde = haken_lesen(pfad, f["marken"], wortlaut=True)
+                if funde is not None:  # ein fremder Befehl, der den Pfad nur nennt, ist kein Melder
+                    funde = [g for g in funde if _ist_melder({"command": g["roh"]})]
+            except (OSError, ValueError, RuntimeError):  # nie Parser-Text, Inhalt oder Pfad
+                return None, "Haken-Datei nicht lesbar"
+            for e in f["erwartet"]:
+                if not funde:
+                    teile.append("%s: fehlt: %s%s" % (gattung, e["name"], " (Datei fehlt)" if funde is None else ""))
+                    continue
+                gruende = ["doppelt"] if len(funde) > 1 else []
+                for g in funde:
+                    if g["ereignis"] != e["ereignis"]:
+                        gruende.append("Ort")
+                    if g["filter"] != e["filter"]:
+                        gruende.append("Filter")
+                    grenze, ist_grenze = e["zeitgrenze"], g["zeitgrenze"]
+                    if grenze is not None and (type(ist_grenze) not in (int, float) or ist_grenze < grenze):
+                        gruende.append("Zeitgrenze")
+                    if g["roh"] not in e["wortlaut"]:
+                        gruende.append("Wortlaut")
+                if not gruende and not os.path.isfile(os.path.join(basis, "scripts", "hooks", e["skript"])):
+                    gruende.append("Skript fehlt")
+                if gruende:
+                    teile.append(gattung + ": anders: "
+                                 + ", ".join("%s (%s)" % (e["name"], grund) for grund in dict.fromkeys(gruende)))
+        return "; ".join(teile) or "vorhanden", None
+
     for f in fragen.get("haken", []):
         zid = f["id"]
         schritt("Haken " + zid)
         try:
             import wurzeln
             if f["basis"] == "papier":  # ausdruecklich der Hauptordner, nicht `wurzel` (lokal ist das der Code-Klon)
-                haupt = basis = str(wurzeln.systemorte().hauptordner)
+                vorrang = any(os.environ.get(n, "").strip() for n in ("KS_MAIN_ROOT", "MAIN_ROOT"))
+                system = os.environ.get("KS_SYSTEM_ORT", "").strip()
+                neu = None if vorrang else neuer_klon("kalter-stern", system + "/Bau_System")
+                haupt = basis = neu or str(wurzeln.systemorte().hauptordner)
             else:
-                import ticket_sitzung
-                # Werkzeug-Kopie am alten oder umbenannten Ort; Regel allein in wurzeln.
-                basis = wurzeln.code_grundkopie(str(ticket_sitzung._ablage()))
+                ablage = os.environ.get("KS_FREMD_ABLAGE")
+                if ablage:  # Regel wie wurzeln.code_grundkopie, das im Klon des Zielgeraets fehlen kann
+                    ablage = str(Path(ablage).resolve())
+                    alt = ablage + "/ks-bau/_haupt"
+                    system = os.environ.get("KS_SYSTEM_ORT", "").strip()
+                    form = [os.path.normcase(os.path.normpath(p)) for p in (ablage, system + "/Bau_System.fremd")]
+                    # der neue Ort gilt nur zur abgeleiteten Ablage
+                    basis = (neuer_klon("ks-bau", alt) if system and form[0] == form[1] else None) or alt
+                else:  # ohne ticket_sitzung: der Klon am alten Ort, der neue nur, wenn allein er steht
+                    alt = str(Path(wurzeln.systemorte().fremd_ordner)) + "/ks-bau/_haupt"
+                    basis = neuer_klon("ks-bau", alt) or alt.replace("\\", "/")
+                basis = str(Path(basis).resolve()).replace("\\", "/")  # wie der Einrichter (Verknuepfungen)
                 haupt = None  # mit KS_FREMD_ABLAGE wird nichts aus dem Hauptordner abgeleitet
                 if not os.environ.get("KS_FREMD_ABLAGE"):
                     env = {k: v for k, v in os.environ.items() if k in wurzeln.ENV_SYSTEM_ORT}
@@ -1157,6 +1231,9 @@ def sammle(fragen, wurzel=None):
         ende = str(haupt).replace("\\", "/").rstrip("/").casefold().split("/")[-len(f["klon"]):]
         if ende == [teil.casefold() for teil in f["klon"]]:
             zeile(zid, None, "Haken-Ort nicht bestimmbar")
+            continue
+        if f["basis"] == "persoenlich":
+            zeile(zid, *persoenlich(f, basis))
             continue
         if f["ort"] is None:
             ort = os.path.join(basis, ".claude", "settings.json")
@@ -1248,13 +1325,18 @@ def sammler_quelltext(fragen):
     """Fertiger Text fuer `python -c` im Klon: Quelltext von sammle() plus Aufruf; schreibt genau eine Zeile
     `KS_ABGLEICH_IST {json}` auf stdout. Verpacken (base64) und Senden macht ist_fern() (W2-3).
     sammle() laeuft fern allein aus diesem Text: die HINWEIS-Konstanten, die es braucht, stehen hier vorweg."""
-    kopf = ("import os, sys\nfrom pathlib import Path\nsys.path.insert(0, os.path.join(os.getcwd(), 'scripts'))\n"
+    kopf = ("import os, re, sys\nfrom pathlib import Path\nsys.path.insert(0, os.path.join(os.getcwd(), 'scripts'))\n"
             "from start_hilfe import verborgen_kwargs\n")
     for name in ("HINWEIS_GH_OFFEN", "HINWEIS_PROGRAMM_FEHLT", "HINWEIS_NICHT_STARTBAR",
                  "HINWEIS_ANTWORT_UNPASSEND", "HINWEIS_PROGRAMM_UNBEKANNT"):
         kopf += "%s = %r\n" % (name, globals()[name])
-    kopf += "VORGABE_DATEI = %r\n\n" % VORGABE_DATEI
-    helfer = "\n\n".join(inspect.getsource(f) for f in (_kind, _haken_teile, _vorhanden, codex_dateien, sammle))
+    kopf += "VORGABE_DATEI = %r\n" % VORGABE_DATEI
+    kopf += "SKRIPT_MARKE = %r\n" % SKRIPT_MARKE
+    for name, muster in (("_BEKANNTE_ZEILE", _BEKANNTE_ZEILE), ("_WORT", _WORT)):
+        kopf += "%s = re.compile(%r)\n" % (name, muster.pattern)
+    kopf += "\n"
+    helfer = "\n\n".join(inspect.getsource(f) for f in (_kind, _haken_teile, _vorhanden, codex_dateien, ziele,
+                                                          _ist_melder, sammle))
     return (kopf + helfer + "\nimport json as _json\nprint(" + repr(IST_MARKE + " ")
             + " + _json.dumps(sammle(" + repr(fragen) + "), ensure_ascii=True))\n")
 
@@ -1548,7 +1630,7 @@ ANMELDE_PROGRAMME = ("gh", "claude", "codex", "opencode", "pi", "agy", "tailscal
 REQUIREMENTS_MUSTER = re.compile(r"^requirements-[A-Za-z0-9._-]+\.txt$")
 REQUIREMENTS_ZEILE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)(?:==([A-Za-z0-9.+!-]+))?$")
 SATZ_VORHANDEN = "vorhanden = Zugang liegt da, Gültigkeit nicht geprüft"
-ZEILE_NICHT_GEMESSEN = "Nicht gemessen, von Hand prüfen: Runner-Anmeldung, claude-swap (Installation und Konten), Anmeldungen in Orca-Profilen, weitere pi-Anbieter, Berechtigungen, Claude-Start im Unterordner: Projekt-Haken laufen dort nicht"
+ZEILE_NICHT_GEMESSEN = "Nicht gemessen, von Hand prüfen: Runner-Anmeldung, claude-swap (Installation und Konten), Anmeldungen in Orca-Profilen, weitere pi-Anbieter, Berechtigungen, Claude-Start im Unterordner: die anderen Projekt-Haken laufen dort nicht, die Regeln kommen über die persönliche Datei"
 ERHOBEN, NICHT_ERREICHBAR, NICHT_MESSBAR = "erhoben", "nicht_erreichbar", "nicht_messbar"
 
 
@@ -1604,12 +1686,25 @@ def _fern_befehl(klon, fragen):
             + 'finally { Write-Output ("' + ENDE_MARKE + ' " + $ksExit) } }')
 
 
-def _haken_ist_ok(ist, namen) -> bool:
+def _haken_ist_ok(ist, namen, persoenlich=False) -> bool:
     """Nur die Formen, die sammle() erzeugt, mit Namen aus der Frage: sonst kaeme Fremdtext in die Ausgabe."""
     if ist == "vorhanden":
         return True
     if not isinstance(ist, str):
         return False
+    gruende = {"%s (%s)" % (n, g) for n in namen for g in HAKEN_GRUENDE}
+    if persoenlich:  # je Datei "<Gattung>: fehlt|anders: ..."
+        for teil in ist.split("; "):
+            treffer = PERSOENLICH_MUSTER.fullmatch(teil)
+            if treffer is None:
+                return False
+            art, rest = treffer.group(2), treffer.group(3)
+            if art == "fehlt":
+                if rest.removesuffix(" (Datei fehlt)") not in namen:
+                    return False
+            elif not all(stueck in gruende for stueck in rest.split(", ")):
+                return False
+        return True
     for teil in ist.split("; "):
         gattung = next((g for g in HAKEN_GATTUNGEN if teil.startswith(g + ": ")), None)
         if gattung is not None:
@@ -1619,7 +1714,7 @@ def _haken_ist_ok(ist, namen) -> bool:
         if teil.startswith("fehlt: ") and gattung is None:
             erlaubt, teil = set(namen), teil[7:].removesuffix(" (Datei fehlt)")
         elif teil.startswith("anders: "):
-            erlaubt, teil = {"%s (%s)" % (n, g) for n in namen for g in HAKEN_GRUENDE}, teil[8:]
+            erlaubt, teil = gruende, teil[8:]
         else:
             return False
         if not all(stueck in erlaubt for stueck in teil.split(", ")):
@@ -1627,7 +1722,7 @@ def _haken_ist_ok(ist, namen) -> bool:
     return True
 
 
-def _fern_ist_form(daten, haken_namen=None):
+def _fern_ist_form(daten, haken_namen=None, persoenlich=()):
     """Antwort des Zielrechners ist Systemgrenze: Liste von Objekten mit id, ist, lage, hinweis; nur diese Felder
     werden uebernommen. Rueckgabe Dict id -> {"id","ist","hinweis"} oder None bei falscher Form."""
     if not isinstance(daten, list):
@@ -1645,7 +1740,8 @@ def _fern_ist_form(daten, haken_namen=None):
             return None
         if hinweis is not None and not isinstance(hinweis, str):
             return None
-        if zid.startswith("haken:") and ist is not None and not _haken_ist_ok(ist, (haken_namen or {}).get(zid, ())):
+        if zid.startswith("haken:") and ist is not None and not _haken_ist_ok(
+                ist, (haken_namen or {}).get(zid, ()), zid in persoenlich):
             return None
         # Fremdtext-Verbot: der Hinweis des Zielrechners wird nur auf seine Form geprueft und dann verworfen; der Text
         # entsteht neu aus dem bekannten Zustand. "Programm nicht gefunden" bleibt nur bei wortgleicher Meldung.
@@ -1764,7 +1860,9 @@ def _fern_terminal(orca_befehl, rechner, klon, fragen, huelle):
         daten = json.loads(ist_zeilen[0])
     except ValueError:
         return NICHT_MESSBAR, "Ist-Zeile unlesbar", None
-    roh = _fern_ist_form(daten, {f["id"]: [e["name"] for e in f["erwartet"]] for f in fragen.get("haken", [])})
+    haken = fragen.get("haken", [])
+    roh = _fern_ist_form(daten, {f["id"]: [e["name"] for e in f["erwartet"]] for f in haken},
+                         {f["id"] for f in haken if f["basis"] == "persoenlich"})
     if roh is None:
         return NICHT_MESSBAR, "Ist-Zeile hat falsche Form", None
     return ERHOBEN, None, roh

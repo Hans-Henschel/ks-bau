@@ -121,9 +121,11 @@ ERWARTETER_EXIT_AUSNAHMEN = {"popup_block.sh": (2, "lehnt RemoteTrigger absichtl
 # Systemgrenze, Exit 0). `Einlass/Warten: ` ist KEINE bloesse Marke: die Diagnose traegt auch die Wartezeile
 # `[startkoordination] wartet auf Einlass ...`; reines Warten ist kein Absturz (`einlass_warten`), ein Absturz ist eine Zeile
 # mit Ausnahmetyp (`EINLASS_AUSNAHME`).
+# `disziplin_melder: Ausfall` ist die Fehlerzeile von `disziplin_melder.py` (Exit 0, `{}`): ohne Marke bliebe ein
+# Lauf gruen, in dem keine Regel ankam.
 ABSTURZ_MARKEN = ("Traceback (most recent call last)", "Pruefkern nicht gefunden", "kein Python gefunden",
                   "Pruefung nicht gestartet", "Hook nicht gestartet", "ruhig_marke: ", "vormerkung_fehler: ",
-                  "interner Fehler ", " ausgefallen: ")
+                  "interner Fehler ", " ausgefallen: ", "disziplin_melder: Ausfall")
 EINLASS_DIAGNOSE = "Einlass/Warten: "
 EINLASS_AUSNAHME = re.compile(r"\b\w*(?:Error|Exception): ")
 # Ablage der zwei stummen Kerne im Messlauf (Unterordner von `lauf-tmp`, schon erlaubter Praefix): Marken von

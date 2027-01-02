@@ -479,7 +479,8 @@ def test_vergleich_schluss_liste_feste_zeilen(welt):
     # T6109 E3: die feste Zeile nennt zusaetzlich die Grenze der Haken-Pruefung (Claude-Start im Unterordner).
     zeile_un = ("Nicht gemessen, von Hand prüfen: Runner-Anmeldung, claude-swap (Installation und Konten), "
                 "Anmeldungen in Orca-Profilen, weitere pi-Anbieter, Berechtigungen, "
-                "Claude-Start im Unterordner: Projekt-Haken laufen dort nicht")
+                "Claude-Start im Unterordner: die anderen Projekt-Haken laufen dort nicht, "
+                "die Regeln kommen über die persönliche Datei")
     assert kar.SATZ_VORHANDEN == satz and kar.ZEILE_NICHT_GEMESSEN == zeile_un
     assert welt.lauf() == 0
     zeilen = welt.out.splitlines()

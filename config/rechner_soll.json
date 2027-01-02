@@ -64,7 +64,8 @@
       "haken": [
         {"id": "haken:codex", "soll": "vorhanden", "ort": "%ProgramData%/OpenAI/Codex/hooks.json", "auch_suchen_in": "codex_dateien", "erwartet_aus": "scripts/codex_haken_einrichten.py:ks_gruppen", "quelle": "docs/belege/rechnerverbund/t6109_bestand/ERGEBNIS.md S2, S3"},
         {"id": "haken:claude-papier", "soll": "vorhanden", "ort": ".claude/settings.json", "erwartet_aus": ".claude/settings.json:disziplin_melder.sh", "quelle": "docs/belege/rechnerverbund/t6109_bestand/ERGEBNIS.md S1"},
-        {"id": "haken:claude-code", "soll": "vorhanden", "ort": "werkzeug:.claude/settings.json", "erwartet_aus": ".claude/settings.json:disziplin_melder.sh", "quelle": "docs/belege/rechnerverbund/t6109_bestand/ERGEBNIS.md S1"}
+        {"id": "haken:claude-code", "soll": "vorhanden", "ort": "werkzeug:.claude/settings.json", "erwartet_aus": ".claude/settings.json:disziplin_melder.sh", "quelle": "docs/belege/rechnerverbund/t6109_bestand/ERGEBNIS.md S1"},
+        {"id": "haken:claude-persoenlich", "soll": "vorhanden", "ort": "claude_dateien", "erwartet_aus": ".claude/settings.json:disziplin_melder.sh", "quelle": "docs/belege/rechnerverbund/t6109_bestand/ERGEBNIS.md S1"}
       ]
     },
     "server": {
