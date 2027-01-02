@@ -49,3 +49,4 @@
    weg (8592, 6500, 'firefox.exe', 'running', 69, 0, 30)
    weg (5220, 8592, 'crashhelper.exe', 'running', 10, 0, 5)
    weg (6500, 7780, 'firefox.exe', 'running', 10, 0, 4)
+00:59:48 cpu=98.8 frei_mb=12500 swap%=0.0 n=167 runner={'Runner.Worker.exe': (1484, 'running', 3), 'Runner.Listener.exe': (6260, 'running', 1)}
