@@ -1,1 +1,2 @@
 01:01:44 12128 start
+01:01:55 12128 > tests/test_verteiler.py::test_neustart_bei_verlorenem_rechner_bleibt_auffindbar[nur_liste]

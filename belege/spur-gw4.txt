@@ -1,1 +1,2 @@
 01:01:44 11944 start
+01:01:55 11944 > tests/test_verteiler.py::test_beendeter_auftrag_blockiert_keinen_neuen[fertig]

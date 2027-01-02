@@ -1,1 +1,2 @@
 01:01:44 12056 start
+01:01:55 12056 > tests/test_verteiler.py::test_halbes_uebernehmen_ohne_auftrag_in_der_liste[fehlt-uebernehmen]

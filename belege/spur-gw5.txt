@@ -1,1 +1,2 @@
 01:01:44 12012 start
+01:01:55 12012 > tests/test_verteiler.py::test_halbes_uebernehmen_mit_loeschung[True]
