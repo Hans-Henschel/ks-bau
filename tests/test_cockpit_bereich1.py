@@ -797,7 +797,7 @@ def test_T_LB_S9(b1, request):
     cfg = yaml.safe_load((ROOT / 'tools/cockpit/glance.yml').read_text(encoding='utf-8').replace('@@PORT@@', '8081'))
     h = {q: {'zustand': 'ok', 'daten': d} for q, d in p.d.items()}
     detail_hashes = {}
-    for s in cfg['pages'][2:]:
+    for s in [s for s in cfg['pages'] if s['slug'].endswith('-detail')]:
         w = s['columns'][0]['widgets'][0]
         ident = w['options']['teil']
         if ident not in B1_IDS:
@@ -1048,8 +1048,8 @@ def test_T_LB_S18(b1):
     """Fängt stille Änderungen geerbter Detail-Optionen und offene Detail-Zahl."""
     cfg = yaml.safe_load((ROOT / 'tools/cockpit/glance.yml').read_text(encoding='utf-8').replace('@@PORT@@', '8081'))
     ist = {}
-    for s in cfg['pages'][2:]:
-        o = s['columns'][0]['widgets'][0]['options']
+    for s in [s for s in cfg['pages'] if s['slug'].endswith('-detail')]:
+        o =s['columns'][0]['widgets'][0]['options']
         if o['teil'] in B1_IDS:
             ist[o['teil']] = {k: o[k] for k in DETAIL_KEYS if k in o}
     # W14 E2: h_kpi nutzt dieselbe vollständige Handgriff-Quelle wie hg_tab.

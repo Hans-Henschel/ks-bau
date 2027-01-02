@@ -13,6 +13,8 @@ document:
     <script src="/assets/idiomorph.min.js?v=@@IDIO_JS_V@@" defer></script>
     <script src="/assets/abo_eingabe.js?v=@@ABO_JS_V@@" data-dienst="http://127.0.0.1:@@ABO_PORT@@" defer></script>
     <link rel="stylesheet" href="/assets/abo_eingabe.css?v=@@ABO_CSS_V@@">
+    <script src="/assets/leitstand.js?v=@@LS_JS_V@@" defer></script>
+    <link rel="stylesheet" href="/assets/leitstand.css?v=@@LS_CSS_V@@">
 theme:
   # Z5: keine Glance-Themenauswahl mit Cookie-/Schreibweg neben localStorage.
   disable-picker: true
@@ -1362,7 +1364,7 @@ define:
       {{ $index := newRequest "http://127.0.0.1:@@PORT@@/assets/daten/index.json" | getResponse }}
       {{/* v0.8.8 getResponse: Nicht-JSON-404 hat StatusCode=0, Status="404 Not Found". */}}
       {{ $indexCode := $index.Response.StatusCode }}{{ if eq $index.Response.Status "404 Not Found" }}{{ $indexCode = 404 }}{{ end }}
-      <header class="cmd"><div class="r1"><div class="titel"><h1>Hans-Übersicht · Leitstand</h1><small>nur Anschauen · Eintragen nur bei „Was Du zahlst“</small></div><div id="ks-kopfzahlen"></div><div id="ks-ampel"></div><span class="lk"><a href="http://localhost:3000">Grafana ↗</a><a href="http://localhost:3100">Langfuse ↗</a><a href="http://127.0.0.1:47931/" target="_blank" rel="noopener">Ideen-Eingang ↗</a></span></div><p class="ks-sammler" data-index-status="{{ $indexCode }}" data-index-info="{{ $index.Response.Status }}" {{ if and (eq $indexCode 200) (ne ($index.JSON.String "sammler_lauf_um") "") }}data-sammler="{{ $index.JSON.String "sammler_lauf_um" }}"{{ end }}><span class="ks-sammler-text">{{ if eq $indexCode 404 }}Sammler nie gelaufen{{ else if ne $indexCode 200 }}Sammlerstand nicht lesbar: {{ $index.Response.Status }}{{ end }}</span> <span class="ks-pause" role="status"></span></p><nav class="r2" aria-label="Bereiche"></nav></header>
+      <header class="cmd"><div class="r1"><div class="titel"><h1>Hans-Übersicht · Leitstand</h1><small>nur Anschauen · Eintragen nur bei „Was Du zahlst“</small></div><div id="ks-kopfzahlen"></div><div id="ks-ampel"></div><span class="lk"><a href="http://localhost:3000">Grafana ↗</a><a href="http://localhost:3100">Langfuse ↗</a><a href="http://127.0.0.1:47931/" target="_blank" rel="noopener">Ideen-Eingang ↗</a></span></div><p class="ks-sammler" data-index-status="{{ $indexCode }}" data-index-info="{{ $index.Response.Status }}" {{ if and (eq $indexCode 200) (ne ($index.JSON.String "sammler_lauf_um") "") }}data-sammler="{{ $index.JSON.String "sammler_lauf_um" }}"{{ end }}><span class="ks-sammler-text">{{ if eq $indexCode 404 }}Sammler nie gelaufen{{ else if ne $indexCode 200 }}Sammlerstand nicht lesbar: {{ $index.Response.Status }}{{ end }}</span> <span class="ks-pause" role="status"></span></p><nav class="r2" aria-label="Seiten und Bereiche"><a class="tab ks-seite" href="/uebersicht">Übersicht</a><a class="tab ks-seite" href="/leitstand">Leitstand</a><a class="tab ks-seite" href="/mein-dashboard">Mein Dashboard</a></nav></header>
       {{/* V9-R1: die gesperrte Quell-Datei bleibt alt; der Index meldet den Schreibausfall. */}}
       <div class="ks-schreibfehler" role="status">{{ if eq $indexCode 200 }}{{ range $index.JSON.Array "schreibfehler|@keys" }}<p class="ks-fehler" data-schreibquelle="{{ .String "" }}">Quelle ausgefallen · Schreibfehler: {{ .String "" }}</p>{{ end }}{{ end }}</div>
 pages:
@@ -1695,6 +1697,34 @@ pages:
     columns:
       - size: full
         widgets: *teile
+  # W18 E2: die Seite baut assets/leitstand.js aus dem Text in data-daten (kein Abruf im Browser).
+  # Ausfall und Datei-Fehler stehen schon hier, damit sie auch ohne Daten sichtbar sind.
+  - name: Leitstand
+    slug: leitstand
+    width: wide
+    hide-desktop-navigation: true
+    head-widgets:
+      - *kopf
+    columns:
+      - size: full
+        widgets:
+          - type: custom-api
+            cache: 1s
+            hide-header: true
+            frameless: true
+            url: http://127.0.0.1:@@PORT@@/assets/daten/leitstand.json
+            skip-json-validation: true
+            options: {teil: leitstand}
+            template: |
+              {{ $code := .Response.StatusCode }}
+              <div id="leitstand" data-erzeugt-um="{{ if eq $code 200 }}{{ .JSON.String "erzeugt_um" }}{{ end }}" data-daten="{{ if eq $code 200 }}{{ .JSON.String "daten" }}{{ end }}">
+              <p id="ls-stand" class="ls-stand">Stand unbekannt</p>
+              {{ if ne $code 200 }}<p id="ls-ausfall" role="status">Quelle leitstand ausgefallen · nicht lesbar: {{ .Response.Status }} · Stand: unbekannt</p>
+              {{ else if ne (.JSON.String "zustand") "ok" }}<p id="ls-ausfall" role="status">Quelle leitstand ausgefallen · {{ .JSON.String "fehler.text" }} · letzter guter Stand: {{ with .JSON.String "erzeugt_um" }}{{ . }}{{ else }}nie{{ end }}</p>{{ end }}
+              {{ if eq $code 200 }}{{ with .JSON.String "daten.datei.fehler" }}<p id="ls-datei-fehler" role="status">Schwerpunkt-Datei fehlerhaft: {{ . }} · Ohne gültige Datei gelten keine Schwerpunkte, kein Delegator und keine Ausnahme.</p>{{ end }}{{ end }}
+              <p id="ls-speicherfehler" role="status" hidden></p>
+              <div id="ls-app"></div>
+              </div>
   # W8: Details benutzen dieselben Feld-/Quellverträge, alle=true hebt nur die
   # Startseiten-Grenze auf. Keine Kopf-Widgets: JS baut hier keinen 57er-Katalog.
   - name: Mutations-Verlauf vollständig

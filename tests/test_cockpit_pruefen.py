@@ -655,7 +655,7 @@ def test_w8_detailseiten_vollstaendig_generisch(pruefer, tmp_path):
                 befunde = probe.detailseiten_vollstaendig(page, huellen)
                 import yaml
                 cfg = yaml.safe_load((pruefer.ROOT / 'tools/cockpit/glance.yml').read_text(encoding='utf-8').replace('@@PORT@@', '8081'))
-                assert set(befunde) == {p['slug'] for p in cfg['pages'][2:]}
+                assert set(befunde) == {p['slug'] for p in cfg['pages'] if p['slug'].endswith('-detail')}
                 assert all(b['ok'] for b in befunde.values()), json.dumps({k: v for k, v in befunde.items() if not v['ok']}, ensure_ascii=False, indent=2)
                 # E2d: echten mut_dom-Konsumenten durchspielen; Alter wurde in den Kopf verschoben.
                 # Vorher wartete dieser Leser trotz übernommener Daten vergeblich auf Alter in der Kachel.
@@ -1589,7 +1589,9 @@ def test_z5_liste_aller_gelesenen_knopfe_und_unbekannter_laut(pruefer, tmp_path)
     # Beide Knöpfe teilen die Quellzeile und den vorhandenen rein lokalen Handler.
     # W13 E6b: eigene zwei Fundzeilen der Bereich-7-Liste, gleicher lokaler Handler.
     # E8c: genau ein zusaetzlicher, artefaktgebundener Ausnahme-Nachweis.
-    assert len(f['schaltflaechen']) == 16
+    # W18 E2: dazu acht Ansichts-Knöpfe und ein Klick-Handler der Leitstand-Seite.
+    assert len(f['schaltflaechen']) == 16 + 9
+    assert sum('leitstand.js' in r['fundstelle'] for r in f['schaltflaechen']) == 9
     assert sum(r['einordnung'].startswith('Einzige freigegebene') for r in f['schaltflaechen']) == 1
     neue = [r for r in f['schaltflaechen'] if 'class="dl-alle"' in r['zeile']]
     assert any('Alle aufklappen' in r['zeile'] for r in neue)
@@ -2696,7 +2698,7 @@ def test_pruefer_meldet_ausfall_statt_abzubrechen(pruefer, tmp_path):
                 'hooks_skripte': w14._e9_hs(), 'modelle': w14._e9_modelle(),
                 'leistung': dict(leistung, ziele=w14._e9_ziele())}
         quelle_je = {p['slug']: p['columns'][0]['widgets'][0]['url'].rsplit('/', 1)[-1].removesuffix('.json')
-                     for p in bestand.config_lesen()['pages'][2:]}
+                     for p in bestand.config_lesen()['pages'] if p['slug'].endswith('-detail')}
         felder = {s: f for s, (_, f) in w14._w14_quellen().items()}
 
         def schreiben(daten_null):
@@ -2753,7 +2755,8 @@ def test_pruefer_meldet_ausfall_statt_abzubrechen(pruefer, tmp_path):
         def p_test(page, huellen, ci, anzahl):
             urteile.clear()
             probe.ergebnisse = {'P-Z2': {}, 'P-Ampel': {}}
-            roh = {'beginn_epoch': 0, 'tests_ci': '[]',
+            # Ein Rohlauf, weil ci_auswahl eine leere Liste ablehnt; gezählt wird weiter `ci` (ci_parse ersetzt).
+            roh = {'beginn_epoch': 0, 'tests_ci': '[{"conclusion": "success", "createdAt": "2026-01-01T00:00:00Z"}]',
                    'quarantaene': ''.join(f'zeile {i}\n' for i in range(anzahl))}
             original = cq.ci_parse
             cq.ci_parse = lambda _: ci

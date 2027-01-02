@@ -2439,7 +2439,7 @@ def test_konfiguration_12_bereiche_60_teile_und_zweite_seite():
     cfg = config_lesen()
     # W8-Vertragsmigration: zwei Baukasten-Seiten plus vollständige Details.
     assert [p["slug"] for p in cfg["pages"][:2]] == ["uebersicht", "mein-dashboard"]
-    details = cfg['pages'][2:]
+    details = [p for p in cfg['pages'] if p['slug'].endswith('-detail')]
     assert set(W8_DETAILS) <= {p['slug'].removesuffix('-detail') for p in details}
     for p in details:
         w = p['columns'][0]['widgets'][0]
@@ -2458,7 +2458,9 @@ def test_konfiguration_12_bereiche_60_teile_und_zweite_seite():
         '<link rel="stylesheet" href="/assets/cockpit.css?v=@@CSS_V@@">\n'
         '<script src="/assets/idiomorph.min.js?v=@@IDIO_JS_V@@" defer></script>\n'
         '<script src="/assets/abo_eingabe.js?v=@@ABO_JS_V@@" data-dienst="http://127.0.0.1:@@ABO_PORT@@" defer></script>\n'
-        '<link rel="stylesheet" href="/assets/abo_eingabe.css?v=@@ABO_CSS_V@@">\n')
+        '<link rel="stylesheet" href="/assets/abo_eingabe.css?v=@@ABO_CSS_V@@">\n'
+        '<script src="/assets/leitstand.js?v=@@LS_JS_V@@" defer></script>\n'
+        '<link rel="stylesheet" href="/assets/leitstand.css?v=@@LS_CSS_V@@">\n')
     assert "custom-css-file" not in cfg["theme"]
     assert cfg["theme"]["disable-picker"] is True
 
@@ -3650,6 +3652,9 @@ def test_alle_13_quellen_und_hinweise_sind_abgedeckt():
     # W13 E5b: beide Quellen sind jetzt an die drei neuen Kacheln angeschlossen.
     # W18 E1: `leitstand` hat absichtlich keine Startseiten-Kachel (eigener Reiter, Welle E2).
     assert quellen == set(ce.QUELLEN) - {'leitstand'} | {'tafel'}
+    # W18 E2: die Quelle speist ihren eigenen Reiter.
+    seite = next(p for p in config_lesen()['pages'] if p['slug'] == 'leitstand')
+    assert [Path(w['url']).stem for w in seite['columns'][0]['widgets']] == ['leitstand']
     hints = {w["options"]["teil"] for w in widgets if w["options"]["art"] == "hinweis"}
     # W9-A ht_tafel ist eine echte Datenquelle, kein Quellenluecken-Hinweis.
     # W13 E5b: echte Quellen, im bestehenden Hinweis-/Fenster-Rahmen.
@@ -6439,7 +6444,7 @@ def test_entwurf_alle_groessen_je_kennung_echt(glance, kennung):
     # E13: dieselben ursprünglichen Feld-/Auswertungsansprüche am bleibenden Leser.
     ursprung = kennung
     kennung = {'w_kpi': 'w_tab', 'h_kpi': 'hg_tab', 'wv_kpi': 'wv_tab', 'hp_kpi': 'hz_prot'}.get(kennung, kennung)
-    detail_slugs = {p['slug'] for p in config_lesen()['pages'][2:]}
+    detail_slugs = {p['slug'] for p in config_lesen()['pages'] if p['slug'].endswith('-detail')}
     slug = kennung + '-detail' if kennung + '-detail' in detail_slugs else 'uebersicht'
     content = http(glance[0] + f'/api/pages/{slug}/content/')
     html = kachel_html(content, kennung)
