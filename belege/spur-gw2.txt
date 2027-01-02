@@ -236,3 +236,7 @@
 01:23:28 8504 > tests/test_verteiler.py::test_unterordner_als_arbeitsort_packt_keinen_bestand
 01:23:36 8504 < tests/test_verteiler.py::test_unterordner_als_arbeitsort_packt_keinen_bestand
 01:23:36 8504 > tests/test_verteiler.py::test_vorgemerkt_und_zurueckgesetzt_laesst_sich_packen[False]
+01:23:39 8504 < tests/test_verteiler.py::test_vorgemerkt_und_zurueckgesetzt_laesst_sich_packen[False]
+01:23:39 8504 > tests/test_verteiler.py::test_vorgemerkt_und_zurueckgesetzt_laesst_sich_packen[True]
+01:23:42 8504 < tests/test_verteiler.py::test_vorgemerkt_und_zurueckgesetzt_laesst_sich_packen[True]
+01:23:42 8504 > tests/test_verteiler.py::test_aenderung_in_derselben_sekunde_reist_mit[packen]
