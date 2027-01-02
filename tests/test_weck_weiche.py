@@ -237,7 +237,7 @@ def test_fertig_weckt_ohne_modell(welt):
     assert welt.modell_aufrufe() == []
 
 
-def test_anhang_geht_nicht_ans_modell(welt):
+def test_anhang_geht_nicht_ans_modell(welt, capsys):
     kopf = "Übergabe von ticket-9 (rechner) an ticket-3119: Stand — kurz\n\nStand ticket-9"
     rest = "\n\nErgebnis: gebaut"
     text = kopf + ANHANG + rest
@@ -249,7 +249,8 @@ def test_anhang_geht_nicht_ans_modell(welt):
     assert aufruf["still"] == "1"
     assert aufruf["cwd_inhalt"] == []
     argv = aufruf["argv"]
-    assert argv[:5] == ["-p", "--model", "haiku", "--tools", ""]
+    assert argv[:5] == ["-p", "--model", "claude-haiku-5-5", "--tools", ""]
+    assert "Wahl klassifikator: claude/claude-haiku-5-5" in capsys.readouterr().err
     assert argv[5:11] == ["--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands",
                           "--no-session-persistence", "--system-prompt"]
     assert argv[11].startswith("Du sortierst einen neuen Kommentar")
