@@ -748,3 +748,5 @@
 01:09:12 1340 > tests/test_verteiler.py::test_attrappe_liest_waehrend_der_worker_schreibt[exit_atomar-False]
 01:09:12 1340 < tests/test_verteiler.py::test_attrappe_liest_waehrend_der_worker_schreibt[exit_atomar-False]
 01:09:12 1340 > tests/test_verteiler.py::test_vertreten_startet_eigenstaendigen_worker
+01:09:23 1340 < tests/test_verteiler.py::test_vertreten_startet_eigenstaendigen_worker
+01:09:23 1340 > tests/test_verteiler.py::test_pfade_werden_in_einem_durchgang_ersetzt[False]
