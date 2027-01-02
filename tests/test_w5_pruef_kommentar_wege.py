@@ -981,6 +981,7 @@ def test_kontra_station_zwei_ordner(umgebung, monkeypatch, capsys):
     monkeypatch.setattr(ts, "_ticket_lage", lambda wm, ordner, nr, stand: (
         stand.update(kommentare=[]) or False, 0))
     monkeypatch.setattr(ts, "_seitenstand", lambda *a, **k: "OFFEN")
+    monkeypatch.setattr(ts, "_projekt_repo_erreichbar", lambda *a: None)     # sonst echtes `gh repo view`
     monkeypatch.setattr(ts, "_ersatz_landen", lambda *a, **k: None)
     monkeypatch.setattr(ts, "_gitleaks_pruefen", lambda *a, **k: iter(()))
     monkeypatch.setattr(ts, "_fremd_pruefart", lambda *a, **k: ("gehostet", ""))
