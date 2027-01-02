@@ -26,6 +26,8 @@ body:has(#leitstand) #ks-kopfzahlen .k{flex:1 1 40%;min-width:0}
 #leitstand button{cursor:pointer;background:none;border:0;padding:0;text-align:left}
 #leitstand button:focus-visible,#leitstand a:focus-visible,#leitstand summary:focus-visible,
 #leitstand input:focus-visible,#leitstand [tabindex]:focus-visible{outline:2px solid var(--info);outline-offset:2px}
+/* Die ganze Detail-Ansicht bekommt den Fokus nur vom Skript: kein Rahmen darum. */
+#leitstand #ls-detail:focus-visible{outline:0}
 #leitstand .muted{color:var(--muted)}
 #leitstand mark{background:var(--info-bg);color:inherit;box-shadow:0 1px 0 var(--info)}
 #leitstand .wrap,#leitstand .ls-inhalt{display:flex;flex-direction:column;gap:12px;min-width:0}
