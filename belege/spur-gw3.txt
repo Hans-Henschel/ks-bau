@@ -36,3 +36,7 @@
 00:59:16 4068 > tests/test_verteiler.py::test_ungeeignetes_nebenprodukt_kostet_nicht_das_ergebnis[gross]
 00:59:21 4068 < tests/test_verteiler.py::test_ungeeignetes_nebenprodukt_kostet_nicht_das_ergebnis[gross]
 00:59:21 4068 > tests/test_verteiler.py::test_ungeeignetes_nebenprodukt_kostet_nicht_das_ergebnis[runtime]
+00:59:26 4068 < tests/test_verteiler.py::test_ungeeignetes_nebenprodukt_kostet_nicht_das_ergebnis[runtime]
+00:59:26 4068 > tests/test_verteiler.py::test_ungeeignetes_nebenprodukt_kostet_nicht_das_ergebnis[symlink]
+00:59:31 4068 < tests/test_verteiler.py::test_ungeeignetes_nebenprodukt_kostet_nicht_das_ergebnis[symlink]
+00:59:31 4068 > tests/test_verteiler.py::test_ungeeignetes_nebenprodukt_kostet_nicht_das_ergebnis[genannt]
