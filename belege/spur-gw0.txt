@@ -596,3 +596,7 @@
 02:31:30 4732 > tests/test_verteiler.py::test_fehlender_pfad_bricht_vor_dem_schieben_ab
 02:31:31 4732 < tests/test_verteiler.py::test_fehlender_pfad_bricht_vor_dem_schieben_ab
 02:31:31 4732 > tests/test_verteiler.py::test_git_status_in_der_kopie_wie_im_ticket
+02:31:36 4732 < tests/test_verteiler.py::test_git_status_in_der_kopie_wie_im_ticket
+02:31:36 4732 > tests/test_verteiler.py::test_konflikt_schreibt_nichts
+02:31:40 4732 < tests/test_verteiler.py::test_konflikt_schreibt_nichts
+02:31:40 4732 > tests/test_verteiler.py::test_uebernehmen_nach_abbruch_wiederholbar

@@ -778,3 +778,7 @@
 02:31:30 10236 > tests/test_verteiler.py::test_beendeter_auftrag_blockiert_keinen_neuen[fertig]
 02:31:33 10236 < tests/test_verteiler.py::test_beendeter_auftrag_blockiert_keinen_neuen[fertig]
 02:31:33 10236 > tests/test_verteiler.py::test_beendeter_auftrag_blockiert_keinen_neuen[abgebrochen]
+02:31:36 10236 < tests/test_verteiler.py::test_beendeter_auftrag_blockiert_keinen_neuen[abgebrochen]
+02:31:36 10236 > tests/test_verteiler.py::test_statusfehler_nach_dem_schieben_beendet_den_lauf[status]
+02:31:40 10236 < tests/test_verteiler.py::test_statusfehler_nach_dem_schieben_beendet_den_lauf[status]
+02:31:40 10236 > tests/test_verteiler.py::test_statusfehler_nach_dem_schieben_beendet_den_lauf[aufraeumen]
