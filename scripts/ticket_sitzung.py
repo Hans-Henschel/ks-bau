@@ -2830,8 +2830,9 @@ def _station_maengel(station, ordner, basis_sha, plan_namen, kommentare, nr, bef
     try:
         basis_baum, kopf_baum = _git_baum(ordner, basis_sha), _git_baum(ordner, "HEAD")
         umzuege = _beispiele_verschiebungen(ordner, basis_sha)
-        netto = git("-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", "-z",
-                    "%s..HEAD" % basis_sha, cwd=str(ordner), check=False, roh=True)
+        # Baum gegen Baum: fasst den Index nie an.
+        netto = git("-c", "core.quotePath=false", "diff-tree", "-r", "--name-only", "--no-renames", "-z",
+                    basis_sha, "HEAD", cwd=str(ordner), check=False, roh=True)
         if netto.returncode != 0:
             raise ValueError("Netto-Diff nicht lesbar: %s" % (netto.stderr or netto.stdout).strip())
     except (ValueError, OSError) as exc:
