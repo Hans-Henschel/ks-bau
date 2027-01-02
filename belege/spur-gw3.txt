@@ -98,3 +98,5 @@
 02:36:14 3724 > tests/test_verteiler.py::test_abbrechen_ticket_weist_falsche_nummer_ab[##5547-None]
 02:36:14 3724 < tests/test_verteiler.py::test_abbrechen_ticket_weist_falsche_nummer_ab[##5547-None]
 02:36:14 3724 > tests/test_verteiler.py::test_abholen_laeuft_unter_ablage_sperre
+02:36:26 3724 < tests/test_verteiler.py::test_abholen_laeuft_unter_ablage_sperre
+02:36:26 3724 > tests/test_verteiler.py::test_vorhandene_ignorierte_datei_ist_kein_konflikt
