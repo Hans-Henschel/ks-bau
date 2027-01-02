@@ -106,7 +106,7 @@ def test_unlesbares_papier_ist_hinweis_kein_abbruch(papiere, tmp_path):
 
 
 def test_json_traegt_f6_status_und_grund(monkeypatch, capsys):
-    monkeypatch.setattr(rdc, "run", lambda files=None: (["x.md"], [], [], []))
+    monkeypatch.setattr(rdc, "run", lambda files=None, *, gate=False: (["x.md"], [], [], []))
     monkeypatch.setattr(rdc, "check_f6", lambda **k: ("skip", "übersprungen — gh fehlt", []))
     assert rdc.main(["--gate", "--json"]) == 0
     import json
@@ -117,7 +117,7 @@ def test_json_traegt_f6_status_und_grund(monkeypatch, capsys):
 
 
 def test_text_traegt_f6_status_und_grund(monkeypatch, capsys):
-    monkeypatch.setattr(rdc, "run", lambda files=None: (["x.md"], [], [], []))
+    monkeypatch.setattr(rdc, "run", lambda files=None, *, gate=False: (["x.md"], [], [], []))
     monkeypatch.setattr(rdc, "check_f6", lambda **k: ("skip", "übersprungen — gh fehlt", []))
     assert rdc.main(["--gate"]) == 0
     aus = capsys.readouterr().out

@@ -325,6 +325,33 @@ def test_e6_probe_alter_formmangel(verlauf, monkeypatch):
     assert dw.docwacht_tor([str(alt)], "abschluss", root=str(root), schreiben=False)[0] == "halt"
     assert pc.main(["--gate", "--files", str(alt)]) == 2
 
+    # #6065 Runde 11: Paar-Suche darf den nur ersetzten Hauptplan nicht anfassen.
+    from test_docwacht_bauplan_waechter import paar
+    h, w = paar(root, f"{VORHABEN}/test/3190-paar")
+    basis = commit(root, "Planpaar")
+    git(root, "update-ref", "refs/remotes/origin/main", basis)
+    zeilen = h.read_text(encoding="utf-8").splitlines(keepends=True)
+    zeilen.insert(0, "> ⚠ **Ersetzt durch:** [BAUPLAN_Neu.md](BAUPLAN_Neu.md) (Ticket #3190) — dieses Papier ist eine Momentaufnahme und wird nicht mehr nachgezogen.\n")
+    h.write_text("".join(zeilen), encoding="utf-8")
+    assert dw.nur_ersatz_hinweis(str(h), basis, str(root))
+    erg, meldungen = dw.docwacht_tor([str(h), str(w)], "abschluss", root=str(root), schreiben=False)
+    assert erg == "weiter", meldungen
+    assert meldungen[-1].startswith(dw.MELDE_PRAEFIX), meldungen
+    schluss = meldungen[-1].replace("\\", "/")
+    assert h.as_posix() not in schluss, meldungen  # Nur die Welle ist angefasst.
+    assert w.as_posix() in schluss, meldungen
+    assert any("R8" in z and h.name in z for z in meldungen[:-1])
+    # Ein ausgefallener Vorfilter nimmt ein Papier dagegen nie aus dem Scope.
+    original = dw.nur_ersatz_hinweis
+    def kaputt(pfad, *a, **k):
+        if Path(pfad) == h:
+            raise LookupError("Probe Ersatzfilter")
+        return original(pfad, *a, **k)
+    monkeypatch.setattr(dw, "nur_ersatz_hinweis", kaputt)
+    erg, meldungen = dw.docwacht_tor([str(h), str(w)], "abschluss", root=str(root), schreiben=False)
+    assert erg == "nicht_geprueft", meldungen
+    assert any("Probe Ersatzfilter" in z for z in meldungen)
+
 
 def test_e6_fehlender_altplan_und_neu_ohne_feld_laut(verlauf, capsys):
     root, _ = verlauf

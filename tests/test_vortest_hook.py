@@ -61,6 +61,89 @@ def test_secret_ausfall_haelt_budget_ausfall_warnt(tmp_path, monkeypatch, capsys
                 assert "integritaet: Pruefung nicht pruefbar; haelt nicht an" in meldung
 
 
+def test_papier_pruefer_melden_fund_und_ausfall(tmp_path, monkeypatch, capsys):
+    """#6065: harte Fund-Codes bleiben; nur Docwacht 4 und Ausfall 3 warnen."""
+    from types import SimpleNamespace
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    monkeypatch.setattr(vortest_hook, "bereich", lambda: ("B", "K", "B"))
+    monkeypatch.setattr(vortest_hook, "geaenderte_papiere", lambda *a: (["BAUPLAN_X.md"], ["docs/x.md"]))
+    for name in ("docwacht", "papier-check", "befund-schutz"):
+        for rc in (0, 1, 2, 3, 4, 7):
+            summary = tmp_path / f"summary-{name}-{rc}.md"
+            monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+            monkeypatch.setattr(vortest_hook.subprocess, "run", lambda *a, **k:
+                                SimpleNamespace(returncode=rc, stdout="Fund eins\nFund zwei\n", stderr="Detail drei\n"))
+            warnung = rc == 3 or (name == "docwacht" and rc == 4)
+            assert vortest_hook.main([name]) == (0 if warnung else rc)
+            aus = capsys.readouterr().out
+            assert aus.count("::warning::") == int(warnung)
+            if warnung:
+                text = summary.read_text(encoding="utf-8")
+                assert all(z in text for z in ("Fund eins", "Fund zwei", "Detail drei"))
+
+
+@pytest.mark.parametrize("baum", [None, Path("papier-baum")])
+def test_docwacht_kind_trennt_fund_und_ausfall(monkeypatch, capsys, baum):
+    """Den tatsaechlichen -c-Abschnitt im Prozess fahren, Modulgrenze ersetzt."""
+    from types import SimpleNamespace
+    for erg, zeilen, code in (("weiter", ["sauber"], 0),
+                              ("halt", ["[DOCWACHT] HALT (abschluss): R4"], 2),
+                              ("weiter", ["[DOCWACHT] FORMFUND (abschluss): R6"], 4),
+                              ("nicht_geprueft", ["nicht geprueft"], 3),
+                              ("unbekannt", ["alt"], 1)):
+        def tor(*a, **k):
+            assert k == ({"schreiben": False} if baum is None else {"schreiben": False, "root": str(baum)})
+            return erg, zeilen
+        fake = SimpleNamespace(MELDE_PRAEFIX="[DOCWACHT] FORMFUND", __file__="eigener-kern.py", docwacht_tor=tor)
+        with monkeypatch.context() as m:
+            m.setitem(sys.modules, "docwacht_bauplan_waechter", fake)
+            m.setattr(sys, "argv", ["-c", "BAUPLAN_X.md"])
+            m.setattr(sys, "path", list(sys.path))
+            with pytest.raises(SystemExit) as exc:
+                exec(vortest_hook._docwacht_abschnitt(baum), {})
+            assert exc.value.code == code
+            assert all(z in capsys.readouterr().out for z in zeilen)
+    def kaputt(*a, **k):
+        raise RuntimeError("Lauf kaputt")
+    with monkeypatch.context() as m:
+        m.setitem(sys.modules, "docwacht_bauplan_waechter", SimpleNamespace(__file__="eigener-kern.py", docwacht_tor=kaputt))
+        m.setattr(sys, "path", list(sys.path))
+        with pytest.raises(SystemExit) as exc:
+            exec(vortest_hook._docwacht_abschnitt(baum), {})
+        assert exc.value.code == 3
+        assert "Lauf kaputt" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("baum", [None, Path("papier-baum")])
+@pytest.mark.parametrize("ergebnis,erwartet", [("halt", 2), ("weiter", 3), ("nicht_geprueft", 3)])
+def test_docwacht_kind_ausgabefehler_behaelt_halt(monkeypatch, capsys, baum, ergebnis, erwartet):
+    """#6065 Runde 11: Ausgabe nach feststehendem Halt kann ihn nicht aufheben.
+
+    Naechster Test: test_docwacht_kind_trennt_fund_und_ausfall; keine defekte Ausgabe.
+    Rueckverfolgung: Auftrag Runde 11.2: Code direkt nach docwacht_tor bestimmen.
+    V4: Nur die Ausgabe-Systemgrenze faellt aus, der echte Kindabschnitt laeuft.
+    """
+    from types import SimpleNamespace
+    fake = SimpleNamespace(__file__="eigener-kern.py", MELDE_PRAEFIX="FORMFUND",
+                           docwacht_tor=lambda *a, **k: (ergebnis, ["Fund-Zeile"]))
+    def kaputt(*a, **k):
+        raise OSError("Probe stdout kaputt")
+    monkeypatch.setitem(sys.modules, "docwacht_bauplan_waechter", fake)
+    monkeypatch.setattr(sys, "argv", ["-c", "BAUPLAN_X.md"])
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    # Herkunft vor dem Tor bleibt ausgebbar; erst die Ergebnis-Ausgabe scheitert.
+    echt = print
+    def ausgabe(*a, **k):
+        if a == ("Fund-Zeile",):
+            kaputt()
+        echt(*a, **k)
+    with pytest.raises(SystemExit) as exc:
+        exec(vortest_hook._docwacht_abschnitt(baum), {"print": ausgabe})
+    assert exc.value.code == erwartet
+    assert "Probe stdout kaputt" in capsys.readouterr().err
+
+
 def _hooks():
     config = yaml.safe_load(KONFIG.read_text(encoding="utf-8"))
     return {h["id"]: h for repo in config["repos"] for h in repo["hooks"]}
@@ -269,7 +352,8 @@ def test_weiche_funde_werden_als_warnung_gemeldet(tmp_path, monkeypatch, capsys)
 @pytest.fixture
 def aufrufe(monkeypatch):
     liste = []
-    monkeypatch.setattr(vortest_hook, "_py", lambda *a: liste.append(a) or 0)
+    # W13-C2 Runde 2: Pruefername wird ausdruecklich bis _lauf durchgereicht.
+    monkeypatch.setattr(vortest_hook, "_py", lambda *a, **kw: liste.append(a) or 0)
     monkeypatch.setattr(vortest_hook, "_lauf", lambda befehl, **kw: liste.append(tuple(befehl)) or 0)
     monkeypatch.setattr(vortest_hook, "bereich", lambda: ("origin/main", "KOPF", "BASIS"))
     monkeypatch.setattr(vortest_hook, "_git", lambda *a: (0, "", ""))
@@ -383,9 +467,11 @@ def test_ohne_tests_startet_keine_testdatei_und_meldet_es(capsys):
     assert capsys.readouterr().out.splitlines()[-1] == "befunde_schutz=gruen-ohne-tests"
 
 
-def test_ohne_tests_check_rot_bleibt_rot(capsys):
+def test_ohne_tests_check_ausfall_endet_mit_3(capsys):
+    """Plan W13-C2 E4; frueher test_ohne_tests_check_rot_bleibt_rot."""
     code = befunde_schutz.lauf([f"{_REL_BEFUNDE}/x.md"], check_fn=lambda: 1, ohne_tests=True)
-    assert code == 2 and "befunde_schutz=rot" in capsys.readouterr().out
+    # W13-C2 E4: unbekannter check-Code ist Ausfall, kein bewiesener Formfund.
+    assert code == 3 and "befunde_schutz=ausfall" in capsys.readouterr().out
 
 
 def test_standard_startet_weiter_die_testdateien():

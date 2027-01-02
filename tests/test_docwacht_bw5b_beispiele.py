@@ -62,7 +62,8 @@ VORHABEN_ORDNER = _REL_VORHABEN + "/bauplaene"
 BAU = "plan/bauplaene"
 # Reha SYS-SCHLANK-01 E1/E2 (Hans 2026-11-07 „1 A“): R2, R3, R5b, R5c, R8,
 # R9 kehren zurück; R5a entfällt (D3), R1n mit der Plan-Form-Weiche (D4).
-HEUTE_FREIGABE = ("R2", "R3", "R4", "R5b", "R5c", "R6", "R7", "R8", "R9")
+# #6065 Hans 2027-01-01: nur R6/R7/R8 melden statt zu halten.
+HEUTE_FREIGABE = ("R2", "R3", "R4", "R5b", "R5c", "R9")
 # BW5b-10 (Hans 2026-10-24/26) + BW5b-12 (Hans 2026-10-26: R5b, R5c, R6, R8)
 
 HAUPT = "BAUPLAN_Bw5bProbe.md"
@@ -210,7 +211,12 @@ def _freigabe_ohne(monkeypatch, *regeln):
 def _kein_halt(ergebnis, zeilen):
     assert ergebnis == "weiter", zeilen
     assert w.HALT_PRAEFIX not in zeilen[-1], zeilen[-1]
-    assert "kein Halt" in zeilen[-1], zeilen[-1]
+    if zeilen[-1].startswith(w.MELDE_PRAEFIX):
+        # #6065: explizite Schlusszeile fuer Beispiel 1/6 statt generischem 'kein Halt'.
+        assert "hält nicht an" in zeilen[-1]
+        assert "R6" in zeilen[-1] or "R8" in zeilen[-1]
+    else:
+        assert "kein Halt" in zeilen[-1], zeilen[-1]
 
 
 def _halt_mit(ergebnis, zeilen, regel):
@@ -268,11 +274,12 @@ def test_beispiel_1_r6_ohne_freigabe_kein_halt(tmp_path, monkeypatch):
 
 
 def test_beispiel_1_r6_nach_freigabe_haelt(tmp_path, monkeypatch):
-    """Beispiel 1 — Teil „hält an, wenn Du R6 freigegeben hast“."""
+    """#6065 Hans 2027-01-01 ersetzt Beispiel 1: R6 meldet nur."""
     welle = _bsp1_paar(tmp_path)
-    _freigabe_plus(monkeypatch, "R6")      # R6 steht seit BW5b-12 ohnehin in der Menge
+    assert "R6" not in w.HALT_FREIGABE
     ergebnis, zeilen = _tor(tmp_path, [welle], "plan_pruefung")
-    _halt_mit(ergebnis, zeilen, "R6")
+    _kein_halt(ergebnis, zeilen)
+    assert _gemeldet(zeilen, "R6") and zeilen[-1].startswith(w.MELDE_PRAEFIX)
 
 
 # --------------------------------------------------------------------------
@@ -485,7 +492,8 @@ def test_beispiel_6_r8_ohne_freigabe_kein_halt(tmp_path, monkeypatch):
 def test_beispiel_6_r8_nach_freigabe_meldet_ohne_halt(tmp_path, monkeypatch):
     """W3: R8 meldet, hält auch mit der bisherigen Freigabe nie."""
     haupt, welle = _bsp6_paar(tmp_path)
-    _freigabe_plus(monkeypatch, "R8")      # R8 steht seit BW5b-12 ohnehin in der Menge
+    # #6065: Beispiel 6 folgt der getrennten Melde-Freigabe.
+    assert "R8" not in w.HALT_FREIGABE
     ergebnis, zeilen = _tor(tmp_path, [haupt, welle], "plan_pruefung")
     _kein_halt(ergebnis, zeilen)
     assert _gemeldet(zeilen, "R8"), zeilen
