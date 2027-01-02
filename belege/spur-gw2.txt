@@ -242,3 +242,5 @@
 01:23:42 8504 > tests/test_verteiler.py::test_aenderung_in_derselben_sekunde_reist_mit[packen]
 01:23:51 8504 < tests/test_verteiler.py::test_aenderung_in_derselben_sekunde_reist_mit[packen]
 01:23:51 8504 > tests/test_verteiler.py::test_aenderung_in_derselben_sekunde_reist_mit[worker]
+01:23:59 8504 < tests/test_verteiler.py::test_aenderung_in_derselben_sekunde_reist_mit[worker]
+01:23:59 8504 > tests/test_verteiler.py::test_unveraenderte_dateien_werden_nicht_gelesen

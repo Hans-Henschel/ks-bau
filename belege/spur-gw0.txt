@@ -806,3 +806,7 @@
 01:23:31 9148 > tests/test_verteiler.py::test_ignorierte_ergebnisse_gehen_nicht_verloren[geaendert]
 01:23:42 9148 < tests/test_verteiler.py::test_ignorierte_ergebnisse_gehen_nicht_verloren[geaendert]
 01:23:42 9148 > tests/test_verteiler.py::test_ignorierte_ergebnisse_gehen_nicht_verloren[geloescht]
+01:23:53 9148 < tests/test_verteiler.py::test_ignorierte_ergebnisse_gehen_nicht_verloren[geloescht]
+01:23:53 9148 > tests/test_verteiler.py::test_geheimnis_in_ungeschobenem_commit
+01:23:57 9148 < tests/test_verteiler.py::test_geheimnis_in_ungeschobenem_commit
+01:23:57 9148 > tests/test_verteiler.py::test_atomare_akten_wiederholen_windows_sperren
