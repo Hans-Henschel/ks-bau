@@ -90,7 +90,7 @@ def _projekt_eintraege():
             if "disziplin_melder" in haken["command"]]
 
 
-def _sh(argumente, cwd, **umgebung):
+def _sh(argumente, cwd, spur=False, **umgebung):
     spec = importlib.util.spec_from_file_location("codex_user_einstieg",
                                                   REPO / "scripts" / "hooks" / "codex_user_einstieg.py")
     einstieg = importlib.util.module_from_spec(spec)
@@ -102,7 +102,7 @@ def _sh(argumente, cwd, **umgebung):
                        capture_output=True, timeout=60,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
     assert p.returncode == 0, p.stderr
-    return p.stdout.decode("utf-8")
+    return (p.stderr if spur else p.stdout).decode("utf-8", errors="replace")
 
 
 def _regel_ordner(ordner, titel, skripte=False):
@@ -144,6 +144,8 @@ def test_anlasser_still_im_fremden_projekt(tmp_path):
     assert _sh([anlasser], fremd) == ""
     assert _sh([anlasser], tmp_path, CLAUDE_PROJECT_DIR=str(fremd)) == ""
     assert _sh([anlasser], tmp_path, CLAUDE_PROJECT_DIR=str(tmp_path / "gibt-es-nicht")) == ""
+    # Die Suche prueft zuletzt die Wurzel selbst (bash-Spur; dort darf kein Test eine Datei anlegen) und endet.
+    assert " -f /regeln/disziplin_kern_titel.txt" in _sh(["-x", anlasser], fremd, spur=True)
 
 
 def test_projekt_zeile_ohne_variable_und_ohne_skript_exit_0(tmp_path):

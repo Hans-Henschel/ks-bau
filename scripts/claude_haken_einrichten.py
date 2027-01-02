@@ -6,8 +6,8 @@ Ziele: `~/.claude/settings.json` (fehlt sie, wird sie mit nur diesem Eintrag ang
 `.claude/settings.json` gelesen: Claude fuehrt nur wortgleiche Haken-Zeilen aus zwei Dateien einmal aus
 (gemessen 2026-12-31). Fehlt er dort oder steht er nicht genau einmal: Exit 2.
 
-Vorgabe Trockenlauf (laeuft ueberall). `--schreiben` nur aus dem Werkzeug-Klon und mit gesetztem
-`KS_SYSTEM_ORT` (sonst Exit 2, nichts geschrieben; wie beim Codex-Einrichter); es schreibt nur bei Aenderung,
+Vorgabe Trockenlauf (laeuft ueberall). `--schreiben` nur aus dem Werkzeug-Klon selbst (kein Ticket-Ordner des
+Klons) und mit gesetztem `KS_SYSTEM_ORT` (sonst Exit 2, nichts geschrieben); es schreibt nur bei Aenderung,
 vorher Sicherungskopie neben der Datei.
 Als Melder gilt nur ein Befehl, der das Skript startet oder die bekannte Projekt-Zeile ist; ein Befehl, der den
 Pfad nur enthaelt, bleibt stehen.
@@ -15,6 +15,7 @@ Ein anderer oder mehrfacher Melder-Eintrag wird durch genau den richtigen ersetz
 von `UserPromptSubmit`); alle anderen Eintraege und Schluessel bleiben. Unlesbar, kein JSON oder fremde
 Form: diese Datei bleibt unberuehrt, die anderen laufen weiter, Exit 2.
 Ausgaben nennen nur Gattung und Zahl, nie Inhalt, Profil-Kennung oder vollen Pfad.
+Fehlt die Datei nach einem gescheiterten Schreiben, kommt sie aus der Sicherung zurueck.
 Rueckweg: die Sicherungskopie `settings.json.ks-sicherung-<Zeit>` zuruecklegen.
 Selbsttest: tests/test_claude_haken_einrichten.py
 """
@@ -29,8 +30,9 @@ import re
 import sys
 from pathlib import Path
 
-from codex_haken_einrichten import (PROJEKT, _form_ok, _gleicher_ordner, _klon_aufruf, _neuer_text, _schreibprobe,
-                                    _sicherung, _vorhanden, _werkzeug_klon, atomic_write_text, hauptordner)
+from codex_haken_einrichten import (PROJEKT, _form_ok, _gleicher_ordner, _kaputt_dateien, _klon_aufruf,
+                                    _nach_fehlschlag, _neuer_text, _schreibprobe, _sicherung, _vorhanden,
+                                    _werkzeug_klon, atomic_write_text, hauptordner)
 
 SKRIPT_MARKE = "scripts/hooks/disziplin_melder.sh"
 EREIGNIS = "UserPromptSubmit"
@@ -147,16 +149,20 @@ def _richte_ein(pfad, name, eintrag, schreiben):
     text = _neuer_text(daten)
     if roh.startswith(b"\xef\xbb\xbf"):
         text = "\ufeff" + text
+    sicherung, vorher_kaputt = None, set()
     try:
+        vorher_kaputt = _kaputt_dateien(pfad)
         _schreibprobe(pfad.parent)
         if not fehlt:
-            _sicherung(pfad).write_bytes(roh)
+            ziel = _sicherung(pfad)
+            ziel.write_bytes(roh)
+            sicherung = ziel
         # Das Schreib-Protokoll nennt den ganzen Pfad (Profil-Kennung).
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             atomic_write_text(pfad, text, caller_hint="claude haken einrichten")
     except (OSError, ValueError) as fehler:
-        sys.stderr.write("%s: Schreiben fehlgeschlagen (%s); Sicherungskopie und .broken_-Datei liegen "
-                         "neben der Datei\n" % (name, type(fehler).__name__))
+        sys.stderr.write("%s: Schreiben fehlgeschlagen (%s)\n" % (name, type(fehler).__name__))
+        _nach_fehlschlag(pfad, name, sicherung, vorher_kaputt)   # mit Gattung: nur Dateinamen
         return 2
     print("%s: geschrieben%s" % (name, "" if fehlt else ", Sicherungskopie daneben"))
     return 0
@@ -166,10 +172,11 @@ def _schreib_sperre():
     """Grund, warum --schreiben hier nicht darf (Pruefungen wie beim Codex-Einrichter), sonst None."""
     if not os.environ.get("KS_SYSTEM_ORT", "").strip():
         return "KS_SYSTEM_ORT ist nicht gesetzt"
+    # `hauptordner()` zeigt auch in einem Ticket-Ordner auf den Klon: der eigene Ordner muss er selbst sein.
     ordner, klon = hauptordner(), _werkzeug_klon()
-    if ordner is not None and klon is not None and _gleicher_ordner(ordner, klon):
+    if ordner is not None and klon is not None and _gleicher_ordner(ordner, klon) and _gleicher_ordner(PROJEKT, klon):
         return None
-    aufruf = _klon_aufruf(klon).replace("codex_haken_einrichten.py", Path(__file__).name)
+    aufruf = _klon_aufruf(None).replace("codex_haken_einrichten.py", Path(__file__).name)
     return "nicht aus dem Werkzeug-Klon gestartet; richtiger Aufruf: %s" % aufruf
 
 

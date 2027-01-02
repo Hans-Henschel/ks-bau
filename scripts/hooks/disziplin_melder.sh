@@ -9,9 +9,11 @@ SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd)"
 SCRIPT="$SCRIPT_DIR/disziplin_melder.py"
 [ -f "$SCRIPT" ] || exit 0   # fail-open: Melder nicht gefunden -> stumm durchlassen
 ORT="$(CDPATH= cd -- "${CLAUDE_PROJECT_DIR:-.}" 2>/dev/null && pwd)"
-while [ -n "$ORT" ] && [ ! -f "$ORT/regeln/disziplin_kern_titel.txt" ]; do
+# "${ORT%/}" vermeidet an der Wurzel "//regeln" (unter Git Bash ein Netz-Pfad).
+while [ -n "$ORT" ] && [ ! -f "${ORT%/}/regeln/disziplin_kern_titel.txt" ]; do
     case "$ORT" in
-        */*) ORT="${ORT%/*}" ;;   # jede Stufe wird kuerzer, ohne Zusatz-Prozess
+        /) ORT="" ;;              # Wurzel geprueft: Ende
+        */*) ORT="${ORT%/*}"; ORT="${ORT:-/}" ;;   # jede Stufe wird kuerzer, ohne Zusatz-Prozess
         *) ORT="" ;;
     esac
 done
