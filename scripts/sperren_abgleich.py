@@ -231,8 +231,8 @@ def go_lesen(zeile, ort):
     except ValueError as exc:
         raise Eingabefehler(f'{ort}: ungueltiges Kalenderdatum: {zeile!r}') from exc
     wort = treffer['wort_de'] if treffer['wort_de'] is not None else treffer['wort_ascii']
-    if len(' '.join(wort.split())) < 1:
-        raise Eingabefehler(f'{ort}: Wortlaut braucht mindestens 1 Zeichen: {zeile!r}')
+    if not any(c.isalnum() for c in wort):
+        raise Eingabefehler(f'{ort}: Wortlaut braucht mindestens einen Buchstaben oder eine Ziffer: {zeile!r}')
     return treffer
 
 

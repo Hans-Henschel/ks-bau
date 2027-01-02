@@ -149,7 +149,8 @@ def test_go_mit_abdruck_ist_gruen_und_link_ungeprueft(welt, capsys):
     assert '::warning::Sperren-Go: Link ungeprueft (1)' in aus
 
 
-def test_go_wortlaut_ein_zeichen(welt, capsys):
+@pytest.mark.parametrize('ungueltiges_wort', [' ', ',', '\u200b'])
+def test_go_wortlaut_ein_zeichen(welt, capsys, ungueltiges_wort):
     """Fehler: Hans' „1“ wird trotz passender Go-Zeile mit Exit 2 abgewiesen."""
     daten, sha = aendern(welt)
     daten['sperren_go'].append(go(sha, '1'))
@@ -157,11 +158,11 @@ def test_go_wortlaut_ein_zeichen(welt, capsys):
     code, aus = lauf(welt, capsys)
     assert code == 0, aus
 
-    daten['sperren_go'][-1] = go(sha, ' ')
+    daten['sperren_go'][-1] = go(sha, ungueltiges_wort)
     schreiben(welt, daten)
     code, aus = lauf(welt, capsys)
     assert code == 2, aus
-    assert 'Wortlaut braucht mindestens 1 Zeichen' in aus
+    assert 'Wortlaut braucht mindestens einen Buchstaben oder eine Ziffer' in aus
 
     assert abgleich.wort_im_kommentar('1', 'Entscheid: „1“') is True
     assert abgleich.wort_im_kommentar('1', 'Entscheid: 1') is False
