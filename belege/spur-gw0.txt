@@ -100,3 +100,5 @@
 01:12:35 728 > tests/test_verteiler.py::test_vorgemerkt_und_zurueckgesetzt_laesst_sich_packen[False]
 01:12:38 728 < tests/test_verteiler.py::test_vorgemerkt_und_zurueckgesetzt_laesst_sich_packen[False]
 01:12:38 728 > tests/test_verteiler.py::test_vorgemerkt_und_zurueckgesetzt_laesst_sich_packen[True]
+01:12:41 728 < tests/test_verteiler.py::test_vorgemerkt_und_zurueckgesetzt_laesst_sich_packen[True]
+01:12:41 728 > tests/test_verteiler.py::test_aenderung_in_derselben_sekunde_reist_mit[packen]
