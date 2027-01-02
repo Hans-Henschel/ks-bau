@@ -785,7 +785,8 @@ class Modell:
                              'leer': os.listdir(cwd) == [], 'umgebung': umgebung})
         if self.fehler:
             raise herzschlag.HerzschlagFehler(self.fehler)
-        roh = self.roh or json.dumps({'is_error': False, 'result': json.dumps(self.antwort)})
+        antwort = self.antwort(eingabe.decode('utf-8')) if callable(self.antwort) else self.antwort
+        roh = self.roh or json.dumps({'is_error': False, 'result': json.dumps(antwort)})
         return subprocess.CompletedProcess(befehl, 0, roh, '')
 
 
@@ -916,6 +917,7 @@ def _kind_start(tmp_path, monkeypatch, gh, eltern=7):
     from types import SimpleNamespace
     w = FakeAuf(tmp_path, monkeypatch)
     w.treue_abgleich = partial(ot.Naht.treue_abgleich, w)  # echte Methode, nur gh/Modell ersetzt
+    gh.welt = w
     if eltern is not None:
         gh.eltern[2700] = {'number': eltern}
     zeiten = []
@@ -948,7 +950,10 @@ def test_kind_start_gleicht_geltende_ereignisse_ab(tmp_path, monkeypatch, modell
     _ereignis(gh, 5, 'alter Stand')
     _ereignis(gh, 6, 'neuer Stand', gilt='Vorhaben', ersetzt='E5')
     gh.kommentare.append(kommentar('## Abgleich zu E2 · 2026-12-25\nModell: Probe\nGegenstand: Kind #2700\n'
-                                   'Urteil: treu\nBeleg: Probe\nZustand: offen', len(gh.kommentare) + 1))
+                                   # Runde 2, Punkt 2: ohne Ziel-Pruefwert gaelte das Urteil als veraltet.
+                                   'Urteil: treu\nBeleg: Probe · Ziel: '
+                                   + e.fingerabdruck('Bot ohne Admin-Rechte bauen') + '\nZustand: offen',
+                                   len(gh.kommentare) + 1))
     # 'Bot' steht nur im Zitat von E1; beim zweiten Paar faellt der Beleg dadurch laut aus.
     modell.antwort = {'urteil': 'nicht berührt', 'beleg_wortlaut': 'Bot'}
     if lage == 'zeit':
@@ -975,3 +980,119 @@ def test_kind_start_ohne_ereignisse_ruft_kein_modell(tmp_path, monkeypatch, mode
     stand, meldungen, zeiten = _kind_start(tmp_path, monkeypatch, gh, eltern)
     assert not modell.aufrufe and not meldungen and 'Treue' not in stand and gh.schreibungen == 0
     assert len(zeiten) == (1 if eltern is None else 4)  # Eltern-Kette, beim Vorfahren Zahl und Seiten.
+
+
+# --- KO-4b Nachbesserung (Runde 2). ---
+
+ZIEL = 'Bot ohne Admin-Rechte bauen'
+
+
+@pytest.fixture
+def kind_gh(monkeypatch):
+    gh = form.Github()
+    monkeypatch.setattr(e, '_gh', gh)
+    gh.eltern[2700] = {'number': 7}
+    return gh
+
+
+def _nach_zitat(urteile):
+    """Modell-Antwort je Zitat; Belege stehen woertlich in Zitat und ZIEL."""
+    def antwort(eingabe):
+        urteil = urteile[eingabe.split('\n')[1]]
+        return {'urteil': urteil, 'beleg_wortlaut': 'Bot',
+                **({} if urteil == 'nicht berührt' else {'beleg_deutung': 'Bot'})}
+    return antwort
+
+
+def test_kind_neustart_meldet_bekannte_abweichung(kind_gh, modell):
+    """RED: Beim zweiten Start gilt eine bekannte Abweichung als erledigt und bleibt still."""
+    for nummer, zitat in enumerate(('Bot eins', 'Bot zwei', 'Bot drei'), 1):
+        _ereignis(kind_gh, nummer, zitat)
+    modell.antwort = _nach_zitat({'Bot eins': 'nicht berührt', 'Bot zwei': 'umgedeutet', 'Bot drei': 'treu'})
+    assert len(e.treue_abgleich_kind_start(2700, ZIEL)[0]) == 2
+    assert kind_gh.schreibungen == 3
+    warnungen, zusatz = e.treue_abgleich_kind_start(2700, ZIEL)
+    assert len(modell.aufrufe) == 3 and kind_gh.schreibungen == 3
+    assert len(warnungen) == 2 and 'E1' in warnungen[0] and 'nicht berührt (bekannt)' in warnungen[0]
+    assert 'E2' in warnungen[1] and 'umgedeutet (bekannt)' in warnungen[1]
+    assert '1 Paare mit vorhandenem Urteil' in zusatz
+
+
+def test_geaendertes_ziel_wird_neu_abgeglichen(kind_gh, modell):
+    """RED: Ein Urteil zu altem oder unbekanntem Ziel-Stand entlastet das neue Ziel."""
+    _ereignis(kind_gh, 1, 'Bot eins')
+    modell.antwort = _nach_zitat({'Bot eins': 'treu'})
+    e.treue_abgleich_kind_start(2700, ZIEL)
+    assert _abgleiche(kind_gh)[-1][1]['Beleg'].endswith(' · Ziel: ' + e.fingerabdruck(ZIEL))
+    e.treue_abgleich_kind_start(2700, ZIEL)
+    assert len(modell.aufrufe) == 1
+    e.treue_abgleich_kind_start(2700, 'Bot mit Admin-Rechten bauen')
+    assert len(modell.aufrufe) == 2
+    # Urteil ohne Pruefwert (Stand vor der Nachbesserung) gilt als veraltet.
+    kind_gh.kommentare.append(kommentar('## Abgleich zu E1 · 2026-12-25\nModell: Probe\nGegenstand: Kind #2700\n'
+                                        'Urteil: treu\nBeleg: Probe\nZustand: offen', len(kind_gh.kommentare) + 1))
+    e.treue_abgleich_kind_start(2700, 'Bot mit Admin-Rechten bauen')
+    assert len(modell.aufrufe) == 3
+
+
+def test_gleicher_ausfall_wird_nicht_doppelt_geschrieben(kind_gh, modell, capsys):
+    """RED: Jeder Start schreibt denselben Ausfall erneut und versucht jedes weitere Paar."""
+    _ereignis(kind_gh, 1, 'Bot eins')
+    _ereignis(kind_gh, 2, 'Bot zwei')
+    modell.fehler = 'abgleich-modell endet mit 1: Probe'
+    for lauf in (1, 2):
+        warnungen, _ = e.treue_abgleich_kind_start(2700, ZIEL)
+        assert len(modell.aufrufe) == lauf and len(_abgleiche(kind_gh)) == 1
+        assert 'nicht gelaufen' in warnungen[0] and '1 Paare nicht geprüft: #7 E2' in warnungen[-1]
+    modell.fehler = 'abgleich-modell ohne Antwort nach 60 s'
+    e.treue_abgleich_kind_start(2700, ZIEL)
+    assert len(_abgleiche(kind_gh)) == 2  # anderer Grund: neuer Kommentar
+    befehl = ['treue-abgleich', '7', '--ereignis', 'E1']
+    assert e.main(befehl) == 1 and e.main(befehl) == 1
+    assert len(_abgleiche(kind_gh)) == 3 and 'nicht erneut geschrieben' in capsys.readouterr().out
+
+
+def test_kind_start_haelt_gesamtbudget_ein(tmp_path, monkeypatch, modell):
+    """RED: Aufrufe ohne Gesamtgrenze, Abgleich vor der Marke oder Abnahme wird abgeglichen."""
+    gh = form.Github()
+    for nummer in (1, 2, 3):
+        _ereignis(gh, nummer, f'Bot {nummer}')
+    gh.kommentare.append(kommentar(e.ereignis_bauen(4, '2026-12-25', 'Auftrag mit Deutung', {
+        'Hans (wörtlich)': 'Bot passt so', 'Fundstelle': 'orca:probe#item', 'Chat-Auszug': 'Bot passt so',
+        'Lesart Planer': 'Lesart Planer gilt (E1)', 'Gilt für': 'Vorhaben'}), 4))
+    uhr, marken = [1000.0], []
+    monkeypatch.setattr(e, 'monotonic', lambda: uhr[0])
+
+    def antwort(eingabe):
+        marken.append(('marke', '2700') in gh.welt.log)
+        uhr[0] += 31
+        return {'urteil': 'treu', 'beleg_wortlaut': 'Bot', 'beleg_deutung': 'Bot'}
+    modell.antwort = antwort
+    _, meldungen, _ = _kind_start(tmp_path, monkeypatch, gh)
+    assert marken == [True, True]
+    assert len(meldungen) == 1 and 'nach 60 s' in meldungen[0]
+    assert '1 Paare nicht geprüft: #7 E3' in meldungen[0]
+
+
+@pytest.mark.parametrize('gewicht', ['Kleinigkeit', 'Auftrag mit Deutung'])
+def test_befehl_weist_lesart_ohne_deutung_ab(monkeypatch, modell, capsys, gewicht):
+    """RED: „keine Deutung“ geht als Lesart gegen das Zitat ans Modell."""
+    gh = form.Github()
+    monkeypatch.setattr(e, '_gh', gh)
+    gh.kommentare.append(kommentar(e.ereignis_bauen(1, '2026-12-25', gewicht, {
+        'Hans (wörtlich)': 'Bot eins', 'Fundstelle': 'orca:probe#item', 'Chat-Auszug': 'Bot eins',
+        'Lesart Planer': 'keine Deutung', 'Gilt für': '#2700'})))
+    assert e.main(['treue-abgleich', '7', '--ereignis', 'E1']) == 2
+    assert not modell.aufrufe and gh.schreibungen == 0
+    assert 'keine Deutung' in capsys.readouterr().err
+
+
+def test_altform_nutzt_entschieden(monkeypatch, modell):
+    """RED: Bei Altform wird ein Lesart-Feld statt „Entschieden“ abgeglichen (anders als `stand`)."""
+    gh = form.Github()
+    monkeypatch.setattr(e, '_gh', gh)
+    gh.kommentare.append(kommentar('## Entscheidung E1\nHans (wörtlich): „Bot mit vollen Rechten“\n'
+                                   'Fundstelle: Probechat\nLesart Planer: Nebenspur\nEntschieden: Bot ohne Rechte'))
+    modell.antwort = {'urteil': 'umgedeutet', 'beleg_wortlaut': 'vollen', 'beleg_deutung': 'ohne'}
+    assert e.main(['treue-abgleich', '7', '--ereignis', 'E1']) == 0
+    assert '<deutung>\nBot ohne Rechte\n</deutung>' in modell.aufrufe[0]['eingabe']

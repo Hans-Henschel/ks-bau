@@ -110,7 +110,8 @@ def welt(tmp_path, monkeypatch):
 
 def test_wieder_zeigt_alle_neuen_ereignisse_der_vorfahren(welt):
     welt.vorfahren = [seite(100, [komm(i, ereignistext(i)) for i in range(1, 8)]
-                            + [komm(20, "## Abgleich zu E2\nok"),
+                            # Runde 2, Punkt 8: nur ein lesbarer Abgleich zaehlt.
+                            + [komm(20, abgleichtext(2, "Lesart", "treu")),
                                komm(21, ereignistext(8, "#999")),
                                komm(22, ereignistext(9, "#201", ersetzt=1))]),
                       seite(50, [komm(30, ereignistext(1, zitat="vom Grossen " + "x" * 200))])]
@@ -121,7 +122,8 @@ def test_wieder_zeigt_alle_neuen_ereignisse_der_vorfahren(welt):
         assert "https://example.test/c%d " % i in out
     assert "E8 ·" not in out and "E9 ·" in out
     zeilen = {z.split(" · ")[0]: z for z in out.splitlines() if z.startswith("- E")}
-    assert "ersetzt durch E9" in out and "Abgleich: vorhanden" in out and "Abgleich: keiner" in out
+    # Runde 2, Punkt 8: die Anzeige nennt das Urteil statt „vorhanden“.
+    assert "ersetzt durch E9" in out and "Abgleich: Lesart treu" in out and "Abgleich: keiner" in out
     assert "…“" in out and "x" * 150 not in out and zeilen
     [(args, zeit)] = welt.aufrufe
     assert zeit <= welt.ts.WIEDER_EREIGNIS_ZEIT
@@ -313,3 +315,24 @@ def test_ordner_start_git_ordner_zaehlt_nur_reflog(welt):
     os.utime(marke, (0, 0))
     welt.vorfahren = [seite(100, [komm(2, ereignistext(2), ALT)])]
     assert "E2 ·" not in welt.lauf()
+
+
+def abgleichtext(nummer, gegenstand, urteil):
+    ergebnis = ["Urteil: %s" % urteil, "Beleg: Probe"] if urteil else ["Abgleich nicht gelaufen: Probe"]
+    return "\n".join(["## Abgleich zu E%d · 2026-12-28" % nummer, "Modell: Probe",
+                      "Gegenstand: %s" % gegenstand, *ergebnis, "Zustand: offen"])
+
+
+def test_wieder_zeigt_urteil_statt_vorhanden(welt):
+    """RED: `wieder` meldet nur „vorhanden“ und zaehlt fremde Kinder oder Unlesbares als Abgleich."""
+    laeufe = [(1, "Lesart", "treu"), (1, "Kind #201", "treu"), (1, "Kind #201", "umgedeutet"),
+              (2, "Kind #201", None), (3, "Kind #999", "umgedeutet"), (5, "Lesart", "verkleinert"),
+              (5, "Lesart", None)]
+    welt.vorfahren = [seite(100, [komm(i, ereignistext(i)) for i in range(1, 6)]
+                            + [komm(20 + i, abgleichtext(*lauf)) for i, lauf in enumerate(laeufe)]
+                            + [komm(40, "## Abgleich zu E4\nok")])]
+    zeilen = {z.split(" · ")[0][2:]: z.split(" · ")[-1] for z in welt.lauf().splitlines() if z.startswith("- E")}
+    assert zeilen == {"E1": "Abgleich: Kind #201 umgedeutet, Lesart treu",
+                      "E2": "Abgleich: Kind #201 nicht gelaufen", "E3": "Abgleich: keiner",
+                      "E4": "Abgleich: keiner",
+                      "E5": "Abgleich: Lesart verkleinert (neuer Lauf nicht gelaufen)"}

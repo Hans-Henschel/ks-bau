@@ -7584,6 +7584,38 @@ def _wieder_nachlesen(nr, erg):
     return befehle
 
 
+def _wieder_abgleiche(komm, nr):
+    """[((Anlage, ID), Nummer, Felder)] der lesbaren Abgleiche fuer die Lesart und dieses Kind."""
+    import ereignis
+    abgleiche = []
+    for k in komm:
+        # Bearbeitet: wie `stand` gilt nur die belegte Erstfassung.
+        text = k["body"] if k["updated_at"] == k["created_at"] else ereignis.graphql_erstfassung(k)
+        if text is None or not re.match(r"\s*## Abgleich zu E\d", text):
+            continue
+        nummer, felder, maengel = ereignis._stand_abgleich_parsen(text.lstrip())
+        if not maengel and felder["Gegenstand"] in ("Lesart", "Kind #%s" % nr):
+            abgleiche.append(((k["created_at"], k["id"]), nummer, felder))
+    return abgleiche
+
+
+def _wieder_abgleich_teil(abgleiche, nummer, ereignis_stelle):
+    """Je Gegenstand das juengste Urteil; ein spaeter ausgefallener Lauf steht dabei."""
+    je_gegenstand = {}
+    for stelle, n, felder in abgleiche:
+        if n == nummer and stelle > ereignis_stelle:
+            je_gegenstand.setdefault(felder["Gegenstand"], []).append(felder.get("Urteil"))
+    teile = []
+    for gegenstand in sorted(je_gegenstand):                    # "Kind #n" vor "Lesart"
+        laeufe = je_gegenstand[gegenstand]
+        urteile = [u for u in laeufe if u is not None]
+        wert = urteile[-1] if urteile else "nicht gelaufen"
+        if urteile and laeufe[-1] is None:
+            wert += " (neuer Lauf nicht gelaufen)"
+        teile.append("%s %s" % (gegenstand, wert))
+    return "Abgleich: " + (", ".join(teile) or "keiner")
+
+
 def _wieder_ereignis_zeilen(nr, erg, start):
     """(Zeilen, [(Index, Anlagezeit, Vorfahr, Zahl der Warnungen)] der kappbaren Ereignis-Zeilen)."""
     import ereignis
@@ -7597,7 +7629,7 @@ def _wieder_ereignis_zeilen(nr, erg, start):
             continue
         komm = sorted(ebene["komm"], key=lambda k: (k["created_at"], k["id"]))
         je_id = {k["id"]: k for k in komm}
-        abgleich = {int(m[1]) for k in komm if (m := re.match(r"\s*## Abgleich zu E([1-9]\d*)\b", k["body"]))}
+        abgleiche = _wieder_abgleiche(komm, nr)
         befehl = "python scripts/ereignis.py lesen %s" % vorfahr
         neu, alt, kaputt, altform, warnungen = [], 0, 0, 0, 0
         for ev in ereignis.ereignisse_lesen(vorfahr, komm, erstfassung=ereignis.graphql_erstfassung):
@@ -7625,7 +7657,7 @@ def _wieder_ereignis_zeilen(nr, erg, start):
                 teile.append("bearbeitet, gezeigt ist die Erstfassung")
             if ev["ersetzt_durch"]:
                 teile.append("ersetzt durch E%d" % ev["ersetzt_durch"])
-            teile.append("Abgleich: " + ("vorhanden" if ev["nummer"] in abgleich else "keiner"))
+            teile.append(_wieder_abgleich_teil(abgleiche, ev["nummer"], (k["created_at"], k["id"])))
             for warnung in ev["warnungen"]:
                 # Bei ungelesenen Seiten ist "nicht auffindbar" kein Beleg fuer eine Loeschung.
                 if ebene["cursor"] is not None:

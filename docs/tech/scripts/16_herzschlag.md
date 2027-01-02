@@ -10,6 +10,7 @@
 |---|---|---|
 | Schalter aus / Schalter-Datei unlesbar oder falsch geformt | wecken | `weiche_aus` / `schalter_defekt` |
 | erste inhaltliche Zeile ist `## Ereignis E<n>` oder `## Entscheidung E<n>` / sonst `BLOCKER` oder `ENTSCHEIDUNG` irgendwo (Großschreibung) | wecken | `ereignis` / `pflicht_marke` |
+| formgerechter Abgleich-Kommentar (`## Abgleich zu E<n>`) mit Sitzungsmarke: „treu“ oder „nicht gelaufen“ / Abweichung oder „nicht berührt“ (vor der Pflicht-Marke) | ablegen / wecken, beides ohne Modell | `abgleich` / `abgleich_abweichung` |
 | Text enthält `<kommentar>` oder `</kommentar>`, auch mit Leerraum oder Zusätzen (ohne Groß-/Kleinschreibung) | wecken, ohne Modell | `trennzeichen` |
 | keine Sitzungsmarke (ein Mensch schreibt), auch mit Regel-Satz | wecken, ohne Modell | `ohne_marke` |
 | `FERTIG` am Anfang der ersten inhaltlichen Zeile | wecken, ohne Modell | `fertig` |
@@ -22,7 +23,7 @@
 
 Für den Regel-Satz zählen Code, Zitate (`>`), der angehängte Satz `MELDUNG_KEINE_ANTWORT`, der Übergabe-Kopf (`Übergabe` oder `Uebergabe von ticket-`) und die Sitzungsmarke nicht; Fragezeichen und Auftrags-Wörter werden auch in Code und Zitaten gesucht, Links nicht. Auftrags-Wörter (ganze Wörter): bitte, stopp, stoppe, stop, stoppt, stoppen, anhalten, halt, sofort, nicht, muss, musst, müsst, müssen, soll, sollst, sollt, sollen, freigabe, freigegeben, go, weiter, warte, wartet, fehler, rot, gescheitert, blockiert. Rest-Risiko: ein Auftrag ohne Fragezeichen und ohne eines dieser Wörter neben dem Regel-Satz wird abgelegt.
 
-Protokoll: abgelegt = `ergebnis: abgelegt`, `grund: regel|modell`, `zugestellt: null` (gilt als erledigt, wird nicht wiederholt); jede Zeile nach Sitzung und Eigen-Marke trägt `weiche_grund` und `weiche_s` (Dauer des Modell-Aufrufs, sonst `null`).
+Protokoll: abgelegt = `ergebnis: abgelegt`, `grund: regel|modell|abgleich`, `zugestellt: null` (gilt als erledigt, wird nicht wiederholt); jede Zeile nach Sitzung und Eigen-Marke trägt `weiche_grund` und `weiche_s` (Dauer des Modell-Aufrufs, sonst `null`).
 
 **Modell:** `claude.exe -p --model haiku` ohne Werkzeuge, Einstellungen, MCP und Sitzungs-Ablage, Kommentar ohne den angehängten Satz `MELDUNG_KEINE_ANTWORT` als stdin, leerer eigener Ordner, Umgebung aus `clean_child_env()` (keine Zugangsdaten aus der Umgebung; es zählt die gespeicherte CLI-Anmeldung) plus `KS_SELBSTLAUF_STILL=1`; höchstens ein Aufruf je Kommentar und Prozess, auch mit Planer-Weg. Zeitgrenze 20 s (⚠ BAUCH; eine Probe 2,19 s). Der Dauerlauf ist einsträngig: solange ein Aufruf läuft, wartet jede Zustellung. Test-Naht `KS_WECK_MODELL_BIN`.
 

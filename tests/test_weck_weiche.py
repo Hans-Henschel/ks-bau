@@ -610,3 +610,34 @@ def test_trennzeichen_mit_leerraum_weckt(welt, text):
     welt.fremd(text)
     geweckt(welt, welt.ereignis(), "trennzeichen")
     assert welt.modell_aufrufe() == []
+
+
+def _abgleich(urteil, beleg="Probe"):
+    ergebnis = ["Urteil: %s" % urteil, "Beleg: %s" % beleg] if urteil else ["Abgleich nicht gelaufen: Probe"]
+    return "\n".join(["## Abgleich zu E1 · 2026-12-01", "Modell: Probe", "Gegenstand: Kind #3119",
+                      *ergebnis, "Zustand: offen"])
+
+
+@pytest.mark.parametrize("urteil,weckt", [
+    ("treu", False), (None, False), ("erweitert", True), ("verkleinert", True), ("umgedeutet", True),
+    ("nicht berührt", True),
+])
+def test_abgleich_ohne_abweichung_wird_abgelegt(welt, urteil, weckt):
+    """RED: „treu“/„nicht gelaufen“ weckt oder geht ans Modell; eine Abweichung wird abgelegt."""
+    welt.modell("ablegen" if weckt else "wecken")
+    welt.fremd(_abgleich(urteil, beleg="BLOCKER steht nur im Beleg"))  # vor der Pflicht-Marke
+    zeile = welt.ereignis()
+    if weckt:
+        geweckt(welt, zeile, "abgleich_abweichung")
+    else:
+        abgelegt(welt, zeile, "abgleich")
+    assert welt.modell_aufrufe() == []
+
+
+def test_abgleich_ohne_form_oder_marke_wie_bisher(welt):
+    """Absicherung: Die neue Regel greift auf fremde oder formlose Kommentare."""
+    welt.modell("wecken")
+    welt.fremd("## Abgleich zu E1 · 2026-12-01\nModell: Probe")
+    assert welt.ereignis()["weiche_grund"] == "modell_wecken"
+    welt.kommentar(_abgleich("treu"), kennung="112")
+    assert welt.ereignis()["weiche_grund"] == "ohne_marke"

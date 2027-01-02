@@ -62,6 +62,8 @@ PFLICHT_RE = re.compile(r"\b(?:BLOCKER|ENTSCHEIDUNG)\b")
 UEBERGABE_ANFAENGE = ("\u00dcbergabe von ticket-", "Uebergabe von ticket-")
 # Form wie NUMMER in scripts/ereignis.py, ohne Import: dessen Abhaengigkeiten braucht die Weiche nicht.
 EREIGNIS_RE = re.compile(r"\A## (?:Ereignis|Entscheidung) E[1-9]\d*\b")
+# Abgleich-Kommentar von ereignis.py (KO-4b); die Form prueft dessen Leser.
+ABGLEICH_RE = re.compile(r"\A## Abgleich zu E[1-9]\d* ")
 FERTIG_RE = re.compile(r"\A[\s*_#]*FERTIG\b")
 REGEL_RE = re.compile(r"zur kenntnis|keine antwort n(?:\u00f6|oe)tig", re.IGNORECASE)
 # Ganze Woerter. Ein Treffer zu viel kostet nur ein Modell-Urteil oder ein Wecken.
@@ -232,6 +234,13 @@ def entscheiden(kommentar_id, text, marke, *, lauf):
     erste = zeilen[0] if zeilen else ""
     if EREIGNIS_RE.match(erste):
         return _ergebnis("ereignis")
+    if marke and ABGLEICH_RE.match(erste):
+        from ereignis import _stand_abgleich_parsen  # spaet: nur Abgleich-Kommentare brauchen den Leser
+        _, felder, maengel = _stand_abgleich_parsen(text)
+        if not maengel:  # "treu" und "nicht gelaufen" (ohne Urteil) wecken niemanden
+            if felder.get("Urteil") in (None, "treu"):
+                return _ergebnis("abgleich", ablegen=True)
+            return _ergebnis("abgleich_abweichung")
     if PFLICHT_RE.search(text):
         return _ergebnis("pflicht_marke")
     if TRENNZEICHEN_RE.search(text):

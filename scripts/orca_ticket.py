@@ -10349,7 +10349,15 @@ def sitzung_vorbereiten(naht, *, sitzung, nr, titel, ordner, zweig, issue, proje
             warnungen.append('Etikett-Prüfung nicht gelaufen: ' + ' '.join(grund.splitlines()))
         if hinweise:
             stand += f', Etiketten ohne Beleg: {len(hinweise)}'
+        meldung = naht.marke_setzen(nr)                                                    # (5) Einwand 1
+        if meldung:
+            raise Abbruch(f"Marke laeuft nicht gesetzt: {meldung}")
+        stand += ", Marke laeuft gesetzt"
+        meldung = naht.board()
+        if meldung:
+            warnungen.append(f"Board-Abgleich: {meldung}")
         # KO-4b: Treue-Abgleich beim Kind-Start, Hinweis-Betrieb, nie eine Start-Sperre.
+        # Erst nach marke_setzen(): Modell-Laufzeit verzoegert die Marke nicht.
         try:
             # GitHub-/Modell-Grenze der Naht (wie marke_setzen/board): Naht-Attrappen ohne sie
             # gleichen nicht ab.
@@ -10364,13 +10372,6 @@ def sitzung_vorbereiten(naht, *, sitzung, nr, titel, ordner, zweig, issue, proje
             except Exception:
                 grund = type(exc).__name__
             warnungen.append('Treue-Abgleich nicht gelaufen: ' + ' '.join(grund.splitlines()))
-        meldung = naht.marke_setzen(nr)                                                    # (5) Einwand 1
-        if meldung:
-            raise Abbruch(f"Marke laeuft nicht gesetzt: {meldung}")
-        stand += ", Marke laeuft gesetzt"
-        meldung = naht.board()
-        if meldung:
-            warnungen.append(f"Board-Abgleich: {meldung}")
     except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
         if isinstance(exc, Abbruch) and exc.code == "ort-falsch":
             raise
