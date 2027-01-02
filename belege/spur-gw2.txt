@@ -150,3 +150,7 @@
 00:58:58 2812 > tests/test_verteiler.py::test_fehlende_einstellung_beendet_warten[einstellung-einreichen]
 00:59:02 2812 < tests/test_verteiler.py::test_fehlende_einstellung_beendet_warten[einstellung-einreichen]
 00:59:02 2812 > tests/test_verteiler.py::test_fehlende_einstellung_beendet_warten[worker-warten]
+00:59:05 2812 < tests/test_verteiler.py::test_fehlende_einstellung_beendet_warten[worker-warten]
+00:59:05 2812 > tests/test_verteiler.py::test_fehlende_einstellung_beendet_warten[worker-einreichen]
+00:59:10 2812 < tests/test_verteiler.py::test_fehlende_einstellung_beendet_warten[worker-einreichen]
+00:59:10 2812 > tests/test_verteiler.py::test_leerraum_vor_transport_adresse
