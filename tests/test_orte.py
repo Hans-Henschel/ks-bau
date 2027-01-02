@@ -4,6 +4,7 @@ Jeder Test benutzt eine eigene kleine Liste und Wegwerf-Ordner; nichts entsteht 
 """
 import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -1046,3 +1047,19 @@ def test_form_laufwerk_als_ordner_schraegstrich_nur_unter_windows(monkeypatch):
         assert orte.form_befund(befehl, werkzeug) == "laufwerk-als-ordner", (befehl, werkzeug)
     monkeypatch.setattr(orte, "_ist_windows", lambda: True)
     assert orte.form_befund("/d/ablage/x.txt", "Write") == "laufwerk-als-ordner"
+
+
+def test_start_text_kennzeichnet_abgeloeste_namen(eigene_welt):
+    ort, liste = eigene_welt
+    _schreibe(liste, {}, [{"pfad": "<Ort>", "eintraege": [
+        {"name": "Bau_System", "grund": "Hauptordner"},
+        {"name": "alt-kopie", "grund": "abgelöst, nicht benutzen; Rückbau folgt"},
+        {"name": "neu-kopie", "grund": "Nachfolger der abgelösten Kopie"}]}])
+    zeile = next(z for z in orte.start_text().splitlines() if z.startswith("Oben in "))
+    assert zeile.split(": ", 1)[1] == "Bau_System, alt-kopie (abgelöst, nicht benutzen), neu-kopie"
+
+
+def test_echte_liste_fuehrt_die_installierte_kopie_als_abgeloest():
+    d = json.loads((Path(orte.__file__).resolve().parents[1] / "config" / "orte.json").read_text(encoding="utf-8"))
+    grund = {e["name"]: e["grund"] for z in d["zonen"] for e in z["eintraege"]}["ks-bau-installiert"]
+    assert grund == "abgelöst, nicht benutzen; gültig ist die Grundkopie `ks-bau/_haupt`; bis #4612 nutzen nur noch vorhandene Hintergrund-Läufe den Ordner; Rückbau in #4612"

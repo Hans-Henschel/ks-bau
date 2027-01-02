@@ -236,8 +236,31 @@ def _gleicher_ort(a, b) -> bool:
     return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
 
 
+def _grundkopie() -> str:
+    """Die gueltige ks-bau-Grundkopie `ks-bau/_haupt` (alter oder neuer Ort), aus der Wurzel-Kette."""
+    import wurzeln
+    return wurzeln.code_grundkopie(wurzeln.systemorte().fremd_ordner)
+
+
+def _abgeloest_hinweis() -> str:
+    """Zusatz zur Verweigerung, wenn dieses Skript in der abgeloesten installierten Kopie liegt; sonst leer."""
+    import wurzeln
+    try:
+        if not _gleicher_ort(Path(__file__).resolve().parents[1], wurzeln.systemorte().installierte_kopie):
+            return ""
+        hinweis = " ks-bau-installiert ist abgelöst, nicht benutzen; "
+        kopie = _grundkopie()
+        if Path(kopie).is_dir():
+            return hinweis + "gültig ist " + kopie
+        gesetzt = any(os.environ.get(n) for n in wurzeln.ENV_SYSTEM_ORT)
+        return hinweis + ("die Grundkopie ist unter KS_SYSTEM_ORT nicht zu finden" if gesetzt
+                          else "KS_SYSTEM_ORT fehlt, darum ist die Grundkopie nicht bestimmbar")
+    except wurzeln.WurzelFehler as exc:
+        return " Gueltiger Ordner nicht bestimmbar: " + str(exc)
+
+
 def _papier_ort() -> Path:
-    """Papier-Wurzel aus der Wurzel-Kette; die installierte Kopie traegt keine Belege, dort gilt der Hauptordner.
+    """Papier-Wurzel aus der Wurzel-Kette; die Grundkopie traegt keine Belege, dort gilt der Hauptordner.
 
     Ein gesetztes KS_PAPIER_ROOT und Ticket-Ordner behalten ihren Weg.
     """
@@ -245,7 +268,7 @@ def _papier_ort() -> Path:
     code = str(Path(__file__).resolve().parents[1])
     basis = wurzeln.papier_basis(workspace_root=code)
     if (not any(os.environ.get(n) for n in wurzeln.ENV_PAPIER_ROOT) and _gleicher_ort(basis, code)
-            and _gleicher_ort(code, wurzeln.systemorte().installierte_kopie)):
+            and _gleicher_ort(code, _grundkopie())):
         basis = wurzeln.hauptordner_ort()
     return Path(basis)
 
@@ -266,7 +289,7 @@ def main(argv=None, *, uac=None, belege_ordner=None) -> int:
             print("Betriebssperre: Papier-Ort nicht bestimmbar (nicht prüfbar): " + str(exc),file=sys.stderr)
             return 2
     if args.stand == "an" and not _betrieb_bereit(Path(belege_ordner)):
-        print("Betriebssperre: Vorher-Messung oder bestandene Probe fehlt/ungueltig.",file=sys.stderr)
+        print("Betriebssperre: Vorher-Messung oder bestandene Probe fehlt/ungueltig." + _abgeloest_hinweis(),file=sys.stderr)
         return 2
     # Test-Wurzel lenkt NUR Lesungen um; UAC startet immer die installierte Fassung.
     skript = WURZEL_STANDARD / "schalter_schreiben.ps1"

@@ -275,9 +275,11 @@ def einreichen(*, ticket, art, kennung, gegenstand, karte=None, klasse=None, skr
 # ---------------------------------------------------------------- offen
 
 def beleg_vorhanden(antrag_id):
-    """Maßgeblich für `freigegeben`: die Beleg-Datei (`abnahmen/<id>.json` oder `freigaben/<id>.json`) liegt da."""
+    """Maßgeblich für `freigegeben`: die Beleg-Datei (`abnahmen/<id>.json` oder `freigaben/<id>.json`) liegt da, oder
+    der Wrapper hat die Freigabe nach `verbraucht/<id>.json` verschoben (ausgeführt oder endgültig abgelehnt; dort legt
+    nur SYSTEM Dateien an). `<id>.abgelehnt.*.json` und `<id>.ergebnis.json` zählen nicht."""
     w = wurzel()
-    return any((w / ordner / f"{antrag_id}.json").is_file() for ordner in ("abnahmen", "freigaben"))
+    return any((w / ordner / f"{antrag_id}.json").is_file() for ordner in ("abnahmen", "freigaben", "verbraucht"))
 
 
 def entscheid_datei(antrag_id, w=None):

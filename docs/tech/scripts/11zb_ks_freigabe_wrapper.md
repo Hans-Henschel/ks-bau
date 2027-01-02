@@ -360,6 +360,9 @@ Der Regeltext dazu bleibt ENTWURF; Halt 4 entscheidet der Router.
    `nicht-bestanden: <Befund>`) und daneben `probe_protokoll.md` als lesbare
    Kopie, standardmäßig `docs/belege/4928-reviewbot/`. Die Betriebssperre in
    `vertretung_schalter.py` (`_betrieb_bereit`) liest nur die JSON.
+   Aus der Grundkopie `ks-bau/_haupt` gestartet, muss `-ProtokollOrdner` auf
+   `<Hauptordner>\docs\belege\4928-reviewbot` zeigen: Dort liest der Schalter,
+   der Standard läge in der Grundkopie.
    F15: je eine Zeile `Probe (a): bestanden|nicht bestanden · <Befund>` bis
    `(e)`, `Wiederherstellungspunkt: <Messzeile>`, zuletzt `Gesamt: …`.
 

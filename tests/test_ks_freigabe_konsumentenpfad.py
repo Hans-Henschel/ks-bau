@@ -243,3 +243,32 @@ def test_kette_paket_ohne_winget_bleibt_liegen(tmp_path, lage):
     w.abgelehnt('SICHERUNG', system_element=element)
     assert w.datei.exists() and not (w.wurzel / 'verbraucht' / (ID + '.json')).exists()
     assert 'SICHERUNG' in w.log()
+
+
+# Nachtest 2027-01-02: der echte Wrapper verschiebt die Freigabe nach verbraucht\\; der Bot darf sie nicht neu erteilen.
+@pytest.mark.parametrize('ausgang', ['ausgefuehrt', 'abgelehnt'])
+def test_kette_bot_wrapper_bot_entscheidet_verbrauchte_freigabe_nicht_neu(tmp_path, monkeypatch, ausgang):
+    import review_antrag as ra
+    import review_lage as rl
+    from _review_stubs import FakeGh, Prozesse, admin_antrag, cswap_stub, frei, modell_stub
+
+    w = Welt(tmp_path)
+    (w.wurzel / 'bot').mkdir()
+    (w.wurzel / 'bot' / 'ks-review.SOUL.md').write_text('# Rolle (Test)\n', encoding='utf-8')
+    monkeypatch.setenv(ra.WURZEL_ENV, str(w.wurzel))
+    gh = FakeGh()
+    monkeypatch.setattr(ra, 'gh_lauf', gh)
+    bot = type('Bot', (), {'modell': []})()
+    cswap_stub(monkeypatch, bot)
+    modell_stub(monkeypatch, bot, frei())
+    gh.antrag(4982, admin_antrag(w.wurzel, ID, klasse='sonst', skript=w.skript.encode('utf-8-sig')))
+    assert rl.arbeiter(w.wurzel) == 0
+    assert (w.wurzel / 'freigaben' / (ID + '.json')).is_file()
+    if ausgang == 'abgelehnt':  # endgültig: die freigegebene Kopie passt nicht mehr zum Prüfwert
+        (w.wurzel / 'freigaben' / ID / 'skript.ps1').write_text('Write-Output 1', encoding='utf-8-sig')
+    assert w.lauf()['urteil'] == ausgang
+    assert (w.wurzel / 'verbraucht' / (ID + '.json')).is_file()
+    prozesse = Prozesse(monkeypatch)
+    assert rl.tor(w.wurzel)[0] == 0 and prozesse.gestartet == []
+    assert rl.arbeiter(w.wurzel) == 0
+    assert len(bot.modell) == 1 and len(gh.entscheide(4982)) == 1
