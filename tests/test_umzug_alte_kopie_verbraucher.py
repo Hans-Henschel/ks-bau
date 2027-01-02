@@ -1,0 +1,194 @@
+"""Bot-Texte, Wecker und Windows-Aufgaben folgen umgezogenen Grundkopien (W-KSBAU-6 P-B'8-6 Teil 2, Punkt 4).
+
+Testgrenze: faengt Pfade in Rechten, Texten, Weckern und Aufgaben-Definitionen; faengt nicht, ob Claude eine
+Rechte-Zeile auf dem echten Rechner annimmt und ob Windows die Aufgabe startet. Alles in tmp_path.
+"""
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+from tests import test_aufgaben_umstellen as ta
+from tests import test_cockpit_umstellen as tc
+from tests import test_umzug_zwei_orte as zwei
+from tests.test_worker_wecker_umstellen import Orca, wecker
+
+import ablage_zustand  # noqa: E402
+import aufgaben_umstellen as au  # noqa: E402
+import herzschlag_umstellen as hu  # noqa: E402
+import worker_automationen as wau  # noqa: E402
+import wurzeln as w  # noqa: E402
+from scripts import worker_werte as ww  # noqa: E402
+
+welt, ordner = zwei.welt, zwei.ordner
+
+REPO = Path(__file__).resolve().parents[1]
+VORLAGEN = ["docs/worker/bots/%s.%s" % (bot, art) for bot in ("ks-chef", "ks-spaeher", "ks-waechter")
+            for art in ("settings.json", "SOUL.md")]
+VORLAGEN += ["docs/worker/%s.md" % n for n in ("morgen-briefing", "neuerungen-prompt", "spiele-ernte")]
+ORT_TEXT = "Z:/Kunst_Ort"
+ALT = ("Bau_System", "Bau_System.fremd/ks-bau/_haupt")
+NEU = ("kalter-stern/_haupt", "ks-bau/_haupt")
+
+
+def klon(*teile):
+    pfad = ordner(*teile)
+    ordner(pfad, ".git")
+    return pfad
+
+
+def rechner_werte(**eigene):
+    """Kunstwerte fuer alle Namen ohne Vorgabe, nur die zwei Grundkopie-Namen bleiben zu berechnen."""
+    namen = json.loads((REPO / "config/worker_werte.json").read_bytes())["werte"]
+    werte = {n: ("//z/Kunst_Ort" if n.endswith("_RECHTE") else ORT_TEXT if n == "BOT_ORT_BASH" else "Kunst-" + n)
+             for n, e in namen.items()
+             if e["vorgabe"] is None and n not in ("BOT_HAUPT_ORDNER", "BOT_KOPIE_ORDNER")}
+    datei = Path(ablage_zustand.pfad("worker_werte_rechner.json"))
+    datei.parent.mkdir(parents=True, exist_ok=True)
+    datei.write_text(json.dumps({"version": 1, "werte": dict(werte, **eigene)}), encoding="utf-8")
+
+
+def fertig(rel, text=None):
+    quelle = REPO / rel
+    return ww.einsetzen(quelle.read_text(encoding="utf-8") if text is None else text, quelle)
+
+
+def regelzahl(rel):
+    rechte = json.loads(fertig(rel))["permissions"]
+    return {k: len(v) for k, v in rechte.items() if isinstance(v, list)}
+
+
+# Rueckverfolgung: Plan B'8, P-B'8-6 Teil 2 Punkt 4 | "Stellen mit fest eingetragenem Pfad der Werkzeug-Kopie"
+def test_bot_texte_folgen_dem_ort_der_grundkopien(welt, monkeypatch):
+    rechner_werte()
+    klon(welt.ort, ALT[0]), klon(welt.ort, ALT[1])
+    vorher = {rel: regelzahl(rel) for rel in VORLAGEN if rel.endswith(".json")}
+    for teil in ALT:
+        (welt.ort / teil / ".git").rmdir()
+    klon(welt.ort, NEU[0]), klon(welt.ort, NEU[1])
+    texte = {rel: fertig(rel) for rel in VORLAGEN}
+    for rel, text in texte.items():
+        assert "%s/Bau_System/" % ORT_TEXT not in text and "Bau_System.fremd/ks-bau" not in text, rel
+        for ende in (" ", "`", "\\\""):
+            assert "%s/Bau_System%s" % (ORT_TEXT, ende) not in text, rel
+    assert "//z/Kunst_Ort/kalter-stern/_haupt/**" in texte["docs/worker/bots/ks-spaeher.settings.json"]
+    waechter = texte["docs/worker/bots/ks-waechter.settings.json"]
+    for teil in NEU:
+        assert "%s/%s/scripts/worker_start.py" % (ORT_TEXT, teil) in waechter
+    assert {rel: regelzahl(rel) for rel in vorher} == vorher
+    # Ein Eintrag in der Rechner-Datei geht vor; ein Ordner ausserhalb des System-Orts bricht ab.
+    rechner_werte(BOT_KOPIE_ORDNER="eigen/kopie")
+    assert "%s/eigen/kopie/scripts/" % ORT_TEXT in fertig("docs/worker/bots/ks-waechter.settings.json")
+    rechner_werte()
+    monkeypatch.setenv("KS_FREMD_ABLAGE", str(ordner(welt.ort.parent, welt.ort.name + "-fremd")))
+    with pytest.raises(ww.WorkerFehler) as fehler:
+        fertig("docs/worker/bots/ks-waechter.settings.json")
+    assert "BOT_KOPIE_ORDNER" in str(fehler.value)
+
+
+# Rueckverfolgung: Plan B'8, P-B'8-6 Teil 2 Punkt 4 | "Stellen mit fest eingetragenem Pfad der Werkzeug-Kopie"
+def test_ohne_umzug_bleiben_bot_texte_gleich(welt):
+    rechner_werte()
+    klon(welt.ort, ALT[0]), klon(welt.ort, ALT[1])
+    assert ww.einsetzen("@@{BOT_HAUPT_ORDNER}|@@{BOT_KOPIE_ORDNER}", "probe.md") == "|".join(ALT)
+    for rel in VORLAGEN:
+        roh = (REPO / rel).read_text(encoding="utf-8")
+        woertlich = roh.replace("@@{BOT_HAUPT_ORDNER}", ALT[0]).replace("@@{BOT_KOPIE_ORDNER}", ALT[1])
+        assert fertig(rel) == fertig(rel, woertlich), rel
+        # Hinter dem Ordner steht ein Trenner: ein verschlucktes Leerzeichen macht die Rechte-Zeile wertlos.
+        assert not re.search(r"@@\{BOT_(?:HAUPT|KOPIE)_ORDNER\}(?![/ `\\])", roh), rel
+    spaeher = fertig("docs/worker/bots/ks-spaeher.settings.json")
+    for teil, befehle in ((ALT[0], ("log:*", "show:*", "fetch origin")), (ALT[1], ("fetch origin",))):
+        for befehl in befehle:
+            assert '"Bash(git -C %s/%s %s)"' % (ORT_TEXT, teil, befehl) in spaeher, (teil, befehl)
+
+
+def skripte(wurzel):
+    for name in ("worker_automationen.py", "worker_start.py"):
+        datei = ordner(wurzel, "scripts") / name
+        datei.write_text("# x", encoding="utf-8")
+    return wurzel
+
+
+# Rueckverfolgung: Plan B'8, P-B'8-6 Teil 2 Punkt 4 | "Stellen mit fest eingetragenem Pfad der Werkzeug-Kopie"
+def test_wecker_ziehen_von_alter_zu_neuer_kopie(welt, monkeypatch):
+    alt_haupt, alt_kopie = welt.ort / ALT[0], welt.ort / ALT[1]
+    neu_haupt = skripte(klon(welt.ort, NEU[0]))
+    neu_kopie = skripte(klon(welt.ort, NEU[1]))
+    monkeypatch.setattr(w, "_origin_adresse", lambda pfad, *a: (0, "https://example.invalid/t/ks-bau.git"))
+    monkeypatch.setattr(wau, "_HERE", neu_kopie / "scripts")
+    orca = Orca([wecker(alt_kopie.as_posix(), "KS-Worker-a", 1), wecker(alt_haupt.as_posix(), "KS-Worker-b", 2),
+                 wecker(neu_haupt.as_posix(), "KS-Worker-c", 3)])
+    aus = []
+    ende = wau.umstellen(ausfuehren=True, orca=orca, ausgabe=aus.append)
+    text = "\n".join(aus)
+    for eintrag in orca.stand:
+        befehle = eintrag["precheck"]["command"] + eintrag["prompt"].replace("\\", "/")
+        assert befehle.count(neu_kopie.as_posix() + "/scripts/") == 3, text
+    # Die genannten Papiere liegen noch an Orten, die es nicht mehr gibt: gemeldet, nicht still.
+    assert ende == wau.EXIT_ABWEICHUNG, text
+    for eintrag, ort in (("KS-Worker-a", alt_kopie), ("KS-Worker-b", alt_haupt)):
+        assert any(z.startswith(eintrag) and "%s/docs/worker/x.md" % ort.as_posix() in z for z in aus), text
+    assert not any(z.startswith("KS-Worker-c") and "gibt es nicht" in z for z in aus), text
+
+
+# Rueckverfolgung: Plan B'8, P-B'8-6 Teil 2 Punkt 4 | "Stellen mit fest eingetragenem Pfad der Werkzeug-Kopie"
+@pytest.fixture
+def cockpit(tmp_path, monkeypatch):
+    yield from tc.welt.__wrapped__(tmp_path, monkeypatch)
+
+
+def test_cockpit_aufgaben_ziehen_von_alter_zu_neuer_kopie(cockpit, capsys, monkeypatch):
+    alt_haupt, alt_kopie = cockpit.haupt, cockpit.kopie
+    neu_haupt, neu_kopie = klon(cockpit.ort, NEU[0]), klon(cockpit.ort, NEU[1])
+    for teil in ("docs/vorhaben", "docs/worker"):
+        ordner(neu_haupt, teil)
+    (ordner(neu_kopie, "scripts") / "cockpit_takt_start.py").write_text("", encoding="utf-8")
+    for name, alt in zip(tc.NAMEN, (alt_kopie, alt_haupt)):
+        cockpit.aufgaben[name]["xml"] = tc._xml(alt, name)
+    cockpit.haupt, cockpit.kopie = neu_haupt, neu_kopie
+    monkeypatch.setattr(cockpit.modul, "__file__", str(neu_kopie / "scripts" / "cockpit_umstellen.py"))
+    rc, text = tc._lauf(cockpit, capsys)
+    assert rc == 0, text
+    assert cockpit.stand() == cockpit.neu(), text
+
+
+# Rueckverfolgung: Plan B'8, P-B'8-6 Teil 2 Punkt 4 | "Stellen mit fest eingetragenem Pfad der Werkzeug-Kopie"
+def test_aufgaben_nehmen_den_arbeitsordner_mit(welt, capsys):
+    kopie = klon(welt.ort, NEU[1])
+    for name in ta.NAMEN_IN_KOPIE:
+        (ordner(kopie, "scripts") / name).write_text("", encoding="utf-8")
+    alt_haupt, alt_kopie, fremd = welt.ort / ALT[0], welt.ort / ALT[1], welt.ort / "anderswo"
+    (ordner(alt_haupt, "scripts") / "langfuse_modell_bericht.py").write_text("", encoding="utf-8")
+    aufgaben = ta.Welt()
+
+    def lege(name, arbeitsordner, argumente=None):
+        xml = ta.aufgabe(argumente or ta.ARGUMENTE[name])
+        aufgaben.aufgaben[name] = xml.replace("<WorkingDirectory>%s<" % ta.HAUPT,
+                                              "<WorkingDirectory>%s<" % arbeitsordner)
+
+    lege("KS-Modell-Hinweise", alt_haupt)
+    # Skript schon umgestellt: nur der Arbeitsordner ist noch alt.
+    lege("KS_set_phase", alt_kopie / "scripts", '"%s"' % (kopie / "scripts" / "set_phase_prom.py"))
+    lege("KS_wartezeit", fremd)
+    vorher = dict(aufgaben.aufgaben)
+    # Ohne Umzug des Hauptordners bleibt ein Arbeitsordner dort stehen.
+    im_haupt = aufgaben.aufgaben["KS_set_phase"].replace(str(alt_kopie / "scripts"), str(alt_haupt))
+    assert au._umgestellt("KS_set_phase", im_haupt, kopie)[0] is None
+    klon(welt.ort, NEU[0])
+
+    def arbeitsordner(name):
+        return hu._aktionen(hu._baum(aufgaben.aufgaben[name]))[0][2]
+
+    assert au.main(["--ausfuehren"], aussen=aufgaben, klon=kopie) == 0, capsys.readouterr().out
+    assert arbeitsordner("KS-Modell-Hinweise") == str(kopie)
+    assert arbeitsordner("KS_set_phase") == str(kopie / "scripts")
+    assert arbeitsordner("KS_wartezeit") == str(fremd)
+    capsys.readouterr()
+    # Rueckweg: die eigene Arbeitsordner-Aenderung zaehlt nicht als Handaenderung.
+    assert au.main(["--zurueck"], aussen=aufgaben, klon=kopie) == 0
+    aus = capsys.readouterr().out
+    assert "weicht von der Sicherung ab" not in aus, aus
+    for name in ("KS-Modell-Hinweise", "KS_set_phase"):
+        assert hu._aktionen(hu._baum(aufgaben.aufgaben[name])) == hu._aktionen(hu._baum(vorher[name])), aus
