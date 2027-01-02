@@ -73,3 +73,5 @@
 01:00:52 cpu=98.9 frei_mb=13253 swap%=0.0 n=158 runner={'Runner.Listener.exe': (1236, 'running', 2), 'Runner.Worker.exe': (8212, 'running', 5)}
    weg (6696, 8308, 'python.exe', 'running', 4, 0, 3)
    weg (6780, 740, 'WmiPrvSE.exe', 'running', 26, 1, 13)
+01:00:59 cpu=99.5 frei_mb=13254 swap%=0.0 n=156 runner={'Runner.Listener.exe': (1236, 'running', 2), 'Runner.Worker.exe': (8212, 'running', 6)}
+   weg (8088, 740, 'smartscreen.exe', 'running', 13, 0, 4)
