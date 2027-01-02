@@ -4,3 +4,7 @@
 00:46:10 7848 > tests/test_verteiler.py::test_ordner_wird_zur_datei_und_umgekehrt[abbruch-datei_ordner]
 00:46:18 7848 < tests/test_verteiler.py::test_ordner_wird_zur_datei_und_umgekehrt[abbruch-datei_ordner]
 00:46:18 7848 > tests/test_verteiler.py::test_zugangsdaten_der_server_adresse_reisen_nicht[http]
+00:46:28 7848 < tests/test_verteiler.py::test_zugangsdaten_der_server_adresse_reisen_nicht[http]
+00:46:28 7848 > tests/test_verteiler.py::test_zugangsdaten_der_server_adresse_reisen_nicht[https]
+00:46:38 7848 < tests/test_verteiler.py::test_zugangsdaten_der_server_adresse_reisen_nicht[https]
+00:46:38 7848 > tests/test_verteiler.py::test_veralteter_tracking_zweig_ist_kein_nachweis
