@@ -98,3 +98,5 @@
    weg (1524, 5784, 'python.exe', 'running', 14, 0, 3)
    weg (5784, 8896, 'python.exe', 'running', 4, 0, 3)
    weg (1976, 6152, 'python.exe', 'running', 31, 0, 5)
+01:20:58 cpu=99.6 frei_mb=12712 swap%=0.0 n=151 runner={'Runner.Worker.exe': (1412, 'running', 6), 'Runner.Listener.exe': (2020, 'running', 2)}
+   weg (2796, 1940, 'WMIADAP.exe', 'running', 12, 0, 2)
