@@ -37,7 +37,7 @@ while ende is None or time.time() - ende < 20:
         alt = neu
         for n in os.listdir(Z):
             if n.startswith("spur-") or n in ("pytest.txt", "waechter.log", "ENDE"): shutil.copy(Z + "/" + n, R + "/belege/" + n)
-        git("add", "belege"); git("commit", "-qm", t); git("push", "-q", "origin", "HEAD:refs/heads/" + zweig)
+        git("add", "-f", "belege"); git("commit", "-qm", t); git("push", "-q", "origin", "HEAD:refs/heads/" + zweig)
         if ende is None and os.path.exists(Z + "/ENDE"): ende = time.time()
     except Exception as e: log(f"{type(e).__name__}: {e}")
     time.sleep(15)

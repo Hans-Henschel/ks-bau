@@ -113,7 +113,6 @@ jobs:
         with:
           path: diag-ablage
           fetch-depth: 1
-          sparse-checkout: .github/diag
       - name: Ablage aus dem Arbeitsbaum, Waechter losgeloest starten
         shell: powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ". '{0}'"
         env:
