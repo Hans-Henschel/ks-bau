@@ -111,3 +111,5 @@
    weg (2352, 556, 'python.exe', 'running', 14, 0, 3)
    weg (3676, 7584, 'python.exe', 'running', 30, 0, 6)
    weg (7584, 2352, 'python.exe', 'running', 4, 0, 3)
+01:21:40 cpu=97.5 frei_mb=13109 swap%=15.4 n=158 runner={'Runner.Listener.exe': (3220, 'running', 2), 'Runner.Worker.exe': (4940, 'running', 6)}
+   weg (7264, 2672, 'provtool.exe', 'running', 22, 0, 6)
