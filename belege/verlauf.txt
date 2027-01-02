@@ -10,3 +10,6 @@
 02:29:47 cpu=99.7 frei_mb=12836 swap%=0.0 n=155 runner={'Runner.Worker.exe': (1768, 'running', 3), 'Runner.Listener.exe': (2664, 'running', 1)}
    weg (7324, 9084, 'node.exe', 'running', 35, 0, 12)
 02:29:54 cpu=99.9 frei_mb=12785 swap%=0.0 n=156 runner={'Runner.Worker.exe': (1768, 'running', 3), 'Runner.Listener.exe': (2664, 'running', 1)}
+02:30:02 cpu=94.9 frei_mb=12787 swap%=0.0 n=154 runner={'Runner.Worker.exe': (1768, 'running', 3), 'Runner.Listener.exe': (2664, 'running', 1)}
+   weg (8224, 8812, 'python.exe', 'running', 30, 0, 5)
+   weg (8812, 8148, 'python.exe', 'running', 4, 0, 3)
