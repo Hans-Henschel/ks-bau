@@ -58,3 +58,7 @@
 00:48:52 6720 > tests/test_verteiler.py::test_zugangsdaten_der_server_adresse_reisen_nicht[https]
 00:49:02 6720 < tests/test_verteiler.py::test_zugangsdaten_der_server_adresse_reisen_nicht[https]
 00:49:02 6720 > tests/test_verteiler.py::test_veralteter_tracking_zweig_ist_kein_nachweis
+00:49:06 6720 < tests/test_verteiler.py::test_veralteter_tracking_zweig_ist_kein_nachweis
+00:49:06 6720 > tests/test_verteiler.py::test_geloeschte_datei_ist_nicht_sauber[False]
+00:49:14 6720 < tests/test_verteiler.py::test_geloeschte_datei_ist_nicht_sauber[False]
+00:49:14 6720 > tests/test_verteiler.py::test_geloeschte_datei_ist_nicht_sauber[True]

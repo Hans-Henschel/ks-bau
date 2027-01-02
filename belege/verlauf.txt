@@ -48,3 +48,10 @@
    weg (4932, 6028, 'wuaucltcore.exe', 'running', 14, 0, 8)
    weg (3596, 4044, 'MpCmdRun.exe', 'running', 16, 0, 8)
    weg (7304, 900, 'MpSigStub.exe', 'running', 11, 0, 5)
+00:49:19 cpu=99.6 frei_mb=13079 swap%=0.0 n=158 runner={'Runner.Worker.exe': (1032, 'running', 4), 'Runner.Listener.exe': (4560, 'running', 1)}
+   weg (8836, 1604, 'python.exe', 'running', 31, 0, 6)
+   weg (2552, 2400, 'provtool.exe', 'running', 21, 1, 5)
+   weg (1568, 7068, 'python.exe', 'running', 14, 0, 3)
+   weg (7068, 8344, 'python.exe', 'running', 4, 0, 3)
+   weg (5100, 952, 'svchost.exe', 'running', 57, 3, 30)
+   weg (1604, 1568, 'python.exe', 'running', 4, 0, 3)
