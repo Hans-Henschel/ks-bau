@@ -176,3 +176,5 @@
    weg (4044, 1556, 'python.exe', 'running', 4, 0, 3)
    weg (1964, 2564, 'provtool.exe', 'running', 22, 1, 6)
 01:04:37 cpu=8.4 frei_mb=13799 swap%=6.1 n=146 runner={'Runner.Worker.exe': (2636, 'running', 5), 'Runner.Listener.exe': (8952, 'running', 2)}
+01:04:44 cpu=17.7 frei_mb=13756 swap%=6.1 n=144 runner={'Runner.Worker.exe': (2636, 'running', 5), 'Runner.Listener.exe': (8952, 'running', 2)}
+   weg (5396, 4004, 'MpCmdRun.exe', 'running', 12, 0, 7)
