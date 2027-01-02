@@ -522,8 +522,9 @@ Umstellungen; `zeigen` ist der sichere Lese-Aufruf. `an` braucht unter
 `docs/belege/4928-reviewbot/` mindestens eine JSON-Zeile in `vorher_messung.jsonl`
 und `probe_protokoll.json` mit Version 1 und Ergebnissen a–e jeweils `bestanden`
 (Bauplan B1/E9; Betriebssperre, kein Schutz gegen gefälschte Repo-Belege).
-Gesucht wird im Papier-Ordner der Wurzel-Kette; läuft das Skript aus der installierten
-Kopie (`ks-bau-installiert`) und ist `KS_PAPIER_ROOT` nicht gesetzt, im Hauptordner.
+Gesucht wird im Papier-Ordner der Wurzel-Kette; läuft das Skript aus der Grundkopie
+`ks-bau/_haupt` (`wurzeln.code_grundkopie`) und ist `KS_PAPIER_ROOT` nicht gesetzt, im Hauptordner.
+Aus der abgelösten Kopie `ks-bau-installiert` bleibt es bei der Verweigerung; die Meldung nennt die Grundkopie.
 Exit 0: angezeigt/bestätigt, 1: UAC/Schreib-Skript/Datei-Bestätigung oder
 Journal-Nachzug fehlgeschlagen, 2: Betriebssperre oder Aufruffehler. Nach dem
 UAC-Lauf neu lesen; nur ein tatsächlich geänderter Stand erzeugt eine globale
