@@ -14,11 +14,11 @@
       "vorgabe": null
     },
     "BOT_HAUPT_ORDNER": {
-      "zweck": "Hauptordner unter dem System-Ort in den Bot-Texten und -Rechten; ohne Eintrag aus scripts/wurzeln.py berechnet.",
+      "zweck": "Hauptordner unter dem System-Ort in den Bot-Texten und -Rechten; aus scripts/wurzeln.py berechnet, nie in der Rechner-Datei eintragen.",
       "vorgabe": null
     },
     "BOT_KOPIE_ORDNER": {
-      "zweck": "Werkzeug-Kopie unter dem System-Ort in den Bot-Texten und -Rechten; ohne Eintrag aus scripts/wurzeln.py berechnet.",
+      "zweck": "Werkzeug-Kopie unter dem System-Ort in den Bot-Texten und -Rechten; aus scripts/wurzeln.py berechnet, nie in der Rechner-Datei eintragen.",
       "vorgabe": null
     },
     "BOT_SCHREIBSPERRE_ORT_RECHTE": {

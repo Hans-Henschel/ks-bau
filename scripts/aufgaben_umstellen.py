@@ -113,8 +113,8 @@ def _neuer_arbeitsordner(ordner, klon):
     haupt = orte.hauptordner
     if _unter(ordner, (haupt, str(klon))) is not None:
         return None
-    for orte, ziel in ((orte.haupt_orte, haupt), (orte.kopie_orte, klon)):
-        rest = _unter(ordner, orte)
+    for quellen, ziel in ((orte.haupt_orte, haupt), (orte.kopie_orte, klon)):
+        rest = _unter(ordner, quellen)
         if rest is not None:
             return str(Path(ziel) / rest)
     return None
@@ -190,8 +190,14 @@ BEREICHE = {"Triggers": "Ausloeser", "Settings": "Einstellungen", "Principals": 
 
 def _abweichungen(name, jetzt, gesichert, klon):
     """Bereiche, in denen sich `jetzt` ausser Skript-Pfad und Ein/Aus von `gesichert` unterscheidet. Beim
-    Arbeitsordner zaehlt auch der Wert nicht, den der Umsteller aus der Sicherung macht."""
-    umgestellt = _umgestellt(name, gesichert, klon)[0] or gesichert
+    Arbeitsordner zaehlt auch der Wert nicht, den der Umsteller aus der Sicherung macht. Ist die Ortsregel nicht
+    bestimmbar, zaehlt allein der gesicherte: der Rueckweg haengt nicht an ihr."""
+    try:
+        umgestellt = _umgestellt(name, gesichert, klon)[0] or gesichert
+    except UmstellFehler as exc:
+        if not isinstance(exc.__cause__, wurzeln.WurzelFehler):
+            raise
+        umgestellt = gesichert
     erlaubt = {feld.text for feld in map(_arbeitsordner, map(hu._baum, (gesichert, umgestellt)))
                if feld is not None}
 

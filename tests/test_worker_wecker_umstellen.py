@@ -1,5 +1,6 @@
 """E3: `worker_automationen.py umstellen`. Orca ist eine Naht, Orte sind Wegwerf-Ordner; kein echter Wecker."""
 import copy
+import dataclasses
 import json
 import os
 from pathlib import Path
@@ -33,6 +34,10 @@ def lage(tmp_path, monkeypatch):
     monkeypatch.setattr(wurzeln, "_origin_adresse", lambda pfad, *a: (0, "https://example.invalid/t/ks-bau.git"))
     monkeypatch.setattr(wau, "_HERE", klon / "scripts")
     monkeypatch.setattr(wau, "wecker_hauptordner", lambda: haupt.as_posix())
+    # `umstellen` nimmt den Hauptordner aus der Regel. Er bleibt auch fest, wenn ein Test den System-Ort verlegt.
+    regel = wurzeln.grundkopien
+    monkeypatch.setattr(wurzeln, "grundkopien",
+                        lambda **kw: dataclasses.replace(regel(**kw), hauptordner=haupt.as_posix()))
     return haupt.as_posix(), klon.as_posix(), ablage
 
 

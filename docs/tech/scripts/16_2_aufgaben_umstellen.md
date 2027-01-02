@@ -29,6 +29,8 @@ Regel alt/neu (`grundkopien()` in `scripts/wurzeln.py`); `KS_MAIN_ROOT`, `MAIN_R
 `KS_FREMD_ABLAGE` zählen nicht. Liegt ein Arbeitsordner unter einem Ordnernamen der Grundkopien und fehlt die
 Variable, sind Hauptordner und Kopie derselbe Ort oder steht an einem kein Klon, ist das ein Hindernis.
 Handgriff: `KS_SYSTEM_ORT` als Benutzer-Variable setzen und ein neues Fenster öffnen.
+`--zurueck` hängt nicht daran: Ist die Regel nicht bestimmbar, gilt beim Vergleich nur der gesicherte
+Arbeitsordner als erwartet; eine abweichende jetzige Fassung wird gesichert und die Aufgabe zurückgestellt.
 
 **Vor der ersten Änderung geprüft:** Ziel ist ein Werkzeug-Klon (`ist_werkzeug_klon()`), `KS_SYSTEM_ORT` ist
 Benutzer- oder Rechner-Variable, jedes Skript liegt in der Kopie, jeder neue Arbeitsordner ist vorhanden,

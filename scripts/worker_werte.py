@@ -27,7 +27,7 @@ from worker_tafel import werkstatt_pruefen, werkstatt_wurzel
 VORGABE = Path(__file__).resolve().parents[1] / 'config/worker_werte.json'
 RECHNER_DATEI = 'worker_werte_rechner.json'
 NAME = re.compile(r'[A-Z0-9_]+\Z')
-# Ohne Eintrag in der Rechner-Datei aus der Regel alt/neu in `wurzeln` berechnet, relativ zum System-Ort.
+# Allein aus der Regel alt/neu in `wurzeln` berechnet, relativ zum System-Ort; ein Rechner-Eintrag bricht ab.
 GRUNDKOPIE_NAMEN = ('BOT_HAUPT_ORDNER', 'BOT_KOPIE_ORDNER')
 
 
@@ -90,18 +90,14 @@ def _einsetzen(text, herkunft, werte, datei):
     if not tpl.is_valid():
         raise WorkerFehler('Ungueltiger Platzhalter in %s (erwartet @@{NAME})' % herkunft)
     namen = tpl.get_identifiers()
-    # Nur benutzte Namen berechnen; ein Eintrag (auch ein leerer) geht vor.
-    werte = dict(werte, **{n: _grundkopie_ordner(n) for n in namen
-                           if n in GRUNDKOPIE_NAMEN and n in werte and werte[n] is None})
-    for n in GRUNDKOPIE_NAMEN:
-        # Stehen unzitiert in Bash-Regeln hinter BOT_ORT_BASH und in Rechte-Mustern: nur feste Namen, kein
-        # Platzhalter- oder Shell-Zeichen. Der End-Punkt-Ausschluss deckt . und .. mit ab.
-        if n in namen and (werte.get(n) or '').strip() and (
-                not re.fullmatch(r'[\w.-]+(?:/[\w.-]+)*', werte[n])
-                or any(t.endswith('.') for t in werte[n].split('/'))):
-            raise WorkerFehler('Wert %s in %s: erwartet Ordner/Unterordner unter dem System-Ort, mit /, je '
-                               'Teilstueck nur Buchstaben, Ziffern und _ . -, kein . oder .., kein End-Punkt '
-                               '(Quelle %s)' % (n, datei, herkunft))
+    # Die zwei Grundkopie-Werte kommen allein aus der Regel. Jeder Eintrag dafuer, auch ein leerer oder gleicher,
+    # koennte Rechte auf einen anderen Ordner legen.
+    eingetragen = [n for n in GRUNDKOPIE_NAMEN if n in namen and werte.get(n) is not None]
+    if eingetragen:
+        raise WorkerFehler('Eintrag %s in %s ist nicht erlaubt, der Ordner kommt aus scripts/wurzeln.py; Eintrag '
+                           'entfernen (Quelle %s)' % (', '.join(eingetragen), datei, herkunft))
+    # Nur benutzte Namen berechnen.
+    werte = dict(werte, **{n: _grundkopie_ordner(n) for n in namen if n in GRUNDKOPIE_NAMEN and n in werte})
     fehlt = sorted(n for n in namen if not (werte.get(n) or '').strip())
     if fehlt:
         raise WorkerFehler('Fehlende oder leere Werte in %s: %s; eintragen in %s' %
