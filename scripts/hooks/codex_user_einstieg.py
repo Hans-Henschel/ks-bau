@@ -37,7 +37,8 @@ BASH-WAHL: dieselbe Aufloesung wie `tests/test_codex_disziplin_adapter.py` (`_ba
 dann Git-bash unter `C:\\Program Files\\Git\\...`, dann `shutil.which("bash")` - der WSL-Starter
 `C:\\Windows\\System32\\bash.exe` ist ausgeschlossen (er sieht das G:-Laufwerk nicht).
 KIND-UMGEBUNG: `CLAUDE_PROJECT_DIR` wird auf den Toplevel der Sitzung gesetzt; die Anlasser lesen es
-zuerst und wuerden sonst eine geerbte, fremde Sitzung sehen.
+zuerst und wuerden sonst eine geerbte, fremde Sitzung sehen. `KS_HAKEN_WERKZEUG=codex` nennt den Anschluss fuer
+die Messzeile von `nachzug.py --bericht` (#5594).
 """
 from __future__ import annotations
 
@@ -169,6 +170,7 @@ def main():
     # Die Anlasser lesen `CLAUDE_PROJECT_DIR` zuerst; eine geerbte fremde Sitzung darf nicht gelten.
     umgebung = dict(os.environ)
     umgebung["CLAUDE_PROJECT_DIR"] = str(toplevel)
+    umgebung["KS_HAKEN_WERKZEUG"] = "codex"
 
     p = subprocess.run([programm, str(skript), *argumente], input=rohdaten,
                        capture_output=True, cwd=str(toplevel), env=umgebung,

@@ -537,6 +537,16 @@ def test_stop_fremd_cli_lauf_bleibt_stumm(stop, tmp_path, text):
     assert not (tmp_path / "waechter.log").exists()
 
 
+def test_agy_pruefer_lauf_geht_als_feld_an_den_kern(stop, tmp_path):
+    stop.env["APPDATA"] = str(tmp_path / "ohne_orca")              # unlesbare Datenbank: nur das Feld macht still
+    assert stop.zug(FERTIG) == {"decision": ""}
+    assert len(stop.sendungen()) == 1                              # Gegenprobe ohne Pruefer-Marke
+    stop.env["KS_AGY_PRUEFER"] = "1"
+    assert stop.zug("BLOCKER: Der Shell-Befehl wurde gesperrt.") == {"decision": ""}
+    assert stop.zug("Die Pruefung ist durch.") == {"decision": ""}
+    assert len(stop.sendungen()) == 1
+
+
 def test_stop_zwischenstand_sendet_nichts(stop):
     assert stop.zug("ZWISCHENSTAND: laeuft") == {"decision": ""}
     assert stop.sendungen() == []
