@@ -12,3 +12,5 @@
 01:07:56 2844 > tests/test_verteiler.py::test_beendet_ohne_ergebnis_ist_eigener_fehler
 01:07:59 2844 < tests/test_verteiler.py::test_beendet_ohne_ergebnis_ist_eigener_fehler
 01:07:59 2844 > tests/test_verteiler.py::test_neues_origin_main_bricht_wiederfinden_nicht
+01:08:03 2844 < tests/test_verteiler.py::test_neues_origin_main_bricht_wiederfinden_nicht
+01:08:03 2844 > tests/test_verteiler.py::test_wiederfinden_nach_fingerabdruck
