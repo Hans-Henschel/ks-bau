@@ -12,3 +12,6 @@
    weg (1284, 956, 'svchost.exe', 'running', 10, 1, 4)
 02:30:18 cpu=100.0 frei_mb=12704 swap%=0.0 n=158 runner={'Runner.Worker.exe': (3580, 'running', 5), 'Runner.Listener.exe': (7540, 'running', 1)}
 02:30:26 cpu=99.0 frei_mb=12601 swap%=0.0 n=161 runner={'Runner.Worker.exe': (3580, 'running', 5), 'Runner.Listener.exe': (7540, 'running', 1)}
+02:30:34 cpu=99.0 frei_mb=12694 swap%=0.0 n=157 runner={'Runner.Worker.exe': (3580, 'running', 5), 'Runner.Listener.exe': (7540, 'running', 1)}
+   weg (5644, 956, 'svchost.exe', 'running', 27, 1, 11)
+   weg (6084, 7696, 'node.exe', 'running', 36, 0, 12)

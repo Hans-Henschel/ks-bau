@@ -136,3 +136,9 @@
 02:30:25 3132 > tests/test_sitzung_rolle_e1e_beispiele.py::test_beispiel_9_stop_hook_bleibt_stumm_bei_alter_zeile
 02:30:25 3132 < tests/test_sitzung_rolle_e1e_beispiele.py::test_beispiel_9_stop_hook_bleibt_stumm_bei_alter_zeile
 02:30:25 3132 > tests/test_sitzung_rolle_e1e_beispiele.py::test_beispiel_10_waechter_meldet_alte_zeile
+02:30:26 3132 < tests/test_sitzung_rolle_e1e_beispiele.py::test_beispiel_10_waechter_meldet_alte_zeile
+02:30:26 3132 > tests/test_verteiler.py::test_ohne_transport_server_wird_nichts_geschoben[None]
+02:30:29 3132 < tests/test_verteiler.py::test_ohne_transport_server_wird_nichts_geschoben[None]
+02:30:29 3132 > tests/test_verteiler.py::test_ohne_transport_server_wird_nichts_geschoben[]
+02:30:32 3132 < tests/test_verteiler.py::test_ohne_transport_server_wird_nichts_geschoben[]
+02:30:32 3132 > tests/test_verteiler.py::test_ohne_transport_server_wird_nichts_geschoben[  ]
