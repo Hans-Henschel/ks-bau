@@ -816,3 +816,7 @@
 02:34:20 1276 > tests/test_verteiler.py::test_git_repo_im_ignorierten_ordner_sperrt_das_packen_nicht[verschachtelt]
 02:34:27 1276 < tests/test_verteiler.py::test_git_repo_im_ignorierten_ordner_sperrt_das_packen_nicht[verschachtelt]
 02:34:27 1276 > tests/test_verteiler.py::test_git_repo_im_ignorierten_ordner_sperrt_das_packen_nicht[nicht_ignoriert]
+02:34:29 1276 < tests/test_verteiler.py::test_git_repo_im_ignorierten_ordner_sperrt_das_packen_nicht[nicht_ignoriert]
+02:34:29 1276 > tests/test_verteiler.py::test_git_repo_im_ignorierten_ordner_sperrt_das_packen_nicht[gitlink]
+02:34:30 1276 < tests/test_verteiler.py::test_git_repo_im_ignorierten_ordner_sperrt_das_packen_nicht[gitlink]
+02:34:30 1276 > tests/test_verteiler.py::test_git_ordner_in_den_ergebnissen[fremd-False]
