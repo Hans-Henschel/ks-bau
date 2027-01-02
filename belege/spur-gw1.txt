@@ -32,3 +32,5 @@
 01:09:10 2844 > tests/test_verteiler.py::test_halbes_uebernehmen_ohne_auftrag_in_der_liste[fehlt-uebernehmen]
 01:09:19 2844 < tests/test_verteiler.py::test_halbes_uebernehmen_ohne_auftrag_in_der_liste[fehlt-uebernehmen]
 01:09:19 2844 > tests/test_verteiler.py::test_halbes_uebernehmen_ohne_auftrag_in_der_liste[netzfehler-vertreten]
+01:09:29 2844 < tests/test_verteiler.py::test_halbes_uebernehmen_ohne_auftrag_in_der_liste[netzfehler-vertreten]
+01:09:29 2844 > tests/test_verteiler.py::test_halbes_uebernehmen_ohne_auftrag_in_der_liste[netzfehler-uebernehmen]
