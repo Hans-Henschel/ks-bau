@@ -28,3 +28,12 @@
 00:48:32 cpu=97.0 frei_mb=12610 swap%=0.0 n=164 runner={'Runner.Listener.exe': (5784, 'running', 2), 'Runner.Worker.exe': (9972, 'running', 4)}
    weg (7412, 956, 'TrustedInstaller.exe', 'running', 10, 0, 8)
    weg (5280, 816, 'TiWorker.exe', 'running', 22, 8, 12)
+00:48:49 cpu=99.5 frei_mb=12654 swap%=0.0 n=158 runner={'Runner.Listener.exe': (5784, 'running', 2), 'Runner.Worker.exe': (9972, 'running', 5)}
+   weg (1924, 4716, 'python.exe', 'running', 31, 0, 6)
+   weg (5712, 9720, 'python.exe', 'running', 14, 0, 3)
+   weg (2276, 1360, 'python.exe', 'running', 4, 0, 3)
+   weg (5084, 10164, 'python.exe', 'running', 4, 0, 3)
+   weg (10164, 2276, 'python.exe', 'running', 14, 0, 3)
+   weg (4716, 5712, 'python.exe', 'running', 4, 0, 3)
+   weg (9720, 1616, 'python.exe', 'running', 4, 0, 3)
+   weg (1152, 5084, 'python.exe', 'running', 31, 0, 5)
