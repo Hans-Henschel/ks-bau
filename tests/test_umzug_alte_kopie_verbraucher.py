@@ -77,10 +77,11 @@ def test_bot_texte_folgen_dem_ort_der_grundkopien(welt):
     for teil in NEU:
         assert "%s/%s/scripts/worker_start.py" % (ORT_TEXT, teil) in waechter
     assert {rel: regelzahl(rel) for rel in vorher} == vorher
-    # Ein Eintrag in der Rechner-Datei geht vor. KS_FREMD_ABLAGE verschiebt den Wert nicht mehr (frueher Abbruch
+    # Ein Eintrag in der Rechner-Datei bricht ab. KS_FREMD_ABLAGE verschiebt den Wert nicht mehr (frueher Abbruch
     # ausserhalb des System-Orts); das prueft test_ort_kommt_nur_aus_der_ortsvariable.
     rechner_werte(BOT_KOPIE_ORDNER="eigen/kopie")
-    assert "%s/eigen/kopie/scripts/" % ORT_TEXT in fertig("docs/worker/bots/ks-waechter.settings.json")
+    with pytest.raises(ww.WorkerFehler):
+        fertig("docs/worker/bots/ks-waechter.settings.json")
 
 
 # Rueckverfolgung: Plan B'8, P-B'8-6 Teil 2 Punkt 4 | "Stellen mit fest eingetragenem Pfad der Werkzeug-Kopie"
@@ -312,8 +313,65 @@ def test_rechte_werte_lassen_keine_platzhalter_zu(welt):
         rechner_werte(**{name: "**"})
         with pytest.raises(ww.WorkerFehler):
             fertig(spaeher)
+    # Auch ein wohlgeformter Eintrag bricht ab: die Ordner kommen allein aus der Regel.
     rechner_werte(BOT_HAUPT_ORDNER="Eigen_1/k-2.alt/Ordner")
-    assert ww.einsetzen("@@{BOT_HAUPT_ORDNER}", "probe.md") == "Eigen_1/k-2.alt/Ordner"
+    with pytest.raises(ww.WorkerFehler):
+        ww.einsetzen("@@{BOT_HAUPT_ORDNER}", "probe.md")
+
+
+# Rueckverfolgung: Plan B'8, P-B'8-6 Teil 2 Punkt 4 | "Stellen mit fest eingetragenem Pfad der Werkzeug-Kopie"
+def test_rechner_eintrag_verschiebt_die_grundkopien_nicht(welt):
+    klon(welt.ort, ALT[0]), klon(welt.ort, ALT[1])
+    datei = Path(ablage_zustand.pfad("worker_werte_rechner.json"))
+    for name, gleich in zip(("BOT_HAUPT_ORDNER", "BOT_KOPIE_ORDNER"), ALT):
+        for wert in ("anderswo", gleich, ""):
+            rechner_werte(**{name: wert})
+            for probe in (lambda: ww.einsetzen("@@{%s}" % name, "probe.md"),
+                          lambda: fertig("docs/worker/bots/ks-waechter.settings.json")):
+                with pytest.raises(ww.WorkerFehler) as fehler:
+                    probe()
+                assert name in str(fehler.value) and datei.name in str(fehler.value), wert
+            # Ein Text, der den Namen nicht nutzt, bleibt unberuehrt.
+            assert ww.einsetzen("@@{BOT_ORT_BASH}", "probe.md") == ORT_TEXT
+
+
+# Rueckverfolgung: Plan B'8, P-B'8-6 Teil 2 Punkt 4 | "Stellen mit fest eingetragenem Pfad der Werkzeug-Kopie"
+def test_rueckweg_der_aufgaben_braucht_die_ortsvariable_nicht(welt, monkeypatch, capsys):
+    alt_haupt = klon(welt.ort, ALT[0])
+    kopie, aufgaben = aufgaben_welt(welt, KS_set_phase=alt_haupt)
+    neu_haupt = welt.ort / NEU[0]
+    neu_haupt.parent.mkdir()
+    alt_haupt.rename(neu_haupt)
+    assert au.main(["--ausfuehren"], aussen=aufgaben, klon=kopie) == 0, capsys.readouterr().out
+    assert steht_in(aufgaben, "KS_set_phase") == str(neu_haupt)
+    neu_haupt.rename(alt_haupt)
+    monkeypatch.delenv("KS_SYSTEM_ORT")
+    capsys.readouterr()
+    assert au.main(["--zurueck"], aussen=aufgaben, klon=kopie) == 0, capsys.readouterr().out
+    assert steht_in(aufgaben, "KS_set_phase") == str(alt_haupt)
+    # Ohne bestimmbare Regel zaehlt der neue Arbeitsordner als Abweichung: die jetzige Fassung ist gesichert.
+    ablage = Path(ablage_zustand.ordner()) / au.SICHERUNG_ORDNER
+    gesichert = list(ablage.glob("KS_set_phase_vor_rueckweg_*.xml"))
+    assert len(gesichert) == 1 and str(neu_haupt) in gesichert[0].read_bytes().decode("utf-16")
+
+
+# Rueckverfolgung: Plan B'8, P-B'8-6 Teil 2 Punkt 4 | "Stellen mit fest eingetragenem Pfad der Werkzeug-Kopie"
+def test_wecker_ziel_ist_die_kopie_der_rechte(welt, monkeypatch):
+    alt_haupt = skripte(klon(welt.ort, ALT[0]))
+    alt_kopie = skripte(klon(welt.ort, ALT[1]))
+    skripte(klon(welt.ort, NEU[0]))
+    neu_kopie = skripte(klon(welt.ort, NEU[1]))
+    monkeypatch.setattr(w, "_origin_adresse", lambda pfad, *a: (0, "https://example.invalid/t/ks-bau.git"))
+    # Die Rechte gelten der alten Kopie, das Skript laeuft aus der neuen.
+    assert ww.einsetzen("@@{BOT_KOPIE_ORDNER}", "probe.md") == ALT[1]
+    monkeypatch.setattr(wau, "_HERE", neu_kopie / "scripts")
+    orca = Orca([wecker(alt_haupt.as_posix(), "KS-Worker-a", 1), wecker(alt_kopie.as_posix(), "KS-Worker-b", 2)])
+    for ausfuehren in (False, True):
+        with pytest.raises(wau.WorkerFehler) as fehler:
+            wau.umstellen(ausfuehren=ausfuehren, orca=orca, ausgabe=lambda z: None)
+        assert alt_kopie.as_posix() in str(fehler.value) and neu_kopie.as_posix() in str(fehler.value)
+    assert orca.edits() == []
+    assert wau.umstellen(ausfuehren=True, zurueck=True, orca=orca, ausgabe=lambda z: None) == wau.EXIT_OK
 
 
 # Rueckverfolgung: Plan B'8, P-B'8-6 Teil 2 Punkt 4 | "Stellen mit fest eingetragenem Pfad der Werkzeug-Kopie"

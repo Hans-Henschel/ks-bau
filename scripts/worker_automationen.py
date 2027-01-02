@@ -1054,11 +1054,11 @@ def umstellen(*, ausfuehren=False, nur=None, zurueck=False, orca=orca_lauf, ausg
         orte = wurzeln.grundkopien()
     except wurzeln.WurzelFehler as exc:
         raise WorkerFehler(str(exc)) from exc
-    # Quell-Orte haengen allein an KS_SYSTEM_ORT. `wecker_hauptordner()` nennt ohne uebersteuernde Variable
-    # denselben Ort; ist eine gesetzt, zaehlt nur die Regel.
-    uebersteuert = any((os.environ.get(n) or "").strip() for n in ("REPO_ROOT", *wurzeln.ENV_STATE_ROOT))
-    haupt = Path(orte.hauptordner).as_posix() if uebersteuert else wecker_hauptordner()
-    ziel = ziel_ordner.as_posix()
+    haupt, ziel = Path(orte.hauptordner).as_posix(), ziel_ordner.as_posix()
+    # Die Bot-Rechte gelten nur der Kopie aus der Regel: ein Wecker anderswo wuerde bei jedem Lauf abgelehnt.
+    kopie = Path(orte.werkzeug_kopie).as_posix()
+    if not zurueck and os.path.normcase(os.path.realpath(ziel)) != os.path.normcase(os.path.realpath(kopie)):
+        raise WorkerFehler("Ziel %s ist nicht die Werkzeug-Kopie der Bot-Rechte %s (nichts geändert)" % (ziel, kopie))
     if os.path.normcase(os.path.realpath(haupt)) == os.path.normcase(os.path.realpath(ziel)):
         raise WorkerFehler("Hauptordner und Werkzeug-Kopie sind derselbe Ort: %s" % ziel)
     ausgabe("Hauptordner %s · Ziel %s%s" % (haupt, ziel, " · zurück" if zurueck else ""))

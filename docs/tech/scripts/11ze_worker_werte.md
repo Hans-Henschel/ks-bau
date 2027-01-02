@@ -274,12 +274,13 @@ und **ohne jedes Leerzeichen**, weil der Pfad unzitiert in Bash-Regeln steht.
 
 `BOT_HAUPT_ORDNER` (Hauptordner) und `BOT_KOPIE_ORDNER` (Werkzeug-Kopie) sind
 Pfade **unter** dem System-Ort mit Vorwärts-Schrägstrichen und stehen in den
-Mustern hinter `BOT_ORT_BASH` bzw. `BOT_ORT_RECHTE`. Sie brauchen keinen Eintrag:
-`einsetzen()` berechnet sie, wenn ein Text sie benutzt, mit `grundkopien()` aus
+Mustern hinter `BOT_ORT_BASH` bzw. `BOT_ORT_RECHTE`. `einsetzen()` berechnet sie,
+wenn ein Text sie benutzt, allein mit `grundkopien()` aus
 `scripts/wurzeln.py` (unverändert `Bau_System` und
 `Bau_System.fremd/ks-bau/_haupt`, nach dem Umzug `kalter-stern/_haupt` und
-`ks-bau/_haupt`). Ein Eintrag in der Rechner-Datei geht vor: je Teilstück nur
-Buchstaben, Ziffern und `_ . -`, kein `.`/`..`, kein End-Punkt; sonst lauter Abbruch.
+`ks-bau/_haupt`). Jeder Eintrag dafür in der Rechner-Datei, auch ein leerer oder ein
+gleicher, bricht beim Einsetzen eines Texts, der den Namen benutzt, laut ab.
+Handgriff: den Eintrag entfernen.
 
 **Voraussetzung:** `KS_SYSTEM_ORT` ist im laufenden Fenster gesetzt. Nur daraus und aus
 der Regel alt/neu entstehen die Orte; `KS_MAIN_ROOT`, `MAIN_ROOT`, `REPO_ROOT` und
@@ -298,7 +299,9 @@ In dieser Reihenfolge, auf dem Rechner mit Bots und Weckern:
 2. **Rollen** angleichen: `python scripts/worker_automationen.py soul-angleichen --bot <name> --schreiben`.
 3. **Wecker:** aus der neuen Werkzeug-Kopie `worker_automationen.py umstellen` (Trockenlauf),
    dann mit `--ausfuehren`. Quelle sind alle alten und neuen Orte beider Grundkopien außer
-   dem Ziel. Zeilen „nennt einen Ort, den es nicht gibt“ (Exit 1) von Hand klären.
+   dem Ziel. Ist das Ziel nicht die Werkzeug-Kopie, für die die Rechte gelten (etwa wenn
+   alte und neue Kopie nebeneinander stehen), bricht `umstellen` vor jeder Änderung mit beiden
+   Pfaden ab; `--zurueck` nicht. Zeilen „nennt einen Ort, den es nicht gibt“ (Exit 1) von Hand klären.
    `umstellen --zurueck` lässt einen Wecker aus, dessen Sicherung an diesen Orten Skripte nennt,
    die es nicht gibt (genannt, Exit 1, die Sicherung bleibt).
 4. **Cockpit:** `python scripts/cockpit_umstellen.py` aus der neuen Kopie. `--zurueck` ändert nichts,
