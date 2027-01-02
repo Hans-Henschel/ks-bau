@@ -219,6 +219,8 @@ def test_frage_echt(monkeypatch, capsys):
     assert code == 0
     assert [e["frage_echt"] for e in daten] == [None, "Welche Variante?", None, "Darf das weg?"]
     assert "Lauf abgebrochen" in daten[0]["frage"]
+
+
 # --- #6418 AB-1: Stand-Anzeige ohne Bilanz ------------------------------------------------------------
 
 def test_ab1_stand_anzeige_ohne_bilanz(monkeypatch, tmp_path):
@@ -232,7 +234,7 @@ def test_ab1_stand_anzeige_ohne_bilanz(monkeypatch, tmp_path):
     monkeypatch.setattr(ts, "_ticket_nr_aus_ordner", lambda cwd: "11")
     monkeypatch.setattr(ts, "_wieder_git", lambda cwd, *a: str(tmp_path) if a[0] == "rev-parse" else "")
     monkeypatch.setattr(ts, "_wieder_ticket_lesen", lambda *a: ({"body": "", "comments": kommentare}, None))
-    monkeypatch.setattr(ts, "_wieder_ereignisse_beginnen", lambda *a: lambda: ([], []))
+    monkeypatch.setattr(ts, "_wieder_ereignisse_beginnen", lambda *a: lambda ziel: ([], []))
     monkeypatch.setattr(ts, "_wieder_tafel_zeile", lambda *a: "Tafel: Attrappe")
     monkeypatch.setattr(ts, "_tafel_lesen_parallel", lambda kurz: (lambda: (None, "Attrappe")))
     monkeypatch.setattr(ts, "_wieder_spiele_zeilen", lambda nr: [])
