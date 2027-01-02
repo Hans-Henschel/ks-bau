@@ -2755,7 +2755,8 @@ def test_pruefer_meldet_ausfall_statt_abzubrechen(pruefer, tmp_path):
         def p_test(page, huellen, ci, anzahl):
             urteile.clear()
             probe.ergebnisse = {'P-Z2': {}, 'P-Ampel': {}}
-            roh = {'beginn_epoch': 0, 'tests_ci': '[]',
+            # Ein Rohlauf, weil ci_auswahl eine leere Liste ablehnt; gezählt wird weiter `ci` (ci_parse ersetzt).
+            roh = {'beginn_epoch': 0, 'tests_ci': '[{"conclusion": "success", "createdAt": "2026-01-01T00:00:00Z"}]',
                    'quarantaene': ''.join(f'zeile {i}\n' for i in range(anzahl))}
             original = cq.ci_parse
             cq.ci_parse = lambda _: ci
