@@ -138,3 +138,4 @@
 01:04:16 7192 > tests/test_verteiler.py::test_wiederfinden_bei_neuem_papierordner[True]
 01:04:32 7192 < tests/test_verteiler.py::test_wiederfinden_bei_neuem_papierordner[True]
 01:04:32 7192 > tests/test_verteiler.py::test_packen_frischt_den_echten_index_nicht_auf[False]
+01:04:34 7192 < tests/test_verteiler.py::test_packen_frischt_den_echten_index_nicht_auf[False]
