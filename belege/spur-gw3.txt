@@ -110,3 +110,7 @@
 00:58:47 4248 > tests/test_verteiler.py::test_jeder_zustandswechsel_haelt_ein_offenes_ende_fest[wiederholung_fehler]
 00:58:51 4248 < tests/test_verteiler.py::test_jeder_zustandswechsel_haelt_ein_offenes_ende_fest[wiederholung_fehler]
 00:58:51 4248 > tests/test_verteiler.py::test_jeder_zustandswechsel_haelt_ein_offenes_ende_fest[beendet_lost]
+00:58:53 4248 < tests/test_verteiler.py::test_jeder_zustandswechsel_haelt_ein_offenes_ende_fest[beendet_lost]
+00:58:53 4248 > tests/test_verteiler.py::test_jeder_zustandswechsel_haelt_ein_offenes_ende_fest[beendet_stumm]
+00:58:55 4248 < tests/test_verteiler.py::test_jeder_zustandswechsel_haelt_ein_offenes_ende_fest[beendet_stumm]
+00:58:55 4248 > tests/test_verteiler.py::test_alte_zuweisung_neben_uebernommenem_ergebnis_bleibt_gemerkt[lost]
