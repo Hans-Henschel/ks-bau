@@ -14,7 +14,11 @@
   const BILD_TAGE = 63;
   // Bestehende Warnschwelle des Cockpits für einen alten Datenstand (15 min).
   const ALT_MS = 15 * 60 * 1000;
-  const MERKER = 'leitstand-regler', ANSICHT = 'leitstand-ansicht';
+  const MERKER = 'leitstand-regler', ANSICHT = 'leitstand-ansicht', MERKER_AB = 'leitstand-abnahme';
+  // W18 E4: Zustände der Abnahme-Seite; der Link auf eine Datei wird nur hier fest gebaut.
+  const ZUSTAENDE = ['neu', 'offen', 'abgenommen', 'geparkt'];
+  const ZUSTAND_PILL = {neu: 'ok', offen: 'info', abgenommen: 'mute', geparkt: 'mute'};
+  const ABNAHME_DATEI = 'https://github.com/Hans-Henschel/kalter-stern/blob/abnahme/';
   const WTAG = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
   const ORDER = {w: 0, l: 1, o: 2, p: 3, d: 4};
   const WORT = {w: 'wartet auf Hans', l: 'läuft', o: 'offen', p: 'geparkt', d: 'geschlossen'};
@@ -73,7 +77,14 @@
     objekt(f) && typeof f.name === 'string' && f.name.trim() !== '' && Number.isFinite(f.val));
   const ansichtForm = s => objekt(s) && typeof s.eingabe === 'string' && typeof s.fokus === 'string' &&
     typeof s.rest === 'boolean' && typeof s.hinweise === 'boolean' && (s.offen === null || Number.isInteger(s.offen)) &&
-    Array.isArray(s.pfad) && Array.isArray(s.cursor) && Number.isFinite(s.scroll) && Number.isFinite(s.scrollVor);
+    Array.isArray(s.pfad) && Array.isArray(s.cursor) && Number.isFinite(s.scroll) && Number.isFinite(s.scrollVor) &&
+    // W18 E4: ältere Merker haben die zwei Felder nicht.
+    (s.auf === undefined || (Array.isArray(s.auf) && s.auf.every(a => typeof a === 'string'))) &&
+    (s.suche === undefined || (objekt(s.suche) && Object.values(s.suche).every(a => typeof a === 'string')));
+  const filterForm = f => objekt(f) && (f.o === 'bereich' || f.o === 'neueste') && Array.isArray(f.aus) &&
+    f.aus.every(a => ZUSTAENDE.includes(a)) && typeof f.teils === 'boolean' && typeof f.w === 'boolean';
+  const verlaufForm = s => objekt(s) && (s.offen === null || Number.isInteger(s.offen)) &&
+    Array.isArray(s.pfad) && s.pfad.every(Number.isInteger);
 
   function merkerLesen(art, key, form) {
     const m = lesen(art, key);
@@ -376,43 +387,156 @@
         : element('div', {class: 'leer'}, 'Keine Verbindung im Datenstand.'));
   }
 
+  function unterListe(titel, unter, leer) {
+    return element('section', {class: 'panel'},
+      element('div', {class: 'ph'}, element('h2', null, titel), element('span', {class: 'r muted'}, String(unter.length))),
+      unter.length ? element('table', {class: 'tbl'},
+        element('colgroup', null, element('col', {style: 'width:76px'}), element('col'), element('col', {style: 'width:112px'}), element('col', {style: 'width:56px'})),
+        element('thead', null, element('tr', null, ['Ticket', 'Titel', 'Stand', 'zu am'].map(t => element('th', null, t)))),
+        element('tbody', null, unter.map(u => {
+          const s = status(u);
+          return element('tr', null, element('td', null, ticket(u.nr)), element('td', {class: 'um'}, markiert(u.titel)),
+            element('td', {class: 'stand'}, element('span', {class: 'pill ' + PILL[s]}, s === 'w' ? (z.D.wartet.alle[u.nr] === 'frage' ? 'Frage offen' : 'nur Marke') : WORT[s]),
+              unklar(u) ? element('small', null, UNBEKANNT) : null),
+            element('td', {class: 'muted'}, u.zu ? dm(u.zu_am) : ''));
+        }))) : element('div', {class: 'leer'}, leer));
+  }
+
+  // ------------------------------------------------------------ Abnahme-Seite (W18 E4)
+  const teils = r => r.ziel.startsWith('teils');
+  // Die Zeiten der Seite sind Europe/Berlin (Form-Vertrag): direkt aus dem Text, ohne Umrechnung.
+  const standKurz = s => dm(s) + ' ' + s.slice(11, 16);
+
+  // Ohne lesbare Abnahme-Seite: warum, und wo nachsehen.
+  function abnahmeHinweis(i) {
+    const a = i.abnahme;
+    const zumTicket = element('a', {href: ISSUE + i.nr, target: '_blank', rel: 'noopener'}, 'Ticket #' + i.nr + ' auf GitHub öffnen ↗');
+    if (a === null) return element('p', {class: 'abnahme'}, 'Für diese Initiative gibt es noch keine Abnahme-Seite. ', zumTicket);
+    // Eine Hülle von vor E4 (Quelle ausgefallen oder noch nicht neu gesammelt) kennt das Feld nicht.
+    if (a === undefined) return element('p', {class: 'abnahme'}, 'Abnahme-Seite: unbekannt, der Datenstand kennt sie noch nicht. ', zumTicket);
+    return element('p', {class: 'abnahme ks-fehler'}, 'Die Abnahme-Seite ist nicht lesbar: ' + a.fehler + ' ',
+      element('a', {href: ABNAHME_DATEI + i.nr + '.md', target: '_blank', rel: 'noopener'}, 'Datei ansehen ↗'));
+  }
+
+  function kennzahlen(zeilen) {
+    const w = z.D.wartet;
+    return element('div', {class: 'kz'}, [
+      [zeilen.length, 'Tickets'], [zeilen.filter(r => r.zustand === 'neu').length, 'neu'],
+      [zeilen.filter(r => r.zustand === 'abgenommen').length, 'abgenommen'],
+      [w ? zeilen.filter(r => w.alle[r.nr]).length : 'unbekannt', 'warten auf Dich'],
+      [zeilen.filter(teils).length, 'Ziel nur teils']]
+      .map(([v, t]) => element('div', null, element('b', null, String(v)), element('span', null, t))));
+  }
+
+  // Ticket-Text nur als Textknoten; die Blöcke kommen aus der Quelle, nie als HTML.
+  function block(k) {
+    const teile = k.teile.map(t => t.art === 'fett' ? element('b', null, t.text) : t.art === 'code' ? element('code', null, t.text) : t.text);
+    return element({titel: 'h4', code: 'pre', zitat: 'blockquote'}[k.art] || 'p', {class: 'b-' + k.art},
+      Number.isInteger(k.nummer) ? k.nummer + '. ' : null, teile);
+  }
+
+  function bilanzText(r) {
+    const b = r.bilanz;
+    // Verlinkt wird der Herkunfts-Link nur, wenn er mit der festen Adresse dieses Tickets beginnt.
+    const echt = b.url === ISSUE + r.nr || b.url.startsWith(ISSUE + r.nr + '#');
+    return element('div', {class: 'orig'},
+      element('p', {class: 'muted'}, 'Bilanz aus dem Ticket, ' + b.zeit + ' · ',
+        echt ? element('a', {href: b.url, target: '_blank', rel: 'noopener'}, 'zum Original ↗') : 'Herkunft nicht verlinkt: ' + b.url),
+      b.wort ? element('p', {class: 'wort'}, b.wort) : null,
+      b.bloecke.map(block));
+  }
+
+  function abnahmeZeile(i, r) {
+    const auf = Boolean(r.bilanz) && z.auf.has(i.nr + ':' + r.nr);
+    const zeile = element('tr', {id: 'ls-a-' + r.nr, class: r.bilanz ? 'klick' : null, 'data-bil': r.bilanz ? r.nr : null,
+      tabindex: r.bilanz ? 0 : null, 'aria-expanded': r.bilanz ? String(auf) : null},
+    element('td', {class: 'a-z'}, element('span', {class: 'pill ' + ZUSTAND_PILL[r.zustand] + (r.zustand === 'geparkt' ? ' geparkt' : '')}, r.zustand)),
+    element('td', {class: 'a-t'}, element('span', {class: 'pf', 'aria-hidden': 'true'}, r.bilanz ? (auf ? '▾' : '▸') : ''),
+      ticket(r.nr), ' ' + r.titel),
+    element('td', {class: 'a-s' + (z.D.wartet?.alle[r.nr] ? ' warte' : '')}, r.satz),
+    element('td', {class: 'a-g' + (teils(r) ? ' warte' : r.ziel === 'ja' ? '' : ' muted')}, r.ziel),
+    element('td', {class: 'a-d'}, standKurz(r.zeit)));
+    return auf ? [zeile, element('tr', {id: 'ls-b-' + r.nr, class: 'bil'}, element('td', {colspan: 5}, bilanzText(r)))] : [zeile];
+  }
+
+  function abnahmeTafel(i) {
+    const s = z.ab, w = z.D.wartet, bereiche = i.abnahme.bereiche, suche = z.suche[i.nr] || '', q = low(suche.trim());
+    const nurWartet = s.w && Boolean(w);
+    const passt = r => !s.aus.includes(r.zustand) && (!s.teils || teils(r)) && (!nurWartet || Boolean(w.alle[r.nr])) &&
+      (!q || low('#' + r.nr + ' ' + r.titel + ' ' + r.satz + ' ' + r.ziel).includes(q));
+    const ordnung = (wert, text) => element('button', {type: 'button', id: 'ls-ab-o-' + wert, class: 'btn', 'data-ls': 'ab-ordnung', 'data-wert': wert, 'aria-pressed': String(s.o === wert)}, text);
+    const zeigen = wert => element('button', {type: 'button', id: 'ls-ab-z-' + wert, class: 'btn', 'data-ls': 'ab-zeigen', 'data-wert': wert, 'aria-pressed': String(!s.aus.includes(wert))}, wert);
+    const nur = (wert, an, text, grund) => element('button', {type: 'button', id: 'ls-ab-n-' + wert, class: 'btn', 'data-ls': 'ab-nur', 'data-wert': wert, 'aria-pressed': String(an), 'aria-disabled': grund === null ? null : 'true', title: grund}, text);
+    const rumpf = [];
+    let treffer = 0;
+    if (s.o === 'neueste') {
+      const liste = bereiche.flatMap(b => b.zeilen).filter(passt)
+        .sort((a, b) => Date.parse(b.zeit) - Date.parse(a.zeit) || b.nr - a.nr);
+      treffer = liste.length;
+      for (const r of liste) rumpf.push(...abnahmeZeile(i, r));
+    } else {
+      const gefiltert = s.aus.length > 0 || s.teils || nurWartet || q !== '';
+      bereiche.forEach((b, k) => {
+        const liste = b.zeilen.filter(passt);
+        // Ein Bereich ohne Zeilen bleibt mit seiner Beschreibung stehen, solange nichts gefiltert ist.
+        if (!liste.length && (b.zeilen.length || gefiltert)) return;
+        treffer += liste.length;
+        if (rumpf.length) rumpf.push(element('tr', {id: 'ls-ab-l-' + k, class: 'luecke'}, element('td', {colspan: 5})));
+        rumpf.push(element('tr', {id: 'ls-ab-b-' + k, class: 'bereich'},
+          element('td', {colspan: 5}, element('b', null, b.name), element('span', {class: 'muted'}, b.text))));
+        for (const r of liste) rumpf.push(...abnahmeZeile(i, r));
+      });
+    }
+    const gruppe = (titel, ...knoepfe) => element('div', {class: 'ls-grp'}, element('span', null, titel), knoepfe.flat());
+    return element('section', {class: 'panel abt', 'aria-label': 'Abnahme-Seite'},
+      element('div', {class: 'leiste'},
+        gruppe('Ordnung', ordnung('bereich', 'nach Bereich'), ordnung('neueste', 'neueste oben')),
+        gruppe('Zeigen', ZUSTAENDE.map(zeigen)),
+        gruppe('Nur', nur('teils', s.teils, 'Ziel nicht ganz getroffen', null),
+          nur('w', nurWartet, w ? 'wartet auf Hans' : 'wartet auf Hans: unbekannt', w ? null : z.D.wartet_grund || 'unbekannt')),
+        element('input', {type: 'search', id: 'ls-ab-suche', value: suche, placeholder: 'Suchen: Nummer oder Wort', 'aria-label': 'Suchen in der Abnahme-Seite', autocomplete: 'off'})),
+      element('p', {class: 'legende'}, 'neu = fertig, wartet auf Abnahme · offen = in Arbeit · abgenommen · geparkt'),
+      element('table', {class: 'tbl ab'},
+        element('colgroup', null, ['a-z', 'a-t', 'a-s', 'a-g', 'a-d'].map(c => element('col', {class: c}))),
+        element('thead', null, element('tr', null, ['Zustand', 'Ticket', 'Was jetzt anders ist / woran es hängt', 'Ziel getroffen', 'Stand'].map(t => element('th', null, t)))),
+        element('tbody', null, rumpf)),
+      treffer ? null : element('div', {class: 'leer'}, bereiche.some(b => b.zeilen.length) ? 'Kein Ticket passt zu Filter und Suche.' : 'Die Abnahme-Seite hat noch keine Zeilen.'));
+  }
+
+  // ------------------------------------------------------------ Detail
   function detail(i) {
+    const gelesen = Array.isArray(i.abnahme?.bereiche);
+    const zeilen = gelesen ? i.abnahme.bereiche.flatMap(b => b.zeilen) : [];
+    const aufSeite = new Set(zeilen.map(r => r.nr));
     const unter = [...i.unter].sort((a, b) => ORDER[status(a)] - ORDER[status(b)] || (b.zu_am || '').localeCompare(a.zu_am || '') || b.nr - a.nr);
     const werte = bildTage().map(tag => ({d: tag, f: i.unter.filter(u => u.zu && u.zu_am === tag).length, r: 0}));
-    const haupt = element('div', {class: 'spalte'},
-      element('section', {class: 'ber'},
-        element('div', {class: 'bk'},
-          element('button', {type: 'button', id: 'ls-zurueck', class: 'btn', 'data-ls': 'zurueck'}, '← zurück (Esc)'),
-          ticket(i.nr), wartPillen(i), element('div', {class: 'r'}, marken(i))),
-        element('div', {class: 'pad'},
-          element('h2', {class: 'dtitel'}, markiert(i.titel)),
-          element('p', {class: 'muted'}, [i.rolle, i.dringlichkeit || 'ohne Dringlichkeit', i.bereich, 'angelegt ' + dmBerlin(i.angelegt), 'geändert ' + dmBerlin(i.geaendert)].filter(Boolean).join(' · ')),
-          element('p', {class: 'abnahme'}, 'Für diese Initiative gibt es noch keine Abnahme-Seite. ',
-            element('a', {href: ISSUE + i.nr, target: '_blank', rel: 'noopener'}, 'Ticket #' + i.nr + ' auf GitHub öffnen ↗')),
-          element('p', {class: 'muted'}, 'Textanfang des Tickets'),
-          element('p', {class: 'text'}, markiert(i.text || '(kein Text)')))),
-      element('section', {class: 'panel'},
-        element('div', {class: 'ph'}, element('h2', null, 'Unter-Tickets'), element('span', {class: 'r muted'}, String(i.unter.length))),
-        unter.length ? element('table', {class: 'tbl'},
-          element('colgroup', null, element('col', {style: 'width:76px'}), element('col'), element('col', {style: 'width:112px'}), element('col', {style: 'width:56px'})),
-          element('thead', null, element('tr', null, ['Ticket', 'Titel', 'Stand', 'zu am'].map(t => element('th', null, t)))),
-          element('tbody', null, unter.map(u => {
-            const s = status(u);
-            return element('tr', null, element('td', null, ticket(u.nr)), element('td', {class: 'um'}, markiert(u.titel)),
-              element('td', {class: 'stand'}, element('span', {class: 'pill ' + PILL[s]}, s === 'w' ? (z.D.wartet.alle[u.nr] === 'frage' ? 'Frage offen' : 'nur Marke') : WORT[s]),
-                unklar(u) ? element('small', null, UNBEKANNT) : null),
-              element('td', {class: 'muted'}, u.zu ? dm(u.zu_am) : ''));
-          }))) : element('div', {class: 'leer'}, 'Keine Unter-Tickets.')));
-    const seite = element('div', {class: 'spalte'},
-      element('section', {class: 'panel'}, element('div', {class: 'ph'}, element('h2', null, 'Stand')),
-        element('div', {class: 'pad'}, element('div', {class: 'facts'}, [
-          [i.gesamt ? i.fertig + '/' + i.gesamt : '–', 'geschlossen'], [i.geschlossen7, 'in 7 Tagen geschlossen'],
-          [unter.filter(u => status(u) === 'l').length, 'läuft'], [unter.filter(u => status(u) === 'p').length, 'geparkt']]
-          .map(([v, t]) => element('div', null, element('b', null, String(v)), element('span', null, t))))),
-        element('div', {class: 'pad'}, zellen(i), gearbeitet(i)),
-        element('div', {class: 'tage'}, 'geschlossen je Tag, ' + dm(werte[0].d) + ' bis ' + dm(werte.at(-1).d), tagesBild(werte, 'Geschlossen je Tag'))),
-      verbindungen(i));
-    return element('div', {class: 'detail', id: 'ls-detail', 'data-nr': i.nr, tabindex: -1}, haupt, seite);
+    const kopf = element('section', {class: 'ber'},
+      element('div', {class: 'bk'},
+        element('button', {type: 'button', id: 'ls-zurueck', class: 'btn', 'data-ls': 'zurueck'}, '← zurück (Esc)'),
+        ticket(i.nr), wartPillen(i), element('div', {class: 'r'}, marken(i))),
+      element('div', {class: 'pad'},
+        element('h2', {class: 'dtitel'}, markiert(i.titel)),
+        element('p', {class: 'muted'}, [i.rolle, i.dringlichkeit || 'ohne Dringlichkeit', i.bereich, 'angelegt ' + dmBerlin(i.angelegt), 'geändert ' + dmBerlin(i.geaendert)].filter(Boolean).join(' · ')),
+        gelesen ? [kennzahlen(zeilen), i.abnahme.kopf ? element('p', {class: 'akopf'}, i.abnahme.kopf) : null]
+          : [abnahmeHinweis(i), element('p', {class: 'muted'}, 'Textanfang des Tickets'),
+            element('p', {class: 'text'}, markiert(i.text || '(kein Text)'))]));
+    const stand = element('section', {class: 'panel'}, element('div', {class: 'ph'}, element('h2', null, 'Stand')),
+      element('div', {class: 'pad'}, element('div', {class: 'facts'}, [
+        [i.gesamt ? i.fertig + '/' + i.gesamt : '–', 'geschlossen'], [i.geschlossen7, 'in 7 Tagen geschlossen'],
+        [unter.filter(u => status(u) === 'l').length, 'läuft'], [unter.filter(u => status(u) === 'p').length, 'geparkt']]
+        .map(([v, t]) => element('div', null, element('b', null, String(v)), element('span', null, t))))),
+      element('div', {class: 'pad'}, zellen(i), gearbeitet(i)),
+      element('div', {class: 'tage'}, 'geschlossen je Tag, ' + dm(werte[0].d) + ' bis ' + dm(werte.at(-1).d), tagesBild(werte, 'Geschlossen je Tag')));
+    const huelle = (klasse, ...kinder) => element('div', {class: klasse, id: 'ls-detail', 'data-nr': i.nr, tabindex: -1}, kinder);
+    // Mit Abnahme-Seite braucht die Tabelle die volle Breite; Stand und Verbindungen rücken darunter.
+    if (gelesen) {
+      return huelle('detail breit',
+        element('div', {class: 'spalte'}, kopf, abnahmeTafel(i), unterListe('Nicht auf der Abnahme-Seite',
+          unter.filter(u => !aufSeite.has(u.nr)), 'Keine: alle Unter-Tickets stehen auf der Abnahme-Seite.')),
+        element('div', {class: 'unten'}, stand, verbindungen(i)));
+    }
+    return huelle('detail', element('div', {class: 'spalte'}, kopf, unterListe('Unter-Tickets', unter, 'Keine Unter-Tickets.')),
+      element('div', {class: 'spalte'}, stand, verbindungen(i)));
   }
 
   // ------------------------------------------------------------ Zeichnen
@@ -468,7 +592,16 @@
     if (!i) { z.offen = null; z.pfad = []; }
     z.root.querySelector('#ls-mix').hidden = Boolean(i);
     angleichen(ziel, element('div', {class: 'ls-inhalt'}, i ? detail(i)
-      : element('div', {class: 'raster'}, links(), element('div', {class: 'spalte'}, wartetKasten(), arbeit()))));
+      : [nichtEingeordnet(), element('div', {class: 'raster'}, links(), element('div', {class: 'spalte'}, wartetKasten(), arbeit()))]));
+  }
+
+  function nichtEingeordnet() {
+    // Eine Hülle von vor E4 kennt das Feld nicht.
+    const neu = z.D.nicht_eingeordnet || [];
+    return neu.length ? element('section', {class: 'panel', id: 'ls-neu', 'aria-label': 'Neu, noch nicht eingeordnet'},
+      element('div', {class: 'ph'}, element('h2', null, 'neu, noch nicht eingeordnet'),
+        element('span', {class: 'r muted'}, pl(neu.length, 'Initiative', 'Initiativen'))),
+      neu.map(x => element('div', {class: 'zeile'}, ticket(x.nr), ' ' + x.titel))) : null;
   }
 
   function anwenden(neuBauen) {
@@ -480,22 +613,110 @@
   }
 
   // ------------------------------------------------------------ Bedienung
-  function oeffnen(nr) {
-    if (!z.D.initiativen.some(i => i.nr === nr)) return;
-    if (z.offen === null) z.scrollVor = window.scrollY; else z.pfad.push(z.offen);
-    z.offen = nr;
+  // Jede geöffnete Initiative ist ein Eintrag im Browser-Verlauf; `pfad` nennt die darunter liegenden.
+  const gibt = nr => z.D.initiativen.some(i => i.nr === nr);
+  const verlaufStand = () => ({ls: {offen: z.offen, pfad: [...z.pfad]}});
+  const tiefe = s => s.offen === null ? 0 : s.pfad.length + 1;
+
+  // Der eine Weg in eine Ansicht: Klick, „zurück“, Esc und Browser-Knopf gehen hier durch.
+  function zeige(offen, pfad) {
+    const vorher = z.offen;
+    if (vorher === null) z.scrollVor = window.scrollY;
+    z.offen = offen;
+    z.pfad = pfad;
     zeichne();
-    d.getElementById('ls-detail').focus({preventScroll: true});
-    window.scrollTo(0, 0);
+    // Jede Initiative beginnt oben, auch über den Verlauf.
+    if (z.offen !== null) {
+      d.getElementById('ls-detail').focus({preventScroll: true});
+      // `instant`: Glance scrollt sonst weich, und die Leseposition hinkt der Ansicht nach.
+      window.scrollTo({top: 0, behavior: 'instant'});
+      return;
+    }
+    if (vorher === null) return;
+    window.scrollTo({top: z.scrollVor, behavior: 'instant'});
+    (d.getElementById('ls-k-' + vorher) || z.root.querySelector('#ls-z-' + vorher + ' button'))?.focus({preventScroll: true});
   }
 
+  // `history.go` wirkt erst mit dem späteren popstate. Bis dahin warten Öffnen und Zurück in `z.wartend`,
+  // sonst liefen Ansicht und Verlauf auseinander.
+  function oeffnen(nr) {
+    if (z.unterwegs) { z.wartend.push(() => oeffnen(nr)); return; }
+    if (!gibt(nr) || nr === z.offen) return;
+    zeige(nr, z.offen === null ? [] : [...z.pfad, z.offen]);
+    history.pushState(verlaufStand(), '');
+  }
+
+  // Sofort zeichnen, dann den Verlauf um ebenso viele Einträge nachziehen; verschwundene werden übersprungen.
   function zurueck() {
-    const vorher = z.offen;
-    z.offen = z.pfad.length ? z.pfad.pop() : null;
+    if (z.unterwegs) { z.wartend.push(zurueck); return; }
+    if (z.offen === null) return;
+    const pfad = [...z.pfad];
+    let ziel = null, schritte = 1;
+    while (pfad.length) {
+      const nr = pfad.pop();
+      if (gibt(nr)) { ziel = nr; break; }
+      schritte++;
+    }
+    zeige(ziel, pfad);
+    // Der Browser behält nur begrenzt viele Einträge (Chromium: 50). Reicht der Verlauf nicht so weit,
+    // käme kein popstate: dann gilt der jetzige Eintrag für die gezeigte Ansicht.
+    if (window.navigation?.currentEntry && window.navigation.currentEntry.index < schritte) {
+      history.replaceState(verlaufStand(), '');
+      return;
+    }
+    z.unterwegs = true;
+    history.go(-schritte);
+  }
+
+  function verlaufGewechselt(e) {
+    const s = e.state?.ls;
+    if (!z || !z.D || !z.root.isConnected || !verlaufForm(s)) return;
+    z.gemerkt = null;
+    z.unterwegs = false;
+    verlaufZeigen(s);
+    // Die zurückgestellten Eingaben der Reihe nach; ein neues „zurück“ lässt den Rest wieder warten.
+    while (!z.unterwegs && z.wartend.length) z.wartend.shift()();
+  }
+
+  function verlaufZeigen(s) {
+    if (s.offen === z.offen && s.pfad.join() === z.pfad.join()) return;
+    if (s.offen !== null && !gibt(s.offen)) {
+      // Eintrag einer verschwundenen Initiative: rückwärts überspringen, vorwärts auf die Übersicht.
+      if (tiefe(s) < tiefe(verlaufStand().ls)) { z.unterwegs = true; history.back(); return; }
+      zeige(null, []);
+      history.replaceState(verlaufStand(), '');
+      return;
+    }
+    zeige(s.offen, [...s.pfad]);
+  }
+
+  // ------------------------------------------------------------ Abnahme-Seite bedienen
+  function filtern() {
+    schreiben('localStorage', MERKER_AB, z.ab);
     zeichne();
-    if (z.offen !== null) { d.getElementById('ls-detail').focus({preventScroll: true}); return; }
-    window.scrollTo(0, z.scrollVor);
-    (d.getElementById('ls-k-' + vorher) || z.root.querySelector('#ls-z-' + vorher + ' button'))?.focus({preventScroll: true});
+  }
+
+  function abOrdnung(wert) {
+    z.ab.o = wert;
+    filtern();
+  }
+
+  function abZeigen(wert) {
+    z.ab.aus = z.ab.aus.includes(wert) ? z.ab.aus.filter(a => a !== wert) : [...z.ab.aus, wert];
+    filtern();
+  }
+
+  function abNur(wert) {
+    // Ist „wartet“ unbekannt, sagt der Knopf das und filtert nicht.
+    if (wert === 'w' && !z.D.wartet) return;
+    z.ab[wert] = !z.ab[wert];
+    filtern();
+  }
+
+  function bilanzKlappen(nr) {
+    const key = z.offen + ':' + nr;
+    if (!z.auf.delete(key)) z.auf.add(key);
+    zeichne();
   }
 
   function dazu() {
@@ -527,6 +748,8 @@
     if (e.target.closest('a')) return;
     const b = e.target.closest('[data-ls]');
     if (!b) {
+      const bil = e.target.closest('tr[data-bil]');
+      if (bil) { bilanzKlappen(Number(bil.dataset.bil)); return; }
       const eintrag = e.target.closest('article[data-nr], tr[data-nr]');
       if (eintrag) oeffnen(Number(eintrag.dataset.nr));
       return;
@@ -540,9 +763,17 @@
     else if (aktion === 'liste') oeffnen(Number(b.dataset.nr));
     else if (aktion === 'verbindung') oeffnen(Number(b.dataset.nr));
     else if (aktion === 'zurueck') zurueck();
+    else if (aktion === 'ab-ordnung') abOrdnung(b.dataset.wert);
+    else if (aktion === 'ab-zeigen') abZeigen(b.dataset.wert);
+    else if (aktion === 'ab-nur') abNur(b.dataset.wert);
   }
 
   function regeln(e) {
+    if (e.target.id === 'ls-ab-suche') {
+      z.suche[z.offen] = e.target.value;
+      zeichne();
+      return;
+    }
     if (e.target.type !== 'range') return;
     const r = z.regler.find(x => reglerId(x) === e.target.id);
     r.val = Math.round(Number(e.target.value));
@@ -558,6 +789,9 @@
     else if (e.target.matches?.('article[data-nr]') && (e.key === 'Enter' || e.key === ' ')) {
       e.preventDefault();
       oeffnen(Number(e.target.dataset.nr));
+    } else if (e.target.matches?.('tr[data-bil]') && (e.key === 'Enter' || e.key === ' ')) {
+      e.preventDefault();
+      bilanzKlappen(Number(e.target.dataset.bil));
     }
   }
 
@@ -568,9 +802,12 @@
     if (z.gemerkt) { schreiben('sessionStorage', ANSICHT, z.gemerkt); return; }
     const feld = z.root.querySelector('#ls-suchwort'), rest = z.root.querySelector('#ls-rest');
     const hinweise = z.root.querySelector('#ls-hinweise');
-    schreiben('sessionStorage', ANSICHT, {eingabe: feld.value, cursor: [feld.selectionStart, feld.selectionEnd],
+    // Die Schreibmarke gehört zum Textfeld mit dem Fokus, sonst zum Suchwort.
+    const marke = d.activeElement?.id === 'ls-ab-suche' ? d.activeElement : feld;
+    schreiben('sessionStorage', ANSICHT, {eingabe: feld.value, cursor: [marke.selectionStart, marke.selectionEnd],
       fokus: z.root.contains(d.activeElement) ? d.activeElement.id : '', rest: rest ? rest.open : z.restOffen,
-      hinweise: Boolean(hinweise?.open), offen: z.offen, pfad: z.pfad, scroll: window.scrollY, scrollVor: z.scrollVor});
+      hinweise: Boolean(hinweise?.open), offen: z.offen, pfad: z.pfad, scroll: window.scrollY, scrollVor: z.scrollVor,
+      auf: [...z.auf], suche: z.suche});
   }
 
   // cockpit.js gibt der Lücke unter der festen Kopfleiste ihre Höhe erst nach; wächst sie nach dem
@@ -609,7 +846,7 @@
     const s = z.gemerkt, ziel = s.fokus ? d.getElementById(s.fokus) : null;
     if (ziel) {
       ziel.focus({preventScroll: true});
-      if (ziel.id === 'ls-suchwort' && Array.isArray(s.cursor)) ziel.setSelectionRange(...s.cursor);
+      if ((ziel.id === 'ls-suchwort' || ziel.id === 'ls-ab-suche') && Array.isArray(s.cursor)) ziel.setSelectionRange(...s.cursor);
     }
     const setzen = () => window.scrollTo({top: s.scroll || 0, behavior: 'instant'});
     setzen();
@@ -672,7 +909,7 @@
     d.querySelector('.ks-seite[href="/leitstand"]')?.setAttribute('aria-current', 'page');
     const app = root.querySelector('#ls-app');
     z = {root, D: null, regler: [], sc: new Map(), ord: [], offen: null, pfad: [], scrollVor: 0, restOffen: false, hinweiseOffen: false, gemerkt: null,
-      nachziehen: null};
+      nachziehen: null, unterwegs: false, wartend: [], ab: {o: 'bereich', aus: [], teils: false, w: false}, auf: new Set(), suche: {}};
     let D = null;
     try { D = root.dataset.daten ? JSON.parse(root.dataset.daten) : null; }
     catch (e) { console.error('Leitstand: Daten nicht lesbar', e); }
@@ -684,11 +921,21 @@
     }
     z.D = D;
     const s = merkerLesen('sessionStorage', ANSICHT, ansichtForm);
+    // Der Eintrag im Browser-Verlauf sagt, welche Ansicht gerade dran ist; ohne ihn gilt der Merker.
+    const verlauf = verlaufForm(history.state?.ls) ? history.state.ls : null;
     if (s) {
       // Nummern, die es nicht mehr gibt, fallen aus dem Weg.
-      z.offen = s.offen; z.pfad = s.pfad.filter(nr => D.initiativen.some(i => i.nr === nr));
+      z.offen = s.offen; z.pfad = s.pfad.filter(gibt);
       z.scrollVor = s.scrollVor; z.restOffen = s.rest; z.hinweiseOffen = s.hinweise; z.gemerkt = s;
+      z.auf = new Set(s.auf); z.suche = {...s.suche};
     }
+    if (verlauf) {
+      z.offen = verlauf.offen; z.pfad = [...verlauf.pfad];
+      // Leseposition und Fokus des Merkers gehören nur zur selben Ansicht.
+      if (s && s.offen !== verlauf.offen) z.gemerkt = null;
+    }
+    z.ab = merkerLesen('localStorage', MERKER_AB, filterForm) || z.ab;
+    history.scrollRestoration = 'manual';
     reglerLaden();
     rechnen();
     app.replaceChildren(geruest());
@@ -697,6 +944,13 @@
     zeichneRegler();
     lage();
     zeichne();
+    if (verlauf) history.replaceState(verlaufStand(), '');
+    else {
+      // Gemerkte offene Initiative ohne Verlauf: Einträge nachbauen, damit „zurück“ auf der Seite bleibt.
+      const weg = z.offen === null ? [] : [...z.pfad, z.offen];
+      history.replaceState({ls: {offen: null, pfad: []}}, '');
+      weg.forEach((nr, k) => history.pushState({ls: {offen: nr, pfad: weg.slice(0, k)}}, ''));
+    }
     root.addEventListener('click', klick);
     root.addEventListener('input', regeln);
     root.addEventListener('keydown', taste);
@@ -705,10 +959,17 @@
   }
 
   d.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && z && z.offen !== null && z.root.isConnected) { e.preventDefault(); zurueck(); }
+    // Während einer Zeichen-Eingabe (IME) gehört Esc der Eingabe.
+    if (e.key !== 'Escape' || e.isComposing || !z || !z.root.isConnected || (z.offen === null && !z.unterwegs)) return;
+    e.preventDefault();
+    if (e.target.id === 'ls-ab-suche' && e.target.value) {
+      e.target.value = z.suche[z.offen] = '';
+      zeichne();
+    } else zurueck();
   });
   for (const art of ['pointerdown', 'keydown', 'input', 'wheel', 'touchstart']) d.addEventListener(art, bedient, true);
   window.addEventListener('pagehide', ansichtMerken);
+  window.addEventListener('popstate', verlaufGewechselt);
   matchMedia('(min-width:700px)').addEventListener('change', () => { if (z && z.D) zeichne(); });
   new MutationObserver(aufbauen).observe(d.documentElement, {childList: true, subtree: true});
   aufbauen();

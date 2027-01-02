@@ -468,6 +468,7 @@
   // W14 E3(b): 30 s = ⚠ BAUCH laut Bauplan W14; danach verhindert ein
   // liegengebliebener Cursor das reguläre Neuladen nicht mehr. Kein Datenschnitt.
   const EINGABERUHE_MS = 30_000;
+  const LEITSTAND_TEXTFELD = '#leitstand input[type="text"], #leitstand input[type="search"]';
   let nachholenTimer = null;
   let nachholenOffen = false;
   function detailEingabe() {
@@ -490,7 +491,7 @@
     // W18 E2: der Leitstand merkt seine Ansicht ebenso und verhält sich gleich.
     if (merktAnsicht() && d.hidden) return;
     if (merktAnsicht() &&
-        d.activeElement?.matches('.dl-bedienung input[type="search"], .dl-bedienung select, #ls-suchwort') &&
+        d.activeElement?.matches('.dl-bedienung input[type="search"], .dl-bedienung select, ' + LEITSTAND_TEXTFELD) &&
         Date.now() - letzteDetailEingabe < EINGABERUHE_MS) {
       if (nachholenOffen) nachholenPlanen();
       return;
@@ -511,9 +512,9 @@
     return istLeitstand() || location.pathname.replace(/\/$/, '').endsWith('-detail');
   }
 
-  // W18 E2: Tippen im Suchwort des Leitstands zählt wie Tippen auf den Detailseiten.
+  // W18 E2/E4: Tippen in einem Textfeld des Leitstands zählt wie Tippen auf den Detailseiten.
   ['focusin', 'pointerdown', 'keydown', 'input'].forEach(ereignis => {
-    d.addEventListener(ereignis, e => { if (e.target.id === 'ls-suchwort') detailEingabe(); });
+    d.addEventListener(ereignis, e => { if (e.target.matches?.(LEITSTAND_TEXTFELD)) detailEingabe(); });
   });
 
   // E3e: dieselbe Altersgrenze wie der bestehende Takt (NEULADEN_MS, 5 min).

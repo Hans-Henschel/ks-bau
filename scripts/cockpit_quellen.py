@@ -1257,6 +1257,17 @@ def ticket_metadaten():
     return liste, len(roh.encode("utf-8"))
 
 
+def markdown_leser():
+    """Leser für `_ticket_bloecke()`; auch die Quelle `leitstand` (W18 E4) nutzt ihn."""
+    # Pflicht-Abhängigkeit: ein Importfehler ist ein Quellfehler, kein Rohtext-Notweg.
+    from markdown_it import MarkdownIt
+    markdown = MarkdownIt("commonmark", {"html": False}).enable("table")
+    # Auch gesperrte Link-Schemata nur in Beschriftung/Adresse zerlegen.
+    # Es entsteht ausschließlich Text, niemals href/src oder gerendertes HTML.
+    markdown.validateLink = lambda _adresse: True
+    return markdown
+
+
 def _ticket_bloecke(text, markdown):
     """W14 E11: Token werden zu Textdaten, niemals zu HTML.
 
@@ -1383,12 +1394,7 @@ def _ticket_bloecke(text, markdown):
 def tickets(*, uhr=time.monotonic, epoch=time.time, vollprobe=False):
     start = uhr()
     import cockpit_erzeuger
-    # Pflicht-Abhängigkeit: ein Importfehler ist ein Quellfehler, kein Rohtext-Notweg.
-    from markdown_it import MarkdownIt
-    markdown = MarkdownIt("commonmark", {"html": False}).enable("table")
-    # Auch gesperrte Link-Schemata nur in Beschriftung/Adresse zerlegen.
-    # Es entsteht ausschließlich Text, niemals href/src oder gerendertes HTML.
-    markdown.validateLink = lambda _adresse: True
+    markdown = markdown_leser()
     # E210: regulär GraphQL-Seiten; E8 eingeschränkt: REST-Metadaten und aktive Kommentare einzeln.
     messpfad = cockpit_erzeuger.ausgabeort() / "tickets_messung.json"
     eingeschraenkt = False
