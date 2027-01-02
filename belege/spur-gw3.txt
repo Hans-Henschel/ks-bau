@@ -10,3 +10,7 @@
 00:58:19 8412 > tests/test_verteiler.py::test_abbrechen_ticket_weist_falsche_nummer_ab[##5547-None]
 00:58:19 8412 < tests/test_verteiler.py::test_abbrechen_ticket_weist_falsche_nummer_ab[##5547-None]
 00:58:19 8412 > tests/test_verteiler.py::test_abholen_laeuft_unter_ablage_sperre
+00:58:27 8412 < tests/test_verteiler.py::test_abholen_laeuft_unter_ablage_sperre
+00:58:27 8412 > tests/test_verteiler.py::test_abbruch_beendet_den_ganzen_baum_vor_der_aktensuche[True]
+00:58:28 8412 < tests/test_verteiler.py::test_abbruch_beendet_den_ganzen_baum_vor_der_aktensuche[True]
+00:58:28 8412 > tests/test_verteiler.py::test_abbruch_beendet_den_ganzen_baum_vor_der_aktensuche[False]

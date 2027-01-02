@@ -1,2 +1,4 @@
 00:58:15 7192 start
 00:58:19 7192 > tests/test_verteiler.py::test_geheimnis_in_eingabe_und_beigabe_wird_nicht_geschoben
+00:58:21 7192 < tests/test_verteiler.py::test_geheimnis_in_eingabe_und_beigabe_wird_nicht_geschoben
+00:58:21 7192 > tests/test_verteiler.py::test_geheimnis_beim_worker_laesst_kopie_liegen
