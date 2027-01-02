@@ -122,9 +122,11 @@ def ordnerlos(fern, monkeypatch):
     return freigaben
 
 
-@pytest.mark.parametrize("weg", ["alt", None, "ks-bau", "unklar"])
-def test_6080_ruhen_ordnerlos_waehlt_nach_weg(fern, ordnerlos, monkeypatch, capsys, weg):
+@pytest.mark.parametrize("weg,herkunft", [("alt", "ks-bau"), (None, "ks-bau"), (None, "kalter-stern"),
+                                          ("ks-bau", "ks-bau"), ("unklar", "ks-bau")])
+def test_6080_ruhen_ordnerlos_waehlt_nach_weg(fern, ordnerlos, monkeypatch, capsys, weg, herkunft):
     # Fehler: ein unklarer Weg wird nicht erkannt und startet ein zweites Terminal.
+    fern.herkunft = herkunft
     erkannt = []
     fehler = ot.Abbruch("Weg unklar")
 
@@ -144,8 +146,9 @@ def test_6080_ruhen_ordnerlos_waehlt_nach_weg(fern, ordnerlos, monkeypatch, caps
             lauf(fern, "ruhen")
         assert exc.value is fehler
         assert sum(c[:2] == ("terminal", "create") for c in fern.calls) == 1
-    elif weg is None:
+    elif weg is None and herkunft == "ks-bau":
         # V7 (#6533): ohne erkannten Weg Abbruch am Aufrufer statt zweitem Terminal.
+        # Aus dem kalter-stern-Skript (Vertrag 6) laeuft der zweite Lauf wie bisher (else-Zweig).
         with pytest.raises(ot.Abbruch, match="kalter-stern-Hauptordner"):
             lauf(fern, "ruhen")
         assert sum(c[:2] == ("terminal", "create") for c in fern.calls) == 1

@@ -6218,7 +6218,7 @@ def fern_ruhen(naht, args):
     except _FernOrdnerFehlt as exc:
         ordnerlos_pruefen(naht, nr, "ruhen", rest_rechner=exc.umgebung, abwesend=exc.abwesend)
         weg, hinweis = _ruhe_ordnerlos_weg(naht, nr)    # unklarer Weg bricht hier ab, vor dem zweiten Terminal
-        if weg is None:
+        if weg is None and _skript_weg(naht) == "ks-bau":
             raise Abbruch(_alt_aufruf(naht, "ruhen", nr))
         if hinweis is not None:
             print(hinweis, file=sys.stderr)
@@ -6416,9 +6416,13 @@ def ruhen_ohne_ordner(naht, nr, wort, ziel=None, *, ordnerlos_erlaubt=False):
     if _skript_weg(naht) == "ks-bau":           # #6533: Weg `alt` aus ks-bau, die Reste liegen in kalter-stern
         from ticket_sitzung import PAPIER_PROJEKT
         from welle_merge import TICKET_REPO
-        _herkunft_pruefen(naht, Path(naht.grundkopie_pfad(PAPIER_PROJEKT)), TICKET_REPO)
+        haupt = Path(naht.grundkopie_pfad(PAPIER_PROJEKT))
+        _herkunft_pruefen(naht, haupt, TICKET_REPO)
         naht = _AltEndeNaht(naht)
-        ziele = [z for z in worktrees(naht, nr=nr) if z.nr == nr]
+        ziele = [z for z in worktrees(naht, nr=nr) if z.nr == nr]    # bricht auch bei Lesewarnung ab
+        for z in _git_eintraege(naht, haupt):    # HEAD los oder fremder Zweig: in `ziele` unsichtbar
+            if (z.pfad.name == nr or z.nr == nr) and _pfad_steht(z.pfad):
+                raise Abbruch(f"Ticket #{nr}: {z.pfad} steht ohne Ticket-Zweig; nichts geaendert")
         if len(ziele) > 1:
             raise Abbruch(f"Ticket #{nr}: {len(ziele)} passende Worktrees; Ziel nicht eindeutig")
         ziel = ziele[0] if ziele else None

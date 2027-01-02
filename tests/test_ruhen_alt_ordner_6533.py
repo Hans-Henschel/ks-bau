@@ -269,3 +269,20 @@ def test_alter_vermerk_ohne_weg_wird_ergaenzt(welt, capsys):
     assert rc == 0, text
     neue = [v for v in vermerke(w) if v != alt]
     assert len(neue) == 1 and f"auf {w.nr} --weg ks-bau\n" in neue[0], vermerke(w)
+
+
+@pytest.mark.parametrize("kopf", [["--detach"], ["-b", "anderes"]], ids=["losgeloest", "fremder-zweig"])
+def test_stehender_ordner_ohne_ticket_zweig_sperrt(welt, capsys, kopf):
+    w = welt
+    w.anlegen()
+    git(w.target, "checkout", *kopf)
+    w.orca_ordner.clear()     # ohne Ticket-Zweig ordnet Orca den Ordner dem Ticket nicht zu (ordnerlos_pruefen)
+    atomic_write_text(w.target / "neu.txt", "ungesichert", caller_hint="test6533")
+    w.kommentare.append({"body": f"<!-- ks-ruht #{w.nr} {w.zweig}@{w.commit} -->\nRuhen", "createdAt": NOTIZ})
+    vorher = (git(w.haupt, "show-ref"), git(w.origin, "show-ref"), list(w.kommentare))
+    rc, text = ruhen(w, capsys)
+    assert rc != 0 and "steht ohne Ticket-Zweig" in text and "nichts geaendert" in text, text
+    assert str(w.target) in text, text
+    assert (w.target / "neu.txt").read_text(encoding="utf-8") == "ungesichert" and lokaler_zweig(w)
+    assert w.state == "OPEN" and w.marken == ["laeuft"] and w.effects == []
+    assert (git(w.haupt, "show-ref"), git(w.origin, "show-ref"), w.kommentare) == vorher
