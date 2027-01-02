@@ -5,7 +5,7 @@ Geprueft werden die fuenf Zusicherungen, die W5 neu gibt:
   S5.1   Das Pruefer-Paar wird aus den echten Zugangslisten ABGELEITET; faellt
          die Liste aus, gilt der verdrahtete Rueckfall â€” laut, nicht still.
   S5.3   Die Wertungskarte SORTIERT, sie schliesst nichts aus.
-  S5.3b  Wer zuletzt gezogen wurde, rueckt ans Ende der GANZEN Menge.
+  S5.3b  Reihum bleibt Benchmark-Hilfe; Betriebswahl bleibt bei gleichem Stand stabil.
   S5.4   Kommen keine zwei Familien zusammen, wird NICHT aufgefuellt und NICHT
          ausgewichen â€” die bestehende Fremdheits-Sperre bricht ab.
   S5.6/a Faellt ein Pruefer unheilbar aus, rueckt der naechste nach; das AKTIVE
@@ -98,7 +98,9 @@ def test_laeufervorzug_ueberstimmt_keine_hoeheren_raenge(achse):
         kandidaten[0]["konto"] = "leeres-konto"
         sperren.add("leeres-konto")
     geordnet = pr.sortiere(kandidaten, kategorie=kat, gesperrt=sperren)
-    assert [k["cli"] for k in geordnet] == ["opencode", "pi"]
+    # 6a: Einsatz/abgestellt sind keine Ordnung mehr; Staerke und Sperre bleiben.
+    erwartet = ["pi", "opencode"] if achse in ("einsatz", "abgestellt") else ["opencode", "pi"]
+    assert [k["cli"] for k in geordnet] == erwartet
 
 
 def test_leerlauf_rc0_leer_ist_ersetzbar_auf_achse_leerlauf():
@@ -214,7 +216,8 @@ def test_s53_kategorie_sortiert_und_schliesst_niemanden_aus():
     # Die Mess-Beleg-Felder gibt es seit W-LANGFUSE-WERTUNG-ABBAU-1 E1 nicht mehr;
     # die zwei Rang-Flags des Schluessels bleiben.
     assert "rang_stufe" not in out[0] and "meta_key" not in out[0]
-    assert "rang_gesperrt" in out[0] and "rang_abgestellt" in out[0]
+    assert "rang_gesperrt" in out[0] and "wahl_schluessel" in out[0]
+    assert "rang_abgestellt" not in out[0]  # 6a: kein totes Ordnungsmerkmal
 
 
 def test_prozess_rolle_ordnet_rollen_neutral_ueber_kategorie_rang():
@@ -296,11 +299,10 @@ def test_kategorie_erreicht_zugang_ueber_produktiven_ladeweg(monkeypatch):
 
 
 def test_abstellgleis_steht_hinter_allen_aktiven_ohne_ausschluss():
-    """Â§17: ein `abgestellt=True`-Zugang steht hinter jedem Aktiven, wird aber
-    NICHT entfernt (len unveraendert). Rollen-unabhaengig â€” auch fuer die
-    Bau-Wahl, denn das Abstellgleis ist Glied 1, nicht der Pruefer-Einsatz. Der
-    Abgestellte traegt hier bewusst die HOECHSTE Kategorie (frontier): das
-    Abstellgleis sticht den Kategorie-Rang."""
+    """6a: abgestellt ordnet nicht mehr; Einstufung zaehlt, kein Ausschluss.
+
+    Historischer Testname bleibt zur Rueckverfolgung erhalten.
+    """
     kat = {("opencode", "aktiv-leicht"): {"rang": 0, "einsatz": None, "abgestellt": False},
            ("opencode", "abgestellt-frontier"): {"rang": 2, "einsatz": None,
                                                   "abgestellt": True}}
@@ -308,8 +310,8 @@ def test_abstellgleis_steht_hinter_allen_aktiven_ohne_ausschluss():
     for rolle in ("pruefer", "bauer"):
         out = pr.sortiere(kand, kategorie=kat, rolle=rolle)
         assert len(out) == len(kand), (rolle, "kein Ausschluss")
-        assert [e["model"] for e in out] == ["aktiv-leicht", "abgestellt-frontier"], (rolle, out)
-        assert out[-1]["rang_abgestellt"] == 1
+        assert [e["model"] for e in out] == ["abgestellt-frontier", "aktiv-leicht"], (rolle, out)
+        assert all("rang_abgestellt" not in e for e in out)
 
 
 # --------------------------------------------------------------------------- #
@@ -365,7 +367,7 @@ def test_s51_paar_kommt_aus_freigegebener_zugangsliste_mit_zwei_familien(tmp_pat
 
 
 def test_s51_zweiter_lauf_zieht_ein_anderes_paar(tmp_path):
-    """Der belegte Anlass der Initiative: nicht immer dasselbe Spitzenpaar."""
+    """6a: gleicher Stand ergibt dasselbe Paar, auch nach einem Vermerk."""
     pfad = str(tmp_path / "rot.json")
     erst, _q, _r = gc.waehle_pairing("claude", None,
                                       kandidaten_fn=lambda: list(VIELE),
@@ -378,7 +380,7 @@ def test_s51_zweiter_lauf_zieht_ein_anderes_paar(tmp_path):
                                          rotation_pfad=pfad,
                                          karte_fn=lambda: _pruefkarte(VIELE),
                                          reserve_fn=lambda: [])
-    assert set(zweit) != set(erst), (erst, zweit)
+    assert zweit == erst, (erst, zweit)  # 6a ersetzt Reihum durch Rest-Ordnung.
     ok, grund = gc.assert_pairing_fremd("claude", zweit,
                                          karte_fn=lambda: _pruefkarte(VIELE))
     assert ok, grund
@@ -450,13 +452,9 @@ def test_s53b_gesetzte_pruefer_gehoeren_nicht_in_den_vermerk(tmp_path):
 
 
 def test_s53b_drehung_geht_ueber_mehr_als_zwei_paare(tmp_path, monkeypatch):
-    """Audit-Runde 3, Folgepunkt `glm-5.2`: wuerde die Reservierung ERSETZEN
-    statt anzuhaengen, pendelte die Auswahl zwischen genau ZWEI Paaren â€” egal wie
-    viele Kandidaten es gibt. Mit sechs zulaessigen Kandidaten aus drei Familien
-    muessen drei Laeufe drei verschiedene Paare ziehen.
+    """6a: auch ein grosser Pool bleibt bei gleichem Stand stabil.
 
-    (Der Deckel `VERMERK_MAX` begrenzt die Tiefe: ist die ganze zulaessige Menge
-    einmal vermerkt, faengt die Drehung wieder vorn an â€” das ist gewollt.)
+    Der Vermerk bleibt haltbar, steuert aber die Betriebswahl nicht mehr.
     """
     # Die Praefixe muessen ECHTE Anbieter-Konten sein â€” `familie()` belegt die
     # Herkunft am Praefix und lehnt alles andere ab (kein Raten am Namen).
@@ -477,11 +475,10 @@ def test_s53b_drehung_geht_ueber_mehr_als_zwei_paare(tmp_path, monkeypatch):
             kandidaten_fn=lambda: list(sechs),
             rotation_pfad=pfad,
             karte_fn=lambda: _pruefkarte(sechs), reserve_fn=lambda: [],
-            # Ohne Wertung: die Ordnung kommt aus Kategorie, Name + Reihum, damit der
-            # Test nicht an einer Wertungskarte haengt.
+            # Eingespeiste gemeinsame Ordnung, ohne Mess-Wertung und Reihum.
             sortier_fn=lambda k: pr.sortiere(k))
         gesehen.append(tuple(sorted(paar)))
-    assert len(set(gesehen)) == 3, gesehen
+    assert len(set(gesehen)) == 1, gesehen  # 6a: keine Drehung mehr.
 
 
 def test_s53b_der_nachtrag_macht_keine_fremde_reservierung_rueckgaengig(tmp_path):

@@ -87,7 +87,10 @@ def test_e1_reihenfolge_und_starter(monkeypatch, welt):
     welt[GEM] = {"pruefung"}
     voll = liste("prozess")
     frei = liste()
-    assert frei == voll
+    # 6a: prozess normal und Pruefer hoch koennen verschiedene Reihen haben;
+    # Freigaben veraendern aber nicht die hier vollstaendig erlaubte Menge.
+    assert {(k["cli"], k["model"]) for k in frei} == {(k["cli"], k["model"]) for k in voll}
+    assert [k["model"] for k in frei] == [k["model"] for k in pr.sortiere(voll)]
     monkeypatch.setattr(mr, "pruefe_modellname", lambda *a: (True, ""))
     monkeypatch.setattr(gc, "_pruefkarte", lambda: {
         k: {"freigabe": v} for k, v in welt.items()})
@@ -205,8 +208,10 @@ def test_e2_erschoepfte_kette_alle_gruende(check, monkeypatch):
                                  {GEM: {"recon", "routing"}})
     erwartet = [
         {"modell": "/".join(DS), "grund": "ausgefallen (Kontingent)"},
-        {"modell": "/".join(GO_GLM), "grund": "Konto opencode-go gesperrt"},
+        # V7: 6a ordnet auch lauflokal leere Konten zuletzt; dieselben
+        # vollstaendigen Ausschlussgruende folgen nun dieser Reihenfolge.
         {"modell": "/".join(TERRA), "grund": "gleiche Familie wie opencode/openai/gpt-6.1-sol (openai)"},
+        {"modell": "/".join(GO_GLM), "grund": "Konto opencode-go gesperrt"},
         {"modell": "/".join(SONNET), "grund": "Bau-Modell (Basismodell claude-sonnet-5-5) prüft nicht mit"},
         {"modell": "/".join(GEM), "grund": "keine Freigabe 'pruefung' (Karte: recon, routing)"},
     ]

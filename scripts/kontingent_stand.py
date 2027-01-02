@@ -5,7 +5,7 @@ model_registry; kein Cache.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 import json
 import math
 import os
@@ -16,7 +16,6 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import model_registry
 
-EIN_TAG = timedelta(days=1)  # W-MW-2: frischer Stand hoechstens 24 h alt.
 try:
     ZONE = ZoneInfo("Europe/Berlin")
 except ZoneInfoNotFoundError:
@@ -31,6 +30,14 @@ COMMANDCODE_QUELLE = "pi /commandcode-quota"
 VOLL = 100  # W-MW-2 Statusregeln, nicht die Anzeige-Warnschwelle 95.
 QUELLE = "Orca (Verlauf und Kommando)"
 FENSTER_HINWEIS = "5-Stunden-Fenster unbekannt"
+# Leser-Vertrag: cockpit_orca_limits.ANDERE und commandcode_kontingent._parse.
+# Zusaetzliche lange Fenster bleiben beim Minimum wirksam.
+LANGE_FENSTER = {
+    "commandcode": frozenset({"Woche", "Monat"}),
+    "opencode-go": frozenset({"Woche", "Monat"}),
+    "openai": frozenset({"Woche"}),
+    "agy": frozenset({"Woche"}),
+}
 
 
 def _hinweis(text):
@@ -218,6 +225,11 @@ def _iso(wert):
     return None if wert is None else wert.astimezone(ZONE).isoformat()
 
 
+def _messzeitpunkt_gueltig(stand, jetzt):
+    """Nur vorhandene, nicht zukuenftige Messungen sind verwertbar."""
+    return stand is not None and zeitpunkt(stand) <= zeitpunkt(jetzt)
+
+
 def _fenster(zeile, jetzt):
     prozent = zeile["prozent"]
     stand, reset = _zeit(zeile["stand"]), _zeit(zeile["reset"])
@@ -227,22 +239,22 @@ def _fenster(zeile, jetzt):
         return wert
     # Verstrichene Zeit statt Wanduhrzeit: der Herbst-Tag hat 25 Stunden.
     jetzt_utc = jetzt.astimezone(timezone.utc)
-    stand_utc = None if stand is None else stand.astimezone(timezone.utc)
     reset_utc = None if reset is None else reset.astimezone(timezone.utc)
     if reset_utc is not None and reset_utc <= jetzt_utc:
         wert["grund"] = "Reset erreicht; neue Messung fehlt"
         return wert
-    frisch = (stand_utc is not None and stand_utc <= jetzt_utc
-              and jetzt_utc - stand_utc <= EIN_TAG)
+    # Alte Werte desselben Resetfensters bleiben Obergrenzen. Nur der
+    # erreichte Reset beendet ihre Wirkung, nicht das Alter der Messung.
+    gemessen = _messzeitpunkt_gueltig(stand, jetzt)
     if prozent >= VOLL:
-        if reset is not None and frisch:
+        if reset is not None and gemessen:
             wert.update(status="leer", bis=_iso(reset), grund="Fenster ausgeschoepft")
         else:
-            wert.update(hinten=True, grund="Voller Stand alt oder Reset unbekannt")
-    elif reset is not None and frisch:
+            wert.update(hinten=True, grund="Messzeitpunkt ungewiss oder Reset unbekannt")
+    elif reset is not None and gemessen:
         wert.update(status="ok", grund="Rest im gemessenen Fenster")
     else:
-        wert["grund"] = "Stand alt oder Reset unbekannt"
+        wert["grund"] = "Messzeitpunkt ungewiss oder Reset unbekannt"
     return wert
 
 
@@ -252,12 +264,54 @@ def _rang(wert):
     return rang, bis.timestamp() if bis is not None else 0
 
 
+def _menge(zeilen, jetzt, *, konto):
+    """Rest-Obergrenze im laufenden langen Fenster, ohne weitere Abfrage.
+
+    0,25 h aus rest_h() der Kontingent-Probe #5540 begrenzt den Nenner.
+    Unvollstaendige Werte behalten ihr Minimum zur Anzeige, nicht zur Ordnung.
+    """
+    werte = []
+    for z in zeilen:
+        reset = zeitpunkt(z["reset"])
+        prozent = z["prozent"]
+        if (type(prozent) not in (int, float) or not math.isfinite(prozent) or prozent < 0
+                or reset is None or reset <= jetzt.astimezone(timezone.utc)
+                or not _messzeitpunkt_gueltig(_zeit(z["stand"]), jetzt)):
+            continue
+        stunden = max(.25, (reset - jetzt.astimezone(timezone.utc)).total_seconds() / 3600)
+        rest = max(0, 100 - prozent)
+        werte.append((rest / stunden, rest, z["reset"]))
+    if not werte:
+        return dict(menge="fehlend", rest_je_stunde=None, rest_prozent=None, rest_bis=None)
+    rate, rest, reset = min(werte, key=lambda w: w[0])
+    vorhanden = {z["fenster"] for z in zeilen}
+    vollstaendig = (len(werte) == len(zeilen)
+                    and LANGE_FENSTER.get(konto, frozenset()).issubset(vorhanden))
+    return dict(menge="bekannt" if vollstaendig else "unvollstaendig",
+                rest_je_stunde=rate, rest_prozent=rest, rest_bis=reset)
+
+
+def rest_text(wert):
+    """Dieselben Restwerte fuer Anzeige und Wahl-Grund; fehlend bleibt unbekannt."""
+    if wert.get("rest_je_stunde") is None:
+        return "frei unbekannt"
+    rate = f'{wert["rest_je_stunde"]:.2f}'.replace(".", ",")
+    text = (f'frei {wert["rest_prozent"]:g} % bis {bis_kurz(wert["rest_bis"])}, '
+            f'{rate} je Stunde')
+    if wert.get("menge") == "unvollstaendig":
+        text += " (unvollstaendig)"
+    if wert.get("hinweis"):
+        text += " · " + wert["hinweis"]
+    return text
+
+
 def bewerte(stand, cli, model, konto, *, jetzt=None):
     """Schlechtestes Fenster entscheidet; Claude-Zahlen nur zur Anzeige."""
     jetzt = datetime.now(ZONE) if jetzt is None else jetzt.astimezone(ZONE)
     basis = dict(konto=konto, cli=cli, model=model, status="ungewiss", hinten=False,
                  bis=None, prozent=None, stand=None, reset=None, quelle=QUELLE,
-                 grund="Keine Leser-Zeile", fenster=[], kurz=[], hinweis=FENSTER_HINWEIS)
+                 grund="Keine Leser-Zeile", fenster=[], kurz=[], hinweis=FENSTER_HINWEIS,
+                 menge="fehlend", rest_je_stunde=None, rest_prozent=None, rest_bis=None)
     if konto == 'commandcode':
         basis['quelle'] = COMMANDCODE_QUELLE
     if not stand["lesbar"]:
@@ -284,10 +338,12 @@ def bewerte(stand, cli, model, konto, *, jetzt=None):
     wirksam = [w for w in kurze_werte if w["status"] == "leer" or w["hinten"]]
     if wirksam:
         basis.update(max([basis, *wirksam], key=_rang))
-    if any(z["prozent"] is not None for z in basis["kurz"]):
+    if any(w["status"] in {"ok", "leer"} for w in kurze_werte):
         basis["hinweis"] = ""
     if zuordnung is not None:
         basis.update(status="ungewiss", hinten=False, bis=None, grund=zuordnung)
+    else:
+        basis.update(_menge(zeilen, jetzt, konto=konto))
     return basis
 
 
@@ -348,7 +404,7 @@ def main(argv=None, *, jetzt=None, kandidaten=None):
         for w in konten:
             print(f'[kontingent] HINWEIS: {w["konto"]}: {w["status"]}; Prozent {w["prozent"]}; '
                   f'Stand {_anzeige_zeit(w["stand"])}; zurueck {_anzeige_zeit(w["bis"])}; '
-                  f'Quelle {w["quelle"]}; {w["grund"]}'
+                  f'Quelle {w["quelle"]}; {w["grund"]}; {rest_text(w)}'
                   + ('; ' + w['hinweis'] if w['hinweis'] else ''))
             for z in w["fenster"] + w["kurz"]:
                 label = z["konto"] if w["konto"] == "claude:anthropic" else z["fenster"]

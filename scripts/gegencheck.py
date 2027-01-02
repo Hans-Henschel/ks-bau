@@ -783,7 +783,8 @@ def assert_pairing_fremd(native_key, pairing, bau_modell=None, karte_fn=None,
 #
 # Die Kandidatenmenge entsteht aus den ECHTEN Zugangslisten beider
 # Werkzeuge (model_registry, W3/S3.1+S3.6), wird nach der Wertung SORTIERT
-# (pruefer_rotation.sortiere, S5.3) und reihum gedreht (S5.3b). Gemessene
+# (pruefer_rotation.sortiere, 6a): Hand-Einstufung vor Rest je Stunde,
+# danach klein, Pi vor OpenCode und Name; keine Reihum-Drehung. Gemessene
 # Wirkung laut Bauplan B15: von 2 auf 22 zulaessige Pruefer fuer einen
 # Claude-Router.
 # --------------------------------------------------------------------------- #
@@ -881,7 +882,7 @@ def kandidaten_pruefer(native_key, kandidaten_fn=None, zuletzt=None, melder=None
     nichts mehr gefiltert oder geordnet. Diese Funktion reicht die Eingaben der
     Pruefung hinein und formt die Eintraege: je Kandidat dazu `denkstufe` und
     `wahl_grund`, und erst zuletzt der Startname (#5420; nur ein umbenannter
-    Eintrag traegt zusaetzlich `platz`, unter dem ihn der Reihum-Vermerk zaehlt).
+    Eintrag traegt zusaetzlich `platz`, unter dem ihn der Auswahl-Vermerk zaehlt).
 
     `kontingent` (E3, SYS-MODELLWAHL-NEU-01 W-MW-2): `None` = Stand selbst lesen,
     `False` = nicht lesen, sonst der hineingereichte Stand (`kontingent_stand`).
@@ -1206,15 +1207,32 @@ def ersatz_eintraege(findings, historie, overrides, ausgeschlossen, reserve=(), 
 
 
 def familien_kandidaten(native_key, roh, zen=(), **wahl):
-    """Kandidaten ohne Bau-Ausschluss: normale Zugaenge, dahinter `zen`, die schon
-    geholte Zen-Reserve. Ruft die Reserve nicht selbst ab."""
+    """Gemeinsame Ordnung: leer zuletzt, sonst normal vor Zen-Reserve.
+
+    Ruft die Reserve nicht selbst ab; ein toter Normal-Topf bleibt leer.
+    """
     if not roh:  # Registry-Ausfall: wie heute keine Reserve
         return []
     stumm = lambda _text: None  # die Hinweise hat die erste Wahl schon gemeldet
+    import kontingent_stand
+    # Auch ohne hineingereichten Stand nur einmal lesen, nicht je Gruppe.
+    stand = kontingent_stand.stand_wert(wahl.get("kontingent"))
+    wahl = dict(wahl, kontingent=False if stand is None else stand)
     normal = kandidaten_pruefer(native_key, kandidaten_fn=lambda: roh, melder=stumm, **wahl)
     da = {(k["cli"], k["model"]) for k in normal}
-    reserve =kandidaten_pruefer(native_key, kandidaten_fn=lambda: zen, melder=stumm, **wahl) if zen else []
-    return normal + [k for k in reserve if (k["cli"], k["model"]) not in da]
+    reserve = (kandidaten_pruefer(native_key, kandidaten_fn=lambda: zen, melder=stumm, **wahl)
+               if zen else [])
+    if not reserve:
+        return normal
+    # Getrennt ordnen, damit eine Reserve auch beim Entfernen doppelter
+    # Basismodelle nie einen normalen Zugang verdraengt.
+    # Die Gruppen sind bereits mit derselben Karte und demselben Stand
+    # geordnet. Nur das Reserve-Glied ergaenzen; Leer bleibt davor wirksam.
+    reserve = [dict(k, zen_reserve=True,
+                    wahl_schluessel=k["wahl_schluessel"][:2] + (True,)
+                    + k["wahl_schluessel"][3:]) for k in reserve
+               if (k["cli"], k["model"]) not in da]
+    return sorted(normal + reserve, key=lambda k: k["wahl_schluessel"])
 
 
 def _familien_ticket(args):
@@ -1466,7 +1484,7 @@ def waehle_pairing(key, pruefer_override=None, kandidaten_fn=None,
         # (gpt-5.6-terra, angenommen):
         #  (a) NUR die selbst gezogenen Slots. Ein per --pruefer-override
         #      GESETZTER Pruefer wurde vom Aufrufer bestimmt und nicht aus der
-        #      Reihe gezogen — er gehoert nicht in den Reihum-Vermerk. Bei einem
+        #      Reihe gezogen — er gehoert nicht in den Auswahl-Vermerk. Bei einem
         #      Voll-Override wird damit gar nichts reserviert.
         #  (b) NUR wenn das fertige Paar die Fremdheits-Regel besteht. Sonst
         #      markierte ein Lauf, der gleich darauf abbricht, echte Modelle als
@@ -1551,7 +1569,9 @@ def waehle_pairing(key, pruefer_override=None, kandidaten_fn=None,
         reserve_kand = (reserve_fn or _zen_reserve_default)()
         statistik["zen_reserve"] = reserve_kand  # #6085: die Auffuellung ruft nicht neu ab
         if reserve_kand:
-            quelle_container[0] = list(roh) + list(reserve_kand)
+            normale_paare = {(k["cli"], k["model"]) for k in roh}
+            quelle_container[0] = list(roh) + [dict(k, zen_reserve=True)
+                for k in reserve_kand if (k["cli"], k["model"]) not in normale_paare]
             (pairing_r, reserve_r), _rr = pruefer_rotation.zieh(
                 key, _waehle, pfad=rotation_pfad, melder=melder)
             gegenrechnen(pairing_r)
@@ -4517,7 +4537,20 @@ def _ersatz_kette(native_key, pairing, efforts, findings, reserve, runde_fn, arg
             mangel(offen[0], [])
         return findings, verworfen, historie
 
-    frei = list(reserve or [])
+    import pruefer_rotation                                  # noqa: PLC0415
+    frei = [dict(k, nur_ersatz=(getattr(args, "pruef_art", None) != "smoke"
+                              and familie(k["model"]) in PRUEFER_NUR_ERSATZ))
+            for k in (reserve or [])]
+    # Eingespeiste Reserve-Reihen ohne 6a-Schluessel behalten ihre fachliche
+    # Vorordnung. Fuer einen vollstaendigen Schluessel fehlen hier deren
+    # urspruengliche Karte und Anspruch; Konto/Reserve/Ersatz bleiben gemeinsam.
+    for index, k in enumerate(frei):
+        if "wahl_schluessel" not in k:
+            sperren = ({k.get("konto"): {"grund": (
+                pruefer_rotation.GRUND_BREMSE if k.get("rang_sperre") == 1
+                else "kontingent_erschoepft")}} if k.get("rang_sperre") else {})
+            k["wahl_schluessel"] = pruefer_rotation.sortier_schluessel(
+                k, kategorie={}, gesperrt=sperren)[:5] + (index,)
     benutzt = {(c, m) for c, m in pairing}
     versuche = {idx: 0 for idx in range(len(findings))}
     runde_nr = 0
@@ -4601,15 +4634,20 @@ def _ersatz_kette(native_key, pairing, efforts, findings, reserve, runde_fn, arg
                     konto_gesperrt.add(kg)
         # Eine Leer-Meldung gewinnt auch bei zugleich gebremstem Konto.
         konto_gebremst.difference_update(konto_gesperrt)
-        # Lauf-lokale Bremsen gelten auch ohne schreibbaren Merker. Stabil:
-        # freie vor gebremsten, diese vor gemerkt leeren Konten (rang_sperre).
-        frei.sort(key=lambda k: (
-            (2 if k.get("rang_sperre", 0) == 2 else
-             1 if k.get("familie") in PRUEFER_NUR_ERSATZ else 0)
-            if PRUEFER_NUR_ERSATZ and getattr(args, "pruef_art", None) != "smoke" else 0,
-            (k.get("familie") in PRUEFER_NUR_ERSATZ
-             if getattr(args, "pruef_art", None) != "smoke" else False),
-            max(k.get("rang_sperre", 0), int(k.get("konto") in konto_gebremst))))
+        # Lauf-lokale Bremsen erneuern nur den Konto-Zustand (Glied 5).
+        # Ersatz bleibt auch hinter gebremsten Regel-Pruefern (Glied 4),
+        # innerhalb leerer Gruppen ebenfalls Regel vor Ersatz. Kein zweiter
+        # Sortierschluessel; der fachliche Rest der Reserve bleibt erhalten.
+        for k in frei:
+            schluessel = list(k["wahl_schluessel"])
+            lauf_leer = k.get("konto") in konto_gesperrt
+            schluessel[0] = schluessel[0] or lauf_leer
+            schluessel[1] = schluessel[1] or lauf_leer
+            schluessel[3] = k["nur_ersatz"]
+            if k.get("konto") in konto_gebremst:
+                schluessel[4] = 2
+            k["wahl_schluessel"] = tuple(schluessel)
+        frei.sort(key=lambda k: k["wahl_schluessel"])
         kandidat = None
         uebersprungen = []
         while frei:

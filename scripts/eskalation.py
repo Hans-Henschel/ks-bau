@@ -844,17 +844,17 @@ def pruef_urteile_text(bilanz):
 def kandidaten(rolle, ausschluss_familien=(), *, kandidaten_fn=None,
                melder=None, rotation_pfad=None,
                zen_reserve=False, reserve_fn=None, pruef_art=None, freigabe_fn=None,
-               kontingent=None, statistik=None, pruefer_eingaben=None):
+               kontingent=None, statistik=None, pruefer_eingaben=None,
+               anspruch=None, kategorie=None, _ungeordnet=False, _sperren=None):
     """Eskalations-Ziele fuer `rolle` ("pruefer"|"bauer"|"prozess"), bester zuerst.
 
     SYS-BAUMODELLWAHL-01 Welle B (E1): `rolle="prozess"` ist der Auswahl-Slot fuer
     dispatchte Prozessarbeit (recon/konzept/audit/sonstige), die der Router bisher
     fest an native Claude-Subagenten gab. Der Slot bringt KEINE zweite Rotations-
     Mechanik mit (Ein-Werkzeug): er benutzt dieselbe `pruefer_rotation.sortiere`,
-    die seit SYS-MODELLKARTE-01 W2 rollen-neutral nach dem Kategorie-Rang ordnet
-    (es gibt keine rollen-spezifische Mess-Note mehr).
-    Fuer "prozess" bedeutet das: reine Modell-Pool-Ordnung (Konzept §2b) — genau
-    die gewollte Modellflexibilitaet, keine eigene Guete-Achse.
+    die nach Konto-Zustand, Freigabe und Rest je Stunde ordnet. Ohne Anspruch
+    gilt fuer prozess normal, fuer Bau und Pruefung hoch. Einstufung von Hand
+    steht bei hoch immer, bei normal nur fuer Bau und Pruefung vor dem Rest.
 
     SYS-MODELLWAHL-01 E3: `zen_reserve=True` zieht die Zen-Notfall-Reserve
     (`reserve_fn` oder `model_registry.zen_reserve_kandidaten`) mit in die
@@ -865,8 +865,7 @@ def kandidaten(rolle, ausschluss_familien=(), *, kandidaten_fn=None,
     Default False = byte-gleich zum bisherigen Verhalten.
 
     DIE MODELLWAHL LIEST KEINE MESS-WERTUNG (W-LANGFUSE-WERTUNG-ABBAU-1 E1).
-    Sie sortiert nur nach Kontingent-Sperre, `abgestellt`, Hand-Kategorie,
-    weichem Einsatz-Vorzug und Name (`pruefer_rotation.sortiere`) und schliesst
+    Sie nutzt den gemeinsamen 6a-Schluessel (`pruefer_rotation.sortiere`) und schliesst
     nichts wegen Messung aus (Hans-Leitsatz 2026-08-06: "Alle Modelle werden
     einbezogen"). Die frueheren Beleg-Felder `tier`, `warnung`, `wert`,
     `rang_stufe` gibt es nicht mehr.
@@ -908,6 +907,10 @@ def kandidaten(rolle, ausschluss_familien=(), *, kandidaten_fn=None,
     if rolle not in ("pruefer", "bauer", "prozess"):
         raise ValueError(
             "kandidaten: rolle=%r unbekannt (pruefer|bauer|prozess)" % rolle)
+    if anspruch is None:
+        anspruch = "normal" if rolle == "prozess" else "hoch"
+    if anspruch not in ("gering", "normal", "hoch"):
+        raise ValueError("Unbekannter Anspruch: %s" % anspruch)
     aus = set(ausschluss_familien or ())
 
     melder = melder or (lambda text: sys.stderr.write(text + "\n"))
@@ -962,8 +965,11 @@ def kandidaten(rolle, ausschluss_familien=(), *, kandidaten_fn=None,
     import kontingent_stand                                  # noqa: PLC0415
     stand = kontingent_stand.stand_wert(kontingent)
     stand_lesbar = bool(stand and stand.get("lesbar"))
+    # Ein Zeitpunkt fuer die ganze Wahl: dasselbe Konto hat denselben Rest.
+    jetzt = kontingent_stand.datetime.now(kontingent_stand.ZONE)
     import pruefer_rotation
-    sperren = pruefer_rotation.lies_sperren(rotation_pfad) if e is None else e["sperren"]
+    sperren = (_sperren if _sperren is not None else
+               pruefer_rotation.lies_sperren(rotation_pfad) if e is None else e["sperren"])
     gebremst = pruefer_rotation.nur_gebremste_konten(sperren)
 
     # Ein Beleg-Vertrag (`gegencheck._pruef_beleg`) fuer jede Pruefer-Wahl.
@@ -1056,7 +1062,7 @@ def kandidaten(rolle, ausschluss_familien=(), *, kandidaten_fn=None,
         kto = gegencheck.konto(model, cli=cli)
         kontingent_wert = None
         if stand_lesbar:
-            kontingent_wert = kontingent_stand.bewerte(stand, cli, model, kto)
+            kontingent_wert = kontingent_stand.bewerte(stand, cli, model, kto, jetzt=jetzt)
             if kontingent_wert["status"] == "leer":
                 bis = kontingent_stand.zeitpunkt(kontingent_wert)
                 if kto not in kontingent_gemeldet:
@@ -1075,6 +1081,11 @@ def kandidaten(rolle, ausschluss_familien=(), *, kandidaten_fn=None,
         eintrag["rang_gesperrt"] = int(eintrag["rang_sperre"] != 0)
         if kontingent_wert is not None and kontingent_wert.get("hinten"):
             eintrag["kontingent_hinten"] = True
+        eintrag.update(menge="fehlend", rest_je_stunde=None, rest_prozent=None, rest_bis=None)
+        if kontingent_wert is not None:
+            for feld in ("menge", "rest_je_stunde", "rest_prozent", "rest_bis", "hinweis"):
+                if feld in kontingent_wert:
+                    eintrag[feld] = kontingent_wert[feld]
         roh.append(eintrag)
     if statistik is not None:
         statistik["kontingent_leer"] = list(kontingent_leer)
@@ -1135,13 +1146,17 @@ def kandidaten(rolle, ausschluss_familien=(), *, kandidaten_fn=None,
                % (marke, len(hinten), ", ".join(
                    "%s (%s)" % (k, "gebremst" if k in gebremst else "Kontingent-Sperre")
                    for k in sorted(hinten))))
-    if e is not None and e["sortier_fn"] is not None:
+    for k in roh:
+        k["nur_ersatz"] = (rolle == "pruefer" and pruef_art != "smoke"
+                           and k["familie"] in gegencheck.PRUEFER_NUR_ERSATZ)
+    if _ungeordnet:
+        geordnet = roh  # wahl_reihe ordnet erst nach saemtlichen Aufrufer-Filtern.
+    elif e is not None and e["sortier_fn"] is not None:
         geordnet = e["sortier_fn"](roh)
     else:
-        geordnet = pruefer_rotation.sortiere(roh, rolle=rolle)
-    # Derselbe Rang, aber je Modell/Konto: Agy-Zahlen gelten nur fuer Gemini.
-    raenge = {(k["cli"], k["model"]): k["rang_sperre"] for k in roh}
-    _rang_anwenden(geordnet, raenge)
+        geordnet = pruefer_rotation.sortiere(
+            roh, rolle=rolle, gesperrt=sperren, anspruch=anspruch,
+            kategorie=kategorie if e is None else e["karte"])
     import modell_hinweise                                    # noqa: PLC0415
     # Die Reserve wird von gegencheck.kandidaten_pruefer neu sortiert und dort angezeigt.
     if not zen_reserve:
@@ -1152,14 +1167,6 @@ def kandidaten(rolle, ausschluss_familien=(), *, kandidaten_fn=None,
 #: Die Filter-Schleife unter eigenem Namen: die Pruefer-Reihe ruft den Kern,
 #: nicht die Eskalations-Naht `kandidaten` (Zen-Reserve, Graph-Ersatz).
 _filter_kern = kandidaten
-
-
-def _rang_anwenden(liste, raenge):
-    """Wirksame Modell-/Konto-Raenge nach sortiere wieder einsetzen."""
-    for k in liste:
-        k["rang_sperre"] = raenge[(k["cli"], k["model"])]
-        k["rang_gesperrt"] = int(k["rang_sperre"] != 0)
-    liste.sort(key=lambda k: k["rang_sperre"])
 
 
 def _merker_rang(konto, sperren, messung):
@@ -1214,7 +1221,7 @@ def wahl_reihe(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
            rotation_pfad=None, zuletzt=(), melder=None, freigabe_fn=None,
            claude_code_review=False, freigabe_ausnahme=None,
            ausgeschlossene_basismodelle=(), gebremste_konten=(),
-           pruefer_eingaben=None):
+           pruefer_eingaben=None, anspruch=None):
     """Die gemeinsame lesende Wahl der Startwege, ohne Fortschreibung.
 
     `pruefer_eingaben` kommt nur von `gegencheck.kandidaten_pruefer`: Rohliste,
@@ -1227,7 +1234,11 @@ def wahl_reihe(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
     `ausgeschlossene_basismodelle`: dieselben Eingabeformen, sperrt alle
     Karten-Zugaenge derselben Basis; ohne Basis nur den genannten Startnamen.
     `wunsch`: ein (cli, Modell)-Paar, wird geprueft, nie ersetzt.
-    `zuletzt`: Schluessel-Liste aus dem aeusseren zieh-Schloss, kein eigener Zug.
+    `zuletzt` bleibt kompatibel, aendert die Ordnung nicht mehr (kein Reihum).
+    Ein Sperren-Snapshot geht in die gemeinsame Messbewertung je Programm/Modell;
+    ihr rang_sperre bleibt beim Sortieren und im Grund-Satz unveraendert.
+    Merker stellen nur zurueck, auch bei Bau und Smoke; keine Rang-Nachsortierung.
+    `anspruch`: gering/normal/hoch; ohne Wert prozess normal, Bau/Pruefung hoch.
     Kontingent vorher lesen und hineinreichen; False liest nicht. None ist hier
     nicht erlaubt, weil der lesende Kern keine externe Abfrage anstossen darf.
     Rueckkehr fuer alle Rollen gleich: nur der gemessene Reset. Aufruf-Gedaechtnis
@@ -1276,6 +1287,10 @@ def wahl_reihe(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
     # die Rollen-Erlaubnis prueft unten stets darf_starten, kein Bypass.
     if claude_code_review or freigabe_ausnahme is not None:
         slot = "prozess"
+    if anspruch is None:
+        anspruch = "normal" if slot == "prozess" else "hoch"
+    if anspruch not in ("gering", "normal", "hoch"):
+        raise ValueError("Unbekannter Anspruch: %s" % anspruch)
     e = pruefer_eingaben
     try:
         karte = (mk.kategorie_quelle() if e is None
@@ -1287,8 +1302,8 @@ def wahl_reihe(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
         raise mk.ModellkarteError(text) from exc
 
     # Ein Snapshot, rein ausgewertet: auch ein paralleler Alt-Schreiber kann
-    # keine Migration ausloesen. kandidaten bekommt /dev/null (Windows: nul),
-    # liest also keinen echten Merker. Danach dieselbe Sortierung.
+    # keine Migration ausloesen. kandidaten bekommt denselben Snapshot und
+    # bewertet je Modell Messung und Merker zusammen, ohne zweiten Leser.
     sperren = {}
     if e is not None:
         sperren = e["sperren"]
@@ -1332,24 +1347,22 @@ def wahl_reihe(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
                          pruef_art=pruef_art,
                        **({"freigabe_fn": freigabe_fn} if freigabe_fn is not None else {}),
                        kontingent=False if dauerhaft else kontingent,
-                       statistik=statistik,
+                       statistik=statistik, _ungeordnet=True, _sperren=sperren,
+                       anspruch=anspruch, kategorie=karte,
                        **({"pruefer_eingaben": e} if e is not None else {}))
+    # Eingespeiste Listen muessen denselben wirksamen Merker-Rang tragen.
+    # Vorhandene Raenge stammen schon aus der gemeinsamen Messbewertung.
+    jetzt = None
+    for k in liste:
+        if "rang_sperre" not in k:
+            messung = None
+            if not dauerhaft and kontingent and kontingent.get("lesbar"):
+                if jetzt is None:
+                    jetzt = ks.datetime.now(ks.ZONE)
+                messung = ks.bewerte(kontingent, k["cli"], k["model"], k["konto"], jetzt=jetzt)
+            k["rang_sperre"] = _merker_rang(k["konto"], sperren, messung)
+            k["rang_gesperrt"] = int(k["rang_sperre"] != 0)
     aus.extend(statistik.get("ausgeschlossen", ()))
-    if e is None:
-        stand = ks.stand_wert(False if dauerhaft else kontingent)
-        raenge = {}
-        for k in liste:
-            wert = ks.bewerte(stand, k["cli"], k["model"], k["konto"]) if stand and stand["lesbar"] else None
-            raenge[(k["cli"], k["model"])] = _merker_rang(k["konto"], sperren, wert)
-        liste = pr.sortiere(liste, rolle=slot, kategorie=karte)
-        _rang_anwenden(liste, raenge)
-        hinten = {k["konto"] for k in liste if k["rang_sperre"]}
-        if hinten:
-            melder("[wahl] HINWEIS: %d Konto/Route(n) stehen HINTEN, nicht draussen: %s"
-                   % (len(hinten), ", ".join(
-                        "%s (%s)" % (k, "gebremst" if k in gebremst else
-                                    "Kontingent-Sperre")
-                        for k in sorted(hinten))))
     versucht = {aufloesen(paar) for paar in benutzt}
     ausgeschlossene_startnamen = {aufloesen(e) for e in ausgeschlossene_modelle}
     # CLI-ungebundene Namen: derselbe Vergleich wie beim Test-Schreiber.
@@ -1435,6 +1448,17 @@ def wahl_reihe(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
                     and grund_dagegen(k, ohne_aufruf=True) is None):
                 frueher_moeglich = True
             aus.append((k["cli"], k["model"], grund))
+    # Merker ordnen nur nach hinten. Ausschluss nur nach gemessenem Stand.
+    frei = geeignet
+    for k in frei:
+        k["nur_ersatz"] = (pruef_rolle
+                           and k["familie"] in gegencheck.PRUEFER_NUR_ERSATZ)
+    if e is not None and e["sortier_fn"] is not None:
+        geeignet = e["sortier_fn"](frei)
+    else:
+        geeignet = pr.sortiere(frei, rolle=slot, gesperrt=sperren, kategorie=karte,
+                               anspruch=anspruch, gesperrte_konten=gesperrte_konten,
+                               bevorzugte_cli_nicht=bevorzugte_cli_nicht)
     if bau_rolle:
         gesehen = set()
         dedup = []
@@ -1447,28 +1471,13 @@ def wahl_reihe(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
                     gesehen.add(basis)
                 dedup.append(k)
         geeignet = dedup
-    if bau_rolle or pruef_rolle or pruef_art == "smoke":
-        geeignet = pr.reihum(geeignet, zuletzt)
     frei = geeignet
-    # Nach reihum: Regel-Pruefer (auch gebremst/hinten), Ersatz-Familien,
-    # gemerkt leer, im Aufruf leer; auch in Leer-Gruppen Regel vor Ersatz.
-    # Ungewisser Stand (kontingent_hinten) bleibt vor Ersatz: kein belegter Mangel.
-    # Andere Rollen behalten den bisherigen Schluessel unveraendert.
+    # Die gemeinsame Ordnung bleibt nach dem Dedupe unveraendert.
     if not konten_hart:
         for k in frei:
             if k["konto"] in gesperrte_konten:
                 melder("zurueckgestellt %s/%s: Konto %s leer" %
                        (k["cli"], k["model"], k["konto"]))
-    frei.sort(key=lambda k: (
-        ((3 if k["konto"] in gesperrte_konten else
-          2 if k.get("rang_sperre", 0) == 2 else
-          1 if k["familie"] in gegencheck.PRUEFER_NUR_ERSATZ else 0)
-         if pruef_rolle and gegencheck.PRUEFER_NUR_ERSATZ else 0),
-        (pruef_rolle and k["familie"] in gegencheck.PRUEFER_NUR_ERSATZ),
-        k["konto"] in gesperrte_konten,
-        k.get("rang_sperre", 0),
-        bevorzugte_cli_nicht is not None and k["cli"] == bevorzugte_cli_nicht,
-        bool(k.get("kontingent_hinten"))))
     bis = None
     if not frei and not dauerhaft and e is None:
         wartend = [(k, None) for k in liste]
@@ -1498,9 +1507,17 @@ def wahl_reihe(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
             freigabe = "FREIGABE-AUSNAHME: " + freigabe_ausnahme.strip()
             melder(mk.darf_starten(lauf_rolle, k["cli"], k["model"], karte=karte,
                                   freigabe_ausnahme=freigabe_ausnahme).meldung)
+        zweiter = frei[1] if platz == 1 and len(frei) > 1 else None
+        unterschied = None
+        if zweiter is not None:
+            unterschied = (pr.wahl_unterschied(
+                k, zweiter, rolle=slot, gesperrt=sperren, kategorie=karte, anspruch=anspruch,
+                gesperrte_konten=gesperrte_konten, bevorzugte_cli_nicht=bevorzugte_cli_nicht)
+                if e is None or e["sortier_fn"] is None else "eingespeiste Sortierung")
         text = mk.wahl_grund(lauf_rolle, k["cli"], k["model"], k["konto"], stufe,
-                             freigabe=freigabe, platz=platz, gesamt=len(frei), ausgeschlossen=aus)
-        if pruef_rolle and k["familie"] in gegencheck.PRUEFER_NUR_ERSATZ:
+                             freigabe=freigabe, platz=platz, gesamt=len(frei), ausgeschlossen=aus,
+                             rest=k, zweiter=zweiter, unterschied=unterschied)
+        if k["nur_ersatz"]:
             text += "; nur als Ersatz"
         start = (aufloesen((k["cli"], k["model"]))[1] if e is None
                  else mr.startname(k["model"], aufgabe="pruefung"))

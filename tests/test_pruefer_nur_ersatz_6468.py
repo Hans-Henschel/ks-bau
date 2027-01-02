@@ -74,7 +74,8 @@ def test_rotation_hebt_den_nachrang_nicht_auf(monkeypatch, cli, model):
     zuletzt = [pr.schluessel(*p) for p in (SOL, OPUS)]
     aus = gc.kandidaten_pruefer("claude", kandidaten_fn=lambda: roh(pool),
         karte_fn=lambda: karte(pool), pruef_art="plan", kontingent=False, zuletzt=zuletzt)
-    assert paare(aus) == list(pool)
+    # 6a: kein Reihum; Regel-Pruefer bleiben vor Ersatz, untereinander Name.
+    assert paare(aus) == [OPUS, SOL, (cli, model)]
     assert "nur als Ersatz" in aus[-1]["wahl_grund"]
 
 
@@ -195,7 +196,8 @@ def test_leere_menge_stellt_alte_reihenfolge_her(monkeypatch):
     with monkeypatch.context() as m:
         m.setattr(gc, "PRUEFER_NUR_ERSATZ", frozenset())
         aus = reihe(zuletzt=zuletzt)
-    assert paare(aus) == [DEEP, GLM, SOL, OPUS]
+    # 6a: leere Konstante entfernt nur Nachrang, nicht die stabile Grundordnung.
+    assert paare(aus) == [OPUS, SOL, DEEP, GLM]
 
 
 @pytest.mark.parametrize("ersatz,ausfall", [(DEEP, GLM), (GLM, DEEP)])
@@ -399,7 +401,11 @@ def test_gleichstand_leerer_konten_behaelt_nachrang(monkeypatch, leer, nachrang)
     # Fehler: innerhalb einer Leer-Gruppe hob Rotation den Nachrang wieder auf.
     if not nachrang:
         monkeypatch.setattr(gc, "PRUEFER_NUR_ERSATZ", frozenset())
-    pool = (DEEP, OPUS)
+    # Gleiches Programm, gleiche Kunstkarte; DeepSeek steht nach Name vorn.
+    # Nur das Ersatzglied kann den normalen Pruefer davor stellen.
+    deep = ("opencode", "deepseek/deepseek-v4.1-flash")
+    pool = (deep, SOL)
+    monkeypatch.setattr(mk, "kategorie_quelle", lambda: karte(pool))
     sperren = {gc.konto(m, cli=c): {"grund": "kontingent_erschoepft"} for c, m in pool}
     monkeypatch.setattr(pr.time, "time", lambda: 1000.0)
     merker = {k: dict(v, bis=2000.0) for k, v in sperren.items()}
@@ -407,9 +413,12 @@ def test_gleichstand_leerer_konten_behaelt_nachrang(monkeypatch, leer, nachrang)
     monkeypatch.setattr(pr, "_lies_roh", lambda *a, **k: dict(
         schema=pr.SCHEMA, achse=pr.ACHSE_KONTO, gesperrt=merker if leer == "gemerkt" else {}))
     aus = es.wahl_reihe("pruefer-plan", kandidaten_fn=lambda *a, **k: roh(pool),
-        kontingent=False, zuletzt=[pr.schluessel(*OPUS)],
+        kontingent=False, zuletzt=[pr.schluessel(*SOL)],
         gesperrte_konten=[gc.konto(m, cli=c) for c, m in pool] if leer == "aufruf" else ())
-    assert [(w.cli, w.model) for w in aus.wahlen] == list(reversed(pool) if nachrang else pool)
+    # V7: staerkerer Gegensatz statt gleicher Erwartung mit/ohne Nachrang.
+    erwartet = [SOL, deep] if nachrang else [deep, SOL]
+    assert [(w.cli, w.model) for w in aus.wahlen] == erwartet
+    assert [k["nur_ersatz"] for k in aus.eintraege] == ([False, True] if nachrang else [False, False])
 
 
 @pytest.mark.parametrize("urteil", ["GO", "NO-GO"])

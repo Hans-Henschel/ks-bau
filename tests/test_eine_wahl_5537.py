@@ -111,7 +111,7 @@ def test_rueckkehr_merker_nur_wo_er_ausschliesst(welt, monkeypatch, rolle, art, 
     monkeypatch.setattr(pr.time, "time", lambda: jetzt.timestamp())
     pfad.write_text(json.dumps(dict(schema=pr.SCHEMA, achse=pr.ACHSE_KONTO,
         gesperrt={"konto-pi": dict(bis=merker.timestamp())})), encoding="utf-8")
-    monkeypatch.setattr(ks, "bewerte", lambda s, c, m, k: dict(
+    monkeypatch.setattr(ks, "bewerte", lambda s, c, m, k, **kw: dict(
         status="leer", bis=reset.isoformat(), konto=k, quelle="Test",
         stand=jetzt.isoformat(), hinten=False))
     wahl = es.waehle(rolle, pruef_art=art, rotation_pfad=pfad,
@@ -132,7 +132,7 @@ def test_rueckkehr_mit_hart_gesperrtem_konto(welt, monkeypatch, mit_stand_leerem
     monkeypatch.setattr(pr.time, "time", lambda: jetzt.timestamp())
     pfad.write_text(json.dumps(dict(schema=pr.SCHEMA, achse=pr.ACHSE_KONTO,
         gesperrt={"konto-opencode": dict(bis=frueh.timestamp())})), encoding="utf-8")
-    monkeypatch.setattr(ks, "bewerte", lambda s, c, m, k: dict(
+    monkeypatch.setattr(ks, "bewerte", lambda s, c, m, k, **kw: dict(
         status="leer" if c == "pi" else "ungewiss", bis=spaet.isoformat(),
         konto=k, quelle="Test", stand=jetzt.isoformat(), hinten=False))
     pool = paare[:2] if mit_stand_leerem_konto else paare[1:2]
@@ -250,7 +250,7 @@ def test_rueckkehr_ohne_schon_benutzte(welt, monkeypatch, rolle, blockade, merke
     if merker:
         pfad.write_text(json.dumps(dict(schema=pr.SCHEMA, achse=pr.ACHSE_KONTO,
             gesperrt={"konto-pi": dict(bis=reset.timestamp())})), encoding="utf-8")
-    monkeypatch.setattr(ks, "bewerte", lambda s, c, m, k: dict(
+    monkeypatch.setattr(ks, "bewerte", lambda s, c, m, k, **kw: dict(
         status="ungewiss" if merker else "leer", bis=reset.isoformat(),
         konto=k, quelle="Test", stand=jetzt.isoformat(), hinten=False))
     kw = dict(benutzt=(paare[0],)) if blockade == "benutzt" else dict(
@@ -277,7 +277,7 @@ def test_rueckkehr_eine_regel(welt, monkeypatch, rolle, lage):
         "konto-" + c: dict(bis=spaet.timestamp()) for c, _ in paare[:2]}
     pfad.write_text(json.dumps(dict(schema=pr.SCHEMA, achse=pr.ACHSE_KONTO,
         gesperrt=sperren)), encoding="utf-8")
-    monkeypatch.setattr(ks, "bewerte", lambda s, c, m, k: dict(
+    monkeypatch.setattr(ks, "bewerte", lambda s, c, m, k, **kw: dict(
         status="leer" if lage == "spaetere-merker" or (
             lage == "benutzt-und-leer" and c == "opencode") else "ungewiss",
         bis=reset.isoformat(), konto=k, quelle="Test",
@@ -296,15 +296,15 @@ def test_rueckkehr_eine_regel(welt, monkeypatch, rolle, lage):
 
 def test_smoke_waehlt_nach_pruefer_regeln(welt):
     # Runde 6 / Fund 1: smoke darf code-review nicht als Pruef-Freigabe nehmen;
-    # bei gleichem Rang muss ausserdem der Pruefer-Einsatz gewinnen.
+    # bei gleichem Rang ist Einsatz seit 6a neutral, dann gilt der Name.
     paare, karte, _ = welt
     karte[paare[0]].update(freigabe={"code-review"}, rang=3)
     karte[paare[1]].update(freigabe={"pruefung"}, rang=1, einsatz="audit")
     karte[paare[2]].update(freigabe={"pruefung"}, rang=1)
     alt = gc.kandidaten_pruefer("claude", pruef_art="smoke", kontingent=False)
     neu = es.waehle("smoke")
-    assert (alt[0]["cli"], alt[0]["model"]) == paare[1]
-    assert (neu.cli, neu.model) == paare[1]
+    assert (alt[0]["cli"], alt[0]["model"]) == paare[2]
+    assert (neu.cli, neu.model) == paare[2]
     assert "weil pruefung," in neu.grund
     # Der Start-Riegel bleibt absichtlich weiter als die automatische Wahl.
     assert mk.darf_starten("smoke", *paare[0], karte=karte).erlaubt
@@ -342,12 +342,12 @@ def test_bau_modell_prueft_nie_sich_selbst(welt, als_paar, bekannt):
 
 
 def test_smoke_dreht_mit(welt):
-    # Fund 2: smoke muss den zuletzt verwendeten Kopf ebenfalls zurueckstellen.
+    # 6a: smoke behaelt wie alle Rollen die Rest-Ordnung, kein Reihum.
     paare, _, _ = welt
     kopf = es.waehle("smoke")
     wahl = es.waehle("smoke", zuletzt=[pr.schluessel(kopf.cli, kopf.model)])
     assert (kopf.cli, kopf.model) == paare[0]
-    assert (wahl.cli, wahl.model) == paare[1]
+    assert (wahl.cli, wahl.model) == paare[0]
 
 
 def test_wunsch_als_liste_wird_sauber_abgelehnt(welt):
@@ -482,13 +482,29 @@ def test_leere_menge_ohne_ersatz(welt, monkeypatch, capsys, lage):
 
 
 def test_grund_hat_eine_feste_form(welt):
+    paare, _, _ = welt
     wahl = es.waehle("worker")
     erwartet = (r"Wahl worker: .+/.+ · Konto .+ · Denkstufe Vorgabe · weil routing, "
-                r"Platz 1 von \d+, \d+ übersprungen \(.+\)")
+                r"Platz 1 von \d+, \d+ übersprungen \(.+\) · Rest unbekannt; statt .+/.+, weil .+"
+                r" · Für Aufgabenbearbeitung ist kein freies Modell belegt"
+                r"; Einstufung von Hand ist nur ungemessener Ersatz, kein Eignungsnachweis")
     assert re.fullmatch(erwartet, wahl.grund)
     assert wahl.grund == mk.wahl_grund("worker", wahl.cli, wahl.model, wahl.konto,
         wahl.denkstufe, freigabe="routing", platz=1, gesamt=3,
+        ausgeschlossen=wahl.ausgeschlossen, rest={},
+        zweiter=dict(zip(("cli", "model"), paare[0])),
+        unterschied="Pi direkt vor OpenCode / Programmname")
+    # 6a/Audit eddb29bc: Auswahl nennt auch den fehlenden Eignungsnachweis;
+    # feste Wahlen behalten ihren Text. Keine Lockerung des Praefixvertrags.
+    # 6a: Auswahl nennt Rest und Zweiten; feste Wahlen ohne Auswahl bleiben
+    # textgleich. Beide Textvertraege mit ihren jeweiligen Eingaben pruefen.
+    fest = mk.wahl_grund("worker", wahl.cli, wahl.model, wahl.konto,
+        wahl.denkstufe, freigabe="routing", platz=1, gesamt=3,
         ausgeschlossen=wahl.ausgeschlossen)
+    assert wahl.grund == fest + (
+        " · Rest unbekannt; statt pi/openai/a, weil Pi direkt vor OpenCode / Programmname"
+        " · Für Aufgabenbearbeitung ist kein freies Modell belegt"
+        "; Einstufung von Hand ist nur ungemessener Ersatz, kein Eignungsnachweis")
 
 
 def test_dauerhaft_ignoriert_stand_und_merker(welt, monkeypatch):
@@ -496,11 +512,12 @@ def test_dauerhaft_ignoriert_stand_und_merker(welt, monkeypatch):
     normal = es.waehle("worker", dauerhaft=True)
     pfad.write_text(json.dumps(dict(schema=pr.SCHEMA, achse=pr.ACHSE_KONTO,
         zuletzt={}, gesperrt={"konto-pi": dict(bis=4102444800)})), encoding="utf-8")
-    monkeypatch.setattr(ks, "bewerte", lambda *a: pytest.fail("dauerhaft liest keinen Stand"))
+    monkeypatch.setattr(ks, "bewerte", lambda *a, **kw: pytest.fail("dauerhaft liest keinen Stand"))
     jetzt = es.waehle("worker", dauerhaft=True, kontingent={"lesbar": True},
                        rotation_pfad=pfad)
     assert jetzt == normal
-    assert (jetzt.cli, jetzt.model) == paare[0]
+    # 6a: prozess normal nutzt keine Hand-Einstufung; hier entscheidet Name.
+    assert (jetzt.cli, jetzt.model) == paare[2]
 
 
 def test_kandidaten_genau_einmal(welt, monkeypatch):
@@ -529,15 +546,18 @@ def test_filter_familie_basis_konto_und_benutzt(welt):
     assert es.waehle("worker", ausschluss_familien=("anthropic",),
         gesperrte_konten=("konto-pi",), konten_hart=True,
         benutzt=(paare[1],)).model is None
-    assert es.waehle("worker", gesperrte_konten=("konto-pi",)).cli == "opencode"
-    assert es.waehle("worker", bevorzugte_cli_nicht="pi").cli == "opencode"
+    # 6a: ohne Rest entscheidet bei prozess normal der Name, nicht Hand-Rang.
+    assert es.waehle("worker", gesperrte_konten=("konto-pi",)).cli == "claude"
+    # 6a: Pi meiden stellt nur Pi zurueck; unter den anderen entscheidet
+    # bei prozess/normal ohne bekannten Rest der Name, nicht der Hand-Rang.
+    assert es.waehle("worker", bevorzugte_cli_nicht="pi").cli == "claude"
     assert es.waehle("worker", erlaubte_programme=("claude",),
                       zusaetzliche_freigabe={"code-review"}).model is None
 
 
 def test_kontingent_bis_nur_fuer_zulaessige(welt, monkeypatch):
     bis = datetime(2030, 1, 1, tzinfo=timezone.utc)
-    def bewerten(stand, cli, model, kto):
+    def bewerten(stand, cli, model, kto, **kw):
         return dict(status="leer", bis=bis.isoformat(), konto=kto, quelle="Test",
                     stand=bis.isoformat(), hinten=False)
     monkeypatch.setattr(ks, "bewerte", bewerten)

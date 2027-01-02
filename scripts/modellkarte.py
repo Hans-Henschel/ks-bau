@@ -291,6 +291,28 @@ def darf_starten(lauf_rolle, cli, model, *, claude_code_review=False,
     return StartFreigabe(erlaubt, meldung, model, frei)
 
 
+# Aufgabenarten in Worten fuer den Grund-Satz, unabhaengig vom Sortierglied.
+LAUF_ROLLEN_AUFGABEN = {
+    "bauer": "Bauen",
+    "planer": "Planung",
+    "test-schreiber": "Tests schreiben",
+    **dict.fromkeys(("pruefer", "pruefer-audit", "pruefer-plan", "pruefer-beispiel"),
+                    "Prüfung"),
+    "kontra": "Gegenprüfung",
+    "treue": "Treueprüfung",
+    "go_nachpruefung": "Nachprüfung",
+    "go_sichtung": "Sichtung",
+    "spaeher": "Recherche",
+    "klassifikator": "Einordnung",
+    "worker": "Aufgabenbearbeitung",
+    "abnahme": "Abnahme",
+    "hauptsitzung": "Hauptsitzung",
+    "helfer": "Mithilfe",
+    "messung": "Messung",
+    "smoke": "Kurzprüfung",
+}
+
+
 def ausnahme_argumente(lauf_rolle, cli, model, grund):
     """Fester Zweck eines Mess-/Sonder-Aufrufers, nur bei fehlender Freigabe.
 
@@ -302,7 +324,7 @@ def ausnahme_argumente(lauf_rolle, cli, model, grund):
 
 
 def wahl_grund(lauf_rolle, cli, model, konto, denkstufe, *, freigabe,
-               platz, gesamt, ausgeschlossen):
+               platz, gesamt, ausgeschlossen, rest=None, zweiter=None, unterschied=None):
     """Ein Textvertrag auch fuer feste Wahlen ohne eigene Auswahl (4e)."""
     from collections import Counter
     # Nur feste Kategorien gelangen in die Spur. Diagnose-Texte bleiben beim
@@ -331,10 +353,26 @@ def wahl_grund(lauf_rolle, cli, model, konto, denkstufe, *, freigabe,
     gruende = "; ".join(f"{g}: {n}" for g, n in sorted(anzahl.items()))
     if not gruende:
         gruende = "keine"
+    zusatz = ""
+    if rest is not None:
+        from kontingent_stand import rest_text
+        if rest.get("rest_je_stunde") is None:
+            zusatz = " · Rest unbekannt"
+            if rest.get("hinweis"):
+                zusatz += " · " + rest["hinweis"]
+        else:
+            zusatz = " · " + rest_text(rest)
+    if platz == 1 and zweiter is not None:
+        zusatz += f'; statt {zweiter["cli"]}/{zweiter["model"]}, weil {unterschied}'
+    if rest is not None and platz >= 1:
+        # Vor 6c gibt es keine Eignungsnachweise. Auch Folgeplaetze und Wahlen,
+        # die nicht durch die Hand-Einstufung entschieden werden, sagen das.
+        zusatz += (f" · Für {LAUF_ROLLEN_AUFGABEN[lauf_rolle]} ist kein freies Modell belegt"
+                   "; Einstufung von Hand ist nur ungemessener Ersatz, kein Eignungsnachweis")
     return (f"Wahl {lauf_rolle}: {cli}/{model} · Konto {konto} · "
             f"Denkstufe {denkstufe if denkstufe is not None else 'Vorgabe'} · "
             f"weil {freigabe}, Platz {platz} von {gesamt}, "
-            f"{len(ausgeschlossen)} übersprungen ({gruende})")
+            f"{len(ausgeschlossen)} übersprungen ({gruende}){zusatz}")
 
 
 if __name__ == "__main__":

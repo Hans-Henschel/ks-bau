@@ -917,7 +917,8 @@ def test_kategorie_ordnet_gegen_namens_ordnung_und_schliesst_niemanden_aus():
             assert feld not in e, (feld, e)
 
 
-def test_rangfolge_ist_deterministisch(monkeypatch):
+@pytest.mark.parametrize("nur_ersatz", [True, False])
+def test_rangfolge_ist_deterministisch(monkeypatch, nur_ersatz):
     """Zwei Laeufe liefern dieselbe Ordnung. Der Diskriminator ist die
     Hand-Kategorie (frontier>stark>leicht-schnell), Gleichstand bricht der Name â€”
     nicht mehr die gemessene Note oder das tier. Kategorie deterministisch
@@ -938,10 +939,19 @@ def test_rangfolge_ist_deterministisch(monkeypatch):
            ("claude", "sonnet"):                  {"rang": 0, "einsatz": None,
                                                     "abgestellt": False}}
     monkeypatch.setattr(pr, "_kategorie_quelle", lambda: kat)
+    # #6468 ist der Kategorie vorgelagert. Beide Konfigurationen pruefen:
+    # mit Nachrang Regel-Pruefer vor GLM, ohne bleibt die alte Rang-Erwartung.
+    # Keine Abschwaechung: innerhalb der Regelgruppe gewinnt weiterhin die
+    # Kategorie gegen den Namen; ohne Nachrang gilt die volle inverse Ordnung.
+    if not nur_ersatz:
+        monkeypatch.setattr(gc, "PRUEFER_NUR_ERSATZ", frozenset())
     lauf = lambda: [k["model"] for k in
                     es.kandidaten("pruefer", (), kandidaten_fn=lambda: list(liste))]
     erst = lauf()
-    assert erst == ["zai-coding-plan/glm-5.2", "openai/gpt-5.6-sol", "sonnet"], erst
+    erwartet = (["openai/gpt-5.6-sol", "sonnet", "zai-coding-plan/glm-5.2"]
+                if nur_ersatz else
+                ["zai-coding-plan/glm-5.2", "openai/gpt-5.6-sol", "sonnet"])
+    assert erst == erwartet, erst
     assert erst == lauf(), "zwei Laeufe bleiben vergleichbar"
 
 
@@ -1174,20 +1184,10 @@ def test_w6_unbelegter_hersteller_wird_laut_gemeldet():
 
 
 def test_bauer_und_pruefer_teilen_die_kategorie_nur_einsatz_vorzug_trennt(monkeypatch):
-    """Â§3a: die Kategorie ordnet BEIDE Rollen gleich (rollen-unabhaengig). Der
-    EINZIGE Rollen-Unterschied ist der weiche Einsatz-Vorzug â€” er greift nur beim
-    Pruefen (`rolle=='pruefer'`); beim Bauen bleibt der Einsatz voellig
-    unbeachtet. Frueher hing die Rollen-Achse an der bau/review-Note; die ist aus
-    dem Schluessel raus. Kategorie deterministisch gepatcht.
+    """6a: Einsatz ordnet weder Bau noch Pruefung; bei Gleichstand gilt Name.
 
-    DREI Zugaenge, ALLE mit derselben Kategorie (Rang 1), damit die Ordnung allein
-    am Einsatz-Vorzug bzw. am Namen haengt. Die Namen sind DISKRIMINATIV gewaehlt:
-      - Der Pruef-Einsatz-Zugang steht per NAME in der Mitte (`mm-pruef`). Pruefer
-        zieht ihn GEGEN die Namens-Ordnung nach VORN â€” faellt der Vorzug aus,
-        kippt die Pruefer-Reihenfolge.
-      - Der Bau-Einsatz-Zugang steht per NAME HINTEN (`zz-bau`). Bauer laesst ihn
-        dort; ein versehentlicher bau-seitiger Vorzug zoege ihn nach vorn und
-        wuerde hier auffallen (der Bau-Zugang widerspricht so der Namens-Ordnung).
+    Drei verschiedene Einsatz-Werte bei gleichem Hand-Rang: ein versehentlich
+    beibehaltener Pruefer-Vorzug wuerde mm-pruef nach vorn ziehen.
     """
     import pruefer_rotation as pr
     liste = [{"cli": "opencode", "model": "openai/aa-neutral"},
@@ -1205,8 +1205,8 @@ def test_bauer_und_pruefer_teilen_die_kategorie_nur_einsatz_vorzug_trennt(monkey
     _bau_frei(monkeypatch, {(k["cli"], k["model"]): {"bau", "pruefung"} for k in liste})
     bauer = [k["model"] for k in es.kandidaten("bauer", (), kandidaten_fn=lambda: list(liste))]
     pruefer = [k["model"] for k in es.kandidaten("pruefer", (), kandidaten_fn=lambda: list(liste))]
-    # Pruefer: der Pruef-Einsatz wird aus der Namens-MITTE nach VORN gezogen.
-    assert pruefer == ["openai/mm-pruef", "openai/aa-neutral", "openai/zz-bau"], pruefer
+    # 6a: auch der Pruef-Einsatz bleibt in der Namens-Mitte.
+    assert pruefer == ["openai/aa-neutral", "openai/mm-pruef", "openai/zz-bau"], pruefer
     # Bauer: kein Einsatz-Vorzug -> reine Namens-Ordnung; der Bau-Zugang bleibt
     # trotz einsatz='bau' HINTEN.
     assert bauer == ["openai/aa-neutral", "openai/mm-pruef", "openai/zz-bau"], bauer
