@@ -54,3 +54,5 @@
 02:32:14 5060 > tests/test_verteiler.py::test_kontra_wiederholung_nach_abgeholtem_lauf_startet_neu
 02:32:27 5060 < tests/test_verteiler.py::test_kontra_wiederholung_nach_abgeholtem_lauf_startet_neu
 02:32:27 5060 > tests/test_verteiler.py::test_vertreten_packt_nach_abbruch_neu
+02:32:38 5060 < tests/test_verteiler.py::test_vertreten_packt_nach_abbruch_neu
+02:32:38 5060 > tests/test_verteiler.py::test_abbruch_vor_dem_einreichen_haelt[vor_der_pruefung]
