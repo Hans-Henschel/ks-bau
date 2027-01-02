@@ -1186,12 +1186,15 @@ def repo_name_aktuell(repo, gh, *, ordner=None, fehler=WurzelFehler) -> str:
     `gh pr list --search` liefert unter ihnen aber still `[]`.
 
     `gh(args)` ist die gh-Naht des Aufrufers (Antwort als Text oder gelesenes JSON); ihre Fehler gehen
-    unveraendert durch. Andere Repos als das Code-Repo kommen ohne Netz zurueck. Ohne `repo` gilt das
-    Repo des Ordners `ordner` (sonst Arbeitsordner), in dem `gh` laeuft. Eine unbrauchbare Antwort ist
+    unveraendert durch. Andere Repos als das Code-Repo kommen ohne Netz zurueck. Ohne `repo` gilt ein nicht
+    leeres `GH_REPO` wie eine Angabe (`gh pr list` folgt ihm, `gh repo view` ohne Angabe nicht, gemessen
+    2027-01-02), sonst das Repo des Ordners `ordner` (sonst Arbeitsordner). Eine unbrauchbare Antwort ist
     `fehler`; ein Rueckfall auf den alten Namen findet nicht statt.
     Wert 0,6 bis 1,1 s je Abfrage (Messung Bauplan, 2027-01-02): deshalb einmal je Prozess. Ein Dauerprozess
     leert den Merkspeicher je Takt (:func:`repo_namen_vergessen`), sonst suchte er nach einem Umbenennen
     still unter dem alten Namen weiter."""
+    if repo is None:
+        repo = os.environ.get("GH_REPO") or None
     if repo is not None and len(code_repo_varianten(repo)) == 1:
         return repo
     schluessel = (("repo", code_repo_varianten(repo)[0].casefold()) if repo is not None     # beide Namen: ein Repo

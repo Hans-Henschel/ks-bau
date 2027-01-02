@@ -29,7 +29,8 @@ def _vergessen():
 
 
 @pytest.fixture(autouse=True)
-def namen_vergessen():
+def namen_vergessen(monkeypatch):
+    monkeypatch.delenv("GH_REPO", raising=False)     # die Umgebung des Laufs waehlt sonst das Repo
     _vergessen()
     yield
     _vergessen()
@@ -203,6 +204,22 @@ def test_pr_suche_ohne_repo_angabe_und_fremdes_repo(monkeypatch):
     ot._gemergte_ticket_prs(naht, 6506, "Hans-Henschel/kalter-stern")
     assert len(gh.ansichten()) == 1
     assert gh.suchen()[1][-2:] == ("--repo", "Hans-Henschel/kalter-stern")
+
+
+def test_gh_repo_umgebung_gilt_vor_dem_ordner(monkeypatch):
+    """Faengt: Suche im Repo des Ordners trotz gesetztem GH_REPO (`gh repo view` ohne Angabe uebergeht es)."""
+    gh = _Gh()                                           # ohne Angabe nennt `repo view` das Code-Repo des Ordners
+    naht = ot.Naht()
+    monkeypatch.setattr(naht, "gh", gh)
+    ticket = "Hans-Henschel/kalter-stern"
+    monkeypatch.setenv("GH_REPO", ticket)
+    ot._gemergte_ticket_prs(naht, 6506)
+    assert not gh.ansichten()                            # anderes Repo: ohne Netz
+    assert "--repo" not in gh.suchen()[0]                # dann folgt `gh pr list` selbst `GH_REPO`
+    monkeypatch.setenv("GH_REPO", ALT)
+    ot._gemergte_ticket_prs(naht, 6506)
+    assert gh.ansichten() == [("repo", "view", ALT, "--json", "nameWithOwner")]
+    assert gh.suchen()[1][-2:] == ("--repo", NEU)
 
 
 @pytest.mark.parametrize("wer", ["orca", "annahme", "weck", "code_bild", "schlank"])
