@@ -38,3 +38,7 @@
 00:59:44 6104 > tests/test_verteiler.py::test_halbes_uebernehmen_mit_loeschung[True]
 00:59:50 6104 < tests/test_verteiler.py::test_halbes_uebernehmen_mit_loeschung[True]
 00:59:50 6104 > tests/test_verteiler.py::test_genannte_datei_in_anderer_grossschreibung
+00:59:52 6104 < tests/test_verteiler.py::test_genannte_datei_in_anderer_grossschreibung
+00:59:52 6104 > tests/test_verteiler.py::test_veroeffentlichte_geschichte_wird_nicht_geprueft
+00:59:54 6104 < tests/test_verteiler.py::test_veroeffentlichte_geschichte_wird_nicht_geprueft
+00:59:54 6104 > tests/test_verteiler.py::test_ordner_wird_zur_datei_und_umgekehrt[keine-ordner_datei]
