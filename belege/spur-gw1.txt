@@ -796,3 +796,7 @@
 02:32:04 10236 > tests/test_verteiler.py::test_wiederfinden_bei_neuem_papierordner[True]
 02:32:15 10236 < tests/test_verteiler.py::test_wiederfinden_bei_neuem_papierordner[True]
 02:32:15 10236 > tests/test_verteiler.py::test_wiederfinden_bei_neuen_papierpfaden
+02:32:19 10236 < tests/test_verteiler.py::test_wiederfinden_bei_neuen_papierpfaden
+02:32:19 10236 > tests/test_verteiler.py::test_abgelehnter_lauf_raeumt_seine_kopie[False]
+02:32:24 10236 < tests/test_verteiler.py::test_abgelehnter_lauf_raeumt_seine_kopie[False]
+02:32:24 10236 > tests/test_verteiler.py::test_abgelehnter_lauf_raeumt_seine_kopie[True]
