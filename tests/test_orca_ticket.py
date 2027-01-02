@@ -16665,8 +16665,7 @@ def test_6593_4_spaeter_start_holt_kinder(welt_5327, welt_5443, capsys, fall, mi
     assert ot.main(args, naht=w) == 0
     assert "Kinder eingehaengt: #5188, #5189" in capsys.readouterr().out
     for kind in kinder:
-        stand = w.shows[(host, ot.norm(kind["path"]))]
-        assert planer["id"] not in json.dumps([stand["parentWorktreeId"], stand["crossStoreLineage"]])
+        assert not zeigt_auf_6593(w, host, kind, planer)
     assert len(gelesen_6593(w, 2700)) == 1  # Vorfahren-Wahl hoechstens einmal je Start.
 
 
@@ -16759,3 +16758,20 @@ def test_6593_7_kind_zieht_selbst_um(welt_5327, welt_5443, capsys, weg):
     assert "fremder Eltern-Verweis" not in ausgabe.out + ausgabe.err
     assert len(sets_5327(w)) == 1
     assert zeigt_auf_6593(w, host, kind, eltern) and not zeigt_auf_6593(w, host, kind, planer)
+
+
+# Fehler: die Nummer eines Eltern-Tickets aus fremdem Repo wird im eigenen gesucht. Naechster:
+# test_6593_2 kennt nur Eltern im eigenen Repo.
+@pytest.mark.parametrize("weg", ["auf", "einhaengen"])
+def test_6593_8_eltern_ticket_aus_anderem_repo(welt_5327, welt_5443, capsys, weg):
+    w = welt_5327
+    w.github_parent = {"number": 3330, "url": "https://github.com/fremd/anderes/issues/3330"}
+    w.eintrag(3330)  # Gleiche Nummer im eigenen Repo: nicht das Eltern-Ticket.
+    if weg == "einhaengen":
+        w.eintrag(2700)
+    assert ot.main([weg, "2700"], naht=w) == (1 if weg == "einhaengen" else 0)
+    assert not sets_5327(w)
+    if weg == "auf":
+        assert "--parent-worktree" not in orca_calls(w, "worktree", "create")[0]
+    ausgabe = capsys.readouterr()
+    assert "#3330 liegt in anderem Repo (fremd/anderes)" in ausgabe.out + ausgabe.err

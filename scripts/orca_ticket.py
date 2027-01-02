@@ -4377,6 +4377,12 @@ def github_eltern_nummer(naht, nr):
                 return None, True
             if not isinstance(eltern, dict) or type(eltern.get("number")) is not int:
                 raise ValueError("parent-Feld unlesbar")
+            if "url" in eltern:  # Fremdes Repo: dieselbe Nummer waere hier ein anderes Ticket.
+                from urllib.parse import urlsplit
+                repo = "/".join(urlsplit(eltern["url"]).path.strip("/").split("/")[:2])
+                if repo.casefold() != naht.bau_repo().casefold():
+                    raise Abbruch(ascii_grund(
+                        f"Eltern-Ticket #{eltern['number']} liegt in anderem Repo ({repo})"))
             return eltern["number"], True
         except (ValueError, TypeError):
             quelle = "parent-Feld unlesbar"
@@ -10716,7 +10722,8 @@ def sitzung_vorbereiten(naht, *, sitzung, nr, titel, ordner, zweig, issue, proje
             return nichts_gestartet_text(nr, ordner, stand, laufend), warnungen, False
         if eltern_nachsetzen and not worker and not angelegt:
             # Orca-Grenze: fehlende Eltern nur beim echten Wiederholungs-Start ergaenzen.
-            # Ein vorhandener Verweis (auch crossStoreLineage) wird niemals ueberschrieben.
+            # Ein vorhandener Verweis (auch crossStoreLineage) wird nicht ueberschrieben, ausser er
+            # zeigt auf einen Vorfahren-Ordner ueber dem Ziel (#6593).
             # Erst das Ergebnis einer erfolgreichen Wahl darf ein Reparatur-Ziel sein.
             selektor = None
             ziel = ("--worktree", f"path:{ordner}")
