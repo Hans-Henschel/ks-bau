@@ -104,3 +104,5 @@
 01:03:33 2808 > tests/test_verteiler.py::test_aenderung_in_derselben_sekunde_reist_mit[packen]
 01:03:41 2808 < tests/test_verteiler.py::test_aenderung_in_derselben_sekunde_reist_mit[packen]
 01:03:41 2808 > tests/test_verteiler.py::test_aenderung_in_derselben_sekunde_reist_mit[worker]
+01:03:49 2808 < tests/test_verteiler.py::test_aenderung_in_derselben_sekunde_reist_mit[worker]
+01:03:49 2808 > tests/test_verteiler.py::test_unveraenderte_dateien_werden_nicht_gelesen
