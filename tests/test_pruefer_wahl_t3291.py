@@ -198,7 +198,9 @@ def check(monkeypatch, tmp_path, capsys):
     return lauf
 
 
-def test_e2_erschoepfte_kette_alle_gruende(check):
+def test_e2_erschoepfte_kette_alle_gruende(check, monkeypatch):
+    # Ausschluss-Bilanz pruefen, nicht den temporaeren Familiennachrang (#6468).
+    monkeypatch.setattr(gc, "PRUEFER_NUR_ERSATZ", frozenset())
     code, rep, err, calls = check([SOL, DS, GO_GLM, TERRA, SONNET, GEM],
                                  {GEM: {"recon", "routing"}})
     erwartet = [
@@ -232,7 +234,9 @@ def test_e2_leere_reserve_und_startpaar(check, leer):
         assert "FEHLER (Paar-/Freigabe-Sperre):" in err
 
 
-def test_e2_ersatz_ohne_mangel(check):
+def test_e2_ersatz_ohne_mangel(check, monkeypatch):
+    # Ersatz nach Ausfall pruefen, nicht den temporaeren Familiennachrang (#6468).
+    monkeypatch.setattr(gc, "PRUEFER_NUR_ERSATZ", frozenset())
     code, rep, err, calls = check([SOL, DS, SONNET], bau=None)
     assert code == 0 and SONNET in calls
     assert "keine_zweite_familie" not in rep

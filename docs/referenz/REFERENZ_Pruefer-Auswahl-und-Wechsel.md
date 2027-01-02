@@ -49,8 +49,8 @@ gleichnamigen Modells geerbt.
    Zugangslisten ab — **gemessen 2 → 25 Kandidaten** für einen Claude-Router.
 2. Die Rangfolge steht **einmal** im Repo: `pruefer_rotation.sortiere()`
    (`scripts/pruefer_rotation.py:433`); sie kennt die Rolle (Prüf-Note vs. Bau-Note).
-3. `pruefer_rotation.reihum()` (`:483`) schiebt den zuletzt Gezogenen ans Ende der **gesamten** Menge
-   — sonst zöge eine reine Bestenliste dauerhaft denselben Spitzenreiter. Der Vermerk liegt an einem
+3. `pruefer_rotation.reihum()` schiebt den zuletzt Gezogenen nach hinten; die Endsortierung
+   in `eskalation.wahl_reihe()` wahrt danach den Nachrang der Ersatz-Familien sowie leerer Konten. Der Vermerk liegt an einem
    **nicht versionierten** Laufzeit-Ort, wird atomar und unter Schloss geschrieben
    (`pruefer_rotation.zieh()` `:309`).
 4. **Freigabe- und Paar-Sperre, fail-closed:** Nur Karten-Abrufnamen mit `pruefung` kommen in
@@ -64,6 +64,10 @@ gleichnamigen Modells geerbt.
 derselben Registry — **gemessen 3 → 44 Kandidaten**, für Prüfer- wie Bauer-Rolle. Von den früheren
 fünf harten Wertungs-Sperren ist keine mehr ein Ausschluss; es bleiben genau zwei: unbekannter
 Hersteller und ausgeschlossene Familie (Hans-Leitsatz 2026-08-06: *alle Modelle werden einbezogen*).
+
+Seit Entscheid 2027-01-01 (#6468) prüfen DeepSeek und GLM vorläufig nur als Ersatz, wenn sonst die Prüferzahl oder zweite Familie fehlt; auch gebremste andere Prüfer gehen vor, leere Konten dahinter (Bauer/Helfer/Smoke unverändert).
+Einzige Schalt-Stelle ist `PRUEFER_NUR_ERSATZ` in `scripts/gegencheck.py`; Menge leeren nimmt den Nachrang zurück.
+Jeder aktive Einsatz steht mit Platz, Modell und konkretem Grund im Berichtsfeld `ersatz_pruefer` und im Klartext; die Mitschrift nennt „nur als Ersatz“.
 
 ## 2a · Freigabe statt Erzeuger (W-MODELLEINSATZ-2) — mit Bau-Ausschluss (SYS-FREMD-REPARATUR-01 W1)
 

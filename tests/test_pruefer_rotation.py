@@ -449,7 +449,7 @@ def test_s53b_gesetzte_pruefer_gehoeren_nicht_in_den_vermerk(tmp_path):
     assert vermerkt == [pr.schluessel(*pairing[1])], vermerkt
 
 
-def test_s53b_drehung_geht_ueber_mehr_als_zwei_paare(tmp_path):
+def test_s53b_drehung_geht_ueber_mehr_als_zwei_paare(tmp_path, monkeypatch):
     """Audit-Runde 3, Folgepunkt `glm-5.2`: wuerde die Reservierung ERSETZEN
     statt anzuhaengen, pendelte die Auswahl zwischen genau ZWEI Paaren â€” egal wie
     viele Kandidaten es gibt. Mit sechs zulaessigen Kandidaten aus drei Familien
@@ -460,6 +460,9 @@ def test_s53b_drehung_geht_ueber_mehr_als_zwei_paare(tmp_path):
     """
     # Die Praefixe muessen ECHTE Anbieter-Konten sein â€” `familie()` belegt die
     # Herkunft am Praefix und lehnt alles andere ab (kein Raten am Namen).
+    # #6468: Diese Rotations-Probe braucht drei gleichrangige Familien;
+    # den Ersatz-Nachrang prueft test_pruefer_nur_ersatz_6468 separat.
+    monkeypatch.setattr(gc, "PRUEFER_NUR_ERSATZ", frozenset())
     sechs = [_k("opencode", "openai/a", "openai"),
              _k("opencode", "openai/b", "openai"),
              _k("opencode", "zai-coding-plan/a", "zai"),

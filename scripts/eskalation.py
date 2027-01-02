@@ -1489,15 +1489,21 @@ def wahl_reihe(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
     if bau_rolle or pruef_rolle or pruef_art == "smoke":
         geeignet = pr.reihum(geeignet, zuletzt)
     frei = geeignet
-    # Nach reihum muessen Merker/hinten wieder hinten stehen (wie bisher).
-    # Nachpruefer: frei, frei auf gemiedener CLI, gebremst, gemerkt leer,
-    # zuletzt im Lauf leer. Den Sperr-Rang berechnet nur pruefer_rotation.
+    # Nach reihum: Regel-Pruefer (auch gebremst/hinten), Ersatz-Familien,
+    # gemerkt leer, im Aufruf leer; auch in Leer-Gruppen Regel vor Ersatz.
+    # Ungewisser Stand (kontingent_hinten) bleibt vor Ersatz: kein belegter Mangel.
+    # Andere Rollen behalten den bisherigen Schluessel unveraendert.
     if not konten_hart:
         for k in frei:
             if k["konto"] in gesperrte_konten:
                 melder("zurueckgestellt %s/%s: Konto %s leer" %
                        (k["cli"], k["model"], k["konto"]))
     frei.sort(key=lambda k: (
+        ((3 if k["konto"] in gesperrte_konten else
+          2 if pr.sperr_rang(k["konto"], sperren) == 2 else
+          1 if k["familie"] in gegencheck.PRUEFER_NUR_ERSATZ else 0)
+         if pruef_rolle and gegencheck.PRUEFER_NUR_ERSATZ else 0),
+        (pruef_rolle and k["familie"] in gegencheck.PRUEFER_NUR_ERSATZ),
         k["konto"] in gesperrte_konten,
         pr.sperr_rang(k["konto"], sperren),
         bevorzugte_cli_nicht is not None and k["cli"] == bevorzugte_cli_nicht,
@@ -1537,6 +1543,8 @@ def wahl_reihe(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
                                   freigabe_ausnahme=freigabe_ausnahme).meldung)
         text = mk.wahl_grund(lauf_rolle, k["cli"], k["model"], k["konto"], stufe,
                              freigabe=freigabe, platz=platz, gesamt=len(frei), ausgeschlossen=aus)
+        if pruef_rolle and k["familie"] in gegencheck.PRUEFER_NUR_ERSATZ:
+            text += "; nur als Ersatz"
         start = (aufloesen((k["cli"], k["model"]))[1] if e is None
                  else mr.startname(k["model"], aufgabe="pruefung"))
         wahlen.append(Wahl(k["cli"], k["model"], start, k["konto"], stufe, text,
