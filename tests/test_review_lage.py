@@ -745,6 +745,7 @@ def test_r1_konto_fehler_wechselt_und_fragt_genau_einmal_neu(welt, monkeypatch, 
     _karten(welt, "a")
     assert rl.arbeiter(welt.w, jetzt=JETZT) == (0 if zweiter == "ok" else 1)
     assert len(davor) == 2 and welt.cswap == ["best", "next-available"]
+    assert tor_log(welt.w).count(rl.WAHL_GRUND) == 2
     assert [a["antrag_id"] for a in ra.offene_antraege()] == ([] if zweiter == "ok" else ["4980-a"])
 
 

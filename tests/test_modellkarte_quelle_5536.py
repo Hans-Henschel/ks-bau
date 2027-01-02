@@ -454,6 +454,8 @@ def test_feste_einzweck_modelle_stehen_in_der_karte(monkeypatch, tmp_path):
     erwartet = []
     for datei, name, cli in [
         ("audit_code_review.py", "REVIEW_MODELL", "claude"),
+        ("review_lage.py", "REVIEW_MODELL", "claude"),
+        ("weck_weiche.py", "MODELL", "claude"),
         ("cockpit_kurz.py", "MODELL", "claude"),
         ("langstack_bau.py", "STANDARD_MODELL", None),
         ("langstack_probe.py", "STANDARD_MODELL", None),

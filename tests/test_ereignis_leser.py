@@ -219,13 +219,12 @@ def test_start_auftrag_und_wecker_tragen_die_marke(monkeypatch):
     import worker_automationen as w
     for rolle in ('ticket', 'mini'):
         assert e.hat_absender_marke(ot.sitzungs_prompt(rolle, 7, 'Probe', 'X:/probe'))
-    monkeypatch.setattr(w, 'modell_pruefen', lambda *args: None)
     plan = {'zeitzone': 'Europe/Berlin'}
     basis = {'routine': 'probe', 'bot': 'probe', 'cron': '* * * * *'}
     for r in ({**basis, 'befehl': 'python probe.py'},
               {**basis, 'befehl': 'python worker_start.py start probe --abgekoppelt'},
-              {**basis, 'wache': 'probe', 'auftrag': 'Probe', 'modell': 'probe'}):
-        s = w.soll_wecker(plan, r, 'probe', 'probe')
+              {**basis, 'wache': 'probe', 'auftrag': 'Probe', 'modell': 'claude-haiku-5-5'}):
+        s = w.soll_wecker(plan, r, 'claude', 'claude-haiku-5-5')
         assert e.hat_absender_marke(s['prompt'])
         a = w.create_argv(s)
         assert e.hat_absender_marke(a[a.index('--prompt') + 1])
@@ -242,7 +241,10 @@ def test_bestehender_wecker_ohne_marke_ist_keine_abweichung(monkeypatch):
     ist = als_orca_wecker(s)
     ist['prompt'] = e.ohne_absender_marke(s['prompt'])
     assert w.vergleichen(s, ist, 'bot-1') == []
-    monkeypatch.setattr(w, 'modell_waehlen', lambda routing: ('claude', 'probe'))
+    def wahl(routing, *, wahl_info):
+        wahl_info['wahl_grund'] = 'Test-Grund'
+        return 'claude', 'probe'
+    monkeypatch.setattr(w, 'modell_waehlen', wahl)
     zeilen = []
     assert w.zeigen(plan, 'ks-waechter', orca=Orca([ist]), ausgabe=zeilen.append) == 0
     assert any('Info' in z and 'Marke' in z for z in zeilen)

@@ -1815,7 +1815,7 @@ def _angaben_aus_quittung(args, teil_stationen=None):
               (q.get("run_id"), ", ".join(uebernommen)))
     for flag in ("--build-model", "--build-out-dir", "--test-path"):
         if flag == "--build-model" and (
-                not {"plan", "bau"}.intersection(stationen)
+                not braucht_bauer
                 or not all(gespeichert.get(f) for f in bau_flags)):
             continue
         if (flag in gespeichert and flag in gesperrt and flag not in explizit
@@ -2709,7 +2709,11 @@ def _startnamen_setzen(args):
     """#5420: alle Modell-Angaben des Starts EINMAL auf den Startnamen setzen (laut),
     bevor Namens-, Freigabe- und Widerspruchs-Pruefung sie vergleichen."""
     import model_registry
-    for feld in ("build_model", "beispiel_model", "plan_modell"):
+    felder = (("beispiel_model",) if getattr(args, "fortsetzen", None) is not None
+              else ("build_model", "beispiel_model", "plan_modell"))
+    # Beim Fortsetzen bleiben Start-Paar und Plan-Autor historische Herkunft;
+    # das wirksame Bau-Modell wird separat fuer die Vorfluege aufgeloest.
+    for feld in felder:
         wert: str | None = getattr(args, feld, None)
         start: str | None = model_registry.startname(wert)
         if start != wert:
@@ -2744,12 +2748,16 @@ def starte(args) -> int:
         return _fail("Das Schreib-Modell steht erst nach der Wahl fest und wird "
                      "dann von selbst als Plan-Autor eingetragen; "
                      "--plan-modell weglassen oder das Bau-Paar angeben.")
+    bau_neuwahl = False
     if args.fortsetzen is not None:
         stand = _gp().faden_steuere_stand(args.checkpoint_db, args.welle_id)
         if stand.get("fehler") or not stand.get("vorhanden"):
             return _fail("Fortsetzen: Faden nicht lesbar oder nicht vorhanden; "
                          "keine neue Wahl. " + str(stand.get("fehler") or "Kein gespeicherter Zustand."))
         werte = stand["werte"]
+        # Dieselbe Wahrheitspruefung wie build_node(): ein nichtleerer
+        # Ausschluss startet --modellwahl bauer, niemals das alte Paar.
+        bau_neuwahl = bool(werte.get("bau_wechsel_ausschluss"))
         faden_paar = (werte.get("build_cli"), werte.get("build_model"))
         wirksame_cli, wirksames_modell, wirksamer_grund = _gp().wirksames_bau_paar(werte)
         wirksames_paar = (wirksame_cli, wirksames_modell)
@@ -2763,7 +2771,10 @@ def starte(args) -> int:
         args.build_cli, args.build_model = faden_paar
         args.wahl_grund = werte.get("wahl_grund") if all(faden_paar) else None
         if all(faden_paar):
-            if wirksames_paar != faden_paar:
+            if bau_neuwahl:
+                print("[graph-starter] Fortsetzen: Graph waehlt neu; "
+                      "das bisherige Bau-Paar wird nicht gestartet.")
+            elif wirksames_paar != faden_paar:
                 print("[graph-starter] Fortsetzen: baut weiter mit %s/%s, gestartet mit %s/%s%s" % (
                     *wirksames_paar, *faden_paar,
                     ": " + wirksamer_grund if wirksamer_grund is not None else ""))
@@ -2821,8 +2832,16 @@ def starte(args) -> int:
         return _fail(f"Bau-CLI-Wahrheit (SCHREIBFAEHIGE_CLIS in build.py) nicht "
                      f"ladbar ({type(exc).__name__}: {exc}) — ohne sie ist die "
                      f"Schreibfaehigkeit nicht pruefbar, fail-closed.")
-    if braucht_bauer and args.build_cli is not None and args.build_cli not in schreibfaehig:
-        return _fail(f"--build-cli {args.build_cli!r} ist kein schreibfaehiger "
+    pruef_cli, pruef_modell = args.build_cli, args.build_model
+    if bau_neuwahl:
+        pruef_cli, pruef_modell = None, None
+    elif args.fortsetzen is not None:
+        import model_registry
+        pruef_cli, pruef_modell = wirksame_cli, model_registry.startname(wirksames_modell)
+        if pruef_modell != wirksames_modell:
+            print(f"[graph-starter] HINWEIS (Startname): {wirksames_modell} startet als {pruef_modell}")
+    if braucht_bauer and pruef_cli is not None and pruef_cli not in schreibfaehig:
+        return _fail(f"--build-cli {pruef_cli!r} ist kein schreibfaehiger "
                      f"Zweig (erlaubt: {', '.join(schreibfaehig)}; Quelle "
                      f"build.py:SCHREIBFAEHIGE_CLIS). Ein anderer Zweig braeche in "
                      f"build.py mit Exit 6 (EX_UNFAEHIG) ab, bevor gebaut wird "
@@ -2830,13 +2849,13 @@ def starte(args) -> int:
 
     # Dieselbe Zugangsliste wie beim Bau, aber vor dem Start. Ein Ausfall der
     # Liste ist fail-open und laut; keine eigene Zeitgrenze fuer den Abruf.
-    if braucht_bauer and args.build_model is not None:
+    if braucht_bauer and pruef_modell is not None:
         try:
             from model_registry import pruefe_modellname
-            modell_ok, meldung = pruefe_modellname(args.build_cli, args.build_model)
+            modell_ok, meldung = pruefe_modellname(pruef_cli, pruef_modell)
         except Exception as exc:  # noqa: BLE001 — Registry-Systemgrenze
-            print(f"[graph-starter] ⚠ Zugangsliste fuer {args.build_cli!r}, "
-                  f"Modell {args.build_model!r} nicht lesbar "
+            print(f"[graph-starter] ⚠ Zugangsliste fuer {pruef_cli!r}, "
+                  f"Modell {pruef_modell!r} nicht lesbar "
                   f"({type(exc).__name__}: {exc}) — Start ohne Namenspruefung.",
                   file=sys.stderr)
         else:
@@ -2853,11 +2872,10 @@ def starte(args) -> int:
     # build.py mit Override direkt. Fehlt `--build-model` (None), ueberspringt
     # diese Pruefung; die bestehende Namenspruefung und die Voll-Lauf-Pflicht
     # bleiben unveraendert.
-    if ((teil is None or {"plan", "bau"}.intersection(teil["laeuft"]))
-            and args.build_model is not None):
+    if braucht_bauer and pruef_modell is not None:
         try:
             karte = _modellkarte()
-            freigegeben = karte.bau_freigegeben(args.build_cli, args.build_model)
+            freigegeben = karte.bau_freigegeben(pruef_cli, pruef_modell)
         except Exception as exc:  # noqa: BLE001 — Karten-Systemgrenze
             # Anders als die Namenspruefung (dort nur ein Tippfehler-Schutz,
             # bei Registry-Ausfall fail-open) steht hier eine Erlaubnis: eine
@@ -2865,26 +2883,26 @@ def starte(args) -> int:
             # stilles Weiterlaufen erscheinen (B.1/B.5).
             return _fail(
                 f"Modell-Karte nicht lesbar ({type(exc).__name__}: {exc}) — die "
-                f"Bau-Freigabe fuer {args.build_cli}/{args.build_model} ist nicht "
+                f"Bau-Freigabe fuer {pruef_cli}/{pruef_modell} ist nicht "
                 f"pruefbar, fail-closed (Plan B.5).")
         if not freigegeben:
             try:
                 urteil = karte.kategorie_quelle().get(
-                    (args.build_cli, args.build_model))
+                    (pruef_cli, pruef_modell))
                 alle_bauer = karte.bau_freigegebene()
             except Exception as exc:  # noqa: BLE001 — Karten-Systemgrenze
                 return _fail(
                     f"Modell-Karte nicht lesbar ({type(exc).__name__}: {exc}) — die "
-                    f"Liste der Bauer fuer {args.build_cli!r} ist nicht ermittelbar, "
+                    f"Liste der Bauer fuer {pruef_cli!r} ist nicht ermittelbar, "
                     f"fail-closed (Plan B.5).")
             tokens = ("keine"
                       if urteil is None or not urteil["freigabe"]
                       else ", ".join(sorted(urteil["freigabe"])))
             je_cli = [f"{cli}/{model}" for cli, model in alle_bauer
-                      if cli == args.build_cli]
+                      if cli == pruef_cli]
             gesamt = [f"{cli}/{model}" for cli, model in alle_bauer]
             return _fail(
-                f"--build-model {args.build_model!r} (CLI {args.build_cli!r}) ist "
+                f"--build-model {pruef_modell!r} (CLI {pruef_cli!r}) ist "
                 f"nicht zur Bau-Freigabe zugelassen; Karten-Freigaben des Modells: "
                 f"{tokens}. Freigegeben fuer diese CLI: "
                 f"{', '.join(je_cli) or 'keine'}. Gesamtliste: "
