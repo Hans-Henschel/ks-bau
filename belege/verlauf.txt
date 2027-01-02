@@ -1,2 +1,6 @@
 00:58:04 cpu=28.2 frei_mb=13704 swap%=0.0 n=151 runner={'Runner.Listener.exe': (3732, 'running', 1), 'Runner.Worker.exe': (6808, 'running', 4)}
    angehalten (92, 4, '', 'stopped', 0, 0, 0)
+00:58:12 cpu=17.1 frei_mb=13682 swap%=0.0 n=154 runner={'Runner.Listener.exe': (3732, 'running', 1), 'Runner.Worker.exe': (6808, 'running', 4)}
+   weg (6976, 6808, 'powershell.exe', 'running', 103, 1, 20)
+   weg (612, 10032, 'MoUsoCoreWorker.exe', 'running', 24, 0, 8)
+   weg (9164, 940, 'sppsvc.exe', 'running', 17, 1, 10)
