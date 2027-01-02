@@ -5687,10 +5687,20 @@ def test_2982_opencode_ohne_model_startet_mit_vorgabe(auf_welt, capsys, karte, o
     assert "Werkzeug opencode · Modell openai/gpt-6.1-terra · Oberfläche" in capsys.readouterr().out
 
 
-def test_2982_freigegebenes_model_wird_durchgereicht(auf_welt, capsys, karte, opencode_gate_in_fake_worktree):
+@pytest.mark.parametrize("werkzeug,eingabe,modell", [
+    ("opencode", "opencode-go/deepseek-v4.1-flash", "opencode-go/deepseek-v4.1-flash"),
+    ("claude", "haiku", "claude-haiku-5-5"),
+])
+def test_2982_freigegebenes_model_wird_durchgereicht(
+        auf_welt, capsys, karte, opencode_gate_in_fake_worktree, monkeypatch,
+        werkzeug, eingabe, modell):
     w = auf_welt
-    modell = "opencode-go/deepseek-v4.1-flash"
-    assert ot.main(["auf", "2700", "--agent", "opencode", "--model", modell], naht=w) == 0
+    if werkzeug == "claude":
+        # Karte ist die Systemgrenze; die echte Alias-Aufloesung bleibt aktiv.
+        import modellkarte
+        monkeypatch.setattr(modellkarte, "routing_freigegebene",
+                            lambda: [*KARTE_ROUTING, ("claude", modell)])
+    assert ot.main(["auf", "2700", "--agent", werkzeug, "--model", eingabe], naht=w) == 0
     launch = orca_calls(w, "agent", "launch")[0]
     assert launch.count("--model") == 1 and launch[launch.index("--model") + 1] == modell
     assert f"Modell {modell}" in capsys.readouterr().out
