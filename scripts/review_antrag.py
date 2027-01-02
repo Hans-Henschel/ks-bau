@@ -26,6 +26,9 @@ ENTSCHEID_KOPF = "## Bot-Entscheid"
 # Wert 100 · Quelle: gh-Vorgabe wäre 30 (zu knapp), erwartet sind wenige offene Antrags-Tickets (⚠ BAUCH)
 # · Folge: ein 101. Ticket mit Label bliebe unsichtbar (das Label wird nie entfernt; erst das Schließen des Tickets nimmt es aus der Abfrage).
 ISSUE_LIMIT = 100
+# Wert 100 · Quelle: Messung 2027-01-02 mit gh 2.95.0: issue list liefert höchstens 100 Kommentare,
+# issue view alle (118 bei Ticket 4984) · Folge: ab 100 Kommentaren eine zusätzliche Abfrage je Ticket.
+KOMMENTAR_SEITE = 100
 
 ARTEN = ("zielkarte", "admin")
 KLASSEN_FREIGEBBAR = ("system", "paket", "firewall", "dienst", "aufgabe", "sonst")
@@ -302,8 +305,9 @@ def erledigt(antrag_id):
 
 
 def offene_antraege():
-    """Anträge ohne Spur des Bots zur selben Antrag-Id (`erledigt`); eine gh-Abfrage (Issues mit Label samt
-    Kommentaren). Ein `## Bot-Entscheid`-Kommentar allein zählt nie; ein `freigegeben` wirkt erst mit Beleg-Datei.
+    """Anträge ohne Spur des Bots zur selben Antrag-Id (`erledigt`); eine Sammel-Abfrage (Issues mit Label samt
+    Kommentaren), ab KOMMENTAR_SEITE Kommentaren je Ticket eine vollständige Einzel-Abfrage.
+    Ein `## Bot-Entscheid`-Kommentar allein zählt nie; ein `freigegeben` wirkt erst mit Beleg-Datei.
 
     Jeder Eintrag: ticket, antrag_id (bei fehlender/ungültiger Id abgeleitet `<ticket>-kommentar-<nr>`),
     felder, text, kommentar_url.
@@ -313,7 +317,11 @@ def offene_antraege():
     try:
         offen = []
         for issue in json.loads(roh):
-            offen += _offen_im_issue(int(issue["number"]), issue["comments"])
+            nr, comments = int(issue["number"]), issue["comments"]
+            if len(comments) >= KOMMENTAR_SEITE:
+                antwort = gh_lauf(["issue", "view", str(nr), "--repo", REPO, "--json", "comments"])
+                comments = json.loads(antwort)["comments"]
+            offen += _offen_im_issue(nr, comments)
     except (ValueError, KeyError, TypeError) as e:
         raise GhFehler(f"Antwort von gh unlesbar: {e}") from e
     return offen
