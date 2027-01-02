@@ -500,9 +500,10 @@ def planer_suchen(nr, ticket_daten, ende=None, gelesen=None):
         return None, None, str(exc)
 
 
-def _planer_anwenden(nr, erg, meldungen, ticket_daten, tafel_daten, ende=None):
+def _planer_anwenden(nr, erg, meldungen, ticket_daten, tafel_daten, ende=None, warnungen=None):
     """Nur `abschluss`: die Zeile am Planer schiebt sich zwischen Ticket und Tafel. Aendert `erg` und `meldungen`.
-    Unlesbare Tafel oder unlesbares Ticket stehen schon auf `an`; dann wird nichts gelesen (nie `aus` aus einem Fehler)."""
+    Unlesbare Tafel oder unlesbares Ticket stehen schon auf `an`; dann wird nichts gelesen (nie `aus` aus einem Fehler).
+    `meldungen` sperren; nicht sperrende Warnungen gehen in die Liste `warnungen`, ohne sie auf stderr."""
     if ticket_daten is None or tafel_daten is None or erg["abschluss"][1] == "Ticket":
         return
     planer, daten, grund = planer_suchen(nr, ticket_daten, ende)
@@ -521,7 +522,11 @@ def _planer_anwenden(nr, erg, meldungen, ticket_daten, tafel_daten, ende=None):
         meldungen.append("Planer #%d: juengster abschluss-Eintrag '%s' ungueltig, abschluss an" % (planer, juengster[1]))
         return
     for x in m:
-        sys.stderr.write("WARNUNG Halte-Tafel: Planer #%d: %s\n" % (planer, x))
+        warnung = "WARNUNG Halte-Tafel: Planer #%d: %s" % (planer, x)
+        if warnungen is None:
+            sys.stderr.write(warnung + "\n")
+        else:
+            warnungen.append(warnung)
     if "abschluss" in stand:
         erg["abschluss"] = (stand["abschluss"], "Planer #%d" % planer)
 
@@ -567,15 +572,16 @@ def _schluessel_pruefen(roh):
     return s, None
 
 
-def stellung(nr, schluessel, zeit=None, *, planer=True):
+def stellung(nr, schluessel, zeit=None, *, planer=True, warnungen=None):
     """Wirksame Stellung eines Schluessels: (stellung, herkunft, meldungen). Unlesbar -> ("an", ..., [Meldung]) (S2).
 
     `zeit` (#4033, E2; Vorgabe None = unveraendert, je Lesung `LESE_ZEIT`): eine Gesamt-Grenze in Sekunden fuer
     beide gh-Lesungen zusammen. Die erste bekommt `zeit`, die zweite die Restzeit (Uhr: `time.monotonic()`);
     ist sie aufgebraucht, entfaellt die zweite mit der Meldung "Zeitgrenze erreicht" (Folge: Stellung `an`, S2).
 
-    `planer=False` (#6418): die Planer-Stufe von `abschluss` bleibt aus und die Eltern-Kette ungelesen; so lesen die
-    Wege, die kein offenes Ticket ohne Hans' Wort schliessen (`orca_ticket.abschluss_stellung`)."""
+    `planer=False` (#6418): die Planer-Stufe von `abschluss` bleibt aus und die Eltern-Kette ungelesen. `orca_ticket.py`
+    liest die Stufe nur im wirkenden Einzel-Lauf ohne Hans' Wort, offen wie geschlossen (`abschluss_stellung`).
+    `warnungen` (Liste): nimmt die nicht sperrenden Meldungen zum Planer-Journal auf; ohne sie gehen sie auf stderr."""
     if schluessel == "vertretung":
         raise ValueError("vertretung ist kein Halt-Schalter; Wahrheit nur in vertretung_schalter.py")
     ende = None
@@ -592,7 +598,7 @@ def stellung(nr, schluessel, zeit=None, *, planer=True):
             ticket, ticket_grund = ticket_lesen(nr, rest)
     erg, meldungen = wirksam(ticket, tafel, ticket_grund, tafel_grund)
     if schluessel == "abschluss" and planer:
-        _planer_anwenden(nr, erg, meldungen, ticket, tafel, ende)
+        _planer_anwenden(nr, erg, meldungen, ticket, tafel, ende, warnungen)
     return erg[schluessel][0], erg[schluessel][1], meldungen
 
 

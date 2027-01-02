@@ -37,7 +37,9 @@
 
 ## Lese-Funktion für AB-3
 
-`fertig_eintrag(nr, *, seiten=None, ticket=None)` → `None` oder `{"seite", "zustand", "url", "herkunft_aktuell", "bilanz_gleich"}`; ohne Schreibzugriff, Lesefehler als `abnahme_seite.Fehler`.
+`fertig_eintrag(nr, *, seiten=None, ticket=None)` → `None` oder `{"seite", "zustand", "url", "herkunft_aktuell", "bilanz_gleich"}`; ohne Schreibzugriff, Lesefehler als `abnahme_seite.Fehler`. `ende` verlangt `herkunft_aktuell` und `bilanz_gleich`.
+
+**Unlesbare Seite.** Ein Eintrag auf einer lesbaren Seite, der auf den jüngsten Abschluss-Stand zeigt und ihm gleicht, gilt trotzdem; `abnehmen` nimmt Tickets auf lesbaren Seiten ab. Beide warnen auf stderr. Steht das Ticket auf keiner lesbaren Seite (bei `fertig_eintrag`: nicht mit dem jüngsten Stand), bleibt es beim Fehler. Jede Meldung nennt die Datei.
 
 ## Werte und Grenzen
 

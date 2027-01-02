@@ -470,3 +470,24 @@ def test_ab2_aussehen_wie_im_freigegebenen_muster(gh):
     # Ein umbenanntes Ticket ist keine Luecke.
     gh.tickets[8].update(title="Anders benannt", state="CLOSED", closedAt="2027-01-02T00:00:00Z")
     assert ab.main(["pruefen", "10"]) == 0
+
+
+def test_ab2_fremde_unlesbare_seite_sperrt_nicht(gh, capsys):
+    gh.ticket(20, "Erfundener Planer")
+    assert eintragen(5) == 0
+    gh.schreiben("20.md", "von Hand zerschrieben\n")
+    capsys.readouterr()
+
+    assert ab.fertig_eintrag(5)["seite"] == 10
+    assert abnehmen(5) == 0 and gh.seite().zeile(5).zustand == "abgenommen"
+    assert "20.md" in capsys.readouterr().err                      # gewarnt, nicht gesperrt
+
+    # Auf keiner lesbaren Seite: es bleibt beim Fehler, er nennt die Datei.
+    with pytest.raises(ab.Fehler, match=r"20\.md"):
+        ab.fertig_eintrag(6)
+    assert abnehmen(6) == 1
+    assert "20.md" in capsys.readouterr().err
+    # Auf einer lesbaren Seite nur mit alter Bilanz: die unlesbare koennte die gueltige tragen.
+    gh.stand(gh.tickets[5], "FERTIG: neuere Fassung", kennung=2)
+    with pytest.raises(ab.Fehler, match=r"20\.md"):
+        ab.fertig_eintrag(5)
