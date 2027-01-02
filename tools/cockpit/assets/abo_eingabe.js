@@ -6,6 +6,12 @@
   const d = document, wurzel = d.documentElement, FRIST_MS = 8000;
   let st = null, host = null, uhr = 0, altSumme = null, verlaufAuf = false, laeuft = false, folge = 0;
   let gebremst = null, letztesZiel = [];
+  // Stelle und Auftrag, die gerade gespeichert werden: Beides noch einmal (Doppelklick) ist keine
+  // zweite Eingabe. Gleicher Auftrag aus einem anderen Formular ist eine.
+  let unterwegs = null;
+  const NOCH = 'Speichern läuft noch.';
+  const NEUE_BLEIBT = 'Speichern läuft noch. Deine neue Eingabe bleibt stehen; bitte danach nochmals speichern.';
+  const ZWEITE = 'Deine zweite Eingabe ist noch nicht gespeichert.';
   // Gezeigter Monat JJJJ-MM, null = laufender. `gesucht` ist nur waehrend eines
   // Wechsels gesetzt: erst die Antwort entscheidet, was gezeigt wird.
   let gezeigt = null, gesucht, rueckfall = '';
@@ -194,7 +200,9 @@
     // Vergangen: Ein gezaehlter Abschnitt ohne Beginn ist fuer diesen Monat nur vermutet.
     const vermutet = st.lage === 'vergangen' ? sichtbar.flatMap(p => p.abos).filter(a => a.preis !== null && !a.ab).map(a => a.titel) : [];
     const ohneBeginn = vermutet.length ? `Ohne eingetragenen Beginn mitgezählt: ${esc(vermutet.join(', '))}.` : '';
-    const standsatz = st.lage === 'kommend' ? 'Nur Abos, noch ohne Aufladungen.' + (fehlt ? ' ' + mindestens : '') : ([fehlt ? mindestens : '', ohneBeginn].filter(Boolean).join(' ') || 'Alles eingetragen.') + ausblick;
+    // Mehr Konten als laufende Abos, aber durch nicht laufende erklaerbar: Satz statt Preis-Frage.
+    const konten = st.konten_hinweis ? esc(st.konten_hinweis) : '';
+    const standsatz = st.lage === 'kommend' ? 'Nur Abos, noch ohne Aufladungen.' + (fehlt ? ' ' + mindestens : '') : ([fehlt ? mindestens : '', ohneBeginn, konten].filter(Boolean).join(' ') || 'Alles eingetragen.') + ausblick;
     return `<div class="ae-a-oben${off ? '' : ' ae-voll'}"><div>${kopfzeile()}<div class="ae-summe"><b data-summe>${geld(st.summe)}</b><span data-delta></span></div><p class="ae-stand">${nachher ? `${esc(nachher.satz)}. Summe und übrige Zahlen sind noch der letzte Stand.` : standsatz}</p></div>${off ? `<section class="ae-tafel ae-fehlt" aria-label="Das fehlt noch"><ul>${aufg.join('')}</ul></section>` : ''}</div>
       <div class="ae-a-listenkopf"><h2>Anbieter und Abos</h2>${laufend ? auf(kn, 'Neues Abo', 'ae-knopf') : ''}</div>
       ${xn ? panel(kn, `<label class="ae-f">Anbieter<input class="ae-text${fehl(xn, 'name') ? ' ae-falsch' : ''}" ${f(kn, 'name')} ${fehl(xn, 'name') ? `aria-invalid="true" aria-describedby="${fid(kn)}"` : ''} maxlength="80" autocomplete="off" value="${esc(xn.name)}"></label>${bp ? `<label class="ae-f">Name des Kontos<input class="ae-text${fehl(xn, 'konto') ? ' ae-falsch' : ''}" ${f(kn, 'konto')} ${fehl(xn, 'konto') ? `aria-invalid="true" aria-describedby="${fid(kn)}"` : ''} maxlength="80" autocomplete="off" value="${esc(xn.konto ?? kontoname(bp))}"></label>` : ''}<label class="ae-f">Preis im Monat${geldfeld(kn, xn, 'Preis im Monat', xn.betrag)}</label>${auswahl(kn, xn, 'Seit wann?', wahlAb())}<label class="ae-haken"><input type="checkbox" ${f(kn, 'auflad')} ${xn.auflad ? 'checked' : ''}>Dort lade ich auch Guthaben auf</label>${tun(kn)}${fehlertext(kn, xn)}`) : ''}
@@ -411,7 +419,12 @@
       neu: () => feld(K('preis', koerper.anbieter, koerper.name), 'betrag'), ende: () => knopf(k, 'weiter')}[art];
     senden(x.hochJa ? {...koerper, betrag_bestaetigt: 'ja'} : koerper, k, [feld(k, 'betrag'), knopf(k, 'auf'), ...(weiter ? [weiter()] : [])]);
   }
-  function freigeben() { laeuft = false; schutz(); host.removeAttribute('aria-busy'); }
+  function freigeben() {
+    laeuft = false; unterwegs = null; schutz(); host.removeAttribute('aria-busy');
+    // Ab hier stimmt NOCH nicht mehr; nicht jeder Ausgang meldet danach etwas Neues.
+    const m = d.getElementById('ae-meldung');
+    if (m.firstElementChild.textContent === NOCH) { m.hidden = true; d.getElementById('ae-ansage').textContent = ''; }
+  }
   // laeuft bleibt waehrend des Lesens gesetzt: weder Takt noch Sichtbarwerden
   // brechen es ab, und nichts schreibt dazwischen. Ohne Stand bleibt ohneStand.
   async function nachlesen() {
@@ -421,14 +434,17 @@
     return !ohneStand;
   }
   async function senden(koerper, k, ziel = [], nochmal = true, ruecktext = null) {
-    if (laeuft) { gebremst = k ?? ''; melde('Speichern läuft noch. Deine neue Eingabe bleibt stehen; bitte danach nochmals speichern.'); return; }
+    const auftrag = JSON.stringify([k, koerper]);
+    // Ist schon eine zweite Eingabe vorgemerkt, behaelt auch der Doppelklick deren Meldung.
+    if (laeuft && auftrag === unterwegs) { melde(gebremst === null ? NOCH : NEUE_BLEIBT); return; }
+    if (laeuft) { gebremst = k ?? ''; melde(NEUE_BLEIBT); return; }
     if (ohneStand) { melde(SPERRSATZ); return; }
     if (gesucht !== undefined) { melde(WECHSELT); return; }
     rueckfall = '';
     const gesendet = k ? e.get(k) : null, vor = formstand(gesendet);
     const ort = [...ziel]; ort.von = kennung(d.activeElement);
     if (gesendet) { delete gesendet.doppel; delete gesendet.hoch; gesendet.err = null; }
-    laeuft = true; schutz(); folge++; host.setAttribute('aria-busy', 'true');
+    laeuft = true; unterwegs = auftrag; schutz(); folge++; host.setAttribute('aria-busy', 'true');
     if (gesendet) male();
     // Erst lesen: Kommt keine Verbindung zustande, ist sicher nichts gesendet. Das
     // liefert zugleich das Merkmal eines inzwischen neu gestarteten Dienstes.
@@ -439,11 +455,12 @@
     }
     const art = !da ? 'kein_dienst' : !r ? 'unklar' : r.daten.art;
     const fehlerfeld = k && JSON.parse(k)[0] === 'ende' ? 'tag' : 'betrag';
-    // Ein waehrend des Speicherns abgewiesenes Enter bleibt in der Ergebnis-Meldung sichtbar.
+    // Ein waehrend des Speicherns abgewiesenes Enter bleibt am Ende sichtbar: in der
+    // Ergebnis-Meldung, bei Feldfehler und Rueckfrage allein. Jeder Ausgang verbraucht die Vormerkung.
+    const vorgemerkt = () => { const liegt = gebremst !== null && (gebremst === '' || e.has(gebremst)); gebremst = null; return liegt; };
     const sag = (text, zeit) => {
-      const liegt = gebremst !== null && (gebremst === '' || e.has(gebremst)); gebremst = null;
       if (rueckfall) { text = text.replace(/\.$/, '') + '. ' + rueckfall; rueckfall = ''; }
-      melde(liegt ? text.replace(/\.$/, '') + '. Deine zweite Eingabe ist noch nicht gespeichert.' : text, zeit);
+      melde(vorgemerkt() ? text.replace(/\.$/, '') + '. ' + ZWEITE : text, zeit);
     };
     const feldfehler = text => { const y = k ? e.get(k) : null; if (y) { delete y.doppel; y.err = {feld: fehlerfeld, text}; } };
     if (art === 'kein_dienst') {
@@ -492,12 +509,12 @@
         x.doppel = geld(Number(koerper.betrag.replace(',', '.'))) + ' für ' + koerper.anbieter + ' ' + wann + ' stehen schon da. Noch einmal gezahlt?';
       }
       const frage = [a => a.dataset.act === 'zu' && a.dataset.k === k]; frage.von = ort.von;
-      male(frage); return;
+      male(frage); if (vorgemerkt()) melde(ZWEITE); return;
     }
     if (x && unveraendert) {
       delete x.doppel; x.err = {feld: fehlerfeld, text: r.daten.meldung};
       const stelle = [feld(k, fehlerfeld), knopf(k, 'sichern')]; stelle.von = ort.von;
-      male(stelle);
+      male(stelle); if (vorgemerkt()) melde(ZWEITE);
     } else sag(r.daten.meldung);
   }
   let begonnen = false;
