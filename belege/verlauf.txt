@@ -150,3 +150,6 @@
 01:03:58 cpu=100.0 frei_mb=13632 swap%=16.1 n=157 runner={'Runner.Worker.exe': (2636, 'running', 5), 'Runner.Listener.exe': (8952, 'running', 2)}
 01:04:06 cpu=99.7 frei_mb=13559 swap%=16.1 n=158 runner={'Runner.Worker.exe': (2636, 'running', 5), 'Runner.Listener.exe': (8952, 'running', 2)}
    weg (4828, 720, 'dllhost.exe', 'running', 10, 0, 9)
+01:04:14 cpu=96.9 frei_mb=13605 swap%=10.1 n=159 runner={'Runner.Worker.exe': (2636, 'running', 5), 'Runner.Listener.exe': (8952, 'running', 2)}
+   weg (8084, 4004, 'DefenderSessionHelper.exe', 'running', 6, 0, 2)
+   weg (4004, 948, 'MsMpEng.exe', 'running', 90, 13, 13)
