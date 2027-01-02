@@ -101,7 +101,7 @@ Vorhandenes. `loaded <n> named hooks` zählt die Haken aus `~/.gemini/config/hoo
   Wächters (`scripts/hooks/agy_gate_adapter.py`); gesperrt sind Schreiben, URL, MCP, `..` als
   Pfadteil und Geheimnis-Namen. Ohne Haken `deny command(*)`.
 - **Prüfer, `rg`:** gesperrt auf `.`, auf einen Wert mit `/` oder `\` am Ende oder ohne Punkt
-  im letzten Pfadteil.
+  im letzten Pfadteil (sofern dieser einen Kleinbuchstaben oder eine Ziffer enthält).
 - **Bauer (`bau`):** `command(*)` bleibt; gesperrt sind Schreiben in die vorhandenen
   Hauptordner, schreibendes `git stash`, Schreibbefehle (auch schreibendes Git) mit
   Hauptordner-Pfad im selben Befehlsteil oder nach `cd` dorthin, und Lesebefehle auf
@@ -116,11 +116,14 @@ Vorhandenes. `loaded <n> named hooks` zählt die Haken aus `~/.gemini/config/hoo
   (`agy_waechter_nicht_messbar`). Der Bau-Lauf bleibt gültig.
 - **Grenze:** Befehlszeilen über 32000 Zeichen (sehr viele Geheimnis-Dateien) starten nicht.
 - **Bleibender Rest bei ausgefallenem Haken:** Web-Suche · Lesen von Schlüssel-Dateien
-  außerhalb der genannten Ordner, die nicht in `deny_policy.json` stehen · Schlüssel-Dateien,
-  die erst im Lauf entstehen (beim Bauer-Lesebefehl nur die aufgezählten `.env`-Endungen,
-  `.key`, `.pem`) · beim Prüfer `rg` auf einen Ordner mit Punkt im Namen · beim Bauer
-  verschleierte Shell-Befehle (Skriptdatei, zusammengesetzter Pfad) und `git reset --hard`,
-  `git clean` im eigenen Ordner.
+  außerhalb des Arbeitsordners, die nicht in `deny_policy.json` stehen · Schlüssel-Dateien,
+  die erst im Lauf entstehen · Hauptordner, die nicht neben einem Eltern-Ordner von
+  Arbeitsordner oder Steuerbaum liegen · beim Prüfer `rg` auf einen Ordner mit Punkt im
+  Namen · beim Prüfer `rg` auf einen Ordner nur aus Großbuchstaben · Schlüssel-Dateien in
+  eingebetteten Git-Repos · beim Bauer `cp -t <Hauptordner>`, Ziele mit Leerzeichen sowie
+  `commit`, `add`, `merge`, `pull` im Hauptordner (Git-Transport gibt auch der Wächter frei) ·
+  beim Bauer verschleierte Shell-Befehle (Skriptdatei, zusammengesetzter Pfad) und
+  `git reset --hard`, `git clean` im eigenen Ordner.
 
 **Vorstand #3126 (2026-12-07; der Haken ist seit #6530 nicht mehr die einzige Sperre):** `agy` baut mit Inline-Satz `read_file(*)`/`write_file(*)`/
 `command(*)` auf pi-Stufe; Haken (E1a: feuert ab 1.5.x) sperrt zusätzlich den Hauptordner,

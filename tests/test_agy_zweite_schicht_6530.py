@@ -181,7 +181,8 @@ GELADEN = "I0102 loaded 2 named hooks\n"
 AUSFALL = 'E0102 pre-tool hook "jsonhook__ks__PreToolUse_0" failed: timeout\n'
 
 
-def _lauf(monkeypatch, tmp_path, capsys, protokoll, bau=False, haken=True, heim_haken=0):
+def _lauf(monkeypatch, tmp_path, capsys, protokoll, bau=False, haken=True, heim_haken=0,
+          stdout="GO\n", stderr="", returncode=0):
     """Echter cmd_run bis _spawn; die Attrappe schreibt das Protokoll wie agy."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("KS_FAKE_CLI", raising=False)
@@ -203,7 +204,7 @@ def _lauf(monkeypatch, tmp_path, capsys, protokoll, bau=False, haken=True, heim_
         if protokoll is not None:
             with open(ziel, "w", encoding="utf-8") as fh:
                 fh.write(protokoll)
-        return "GO\n", "", 0
+        return stdout, stderr, returncode
 
     monkeypatch.setattr(ca, "_spawn", fake_spawn)
     prompt = tmp_path / "p.txt"
@@ -418,3 +419,49 @@ def test_r2_build_meldet_waechter_ausfall(monkeypatch, tmp_path, capsys):
     (datei,) = tmp_path.rglob("w6530.jsonl")
     zeile = datei.read_text(encoding="utf-8").splitlines()[-1]
     assert json.loads(zeile)["agy_waechter"] == waechter
+
+
+# --------------------------------------------------------------- Runde 3 (Korrekturen)
+
+
+def test_r3_anbieter_fehler_behaelt_seine_ursache(monkeypatch, tmp_path, capsys):
+    rc, meta, _ = _lauf(monkeypatch, tmp_path, capsys, "", stdout="", stderr="503 Anbieter",
+                        returncode=1)
+    assert rc == ca.EX_RUN_ERROR
+    assert meta["run_status"] == "run_error" and meta["returncode"] == 1
+    assert meta["abbruch_grund"] is None
+    assert "503 Anbieter" in meta["stderr_tail"]
+    # Leere Antwort bei rc 0 bleibt `empty` statt `agy_waechter_nicht_messbar`.
+    rc, meta, _ = _lauf(monkeypatch, tmp_path, capsys, "", stdout="   ", returncode=0)
+    assert (rc == ca.EX_RUN_ERROR and meta["run_status"] == "empty"
+            and meta["abbruch_grund"] is None)
+    # Ein echter Waechter-Ausfall bleibt auch bei rc 1 `agy_waechter_ausfall`.
+    rc, meta, _ = _lauf(monkeypatch, tmp_path, capsys, GELADEN + AUSFALL, stdout="",
+                        returncode=1)
+    assert rc == ca.EX_RUN_ERROR and meta["abbruch_grund"] == "agy_waechter_ausfall"
+
+
+def test_r3_rg_auf_lizenz_und_code_suche_bleiben_frei(monkeypatch, tmp_path):
+    _heim(monkeypatch, tmp_path)
+    haupt, ws = _bau_welt(tmp_path)
+    vorn = str(haupt).replace("\\", "/")
+    lese = _lese_satz_mit_haken(monkeypatch, ws)
+    for befehl in ("rg muster LICENSE", "rg -n muster sub/LICENSE", "rg muster README"):
+        assert _erlaubt(lese, befehl), befehl
+    for befehl in ("rg muster scripts", "rg muster .", "rg muster docs/", "rg muster DOCS/",
+                   "rg muster V2"):
+        assert _gesperrt(lese, befehl), befehl
+
+    bau = _bau_satz(ws)
+    for befehl in (
+        "rg item.key scripts/x.py", 'grep -n "api.key" a.py', "findstr /i item.key a.py",
+        "sed -n '/api.key/p' a.py", 'awk "/api.key/" a.py', 'sls "api.key" a.py',
+        "git switch main",
+    ):
+        assert not _gesperrt(bau, befehl), befehl
+    for befehl in (
+        "rg token .env", "grep x sub/probe.key", r"type sub\probe.key",
+        'rg "item.key" .env', 'grep -n "api.key" sub/probe.key',
+        "git -C %s switch main" % vorn, "cd %s && git switch -c x" % vorn,
+    ):
+        assert _gesperrt(bau, befehl), befehl

@@ -1958,8 +1958,11 @@ def _agy_inline_settings(profil):
     (Hans-Wort 2026-12-07). Schutz gegen Versehen, nicht gegen Absicht.
 
     Rest bei ausgefallenem Haken: Web-Suche (`search_web` laesst sich nicht sperren),
-    Schluessel-Dateien ausserhalb des Arbeitsordners, die nicht in `deny_policy.json`
-    stehen, erst im Lauf entstehende Schluessel-Dateien; im Bau verschleierte
+    Schluessel-Dateien ausserhalb des Arbeitsordners (nicht in `deny_policy.json`),
+    erst im Lauf entstehende oder in eingebetteten Git-Repos liegende Schluessel-Dateien,
+    Hauptordner abseits der Eltern-Ordner von Arbeitsordner/Steuerbaum; beim Pruefer
+    `rg` auf Ordner mit Punkt oder nur aus Grossbuchstaben; im Bau `cp -t <Hauptordner>`,
+    Ziele mit Leerzeichen, `commit`/`add`/`merge`/`pull` im Hauptordner, verschleierte
     Shell-Befehle (Skriptdatei, zusammengesetzter Pfad) sowie `git reset --hard` und
     `git clean` im eigenen Ordner. Jedes andere Profil -> ValueError.
     """
@@ -1970,10 +1973,11 @@ def _agy_inline_settings(profil):
                      _agy_sperre(r"(?:^|[ /\\])\.\.(?:[ /\\]|$)"),
                      _agy_sperre(r"(?:^|[ /\\])(?:\.env[^ /\\]*|[^ /\\]*\.(?:key|pem)\.*)"
                                  r"(?:[ /\\]|$)"),
-                     # rg auf `.`, auf `x/` oder auf einen Namen ohne Punkt (Ordner-Lauf);
-                     # Suchmuster (erstes freies Wort) und Schalter zaehlen nicht.
+                     # rg auf `.`, auf `x/` oder auf einen Namen ohne Punkt mit Kleinbuchstabe
+                     # oder Ziffer (Ordner-Lauf); Suchmuster und Schalter zaehlen nicht.
                      _agy_sperre(r"^ *rg(?: +-[^ ]*)* +[^ -][^ ]*(?: +[^ ]+)*? +(?:\.|"
-                                 r"[^ -][^ ]*[/\\]|(?:[^ -][^ ]*[/\\])?[^ ./\\-][^ ./\\]*)"
+                                 r"[^ -][^ ]*[/\\]|(?:[^ -][^ ]*[/\\])?"
+                                 r"(?-i:[a-z0-9]|[^ ./\\-][^ ./\\]*[a-z0-9])[^ ./\\]*)"
                                  r"(?: .*)?$")]}}
     if profil == "bau":
         return {"permissions": {"allow": ["read_file(*)", "write_file(*)", "command(*)"],
@@ -2000,7 +2004,7 @@ def _agy_bau_sperren(orte):
     pfad = ziel + r"""(?:[\\/\s"';&|)<>]|$)"""
     teil = r"[^;&|\r\n]*"  # Luecke innerhalb EINES Befehlsteils
     anfang = r"""(?:^|[\s;&|("'{/\\])"""
-    verben = r"restore|checkout|reset|clean|apply"
+    verben = r"restore|checkout|switch|reset|clean|apply"
     befehl = (r"(?:(?:rm|rmdir|rd|del|erase|mv|move|move-item|ren|rename|rename-item|xcopy|"
               r"robocopy|tee|tee-object|touch|truncate|ln|mkdir|md|new-item|ni|remove-item|ri|"
               r"set-content|sc|add-content|clear-content|out-file|dd|patch|rsync)"
@@ -2021,11 +2025,14 @@ def _agy_bau_sperren(orte):
         + r"""(?:[\\/"'][^\s;&|]*)?[\s;&|](?:(?:.*[\s;&|("'{])?(?:%s|%s)|.*%s[^\s&>/\\"'])"""
         % (befehl, kopie, umleitung))
     # `.env.example` & Co. bleiben frei: RE2 kennt kein Lookahead, also echte Endungen.
-    geheim = (r"""(?:^|[\s;&|("'{])(?:type|cat|gc|get-content|cp|copy|copy-item|more|less|head|"""
-              r"""tail|rg|grep|findstr|sed|awk|select-string|sls)(?:\.exe)?"""
-              r"""(?:\s|\s[^;&|\r\n]*[\s/\\"'=<])(?:\.env(?:\.(?:local|development|dev|production|"""
-              r"""prod|staging|stage|testing|test|ci|secrets|secret|backup|bak|old|orig|override|"""
-              r"""live|qa|uat|preview|docker)(?:\.local)?)?|[^\s/\\"']*\.(?:key|pem))"""
+    # Suchbefehle: das erste freie Wort (Suchmuster) zaehlt nicht als Datei.
+    suche = (r"""(?:\s+(?:/[a-z]|-[^\s;&|<>]+))*\s+"""
+             r"""(?:"[^"]*"|'[^']*'|[^\s"';&|<>/-][^\s"';&|<>]*|/[^\s"';&|<>]{2,})""")
+    geheim = (r"""(?:^|[\s;&|("'{])(?:(?:type|cat|gc|get-content|cp|copy|copy-item|more|less|"""
+              r"""head|tail)(?:\.exe)?|(?:rg|grep|findstr|sed|awk|select-string|sls)(?:\.exe)?"""
+              + suche + r""")(?:\s|\s[^;&|\r\n]*[\s/\\"'=<])(?:\.env(?:\.(?:local|development|dev|"""
+              r"""production|prod|staging|stage|testing|test|ci|secrets|secret|backup|bak|old|"""
+              r"""orig|override|live|qa|uat|preview|docker)(?:\.local)?)?|[^\s/\\"']*\.(?:key|pem))"""
               r"""(?:$|[\s"';&|)<>])""")
     stash = (r"""\bgit(?:\.exe)?(?: +-[^ ;&|]+(?: +(?:"[^"]*"|'[^']*'|[^ ;&|"'-][^ ;&|]*))?)*"""
              r""" +stash(?:\s*(?:$|[;&|)"'<>\r\n])|\s+(?:-|\d?[<>]|(?:%s)\b))"""
@@ -7227,9 +7234,10 @@ def cmd_run(args):
                                                 st.st_size, st.st_mode, st.st_ino]
         agy_waechter = {"ausfaelle": len(ausfaelle), "geladen": geladen,
                         "protokoll": agy_protokoll if behalten else None}
-        # Ein Ausfall zaehlt immer, ein fehlender Ladebeleg nur mit command-Erlaubnis.
+        # Ein Ausfall zaehlt immer; fehlender Ladebeleg nur bei sonst gruenem Lauf mit Befehlen.
         if (abbruch_grund is None and not getattr(args, "erlaube_datei_schreiben", False)
-                and (ausfaelle or (not geladen and _agy_befehl_erlaubt(argv)))):
+                and (ausfaelle or (not geladen and _agy_befehl_erlaubt(argv)
+                                   and returncode == 0 and stdout.strip()))):
             waechter_grund = abbruch_grund = (
                 "agy_waechter_ausfall" if ausfaelle else "agy_waechter_nicht_messbar")
             abbruch_beleg = ausfaelle[0] if ausfaelle else "kein Ladebeleg im agy-Protokoll"
