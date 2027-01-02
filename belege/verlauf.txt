@@ -12,3 +12,8 @@
 00:46:46 cpu=99.2 frei_mb=12615 swap%=0.0 n=162 runner={'Runner.Listener.exe': (5784, 'running', 1), 'Runner.Worker.exe': (9972, 'running', 4)}
    weg (7772, 816, 'RuntimeBroker.exe', 'running', 11, 0, 6)
    weg (6216, 816, 'smartscreen.exe', 'running', 13, 0, 4)
+00:47:04 cpu=99.6 frei_mb=12645 swap%=0.0 n=158 runner={'Runner.Listener.exe': (5784, 'running', 1), 'Runner.Worker.exe': (9972, 'running', 4)}
+   weg (9820, 956, 'svchost.exe', 'running', 23, 0, 8)
+   weg (10220, 5992, 'MoUsoCoreWorker.exe', 'running', 24, 0, 10)
+   weg (8788, 1616, 'node.exe', 'running', 40, 0, 13)
+   weg (6368, 956, 'sppsvc.exe', 'running', 17, 1, 10)
