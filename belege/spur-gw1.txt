@@ -790,3 +790,5 @@
 02:34:14 7696 > tests/test_verteiler.py::test_ersetzen_achtet_auf_pfadgrenze_und_schreibweise[json]
 02:34:17 7696 < tests/test_verteiler.py::test_ersetzen_achtet_auf_pfadgrenze_und_schreibweise[json]
 02:34:17 7696 > tests/test_verteiler.py::test_blinde_papiere_liegen_im_blinden_ordner
+02:34:27 7696 < tests/test_verteiler.py::test_blinde_papiere_liegen_im_blinden_ordner
+02:34:27 7696 > tests/test_verteiler.py::test_wiederfinden_bei_neuem_papierordner[False]
