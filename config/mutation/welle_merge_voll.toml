@@ -1,0 +1,20 @@
+# verworfen (Entscheid Mini #3236, 2026-12-04): Laufzeit ueber 360-min-Job-Limit, poodle ohne Aufteilung; nur noch Hand-Start auf eigenes Risiko, endet voraussichtlich als kein_bericht.
+# poodle-1.4.0-Konfiguration, Ziel welle_merge_voll (#3399, E16 von #3236): scripts/welle_merge.py gegen die
+# 14 Testdateien der E15-Akte (docs/belege/sys-test-reno-01/mutation_ausgangswert_2026-12-02.md, Abschnitt
+# "Merge-Testauswahl"). NUR per workflow_dispatch, nicht woechentlich: E15-Schaetzung 653 min bei 23 Workern,
+# ueber dem GitHub-hosted Job-Limit 360 min; ein Lauf endet voraussichtlich als Zeile "kein_bericht".
+# Abweichungen von der E15-Form und ihre Gruende: Kopf von config/mutation/schrumpf_pruefung.toml.
+# .git wird bewusst mitkopiert (kein ".git/**" in file_copy_filters): scripts/wurzeln.py:470-480 verlangt in der
+# Arbeitskopie ein eigenes Git (sonst StandortRegisterFehler); Beleg: GitHub-Lauf 47228371770, Job welle_merge_schmal.
+[tool.poodle]
+source_folders = ["."]
+only_files = ["scripts/welle_merge.py"]
+file_copy_flags = 16704
+file_copy_filters = ["__pycache__/**", ".poodle-temp/**"]
+min_timeout = 10
+timeout_multiplier = 10
+[tool.poodle.runner_opts]
+command_line = "pytest tests/test_beispiele_w_abbau_4c.py tests/test_gl5_vortest_vorpruefung.py tests/test_kappung_marker.py tests/test_schlank_w2_landung.py tests/test_schlank_w2b.py tests/test_schlank_w2c.py tests/test_schlank_w3_landen.py tests/test_t2304_w3_beispiele.py tests/test_ticket_sitzung.py tests/test_ticket_sitzung_fremd.py tests/test_w6_doppelpr_beispiele.py tests/test_w6_einreih_fix2_beispiele.py tests/test_w6_w5_beispiele.py tests/test_welle_merge_publish_deadline.py -x -q --assert=plain -p no:cacheprovider"
+[tool.poodle.reporter_opts]
+json_report_found = true
+json_report_not_found = true

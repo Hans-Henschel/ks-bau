@@ -1,0 +1,3 @@
+scripts/hooks/tests/test_shell_write_scan.sh:26:    return m.writes_protected_shell(cmd, is_file_target=is_file_target, is_path_target=is_path_target)
+scripts/hooks/tests/test_shell_write_scan.sh:99:    return m.writes_protected_shell(cmd, is_file_target=is_seg_only, is_path_target=is_seg_only)
+scripts/hooks/tests/test_shell_write_scan.sh:117:# Fassade writes_protected_shell() == ShellWriteScan().writes() (gleiches Ergebnis)?

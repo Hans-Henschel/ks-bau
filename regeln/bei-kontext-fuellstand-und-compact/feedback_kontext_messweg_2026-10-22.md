@@ -1,0 +1,28 @@
+---
+name: kontext-messweg-claude-codex
+description: Kontext-Füllstand beider Werkzeuge aus identitätsgeprüften Token-Metadaten messen — eine Bezugsgröße, kein grüner Wert ohne Messung.
+lagen:
+  - Bei Kontext-Füllstand und Compact
+bindung: P2
+maschinell geprüft: ""
+---
+Kontext messen: `python scripts/kontext_fuellstand.py [--session-id ID] [--json] [--window N]`.
+Claude Code: `CLAUDECODE`, Kennung per Argument oder `CLAUDE_CODE_SESSION_ID`.
+Unter `~/.claude/projects/*/<ID>.jsonl` muss `sessionId` stimmen; mehrere Treffer sind mehrdeutig.
+Letzte Nutzung: Input plus Cache-Lesen plus Cache-Erstellen, ohne Output oder Summierung früherer Zeilen.
+Nutzungszeilen mit Summe 0 werden übersprungen (rückwärts zur letzten Zeile mit Summe > 0); keine gefunden → `nicht messbar` mit Ursache, Exit 2 — niemals eine grüne Null.
+In Claude gilt zuerst `get_usage`, wo es in der eigenen Sitzung verfügbar ist, auch im App-Bereich „Code“; nur sonst im reinen Terminal das Messprogramm. Bezugsgröße bleibt die Auto-Compact-Schwelle, nicht das volle Modell-Fenster; die Ausgabe nennt „% bis Auto-Compact“ und die Quelle. Ohne explizite Schwelle darf nur für dokumentierte native 1M-Modelle der Default von ungefähr 967000 Tokens geschätzt werden (Claude-Code-Doku, https://code.claude.com/docs/en/model-config, „Extended context“ und „Default auto-compact thresholds“, Abruf 2026-10-22); das ist keine Messung des wirksamen Sitzungstriggers und kann bei abweichenden Einstellungen unzutreffend sein.
+Schwelle fehlt und Modell ist unbekannt, ausgeschlossen oder fehlt: `nicht messbar: Auto-Compact-Schwelle unbekannt` mit konkreter Modell-Ursache und gemessenen Tokens, Exit 2. Keine universelle 200k-/1M-Annahme und keine stillen Ersatzwerte.
+Wert über der Schwelle (Prozent > 100): `nicht messbar: Wert über der Schwelle — Bezugsgröße prüfen`, Exit 2 — keine Entwarnung über 100 %; diese Grenze fängt eine zu kleine Schwelle.
+Schwelle mit Suffix: `200k`/`200K` = 200000, `1M` = 1000000 (Basis 1000 — Regel des Parsers im installierten Claude Code, damit eine selbst eingetippte Größe genauso gelesen wird wie von Claude Code selbst). Benannte Grenze: die Installation klemmt die eingetippte Zahl zusätzlich auf das Modell-Fenster (`min`); dieses Werkzeug kennt das Modell-Fenster nicht und bildet diese Kappung nicht nach. Grenze „über 100 %": fängt eine zu kleine Schwelle; eine zu große kann das Werkzeug nur ablehnen, wenn sie über 1 000 000 liegt (Obergrenze — dokumentierte Grenze des installierten Programms; darüber Exit 2 „nicht messbar: Schwelle über der Obergrenze (1000000)", keine stille Kappung). Zwischen Modell-Fenster und 1 000 000 bleibt die Zahl eine Angabe des Eintragenden, keine Messung des Modells.
+Quelle der Schwelle, in dieser Reihenfolge: `--window <N>` → „eingetippt“; sonst `CLAUDE_CODE_AUTO_COMPACT_WINDOW` → „aus der Umgebung“; nur wenn beide fehlen, `message.model` derselben letzten positiven Nutzungszeile gegen die abgeschlossene, doc-belegte Liste im Messprogramm prüfen und ungefähr 967000 verwenden. Klartext und JSON-`bezug_quelle` nennen bei dieser Quelle wörtlich „Schwelle geschaetzt aus Modell <id>, Quelle Claude-Code-Doku“; JSON trägt weiter `bezug` und `bezug_quelle`. Keine Modellnamen-Heuristik, Gateway-/Alias-Auflösung oder [1m]-Normalisierung. Ungültige explizite Werte bleiben Exit 2 und werden nicht durch die Schätzung ersetzt; Suffixregeln bleiben unverändert. Codex behält die Quelle „Datensatz (model_context_window)“.
+Gelesen wird rückwärts vom Dateiende (1-MB-Blöcke, Grenze 64 MB / 200 Blöcke); Zeilen vor dem Fenster werden nicht geprüft; ohne Treffer im Fenster laut "nicht messbar: keine Nutzungszeile in den letzten 64 MB".
+Codex: `CODEX_THREAD_ID`, Rollouts unter `~/.codex/sessions/`, Identität über `session_meta.payload.id` (steht am Dateikopf), gleiche Null- und Überlauf-Regeln gegen das gemeldete `model_context_window`.
+Neuester gültiger `event_msg/token_count`: `last_token_usage.total_tokens` durch positives `model_context_window`.
+Codex-Identität: die eigene Runtime-`CODEX_THREAD_ID` des Routers (native Subagents haben eigene Thread-IDs); abgeglichen wird `session_meta.payload.id`, nicht `payload.session_id`.
+Der Codex-Wert ist nicht kumulativ; Cache wird nicht abgezogen, Reasoning nicht doppelt gezählt. Er geht mit Zeitstempel direkt an den Benutzer, ohne Watcher und ohne automatische Verdichtung.
+Nie gelesen werden Prompts, Nachrichtentexte oder Zugangsdaten.
+Pi: Werkzeug `ks_fuellstand` (`.pi/extensions/ks_kontext_melder.js`), Quelle `getContextUsage` der eigenen Sitzung, Bezug Modell-Fenster (nicht die tiefer liegende Verdichtungs-Schwelle; für die Halte-Schwelle der sichere Fall). Ohne Zahl `nicht messbar` mit Ursache, kein Schätzwert: nach `/compact` bis zur nächsten Antwort, Modell-Fenster fehlt, noch keine Antwort, Wert über dem Fenster, Wert ungültig. `scripts/kontext_fuellstand.py` bleibt auf Pi „kein Harness erkannt“.
+Nie die jüngste Datei wählen; nur Identität, Token-Metadaten, Zeitstempel und im Claude-Zweig zusätzlich `message.model` derselben Nutzungszeile dekodieren, Inhalte überspringen.
+Jede Lücke oder Mehrdeutigkeit: `nicht messbar` mit Ursache, Prozent null, Exit 2, niemals Entwarnung. Einzige Ausnahme ist die oben ausdrücklich erlaubte, dokumentierte Modell-Schätzung der Claude-Auto-Compact-Schwelle, wenn beide expliziten Quellen fehlen: mit gemessenen Tokens, zulässiger Modell-ID derselben Nutzungszeile und sichtbarem Schätzungs-Quellhinweis darf daraus ein Prozentwert mit Exit 0 bestimmt werden. Dies ist keine Messung des wirksamen Sitzungstriggers; alle übrigen Identitäts-, Nutzungs-, Override- und Überlauf-Fehler bleiben Exit 2.
+Pfade sind Home-verankert; `--claude-root` und `--codex-root` isolieren Tests vom echten Home.

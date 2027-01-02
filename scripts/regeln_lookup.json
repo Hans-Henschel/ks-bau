@@ -1,0 +1,57 @@
+{
+  "stand": "2026-11-08",
+  "herkunft": "Schlüssel situationen: erzeugt von `regeln_index.py erzeugen` aus den Köpfen der Regel-Dateien, nicht von Hand ändern (SYS-REGELKARTE-01 W-RK-3); brief_memory_situationen und cluster: von Hand gepflegt (ursprünglich abgeleitet aus ks-rules-load/SKILL.md, SYS-SKILL-SKRIPT-01 W3)",
+  "brief_memory_situationen": [
+    {
+      "touch": "Knowledge-Block oder injection_registry anfasst",
+      "match": ["knowledge", "injection_registry", "injection-registry"],
+      "ziele": ["feedback_keine_pflaster_niemals_still.md"],
+      "bullet": "feedback_keine_pflaster_niemals_still.md — Knowledge-Diff-Pflicht: wörtlich ALT/NEU im Bericht"
+    },
+    {
+      "touch": "API-Anbindung / externes System",
+      "match": ["api", "extern", "provider", "endpoint"],
+      "ziele": ["feedback_recherche_first_bei_api_specs.md"],
+      "bullet": "feedback_recherche_first_bei_api_specs.md — im Regelfall Erste-Hand-Quelle statt Mirror"
+    },
+    {
+      "touch": "Atomic-Write-Code anfasst",
+      "match": ["atomic", "atomic-write", "atomic_write"],
+      "ziele": ["feedback_keine_pflaster_niemals_still.md"],
+      "bullet": "feedback_keine_pflaster_niemals_still.md — kein stiller Fallback im Schreibpfad"
+    },
+    {
+      "touch": "Skill anfasst",
+      "match": ["skill"],
+      "ziele": ["feedback_skill_edit_braucht_explizite_anweisung.md"],
+      "bullet": "feedback_skill_edit_braucht_explizite_anweisung.md — Skill-/Agent-Edit folgt h4: bei `an` ein ausdrücklicher Hans-Satz, der die Aktion benennt (Menü-Wahl reicht NICHT), bei `semi`/`aus` entscheidet das Set; nie via Bash (Out-File/sed/cp) umgehen; es gibt genau EINEN Skill-Ort, keinen Cache-Zwilling"
+    },
+    {
+      "touch": "(Immer)",
+      "immer": true,
+      "ziele": ["feedback_bugfixes_immer_delegieren.md"],
+      "bullet": "feedback_bugfixes_immer_delegieren.md — Bugfixes immer an einen Subagent delegieren, nie selbst bauen"
+    },
+    {
+      "touch": "(Immer)",
+      "immer": true,
+      "ziele": ["feedback_keine_pflaster_niemals_still.md"],
+      "bullet": "feedback_keine_pflaster_niemals_still.md — Wurzel-Fix ist Default, kein stilles Pflaster"
+    },
+    {
+      "touch": "(Immer)",
+      "immer": true,
+      "ziele": ["feedback_fallback_philosophie.md"],
+      "bullet": "feedback_fallback_philosophie.md — Fallbacks nur an Systemgrenzen, mit Wert+Quelle+Konsequenz"
+    }
+  ],
+  "cluster": [
+    {
+      "name": "Bauklassen",
+      "dateien": [
+        "BAUKLASSEN.md"
+      ],
+      "wann_volltext": "Klasse-0..4-Bau-Disziplin. Volltext bei: jedem neuen Welle-Briefing, Klassifikations-Unsicherheit, Pre-Welle-Pflicht-Frage."
+    }
+  ]
+}

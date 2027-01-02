@@ -1,0 +1,7 @@
+{
+  "@devtheops/opencode-plugin-otel": {
+    "wanted": "1.5.1",
+    "latest": "2.1.0",
+    "dependent": "1900"
+  }
+}

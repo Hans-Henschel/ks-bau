@@ -1,0 +1,18 @@
+# poodle-1.4.0-Konfiguration, Ziel welle_merge_schmal (#3399, E16 von #3236): scripts/welle_merge.py gegen die
+# schmale Auswahl der E15-Akte (docs/belege/sys-test-reno-01/mutation_ausgangswert_2026-12-02.md, Tabelle Zeile
+# "schmale Auswahl (3 Testdateien)"). Laeuft nur in .github/workflows/ks-mutation-trend.yml auf GitHub-hosted
+# Runnern (nie lokal). Abweichungen von der E15-Form und ihre Gruende: Kopf von config/mutation/schrumpf_pruefung.toml.
+# .git wird bewusst mitkopiert (kein ".git/**" in file_copy_filters): scripts/wurzeln.py:470-480 verlangt in der
+# Arbeitskopie ein eigenes Git (sonst StandortRegisterFehler); Beleg: GitHub-Lauf 47228371770, Job welle_merge_schmal.
+[tool.poodle]
+source_folders = ["."]
+only_files = ["scripts/welle_merge.py"]
+file_copy_flags = 16704
+file_copy_filters = ["__pycache__/**", ".poodle-temp/**"]
+min_timeout = 10
+timeout_multiplier = 10
+[tool.poodle.runner_opts]
+command_line = "pytest tests/test_welle_merge_publish_deadline.py tests/test_kappung_marker.py tests/test_gl5_vortest_vorpruefung.py -x -q --assert=plain -p no:cacheprovider"
+[tool.poodle.reporter_opts]
+json_report_found = true
+json_report_not_found = true

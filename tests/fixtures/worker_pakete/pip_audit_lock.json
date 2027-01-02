@@ -1,0 +1,57 @@
+{
+ "dependencies": [
+  {
+   "name": "anyio",
+   "version": "4.15.1",
+   "vulns": []
+  },
+  {
+   "name": "attrs",
+   "version": "26.1.0",
+   "vulns": []
+  },
+  {
+   "name": "certifi",
+   "version": "2026.7.22",
+   "vulns": [
+    {
+     "id": "PYSEC-2026-4320",
+     "fix_versions": [
+      "2026.10.18"
+     ],
+     "aliases": [
+      "GHSA-6q48-6c7w-9gw2"
+     ],
+     "description": "Certifi versions before 2026.10.18 include the `emSign ECC Root CA - G3` root ce..."
+    },
+    {
+     "id": "PYSEC-2026-4320",
+     "fix_versions": [
+      "2026.10.18"
+     ],
+     "aliases": [
+      "GHSA-6q48-6c7w-9gw2"
+     ],
+     "description": "Certifi versions before 2026.10.18 include the `emSign ECC Root CA - G3` root ce..."
+    }
+   ]
+  },
+  {
+   "name": "opentelemetry-api",
+   "version": "1.45.1",
+   "vulns": [
+    {
+     "id": "CVE-2026-126360",
+     "fix_versions": [
+      "1.45.2"
+     ],
+     "aliases": [
+      "GHSA-mf5v-w3w3-f6cg"
+     ],
+     "description": "## Summary  `TraceContextTextMapPropagator.extract()` in `opentelemetry-api` is ..."
+    }
+   ]
+  }
+ ],
+ "fixes": []
+}

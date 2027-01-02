@@ -1,0 +1,14 @@
+### falsegreen 0.9.2: falsegreen probe_tests.py
+No false-positive patterns found in the analyzed tests.
+### ruff 0.17.4: ruff check --no-cache --select PT,PLR2004,S101 --statistics probe_tests.py
+6	S101   	assert
+1	PLR2004	magic-value-comparison
+Found 7 errors.
+### pytest-randomly 5.1.0: cd orig; python -m pytest -q -p randomly -p no:cacheprovider ../probe_tests.py (3 Laeufe)
+6 passed in 0.07s
+6 passed in 0.10s
+6 passed in 0.12s
+### mutmut 3.10.0 (Kopie von orig/kern.py + probe_tests.py in Wegwerf-Ordner, setup.cfg paths_to_mutate=kern.py): letzte Zeile
+5/5 3 getoetet, 2 ueberlebt (Lauf 2026-12-07, Rohausgabe im Bericht, Mutanten nicht pro Test zuordenbar)
+### poodle 1.4.0 mit allen 6 Tests: found 7 von 10, nicht gefunden: z>=0, z>1, z>-1 (roh_poodle_alle_tests.json)
+### poodle 1.4.0 nur 2 faire Tests: found 5 von 10; zusaetzlich ueberlebt: lade_alles -> None (2 Mutanten), die nur der Mock-Test (ueber) toetet (roh_poodle_nur_faire_tests.json)

@@ -1,0 +1,34 @@
+Installed plugins:
+
+  > codex@openai-codex
+    Version: 1.0.4
+    Scope: user
+    Status: × disabled
+
+  > discord@claude-plugins-official
+    Version: 0.0.6
+    Scope: user
+    Status: × disabled
+
+  > private-plugin@private-market
+    Version: 0.54.0
+    Scope: user
+    Status: √ enabled
+
+  > writers-room@local-desktop-app-uploads
+    Version: 0.2.0
+    Read from: <LOCAL_MARKETPLACE>/writers-room
+    Scope: user
+    Status: × disabled
+
+Synced from claude.ai:
+
+  > example-skills@synced
+    Version: 3.1.1
+    Path: <SYNCED_PLUGIN>
+    Status: √ loaded
+
+  > example-beta@synced
+    Version: 0.1.9-beta
+    Path: <SYNCED_PLUGIN>
+    Status: √ loaded

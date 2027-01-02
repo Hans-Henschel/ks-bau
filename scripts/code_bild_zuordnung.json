@@ -1,0 +1,14 @@
+{
+  "scripts/ticket_sitzung.py": "Ticket-Sitzung",
+  "scripts/testgate_klassen.py": "Testauswahl",
+  "scripts/wurzeln.py": "Standorte",
+  "scripts/welle_merge.py": "Landung",
+  "scripts/welle_abschluss_engine.py": "Wellen-Abschluss",
+  "scripts/pfadliste.py": "Pfadlisten",
+  "scripts/docwacht_bauplan_waechter.py": "Plan-Prüfung",
+  "scripts/papier_check.py": "Papier-Prüfung",
+  "integrity_check.py": "Integritätsprüfung",
+  "scripts/graph_starter.py": "Graph-Start",
+  "scripts/graph_prototype_w_graph2.py": "Bau-Graph",
+  "scripts/kontext_fuellstand.py": "Kontext-Schwellen"
+}

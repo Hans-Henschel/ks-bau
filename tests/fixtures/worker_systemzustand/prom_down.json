@@ -1,0 +1,40 @@
+{
+ "status": "success",
+ "data": {
+  "resultType": "vector",
+  "result": [
+   {
+    "metric": {
+     "app": "otelcol",
+     "instance": "127.0.0.1:8888",
+     "job": "otelcol"
+    },
+    "value": [
+     1794691826.728,
+     "7530"
+    ]
+   },
+   {
+    "metric": {
+     "app": "prometheus",
+     "instance": "localhost:9090",
+     "job": "prometheus"
+    },
+    "value": [
+     1794691826.728,
+     "60"
+    ]
+   },
+   {
+    "metric": {
+     "instance": "localhost:9182",
+     "job": "windows"
+    },
+    "value": [
+     1794691826.728,
+     "1980"
+    ]
+   }
+  ]
+ }
+}

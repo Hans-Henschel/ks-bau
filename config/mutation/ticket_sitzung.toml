@@ -1,0 +1,20 @@
+# verworfen (Entscheid Mini #3236, 2026-12-04): Laufzeit ueber 360-min-Job-Limit, poodle ohne Aufteilung; nur noch Hand-Start auf eigenes Risiko, endet voraussichtlich als kein_bericht.
+# poodle-1.4.0-Konfiguration, Ziel ticket_sitzung (#3399, E16 von #3236): scripts/ticket_sitzung.py gegen die
+# acht tests/test_ticket_sitzung*.py der E15-Akte (docs/belege/sys-test-reno-01/mutation_ausgangswert_2026-12-02.md,
+# Abschnitt "Landen-Testauswahl"). NUR per workflow_dispatch, nicht woechentlich: E15-Schaetzung rund 55 h bei
+# 23 Workern, weit ueber dem GitHub-hosted Job-Limit 360 min; ein Lauf endet voraussichtlich als Zeile "kein_bericht".
+# Abweichungen von der E15-Form und ihre Gruende: Kopf von config/mutation/schrumpf_pruefung.toml.
+# .git wird bewusst mitkopiert (kein ".git/**" in file_copy_filters): scripts/wurzeln.py:470-480 verlangt in der
+# Arbeitskopie ein eigenes Git (sonst StandortRegisterFehler); Beleg: GitHub-Lauf 47228371770, Job welle_merge_schmal.
+[tool.poodle]
+source_folders = ["."]
+only_files = ["scripts/ticket_sitzung.py"]
+file_copy_flags = 16704
+file_copy_filters = ["__pycache__/**", ".poodle-temp/**"]
+min_timeout = 10
+timeout_multiplier = 10
+[tool.poodle.runner_opts]
+command_line = "pytest tests/test_ticket_sitzung.py tests/test_ticket_sitzung_e15_grund.py tests/test_ticket_sitzung_fremd.py tests/test_ticket_sitzung_l5.py tests/test_ticket_sitzung_nurpruefen.py tests/test_ticket_sitzung_planerkennung.py tests/test_ticket_sitzung_weg_pruefen.py tests/test_ticket_sitzung_zweig_rueckfall.py -x -q --assert=plain -p no:cacheprovider"
+[tool.poodle.reporter_opts]
+json_report_found = true
+json_report_not_found = true

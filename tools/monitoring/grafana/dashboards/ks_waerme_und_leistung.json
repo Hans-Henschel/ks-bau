@@ -1,0 +1,120 @@
+{
+  "uid": "ks-waerme-leistung",
+  "title": "KS – Wärme & Leistung",
+  "schemaVersion": 41,
+  "version": 1,
+  "timezone": "browser",
+  "refresh": "15s",
+  "graphTooltip": 1,
+  "time": {"from": "now-6h", "to": "now"},
+  "tags": ["KS", "Maschinenlast"],
+  "panels": [
+    {
+      "id": 1, "title": "Zustand (1 = liefert, 0 = aus)", "type": "stat",
+      "gridPos": {"x": 0, "y": 0, "w": 24, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [{"expr": "up{job=~\"windows|sensoren|windows_mini|sensoren_mini\"}", "legendFormat": "{{job}}", "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "none", "color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": "red", "value": null}, {"color": "green", "value": 1}]}}, "overrides": []}
+    },
+    {"id": 10, "title": "Haupt-PC", "type": "row", "collapsed": false, "gridPos": {"x": 0, "y": 4, "w": 24, "h": 1}, "panels": []},
+    {
+      "id": 11, "title": "CPU-Temperatur", "type": "timeseries",
+      "gridPos": {"x": 0, "y": 5, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [{"expr": "max by (job, instance) (ohm_cpu_celsius{job=\"sensoren\", sensor=~\"Core \\\\(Tctl/Tdie\\\\)|Core \\\\(Tctl\\\\)|Core \\\\(Tdie\\\\)|CPU Package\"}) > 0", "legendFormat": "CPU", "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "celsius"}, "overrides": []}
+    },
+    {
+      "id": 12, "title": "CPU-Leistung", "type": "timeseries",
+      "gridPos": {"x": 12, "y": 5, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [{"expr": "ohm_cpu_watts{job=\"sensoren\", sensor=~\"Package|CPU Package\"} > 0", "legendFormat": "{{sensor}}", "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "watt", "min": 0}, "overrides": []}
+    },
+    {
+      "id": 13, "title": "CPU-Takt (Mittel aller Kerne)", "type": "timeseries",
+      "gridPos": {"x": 0, "y": 13, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [{"expr": "avg(windows_cpu_core_frequency_mhz{job=\"windows\"} * rate(windows_cpu_processor_performance_total{job=\"windows\"}[1m]) / rate(windows_cpu_processor_mperf_total{job=\"windows\"}[1m]) / 100)", "legendFormat": "Takt (MHz)", "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "none", "min": 0}, "overrides": []}
+    },
+    {
+      "id": 14, "title": "CPU-Last", "type": "timeseries",
+      "gridPos": {"x": 12, "y": 13, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [{"expr": "sum(rate(windows_cpu_processor_utility_total{job=\"windows\"}[1m])) / sum(rate(windows_cpu_processor_rtc_total{job=\"windows\"}[1m]))", "legendFormat": "Last", "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "percent", "min": 0}, "overrides": []}
+    },
+    {
+      "id": 15, "title": "Grafikkarte – Temperatur", "type": "timeseries",
+      "gridPos": {"x": 0, "y": 21, "w": 8, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [{"expr": "{__name__=~\"ohm_gpu.*_celsius\", job=\"sensoren\"}", "legendFormat": "{{sensor}}", "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "celsius"}, "overrides": []}
+    },
+    {
+      "id": 16, "title": "Grafikkarte – Leistung", "type": "timeseries",
+      "gridPos": {"x": 8, "y": 21, "w": 8, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [{"expr": "{__name__=~\"ohm_gpu.*_watts\", job=\"sensoren\"}", "legendFormat": "{{sensor}}", "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "watt", "min": 0}, "overrides": []}
+    },
+    {
+      "id": 17, "title": "Lüfter (U/min)", "type": "timeseries",
+      "gridPos": {"x": 16, "y": 21, "w": 8, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [{"expr": "{__name__=~\"ohm_.*_revolutions_per_minute\", job=\"sensoren\"}", "legendFormat": "{{hardware}} {{sensor}}", "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "rotrpm", "min": 0}, "overrides": []}
+    },
+    {"id": 20, "title": "Zweiter Rechner", "type": "row", "collapsed": false, "gridPos": {"x": 0, "y": 29, "w": 24, "h": 1}, "panels": []},
+    {
+      "id": 21, "title": "CPU-Temperatur", "type": "timeseries",
+      "gridPos": {"x": 0, "y": 30, "w": 24, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [{"expr": "max by (job, instance) (ohm_cpu_celsius{job=\"sensoren_mini\", sensor=~\"Core \\\\(Tctl/Tdie\\\\)|Core \\\\(Tctl\\\\)|Core \\\\(Tdie\\\\)|CPU Package\"}) > 0", "legendFormat": "CPU", "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "celsius"}, "overrides": []}
+    },
+    {
+      "id": 23, "title": "CPU-Takt (Mittel aller Kerne)", "type": "timeseries",
+      "gridPos": {"x": 0, "y": 38, "w": 24, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [{"expr": "avg(windows_mini_cpu_core_frequency_mhz{job=\"windows_mini\"} * rate(windows_mini_cpu_processor_performance_total{job=\"windows_mini\"}[1m]) / rate(windows_mini_cpu_processor_mperf_total{job=\"windows_mini\"}[1m]) / 100)", "legendFormat": "Takt (MHz)", "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "none", "min": 0}, "overrides": []}
+    },
+    {
+      "id": 22, "title": "CPU-Leistung", "type": "timeseries",
+      "gridPos": {"x": 0, "y": 46, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [{"expr": "ohm_cpu_watts{job=\"sensoren_mini\", sensor=~\"Package|CPU Package\"} > 0", "legendFormat": "{{sensor}}", "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "watt", "min": 0}, "overrides": []}
+    },
+    {
+      "id": 24, "title": "CPU-Last", "type": "timeseries",
+      "gridPos": {"x": 12, "y": 46, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [{"expr": "sum(rate(windows_mini_cpu_processor_utility_total{job=\"windows_mini\"}[1m])) / sum(rate(windows_mini_cpu_processor_rtc_total{job=\"windows_mini\"}[1m]))", "legendFormat": "Last", "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "percent", "min": 0}, "overrides": []}
+    },
+    {
+      "id": 25, "title": "Grafikkarte – Temperatur", "type": "timeseries",
+      "gridPos": {"x": 0, "y": 54, "w": 8, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [{"expr": "{__name__=~\"ohm_gpu.*_celsius\", job=\"sensoren_mini\"}", "legendFormat": "{{sensor}}", "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "celsius"}, "overrides": []}
+    },
+    {
+      "id": 26, "title": "Grafikkarte – Leistung", "type": "timeseries",
+      "gridPos": {"x": 8, "y": 54, "w": 8, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [{"expr": "{__name__=~\"ohm_gpu.*_watts\", job=\"sensoren_mini\"}", "legendFormat": "{{sensor}}", "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "watt", "min": 0}, "overrides": []}
+    },
+    {
+      "id": 27, "title": "Lüfter (U/min)", "type": "timeseries",
+      "gridPos": {"x": 16, "y": 54, "w": 8, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [{"expr": "{__name__=~\"ohm_.*_revolutions_per_minute\", job=\"sensoren_mini\"}", "legendFormat": "{{hardware}} {{sensor}}", "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "rotrpm", "min": 0}, "overrides": []}
+    }
+  ]
+}

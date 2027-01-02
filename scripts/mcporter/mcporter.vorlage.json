@@ -1,0 +1,20 @@
+{
+  "imports": [],
+  "mcpServers": {
+    "notion": {
+      "baseUrl": "https://mcp.notion.com/mcp"
+    },
+    "magnific": {
+      "baseUrl": "https://mcp.magnific.com"
+    },
+    "klingai": {
+      "baseUrl": "https://kling.ai/mcp"
+    },
+    "fal-ai": {
+      "baseUrl": "https://mcp.fal.ai/mcp",
+      "headers": {
+        "Authorization": "Key ${FAL_KEY}"
+      }
+    }
+  }
+}

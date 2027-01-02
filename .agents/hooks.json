@@ -1,0 +1,47 @@
+{
+  "ks-steuer-sitzung": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python ../scripts/hooks/agy_lifecycle_adapter.py --event session-start",
+        "timeout": 15
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python ../scripts/hooks/agy_lifecycle_adapter.py --event pre-invocation",
+        "timeout": 20
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "run_command|write_file|edit_file|read_file|write_to_file|replace_file_content|multi_replace_file_content|sed_file|view_file|notebook_edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python ../scripts/hooks/agy_gate_adapter.py",
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "matcher": "invoke_subagent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python ../scripts/hooks/helferstart_erinnerung.py --werkzeug antigravity",
+            "timeout": 600
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python ../scripts/hooks/agy_stop_adapter.py",
+        "timeout": 30
+      }
+    ]
+  }
+}

@@ -1,0 +1,877 @@
+{
+  "uid": "ks-last-tor",
+  "title": "KS – Last & Tor",
+  "schemaVersion": 41,
+  "version": 1,
+  "timezone": "browser",
+  "refresh": "15s",
+  "time": {"from": "now-6h", "to": "now"},
+  "tags": ["KS", "Maschinenlast"],
+  "templating": {"list": [{"name": "set", "label": "Set", "type": "query", "datasource": {"type": "prometheus", "uid": "ks-prometheus"}, "query": "label_values(ks:set_bekannt, set)", "definition": "label_values(ks:set_bekannt, set)", "refresh": 2, "multi": true, "includeAll": true, "allValue": ".+", "sort": 3, "current": {"selected": true, "text": ["All"], "value": ["$__all"]}, "options": []}]},
+  "panels": [
+    {
+      "id": 1, "title": "Rechenkraft je Gruppe (Kerne)", "type": "timeseries",
+      "gridPos": {"x": 0, "y": 0, "w": 12, "h": 9},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [{"expr": "ks:gruppe_cpu_kerne", "legendFormat": "{{gruppe}}", "refId": "A"}],
+       "fieldConfig": {"defaults": {"unit": "none", "min": 0, "max": 24, "custom": {"stacking": {"mode": "normal", "group": "A"}, "fillOpacity": 45}}, "overrides": [{"matcher": {"id": "byName", "options": "git_shell"}, "properties": [{"id": "displayName", "value": "Git/Shell"}]}, {"matcher": {"id": "byName", "options": "windows_system"}, "properties": [{"id": "displayName", "value": "Windows-System"}, {"id": "color", "value": {"mode": "fixed", "fixedColor": "#EAB839"}}]}, {"matcher": {"id": "byName", "options": "browser_apps"}, "properties": [{"id": "displayName", "value": "Browser & App-Oberflächen"}, {"id": "color", "value": {"mode": "fixed", "fixedColor": "#5794F2"}}]}, {"matcher": {"id": "byName", "options": "monitoring"}, "properties": [{"id": "displayName", "value": "Monitoring (Messung selbst)"}, {"id": "color", "value": {"mode": "fixed", "fixedColor": "#B877D9"}}]}, {"matcher": {"id": "byName", "options": "rest"}, "properties": [{"id": "displayName", "value": "Rest"}, {"id": "color", "value": {"mode": "fixed", "fixedColor": "#808080"}}]}]},
+      "options": {"tooltip": {"mode": "multi"}, "legend": {"displayMode": "list", "placement": "bottom"}}
+    },
+    {
+      "id": 2, "title": "Arbeitsspeicher je Gruppe", "type": "timeseries",
+      "gridPos": {"x": 12, "y": 0, "w": 12, "h": 9},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [{"expr": "ks:gruppe_ram_bytes", "legendFormat": "{{gruppe}}", "refId": "A"}],
+       "fieldConfig": {"defaults": {"unit": "bytes", "min": 0, "custom": {"stacking": {"mode": "normal", "group": "A"}, "fillOpacity": 45}}, "overrides": [{"matcher": {"id": "byName", "options": "git_shell"}, "properties": [{"id": "displayName", "value": "Git/Shell"}]}, {"matcher": {"id": "byName", "options": "windows_system"}, "properties": [{"id": "displayName", "value": "Windows-System"}, {"id": "color", "value": {"mode": "fixed", "fixedColor": "#EAB839"}}]}, {"matcher": {"id": "byName", "options": "browser_apps"}, "properties": [{"id": "displayName", "value": "Browser & App-Oberflächen"}, {"id": "color", "value": {"mode": "fixed", "fixedColor": "#5794F2"}}]}, {"matcher": {"id": "byName", "options": "monitoring"}, "properties": [{"id": "displayName", "value": "Monitoring (Messung selbst)"}, {"id": "color", "value": {"mode": "fixed", "fixedColor": "#B877D9"}}]}, {"matcher": {"id": "byName", "options": "rest"}, "properties": [{"id": "displayName", "value": "Rest"}, {"id": "color", "value": {"mode": "fixed", "fixedColor": "#808080"}}]}]}
+    },
+    {
+      "id": 3, "title": "Anzahl Programme je Gruppe", "type": "timeseries",
+      "gridPos": {"x": 0, "y": 9, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [{"expr": "ks:gruppe_anzahl", "legendFormat": "{{gruppe}}", "refId": "A"}],
+       "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": [{"matcher": {"id": "byName", "options": "git_shell"}, "properties": [{"id": "displayName", "value": "Git/Shell"}]}, {"matcher": {"id": "byName", "options": "windows_system"}, "properties": [{"id": "displayName", "value": "Windows-System"}, {"id": "color", "value": {"mode": "fixed", "fixedColor": "#EAB839"}}]}, {"matcher": {"id": "byName", "options": "browser_apps"}, "properties": [{"id": "displayName", "value": "Browser & App-Oberflächen"}, {"id": "color", "value": {"mode": "fixed", "fixedColor": "#5794F2"}}]}, {"matcher": {"id": "byName", "options": "monitoring"}, "properties": [{"id": "displayName", "value": "Monitoring (Messung selbst)"}, {"id": "color", "value": {"mode": "fixed", "fixedColor": "#B877D9"}}]}, {"matcher": {"id": "byName", "options": "rest"}, "properties": [{"id": "displayName", "value": "Rest"}, {"id": "color", "value": {"mode": "fixed", "fixedColor": "#808080"}}]}]}
+    },
+    {
+      "id": 4, "title": "Tests/Python nach Rolle", "type": "timeseries",
+      "gridPos": {"x": 12, "y": 9, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [{"expr": "ks:python_rolle_anzahl", "legendFormat": "{{rolle}}", "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []}
+    },
+    {
+      "id": 5, "title": "Freier Arbeitsspeicher", "type": "timeseries",
+      "gridPos": {"x": 0, "y": 17, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [{"expr": "windows_memory_available_bytes", "legendFormat": "frei", "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "bytes", "min": 0}, "overrides": []}
+    },
+    {
+      "id": 6, "title": "Datenträger C:, D: und G: – frei", "type": "timeseries",
+      "gridPos": {"x": 12, "y": 17, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [{"expr": "windows_logical_disk_free_bytes{volume=~\"[CDG]:\"}", "legendFormat": "{{volume}}", "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "bytes", "min": 0}, "overrides": []}
+    },
+    {
+      "id": 7, "title": "Top 10 Programme jetzt – Rechenkraft", "type": "table",
+      "gridPos": {"x": 0, "y": 25, "w": 24, "h": 9},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [{"expr": "topk(10, sum by (process) (rate(windows_process_cpu_time_total{process!=\"Idle\"}[1m])))", "format": "table", "instant": true, "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "none"}, "overrides": []}
+    },
+    {
+      "id": 9, "title": "Python nach Skript (Top 10) – Rechenkraft", "type": "timeseries",
+      "gridPos": {"x": 0, "y": 34, "w": 12, "h": 9},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [{"expr": "topk(10, ks:python_skript_cpu_kerne)", "legendFormat": "{{ks_skript}}", "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "none", "min": 0, "max": 24}, "overrides": []}
+    },
+    {
+      "id": 10, "title": "Python nach Skript (Top 10) – Arbeitsspeicher", "type": "timeseries",
+      "gridPos": {"x": 12, "y": 34, "w": 12, "h": 9},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [{"expr": "topk(10, ks:python_skript_ram_bytes)", "legendFormat": "{{ks_skript}}", "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "bytes", "min": 0}, "overrides": []}
+    },
+    {"id": 70, "title": "Phase je Set — jetzt und aktiv", "type": "row", "collapsed": false, "gridPos": {"x": 0, "y": 43, "w": 24, "h": 1}, "panels": []},
+    {"id": 72, "title": "Phase jetzt (je Set)", "type": "table", "description": "Phase aus der Speicher-Messung der Werkzeuge (ks_ram_bytes, 15-s-Takt): ein Werkzeug zählt als aktiv, wenn sein Speicher größer 0 ist und die Messung jünger als 120 s ist (Aktiv-Fenster 120 s). Höchste Phase gewinnt (Landen vor Bauen vor Prüfen/Audit vor Modell-Lauf vor Graph-Rahmen). Gruppengrenze 3600 s: Sets mit letzter Aktivität unter 1 h stehen in Zeile A, ab 1 h in der Zeile „Ruhend“. Prüfen und Audit sind eine Spur; Plan ist nicht messbar. 9 = Nicht gemessen: Set ist bekannt (Wartet- oder CI-Signal), hat aber keine Speicher-Messung.", "gridPos": {"x": 0, "y": 44, "w": 10, "h": 12}, "datasource": {"type": "prometheus", "uid": "ks-prometheus"}, "targets": [{"expr": "ks:set_phase_jetzt{set=~\"$set\"}", "format": "table", "instant": true, "refId": "A"}, {"expr": "ks:set_inaktiv_sekunden{set=~\"$set\"}", "format": "table", "instant": true, "refId": "B"}], "transformations": [{"id": "joinByField", "options": {"byField": "set", "mode": "outer"}}, {"id": "organize", "options": {"excludeByName": {"Time": true, "Time 1": true, "Time 2": true, "__name__": true, "__name__ 1": true, "__name__ 2": true}, "renameByName": {"set": "Set", "Value #A": "Phase", "Value #B": "still seit"}, "indexByName": {"Set": 0, "Phase": 1, "still seit": 2}}}], "fieldConfig": {"defaults": {}, "overrides": [{"matcher": {"id": "byName", "options": "Phase"}, "properties": [{"id": "mappings", "value": [{"type": "value", "options": {"0": {"text": "Ruhend", "color": "#808080"}, "1": {"text": "Graph-Rahmen", "color": "#5794F2"}, "2": {"text": "Modell-Lauf", "color": "#B877D9"}, "3": {"text": "Prüfen/Audit", "color": "#EAB839"}, "4": {"text": "Bauen", "color": "#FF9830"}, "5": {"text": "Landen", "color": "#73BF69"}, "9": {"text": "Nicht gemessen", "color": "#CCCCDC"}}}]}, {"id": "custom.cellOptions", "value": {"type": "color-background"}}]}, {"matcher": {"id": "byName", "options": "still seit"}, "properties": [{"id": "unit", "value": "s"}, {"id": "noValue", "value": "Nicht gemessen"}]}]}, "options": {"sortBy": [{"displayName": "Phase", "desc": true}], "showHeader": true}},
+    {"id": 71, "title": "Verlauf (aktiv, letzte Stunde)", "type": "state-timeline", "description": "Phase aus der Speicher-Messung der Werkzeuge (ks_ram_bytes, 15-s-Takt): ein Werkzeug zählt als aktiv, wenn sein Speicher größer 0 ist und die Messung jünger als 120 s ist (Aktiv-Fenster 120 s). Höchste Phase gewinnt (Landen vor Bauen vor Prüfen/Audit vor Modell-Lauf vor Graph-Rahmen). Gruppengrenze 3600 s: Sets mit letzter Aktivität unter 1 h stehen in Zeile A, ab 1 h in der Zeile „Ruhend“. Prüfen und Audit sind eine Spur; Plan ist nicht messbar.", "gridPos": {"x": 10, "y": 44, "w": 14, "h": 12}, "datasource": {"type": "prometheus", "uid": "ks-prometheus"}, "targets": [{"expr": "ks:set_phase_code{set=~\"$set\"} and on(set) (ks:set_inaktiv_sekunden < 3600)", "legendFormat": "{{set}}", "refId": "A"}], "fieldConfig": {"defaults": {"mappings": [{"type": "value", "options": {"0": {"text": "Ruhend", "color": "#808080"}, "1": {"text": "Graph-Rahmen", "color": "#5794F2"}, "2": {"text": "Modell-Lauf", "color": "#B877D9"}, "3": {"text": "Prüfen/Audit", "color": "#EAB839"}, "4": {"text": "Bauen", "color": "#FF9830"}, "5": {"text": "Landen", "color": "#73BF69"}}}], "color": {"mode": "thresholds"}}, "overrides": []}, "options": {"mergeValues": false, "showValue": "auto", "alignValue": "center", "rowHeight": 0.9}},
+    {"id": 73, "title": "Wartet auf Hans", "type": "stat", "description": "Anzahl offener Tickets mit der Marke wartet-auf-hans (alle Sets, ohne Set-Filter). 0, wenn die Quelle schreibt und keiner wartet; keine Zahl, wenn die Quelle fehlt.", "gridPos": {"x": 0, "y": 56, "w": 12, "h": 4}, "datasource": {"type": "prometheus", "uid": "ks-prometheus"}, "targets": [{"expr": "count(ks_set_wartet_auf_hans == 1) or (0 * ks_set_extern_stand_zeitpunkt_sekunden)", "refId": "A"}], "fieldConfig": {"defaults": {"unit": "none", "noValue": "Quelle fehlt"}, "overrides": []}},
+    {"id": 74, "title": "Stand der Wartet-Anzeige", "type": "stat", "description": "Alter der letzten erfolgreichen GitHub-Abfrage in Sekunden (alle Sets, ohne Set-Filter). Gelb ab 300 s, rot und „veraltet“ über 600 s.", "gridPos": {"x": 12, "y": 56, "w": 12, "h": 4}, "datasource": {"type": "prometheus", "uid": "ks-prometheus"}, "targets": [{"expr": "time() - ks_set_extern_stand_zeitpunkt_sekunden", "refId": "A"}], "fieldConfig": {"defaults": {"unit": "s", "noValue": "Quelle fehlt", "color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "yellow", "value": 300}, {"color": "red", "value": 600.001}]}, "mappings": [{"type": "range", "options": {"from": 600.001, "to": 1000000000000.0, "result": {"text": "veraltet", "color": "red"}}}]}, "overrides": []}},
+    {"id": 77, "title": "Wartet auf Hans", "type": "row", "collapsed": true, "gridPos": {"x": 0, "y": 60, "w": 24, "h": 1}, "panels": [{"id": 75, "title": "Wartet auf Hans (je Set)", "type": "state-timeline", "description": "1 = offenes Ticket des Sets trägt die Marke wartet-auf-hans (GitHub-Abfrage alle 120 s, bis 255 s verspätet).", "gridPos": {"x": 0, "y": 61, "w": 24, "h": 34}, "datasource": {"type": "prometheus", "uid": "ks-prometheus"}, "targets": [{"expr": "ks_set_wartet_auf_hans{set=~\"$set\"}", "legendFormat": "{{set}}", "refId": "A"}], "fieldConfig": {"defaults": {"mappings": [{"type": "value", "options": {"1": {"text": "Wartet", "color": "#E02F44"}}}], "color": {"mode": "thresholds"}}, "overrides": []}, "options": {"mergeValues": false, "showValue": "auto", "alignValue": "center", "rowHeight": 0.9}}, {"id": 76, "title": "CI läuft", "type": "state-timeline", "description": "1 = ein CI-Lauf auf dem Zweig ticket/<nr>-… ist queued, in_progress oder waiting; Läufe der Merge-Warteschlange und von main zählen nicht.", "gridPos": {"x": 0, "y": 95, "w": 24, "h": 12}, "datasource": {"type": "prometheus", "uid": "ks-prometheus"}, "targets": [{"expr": "ks_set_ci_laeuft{set=~\"$set\"}", "legendFormat": "{{set}}", "refId": "A"}], "fieldConfig": {"defaults": {"mappings": [{"type": "value", "options": {"1": {"text": "CI läuft", "color": "#5794F2"}}}], "color": {"mode": "thresholds"}}, "overrides": []}, "options": {"mergeValues": false, "showValue": "auto", "alignValue": "center", "rowHeight": 0.9}}]},
+    {"id": 79, "title": "Ruhend", "type": "row", "collapsed": true, "gridPos": {"x": 0, "y": 61, "w": 24, "h": 1}, "panels": [{"id": 78, "title": "Ruhend (Set seit mindestens 1 h still)", "type": "state-timeline", "description": "Phase aus der Speicher-Messung der Werkzeuge (ks_ram_bytes, 15-s-Takt): ein Werkzeug zählt als aktiv, wenn sein Speicher größer 0 ist und die Messung jünger als 120 s ist (Aktiv-Fenster 120 s). Höchste Phase gewinnt (Landen vor Bauen vor Prüfen/Audit vor Modell-Lauf vor Graph-Rahmen). Gruppengrenze 3600 s: Sets mit letzter Aktivität unter 1 h stehen in Zeile A, ab 1 h in der Zeile „Ruhend“. Prüfen und Audit sind eine Spur; Plan ist nicht messbar.", "gridPos": {"x": 0, "y": 62, "w": 24, "h": 40}, "datasource": {"type": "prometheus", "uid": "ks-prometheus"}, "targets": [{"expr": "ks:set_phase_code{set=~\"$set\"} and on(set) (ks:set_inaktiv_sekunden >= 3600)", "legendFormat": "{{set}}", "refId": "A"}], "fieldConfig": {"defaults": {"mappings": [{"type": "value", "options": {"0": {"text": "Ruhend", "color": "#808080"}, "1": {"text": "Graph-Rahmen", "color": "#5794F2"}, "2": {"text": "Modell-Lauf", "color": "#B877D9"}, "3": {"text": "Prüfen/Audit", "color": "#EAB839"}, "4": {"text": "Bauen", "color": "#FF9830"}, "5": {"text": "Landen", "color": "#73BF69"}}}], "color": {"mode": "thresholds"}}, "overrides": []}, "options": {"mergeValues": false, "showValue": "auto", "alignValue": "center", "rowHeight": 0.9}}]},
+    {
+      "id": 18, "title": "Lastsicht – Engpässe, Prozessstarts", "type": "row", "collapsed": false,
+      "gridPos": {"x": 0, "y": 62, "w": 24, "h": 1}, "panels": []
+    },
+    {
+      "id": 21, "title": "CPU je logischem Kern (1m-Rate, 15 s Abtastung)", "type": "timeseries",
+      "gridPos": {"x": 0, "y": 63, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [{"expr": "ks:cpu_kern_auslastung", "legendFormat": "Kern {{core}}", "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "percentunit", "min": 0, "max": 1}, "overrides": []},
+      "options": {"tooltip": {"mode": "multi"}, "legend": {"displayMode": "list", "placement": "bottom", "showLegend": false}}
+    },
+    {
+      "id": 22, "title": "Warteschlangen: Prozessor und Datenträger C:/D:/G: (Momentwert je Abtastung)", "type": "timeseries",
+      "description": "Momentwerte im 15-s-Takt; keine Tor-Wartezeit und nicht je Testprozess.",
+      "gridPos": {"x": 12, "y": 63, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [
+        {"expr": "windows_system_processor_queue_length", "legendFormat": "Prozessor", "refId": "A"},
+        {"expr": "windows_logical_disk_requests_queued{volume=~\"[CDG]:\"}", "legendFormat": "Datenträger {{volume}}", "refId": "B"}
+      ],
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []}
+    },
+    {
+      "id": 23, "title": "Datenträger C:/D:/G: – mittlere Latenz je Zugriff (1m)", "type": "timeseries",
+      "description": "Quotient zweier Zähler über 1 Minute: Mittelwert, kein Quantil; nicht je Testprozess.",
+      "gridPos": {"x": 0, "y": 71, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [
+        {"expr": "ks:datentraeger_lese_latenz_sekunden", "legendFormat": "lesen {{volume}}", "refId": "A"},
+        {"expr": "ks:datentraeger_schreib_latenz_sekunden", "legendFormat": "schreiben {{volume}}", "refId": "B"}
+      ],
+      "fieldConfig": {"defaults": {"unit": "s", "min": 0}, "overrides": []}
+    },
+    {
+      "id": 24, "title": "Speicher: Auslagerung von Datenträger und alle Page Faults (je s, 1m)", "type": "timeseries",
+      "description": "Swap-Seiten-Lesevorgänge = systemweiter Hinweis auf datenträgergestützte Auslagerung. Page Faults enthalten auch weiche Faults – nicht als Auslagerung lesen.",
+      "gridPos": {"x": 12, "y": 71, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [
+        {"expr": "rate(windows_memory_swap_page_reads_total[1m])", "legendFormat": "Swap-Lesevorgänge/s", "refId": "A"},
+        {"expr": "rate(windows_memory_page_faults_total[1m])", "legendFormat": "Page Faults/s (inkl. weiche)", "refId": "B"}
+      ],
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []}
+    },
+    {
+      "id": 25, "title": "Virenschutz, Rest und Tests-Python (Kerne, 1m)", "type": "timeseries",
+      "description": "Gruppen aus ks:gruppe_cpu_kerne. Nicht zugeordnete CPU bleibt in „rest“ und wird nicht Python zugeschlagen.",
+      "gridPos": {"x": 0, "y": 79, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [{"expr": "ks:gruppe_cpu_kerne{gruppe=~\"virenschutz|rest|tests_python\"}", "legendFormat": "{{gruppe}}", "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "none", "min": 0}, "overrides": []}
+    },
+    {
+      "id": 26, "title": "Prozessstarts je Stunde nach Art und Ergebnis (instrumentierte KS-Stellen)", "type": "timeseries",
+      "description": "Quelle: ks_last_<set>.prom aus scripts/lastsicht.py. Zählt jeden Start, auch kurzlebige zwischen zwei Abtastungen. Nicht instrumentierte Starts fehlen – fehlende Reihe heißt nicht erfasst, nicht 0.",
+      "gridPos": {"x": 12, "y": 79, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [{"expr": "sum by (art, ergebnis) (increase(ks_prozessstart_total[1h]))", "legendFormat": "{{art}} {{ergebnis}}", "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0, "custom": {"drawStyle": "bars", "barAlignment": 0, "fillOpacity": 80, "stacking": {"mode": "normal", "group": "A"}}}, "overrides": []},
+      "options": {"tooltip": {"mode": "multi"}, "legend": {"displayMode": "list", "placement": "bottom"}}
+    },
+    {
+      "id": 27, "title": "Mittlere Startspanne je Art (Aufruf bis Handle, je Stunde)", "type": "timeseries",
+      "description": "Alle instrumentierten Stellen (Popen- und run-Stellen über die Popen-Fabrik) messen die Startspanne: Aufruf bis Rückkehr mit Handle oder Startfehler. Sie ist weder Prozesslaufzeit noch Bereitschaft. Nicht instrumentierte Starts fehlen (Panel „Abdeckung unbekannt“).",
+      "gridPos": {"x": 0, "y": 87, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [{"expr": "(sum by (art) (increase(ks_prozessstart_startspanne_sekunden_summe_total[1h])) / sum by (art) (increase(ks_prozessstart_startspanne_anzahl_total[1h]))) unless (sum by (art) (increase(ks_prozessstart_startspanne_anzahl_total[1h])) == 0)", "legendFormat": "{{art}}", "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "s", "min": 0}, "overrides": []}
+    },
+    {
+      "id": 28, "title": "Mittlere Laufzeit je Art (run-Stellen: Handle bis Prozessende, je Stunde)", "type": "timeseries",
+      "description": "Getrennt von der Startspanne gemessen (communicate/wait). Popen-Stellen, deren Aufrufer selbst wartet, haben hier keinen Wert – fehlend heißt nicht gemessen, nicht 0.",
+      "gridPos": {"x": 12, "y": 87, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [{"expr": "(sum by (art) (increase(ks_prozessstart_laufzeit_sekunden_summe_total[1h])) / sum by (art) (increase(ks_prozessstart_laufzeit_anzahl_total[1h]))) unless (sum by (art) (increase(ks_prozessstart_laufzeit_anzahl_total[1h])) == 0)", "legendFormat": "{{art}}", "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "s", "min": 0}, "overrides": []}
+    },
+    {
+      "id": 29, "title": "Abdeckung unbekannt: nicht instrumentierte Starts", "type": "text",
+      "gridPos": {"x": 0, "y": 95, "w": 24, "h": 4},
+      "options": {"mode": "markdown", "content": "**Nicht erfasst – unbekannt, nie 0.** Ohne Zählstelle bleiben: Werkzeug-Kinder der Modell-CLIs (claude/opencode/codex), Worker-OS-Start und Worker-PID (execnet intern), verschachtelte pytest-Kinder in Tests, Prozesse außerhalb von KS. Kein OS-Vollscan, keine Paketmetadaten- oder Prozessprobe je Abtastung."}
+    },
+    {
+      "id": 30, "title": "Instrumentierter CI-Testbaum – Kerne (Untergrenze)", "type": "timeseries",
+      "description": "Je Runner zuerst Einzelrate über 60 s, dann User/Kernel summieren; kein Prozessinfo-Join. Fehlende Werte sind unbekannt. Keine Addition zur Python-Prozesssicht oder Gruppensumme. Generationwechsel im Ratefenster oder aktive Messung älter als 30 s: keine Kurve. Erste einzelne Probe hat keine Rate.",
+      "gridPos": {"x": 0, "y": 99, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [{"expr": "ks:testbaum_cpu_kerne unless on (job, instance, ursprung, runner) ((ks_testbaum_aktiv == 1) and on (job, instance, ursprung, runner) (time() - ks_testbaum_erfasst_zeitpunkt_seconds > 30))", "legendFormat": "{{instance}} {{runner}} – unvollständig", "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "none", "min": 0}, "overrides": []}
+    },
+    {
+      "id": 31, "title": "CI-Testbaum – letzte exakte CPU-Summe je Kanal", "type": "timeseries",
+      "description": "CPU-s der zugeordneten Mitglieder, nicht Kerne. Persistiert über Lauf-Enden. Bei Gap oder aktiven Resten Untergrenze; ruhender Stand ist keine Bestätigung eines aktuellen Laufs.",
+      "gridPos": {"x": 12, "y": 99, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [{"expr": "sum by (job, instance, ursprung, runner) (ks_testbaum_cpu_seconds_total)", "legendFormat": "{{instance}} {{runner}} CPU-s", "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "s", "min": 0}, "overrides": []}
+    },
+    {
+      "id": 32, "title": "CI-Testbaum – zuletzt veröffentlichter Erfassungsstand", "type": "table",
+      "description": "Vollständigkeit 0 = unvollständig, nicht 0 Last. Aktiv 0 = Root-Beobachtung beendet, nicht Baum leer. WMI/Breakaway ungeprüft; daher derzeit unvollständig. Aktive Messung nach 30 s veraltet. Fehlende Kanäle, Generationwechsel und Exporterfehler verhindern Gesamtaussage. Kein bestätigter aktueller Laufstatus aus alter ruhender Datei.",
+      "gridPos": {"x": 0, "y": 107, "w": 24, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [
+        {"expr": "ks_testbaum_erfasst_zeitpunkt_seconds", "format": "table", "instant": true, "refId": "A"},
+        {"expr": "ks_testbaum_generation_zeitpunkt_seconds", "format": "table", "instant": true, "refId": "B"},
+        {"expr": "ks_testbaum_aktiv", "format": "table", "instant": true, "refId": "C"},
+        {"expr": "ks_testbaum_erfassung_vollstaendig", "format": "table", "instant": true, "refId": "D"}
+      ],
+      "fieldConfig": {"defaults": {}, "overrides": []}
+    },
+    {"id": 40, "title": "Startkoordination (W7) – Warteschlange", "type": "row", "collapsed": false, "gridPos": {"x": 0, "y": 115, "w": 24, "h": 1}, "panels": []},
+    {"id": 41, "title": "Wartende Starts", "type": "timeseries", "description": "Rangfolge: Helfer 2, Landen 3, Prüfläufe 4, Bau/Modell-CLI 5, Tests 6; alle warten ab 80 % Last nach Einlass (Hans 2026-11-24), Beobachtung nur Rückfall. Grenze: ohne laufenden Teilnehmer steht der zuletzt geschriebene Stand.", "gridPos": {"x": 0, "y": 116, "w": 8, "h": 8}, "datasource": {"type": "prometheus", "uid": "ks-prometheus"}, "targets": [{"expr": "sum(ks_start_wartend)", "legendFormat": "wartend", "refId": "A"}, {"expr": "sum(ks_start_eingelassen)", "legendFormat": "eingelassen (Halter)", "refId": "B"}], "fieldConfig": {"defaults": {"unit": "none", "min": 0, "decimals": 0}, "overrides": []}},
+    {"id": 42, "title": "Alter des ältesten Wartenden", "type": "timeseries", "description": "Rangfolge: Helfer 2, Landen 3, Prüfläufe 4, Bau/Modell-CLI 5, Tests 6; alle warten ab 80 % Last nach Einlass (Hans 2026-11-24), Beobachtung nur Rückfall. Grenze: ohne laufenden Teilnehmer steht der zuletzt geschriebene Stand.", "gridPos": {"x": 8, "y": 116, "w": 8, "h": 8}, "datasource": {"type": "prometheus", "uid": "ks-prometheus"}, "targets": [{"expr": "max by (stelle) (ks_start_aeltester_wartender_sekunden)", "legendFormat": "{{stelle}}", "refId": "A"}], "fieldConfig": {"defaults": {"unit": "s", "min": 0}, "overrides": []}},
+    {"id": 43, "title": "Wer wartet", "type": "table", "description": "Rangfolge: Helfer 2, Landen 3, Prüfläufe 4, Bau/Modell-CLI 5, Tests 6; alle warten ab 80 % Last nach Einlass (Hans 2026-11-24), Beobachtung nur Rückfall. Grenze: ohne laufenden Teilnehmer steht der zuletzt geschriebene Stand.", "gridPos": {"x": 16, "y": 116, "w": 8, "h": 8}, "datasource": {"type": "prometheus", "uid": "ks-prometheus"}, "targets": [{"expr": "ks_start_wartend > 0", "format": "table", "instant": true, "refId": "A"}, {"expr": "ks_start_aeltester_wartender_sekunden > 0", "format": "table", "instant": true, "refId": "B"}], "transformations": [{"id": "joinByField", "options": {"byField": "stelle", "mode": "outerTabular"}}, {"id": "organize", "options": {"excludeByName": {"Time": true, "Time 1": true, "Time 2": true, "__name__": true, "__name__ 1": true, "__name__ 2": true, "job": true, "job 1": true, "job 2": true, "instance": true, "instance 1": true, "instance 2": true}, "renameByName": {"Value #A": "wartend", "Value #B": "ältester (s)", "set": "Set", "stelle": "Stelle", "runner": "Runner"}}}], "fieldConfig": {"defaults": {}, "overrides": []}},
+    {"id": 44, "title": "Einlässe je Stunde nach Grund und Vorrang gesamt", "type": "timeseries", "description": "Gründe je Stunde: beobachtung, frei, messung_unbekannt, aus, fehler. Ohne wecker und engine im GL-47-Mischbetrieb: alte Ordner exportieren diese Zähler nach der Umbuchung als 0; increase würde beim Wechsel erfundene Einlässe zählen. Wieder aufnehmen, wenn der Zähl-Aufruf in 11p keinen Ordner ohne CODE_STAND mehr nennt. Vorrang gesamt je Stelle separat aus ks_start_rang.prom, nur auf Hans' Wort. Rangfolge: Helfer 2, Landen 3, Prüfläufe 4, Bau/Modell-CLI 5, Tests 6; alle warten ab 80 % Last nach Einlass (Hans 2026-11-24). Ohne laufenden Teilnehmer steht der zuletzt geschriebene Stand.", "gridPos": {"x": 0, "y": 124, "w": 16, "h": 8}, "datasource": {"type": "prometheus", "uid": "ks-prometheus"}, "targets": [{"expr": "sum by (grund) (increase(ks_start_einlass_total{stelle!~\"wecker|engine\"}[1h]))", "legendFormat": "{{grund}}", "refId": "A"}, {"expr": "sum by (stelle) (ks_start_vorrang_total)", "legendFormat": "Vorrang gesamt {{stelle}}", "refId": "B"}], "fieldConfig": {"defaults": {"unit": "none", "min": 0}, "overrides": []}},
+    {"id": 45, "title": "Alter des Standes der Warteschlange", "type": "stat", "description": "Rangfolge: Helfer 2, Landen 3, Prüfläufe 4, Bau/Modell-CLI 5, Tests 6; alle warten ab 80 % Last nach Einlass (Hans 2026-11-24), Beobachtung nur Rückfall. Grenze: ohne laufenden Teilnehmer steht der zuletzt geschriebene Stand.", "gridPos": {"x": 16, "y": 124, "w": 8, "h": 8}, "datasource": {"type": "prometheus", "uid": "ks-prometheus"}, "targets": [{"expr": "time() - max(ks_start_stand_zeitpunkt_seconds)", "refId": "A", "instant": true}], "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []}},
+    {"id": 46, "title": "Wer läuft (eingelassen)", "type": "table", "description": "Grenze: ohne laufenden Teilnehmer steht der zuletzt geschriebene Stand. Rangfolge: Helfer 2, Landen 3, Prüfläufe 4, Bau/Modell-CLI 5, Tests 6; alle warten ab 80 % Last nach Einlass (Hans 2026-11-24), Beobachtung nur Rückfall.", "gridPos": {"x": 0, "y": 132, "w": 16, "h": 8}, "datasource": {"type": "prometheus", "uid": "ks-prometheus"}, "targets": [{"expr": "ks_start_eingelassen > 0", "format": "table", "instant": true, "refId": "A"}], "transformations": [{"id": "organize", "options": {"excludeByName": {"Time": true, "__name__": true, "job": true, "instance": true}, "renameByName": {"Value": "Anzahl", "set": "Set", "stelle": "Stelle", "runner": "Runner"}, "indexByName": {"stelle": 0, "set": 1, "runner": 2, "Value": 3}}}], "fieldConfig": {"defaults": {}, "overrides": []}}
+    ,{"id": 47, "title": "Gesamtlast (Z1)", "type": "row", "collapsed": false, "gridPos": {"x": 0, "y": 140, "w": 24, "h": 1}, "panels": []},
+    {
+      "id": 48, "title": "Gesamt-CPU aller Kerne", "type": "timeseries",
+      "description": "15-s-Regelauswertung; 1-min-Rate wie lastsicht glättet kurze Spitzen. 90 % ist die Messschwelle der Ziel-Karte, kein neu gesetzter Zielwert.",
+      "gridPos": {"x": 0, "y": 141, "w": 24, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [{"expr": "ks:host_cpu_prozent", "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "percent", "min": 0, "max": 100, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 90}]}, "custom": {"thresholdsStyle": {"mode": "line"}}}, "overrides": []}
+    },
+    {
+      "id": 49, "title": "Anteil Zeit über 90 % · 24 h", "type": "stat",
+      "description": "Festes 24-h-Fenster für den Tagesvergleich, unabhängig vom Dashboard-Zeitraum. Nur vorhandene 15-s-Proben; Lücken sind nicht 0.",
+      "gridPos": {"x": 0, "y": 149, "w": 8, "h": 6},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [{"expr": "100 * avg_over_time(ks:host_cpu_ueber_90[24h])", "refId": "A", "instant": true}],
+      "fieldConfig": {"defaults": {"unit": "percent", "min": 0, "max": 100}, "overrides": []},
+      "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}}
+    },
+    {
+      "id": 50, "title": "Anteil Zeit über 90 % · 7 Tage", "type": "stat",
+      "description": "Festes 7-Tage-Fenster für den Wochenvergleich, unabhängig vom Dashboard-Zeitraum. Neue Regeln besitzen keine Historie; anfangs nur die vorhandene Laufzeit.",
+      "gridPos": {"x": 8, "y": 149, "w": 8, "h": 6},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [{"expr": "100 * avg_over_time(ks:host_cpu_ueber_90[7d])", "refId": "A", "instant": true}],
+      "fieldConfig": {"defaults": {"unit": "percent", "min": 0, "max": 100}, "overrides": []},
+      "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}}
+    },
+    {
+      "id": 51, "title": "Ruhe-Last Mittel · 24 h", "type": "stat",
+      "description": "24 h für den Tagesvergleich; nur Proben ohne erkannten Testlauf. Ruhe heißt nicht unbenutzt. Prozesse kürzer als 15 s können unentdeckt bleiben.",
+      "gridPos": {"x": 16, "y": 149, "w": 8, "h": 6},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [{"expr": "avg_over_time(ks:host_cpu_prozent_ruhe[24h])", "refId": "A", "instant": true}],
+      "fieldConfig": {"defaults": {"unit": "percent", "min": 0, "max": 100}, "overrides": []},
+      "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}}
+    },
+    {
+      "id": 52, "title": "Speicher-Commit-Anteil", "type": "timeseries",
+      "description": "Zugesagter Speicher / Commit-Limit, für die Prozentanzeige mit 100 multipliziert. Kein Anteil am physischen RAM.",
+      "gridPos": {"x": 0, "y": 155, "w": 24, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [{"expr": "100 * ks:speicher_commit_anteil", "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "percent", "min": 0, "max": 100}, "overrides": []}
+    },
+    {
+      "id": 58,
+      "title": "Wartezeit und Laufzeit je Stelle (7 Tage)",
+      "type": "table",
+      "description": "Nur lokale Stellen, 7 Tage, Wartezeit enthält Last- und Sperrwartezeit, nicht nur Rangfolge. Sperre Summe (s) zeigt die getrennt gemessene Sperrwartezeit einschließlich Zyklus-Pause. Sekunden je Grund sind Summen plausibler Läufe (15-s-Auflösung); Median/p95/Maximum getrennt für Warten und Arbeiten. Ohne Läufe oder ohne zuordenbare Laufzeit: keine Daten, nie gemessene 0 s. Grund-Zerlegung unplausibler Läufe fehlt; n_unplausibel und Bilanz stehen im Skriptbericht. Auffrischung alle 5 min nach Handgriff; Alter prüfen: time() - ks_wartezeit_auswertung_zeitpunkt_seconds (unter 600 s).",
+      "gridPos": {"x": 0, "y": 163, "w": 24, "h": 10},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [
+        {"expr": "max by (stelle) (ks_wartezeit_laeufe{art=\"gesamt\"})", "format": "table", "instant": true, "refId": "A"},
+        {"expr": "max by (stelle) (ks_wartezeit_sekunden{statistik=\"median\"})", "format": "table", "instant": true, "refId": "B"},
+        {"expr": "max by (stelle) (ks_wartezeit_sekunden{statistik=\"p95\"})", "format": "table", "instant": true, "refId": "C"},
+        {"expr": "max by (stelle) (ks_wartezeit_sekunden{statistik=\"max\"})", "format": "table", "instant": true, "refId": "D"},
+        {"expr": "max by (stelle) (ks_laufzeit_sekunden{statistik=\"median\"})", "format": "table", "instant": true, "refId": "E"},
+        {"expr": "max by (stelle) (ks_laufzeit_sekunden{statistik=\"p95\"})", "format": "table", "instant": true, "refId": "F"},
+        {"expr": "max by (stelle) (ks_laufzeit_sekunden{statistik=\"max\"})", "format": "table", "instant": true, "refId": "G"},
+        {"expr": "max by (stelle) (ks_wartezeit_grund_sekunden{grund=\"rangfolge\"})", "format": "table", "instant": true, "refId": "H"},
+        {"expr": "max by (stelle) (ks_wartezeit_grund_sekunden{grund=\"last\"})", "format": "table", "instant": true, "refId": "I"},
+        {"expr": "max by (stelle) (ks_wartezeit_grund_sekunden{grund=\"einschwingen\"})", "format": "table", "instant": true, "refId": "J"},
+        {"expr": "max by (stelle) (ks_wartezeit_grund_sekunden{grund=\"rest\"})", "format": "table", "instant": true, "refId": "K"},
+        {"expr": "max by (stelle) (ks_wartezeit_grund_sekunden{grund=\"sperre\"})", "format": "table", "instant": true, "refId": "L"}
+      ],
+      "transformations": [
+        {"id": "joinByField", "options": {"byField": "stelle", "mode": "outerTabular"}},
+        {"id": "organize", "options": {
+          "excludeByName": {"Time": true, "Time 1": true, "Time 2": true, "Time 3": true, "Time 4": true, "Time 5": true, "Time 6": true, "Time 7": true, "Time 8": true, "Time 9": true, "Time 10": true, "Time 11": true, "Time 12": true},
+          "renameByName": {"stelle": "Stelle", "Value #A": "Läufe", "Value #B": "Warten Median (s)", "Value #C": "Warten p95 (s)", "Value #D": "Warten max (s)", "Value #E": "Laufzeit Median (s)", "Value #F": "Laufzeit p95 (s)", "Value #G": "Laufzeit max (s)", "Value #H": "Rangfolge Summe (s)", "Value #I": "Last Summe (s)", "Value #J": "Einschwingen Summe (s)", "Value #K": "Rest Summe (s)", "Value #L": "Sperre Summe (s)"}
+        }}
+      ],
+      "fieldConfig": {"defaults": {"noValue": "keine Daten", "decimals": 2}, "overrides": [{"matcher": {"id": "byName", "options": "Läufe"}, "properties": [{"id": "decimals", "value": 0}]}]},
+      "options": {"showHeader": true}
+    },
+    {
+      "id": 53,
+      "title": "Ohne Zuordnung (Z4)",
+      "type": "row",
+      "collapsed": false,
+      "gridPos": {"x": 0, "y": 173, "w": 24, "h": 1},
+      "panels": []
+    },
+    {
+      "id": 54,
+      "title": "PC-Last: Gesamt, durch Programme erklärt, ohne Zuordnung (Prozent der Kapazität)",
+      "type": "timeseries",
+      "description": "Gesamt = ks:host_cpu_prozent. Erklärt = Summe aller sichtbaren Prozesse (ohne Windows-Leerlauf-Prozess Idle) plus kurzlebige Prozesse (Untergrenze), geteilt durch die Zahl der logischen Kerne. Ohne Zuordnung = Rest (nie negativ). Grenzen: cpu- und process-Messung werden nicht im selben Moment gelesen; Rate-Fenster 1m.",
+      "gridPos": {"x": 0, "y": 174, "w": 24, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [
+        {"expr": "ks:host_cpu_prozent", "refId": "A", "legendFormat": "Gesamt"},
+        {"expr": "100 * ks:cpu_prozesse_kerne / scalar(count(windows_cpu_time_total{mode=\"idle\"}))", "refId": "B", "legendFormat": "Erklärt durch Programme"},
+        {"expr": "ks:cpu_ohne_zuordnung_prozentpunkte", "refId": "C", "legendFormat": "Ohne Zuordnung"}
+      ],
+      "fieldConfig": {"defaults": {"unit": "percent", "min": 0, "max": 100}, "overrides": []}
+    },
+    {
+      "id": 55,
+      "title": "Anteil ohne Zuordnung",
+      "type": "stat",
+      "description": "Prozentpunkte der PC-Kapazität, die kein sichtbares Programm erklärt (z. B. PC 90 %, Programme 60 % = 30 Prozentpunkte).",
+      "gridPos": {"x": 0, "y": 182, "w": 12, "h": 6},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [{"expr": "ks:cpu_ohne_zuordnung_prozentpunkte", "refId": "A", "instant": true}],
+      "fieldConfig": {"defaults": {"unit": "suffix: Prozentpunkte", "decimals": 0, "min": 0, "max": 100}, "overrides": []},
+      "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}}
+    },
+    {
+      "id": 56,
+      "title": "Anteil an der Gesamt-Last",
+      "type": "stat",
+      "description": "Wie viel Prozent der gerade laufenden Last kein sichtbares Programm erklärt (ohne Zuordnung / Gesamt-Last). Ohne Last keine Zahl.",
+      "gridPos": {"x": 12, "y": 182, "w": 12, "h": 6},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [{"expr": "ks:cpu_ohne_zuordnung_anteil_prozent", "refId": "A", "instant": true}],
+      "fieldConfig": {"defaults": {"unit": "percent", "decimals": 0, "min": 0, "max": 100}, "overrides": []},
+      "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}}
+    },
+    {
+      "id": 57,
+      "title": "Claude-App · Virenschutz · WSL (Prozent der Kapazität)",
+      "type": "timeseries",
+      "description": "Je Gruppe die CPU-Last (ks:gruppe_cpu_kerne, 1m-Rate) geteilt durch die Zahl der logischen Kerne. Gruppen: claude, virenschutz (MsMpEng, MpDefenderCoreService, NisSrv), wsl_docker.",
+      "gridPos": {"x": 0, "y": 188, "w": 24, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [{"expr": "100 * ks:gruppe_cpu_kerne{gruppe=~\"claude|virenschutz|wsl_docker\"} / scalar(count(windows_cpu_time_total{mode=\"idle\"}))", "refId": "A", "legendFormat": "{{gruppe}}"}],
+      "fieldConfig": {"defaults": {"unit": "percent", "min": 0}, "overrides": []}
+    },
+    {
+      "id": 59,
+      "title": "Verbrauch je Ticket (GL-18)",
+      "type": "row",
+      "collapsed": false,
+      "gridPos": {"x": 0, "y": 196, "w": 24, "h": 1},
+      "panels": []
+    },
+    {
+      "id": 60,
+      "title": "CPU-Kerne je Ticket",
+      "type": "timeseries",
+      "description": "Belegte Kerne je Ticket-Sitzung (set), Summe über alle Arten des Prozessbaums, 5m-Rate von ks_cpu_sekunden_total.",
+      "gridPos": {"x": 0, "y": 197, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [{"expr": "sum by (set) (rate(ks_cpu_sekunden_total[5m]))", "refId": "A", "legendFormat": "{{set}}"}],
+      "fieldConfig": {"defaults": {"unit": "none", "min": 0}, "overrides": []}
+    },
+    {
+      "id": 61,
+      "title": "CPU-Sekunden je Ticket im gewählten Zeitraum",
+      "type": "bargauge",
+      "description": "Verbrauchte CPU-Sekunden je Ticket-Sitzung (set) über den oben gewählten Zeitraum ($__range).",
+      "gridPos": {"x": 12, "y": 197, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [{"expr": "sum by (set) (increase(ks_cpu_sekunden_total[$__range]))", "refId": "A", "legendFormat": "{{set}}", "instant": true}],
+      "fieldConfig": {"defaults": {"unit": "s", "min": 0}, "overrides": []},
+      "options": {"orientation": "horizontal", "displayMode": "basic", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}}
+    },
+    {
+      "id": 62,
+      "title": "RAM je Ticket (nur frische Werte)",
+      "type": "timeseries",
+      "description": "Arbeitsspeicher je Ticket-Sitzung (set); nur Werte, deren letzte Messung jünger als 45 s ist (3 Abtastintervalle), damit beendete Sitzungen nicht als Stand stehen bleiben.",
+      "gridPos": {"x": 0, "y": 205, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [{"expr": "sum by (set) (ks_ram_bytes and on(set,art) (time() - ks_ram_zuletzt_sekunden < 45))", "refId": "A", "legendFormat": "{{set}}"}],
+      "fieldConfig": {"defaults": {"unit": "bytes", "min": 0}, "overrides": []}
+    },
+    {
+      "id": 63,
+      "title": "Deckung",
+      "type": "stat",
+      "description": "Anteil der gesamten PC-CPU-Zeit (ohne Leerlauf) im gewählten Zeitraum, den die Ticket-Messung erfasst. Rest: Defender, WSL, Claude-App, nicht angeschlossene Werkzeuge",
+      "gridPos": {"x": 12, "y": 205, "w": 12, "h": 6},
+      "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
+      "targets": [{"expr": "sum(increase(ks_cpu_sekunden_total[$__range])) / sum(increase(windows_cpu_time_total{mode!=\"idle\"}[$__range]))", "refId": "A", "instant": true}],
+      "fieldConfig": {"defaults": {"unit": "percentunit", "decimals": 0, "min": 0, "max": 1}, "overrides": []},
+      "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}}
+    },
+    {
+      "id": 100,
+      "title": "Mini (hans-mini)",
+      "type": "row",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 213,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 101,
+      "title": "Mini: CPU-Auslastung",
+      "type": "timeseries",
+      "description": "Prozent der Gesamtzeit aller Kerne, nicht im Leerlauf (1-min-Rate, wie ks:host_cpu_prozent); Job windows_mini. Mini-Entsprechung zu Panel 48 (Gesamt-CPU).",
+      "gridPos": {
+        "x": 0,
+        "y": 214,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ks-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "100 * (1 - avg(rate(windows_mini_cpu_time_total{mode=\"idle\"}[1m])))",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 102,
+      "title": "Mini: Arbeitsspeicher belegt",
+      "type": "timeseries",
+      "description": "Physischer Speicher belegt in Prozent: 1 minus verfügbar durch gesamt; Job windows_mini.",
+      "gridPos": {
+        "x": 8,
+        "y": 214,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ks-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "100 * (1 - windows_mini_memory_available_bytes / windows_mini_memory_physical_total_bytes)",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 103,
+      "title": "Mini: Platte C: frei",
+      "type": "timeseries",
+      "description": "Freier Platz auf Laufwerk C: des Mini in Byte; Job windows_mini. Mini-Entsprechung zu Panel 6.",
+      "gridPos": {
+        "x": 16,
+        "y": 214,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ks-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "windows_mini_logical_disk_free_bytes{volume=\"C:\"}",
+          "legendFormat": "{{volume}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "min": 0
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 104,
+      "title": "Mini: Anteil Zeit über 90 % · 24 h",
+      "type": "stat",
+      "description": "Mini-Entsprechung zu Panel 49; Unteranfrage in 1-min-Schritten statt Regel ks:host_cpu_ueber_90 (keine Prometheus-Regel für den Mini). Reihe beginnt erst mit dem Messbeginn des Mini.",
+      "gridPos": {
+        "x": 0,
+        "y": 222,
+        "w": 8,
+        "h": 6
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ks-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "100 * avg_over_time((100 * (1 - avg(rate(windows_mini_cpu_time_total{mode=\"idle\"}[1m]))) > bool 90)[24h:1m])",
+          "refId": "A",
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 105,
+      "title": "Mini: Anteil Zeit über 90 % · 7 Tage",
+      "type": "stat",
+      "description": "Mini-Entsprechung zu Panel 50; wie Panel 49 mit Unteranfrage; Mittel nur über die vorhandene Messzeit des Mini.",
+      "gridPos": {
+        "x": 8,
+        "y": 222,
+        "w": 8,
+        "h": 6
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ks-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "100 * avg_over_time((100 * (1 - avg(rate(windows_mini_cpu_time_total{mode=\"idle\"}[1m]))) > bool 90)[7d:1m])",
+          "refId": "A",
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 106,
+      "title": "Mini: Speicher-Commit-Anteil",
+      "type": "timeseries",
+      "description": "Zugesagter Speicher / Commit-Limit, mal 100. Mini-Entsprechung zu Panel 52. Kein Anteil am physischen RAM.",
+      "gridPos": {
+        "x": 0,
+        "y": 228,
+        "w": 24,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ks-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "100 * max(windows_mini_memory_committed_bytes) / max(windows_mini_memory_commit_limit)",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 107,
+      "title": "Mini: CPU je logischem Kern (1m-Rate)",
+      "type": "timeseries",
+      "description": "Mini-Entsprechung zu Panel 21; Regel ks:cpu_kern_auslastung inline für windows_mini_.",
+      "gridPos": {
+        "x": 0,
+        "y": 236,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ks-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "1 - sum by (core) (rate(windows_mini_cpu_time_total{mode=\"idle\"}[1m]))",
+          "legendFormat": "Kern {{core}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": false
+        }
+      }
+    },
+    {
+      "id": 108,
+      "title": "Mini: Freier Arbeitsspeicher",
+      "type": "timeseries",
+      "description": "Mini-Entsprechung zu Panel 5.",
+      "gridPos": {
+        "x": 12,
+        "y": 236,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ks-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "windows_mini_memory_available_bytes",
+          "legendFormat": "frei",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "min": 0
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 109,
+      "title": "Mini: Warteschlangen Prozessor und Datenträger C:",
+      "type": "timeseries",
+      "description": "Mini-Entsprechung zu Panel 22 (nur C:; das Mini hat kein G:).",
+      "gridPos": {
+        "x": 0,
+        "y": 244,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ks-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "windows_mini_system_processor_queue_length",
+          "legendFormat": "Prozessor",
+          "refId": "A"
+        },
+        {
+          "expr": "windows_mini_logical_disk_requests_queued{volume=\"C:\"}",
+          "legendFormat": "Datenträger {{volume}}",
+          "refId": "B"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 110,
+      "title": "Mini: Datenträger C: – mittlere Latenz je Zugriff (1m)",
+      "type": "timeseries",
+      "description": "Mini-Entsprechung zu Panel 23; Regeln ks:datentraeger_*_latenz_sekunden inline für C:.",
+      "gridPos": {
+        "x": 12,
+        "y": 244,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ks-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "rate(windows_mini_logical_disk_read_latency_seconds_total{volume=\"C:\"}[1m]) / (rate(windows_mini_logical_disk_reads_total{volume=\"C:\"}[1m]) > 0)",
+          "legendFormat": "lesen {{volume}}",
+          "refId": "A"
+        },
+        {
+          "expr": "rate(windows_mini_logical_disk_write_latency_seconds_total{volume=\"C:\"}[1m]) / (rate(windows_mini_logical_disk_writes_total{volume=\"C:\"}[1m]) > 0)",
+          "legendFormat": "schreiben {{volume}}",
+          "refId": "B"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 111,
+      "title": "Mini: Speicher-Auslagerung und Page Faults (je s, 1m)",
+      "type": "timeseries",
+      "description": "Mini-Entsprechung zu Panel 24.",
+      "gridPos": {
+        "x": 0,
+        "y": 252,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ks-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "rate(windows_mini_memory_swap_page_reads_total[1m])",
+          "legendFormat": "Swap-Lesevorgänge/s",
+          "refId": "A"
+        },
+        {
+          "expr": "rate(windows_mini_memory_page_faults_total[1m])",
+          "legendFormat": "Page Faults/s (inkl. weiche)",
+          "refId": "B"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 112,
+      "title": "Mini: CI-Testbaum – Kerne (1m-Rate)",
+      "type": "timeseries",
+      "description": "Mini-Entsprechung zu Panel 30: Regel ks:testbaum_cpu_kerne (Generationen-Sicherung 60 s) nur mit job=\"windows_mini\", dazu derselbe Ausschluss unvollständiger Kanäle wie am Haupt-PC.",
+      "gridPos": {
+        "x": 12,
+        "y": 252,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ks-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "ks:testbaum_cpu_kerne{job=\"windows_mini\"} unless on (job, instance, ursprung, runner) ((ks_testbaum_aktiv{job=\"windows_mini\"} == 1) and on (job, instance, ursprung, runner) (time() - ks_testbaum_erfasst_zeitpunkt_seconds{job=\"windows_mini\"} > 30))",
+          "legendFormat": "{{instance}} {{runner}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "min": 0
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 113,
+      "title": "Mini: CI-Testbaum – letzte exakte CPU-Summe je Kanal",
+      "type": "timeseries",
+      "description": "Mini-Entsprechung zu Panel 31 (nur job windows_mini).",
+      "gridPos": {
+        "x": 0,
+        "y": 260,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ks-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "sum by (job, instance, ursprung, runner) (ks_testbaum_cpu_seconds_total{job=\"windows_mini\"})",
+          "legendFormat": "{{instance}} {{runner}} CPU-s",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 114,
+      "title": "Mini: CI-Testbaum – zuletzt veröffentlichter Erfassungsstand",
+      "type": "table",
+      "description": "Mini-Entsprechung zu Panel 32 (nur job windows_mini).",
+      "gridPos": {
+        "x": 0,
+        "y": 268,
+        "w": 24,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ks-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "ks_testbaum_erfasst_zeitpunkt_seconds{job=\"windows_mini\"}",
+          "refId": "A",
+          "format": "table",
+          "instant": true
+        },
+        {
+          "expr": "ks_testbaum_generation_zeitpunkt_seconds{job=\"windows_mini\"}",
+          "refId": "B",
+          "format": "table",
+          "instant": true
+        },
+        {
+          "expr": "ks_testbaum_aktiv{job=\"windows_mini\"}",
+          "refId": "C",
+          "format": "table",
+          "instant": true
+        },
+        {
+          "expr": "ks_testbaum_erfassung_vollstaendig{job=\"windows_mini\"}",
+          "refId": "D",
+          "format": "table",
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    }
+  ]
+}

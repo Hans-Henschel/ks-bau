@@ -1,0 +1,17 @@
+{
+  "standard": {
+    "bezeichnung": "Standard-Lauf: die Prüf-Kette Kontra → Treue → Plan-GC im gewählten Teil (ohne --von/--bis: alles); der eine dynamische Antwort-Halt nach treue_node greift nur bei offenen Punkten; keine statischen Haltepunkte.",
+    "halte_vor": [],
+    "halte_nach": []
+  },
+  "vor_bau": {
+    "bezeichnung": "Vor dem Bau anhalten: statischer Haltepunkt vor build_node (für Regel-Drafts, bei denen Hans vor dem Bau entscheidet; Fortsetzen mit --fortsetzen go:<plan_fp>).",
+    "halte_vor": ["build_node"],
+    "halte_nach": []
+  },
+  "test": {
+    "bezeichnung": "Ganz durchlaufen (Fixture-/Test-Läufe): keine statischen Haltepunkte; der dynamische Antwort-Halt greift nur bei offenen Kontra-Punkten/Treue-Lücken.",
+    "halte_vor": [],
+    "halte_nach": []
+  }
+}

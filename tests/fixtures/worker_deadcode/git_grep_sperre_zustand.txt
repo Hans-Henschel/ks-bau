@@ -1,0 +1,1 @@
+.github/workflows/ks-tests-pc.yml:397:          $sperre = & $env:KS_PY -X utf8 -c "import os,sys; sys.path.insert(0,'scripts'); from ci_testweg import sperre_zustand; print(sperre_zustand(os.environ.g

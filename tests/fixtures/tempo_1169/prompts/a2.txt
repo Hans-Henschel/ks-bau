@@ -1,0 +1,1 @@
+Im aktuellen Ordner liegt ein kleines Python-Projekt. Die Konfiguration wird in konfig/laden.py geladen, ignoriert aber einen Standardwert aus konfig/standard.py, wenn der Schluessel in der Nutzer-Datei fehlt. Mehrere Tests sind rot. Behebe den Fehler im Code. Aendere die Test-Dateien nicht. Pruefe zum Schluss mit `python -m unittest`, dass alles gruen ist.

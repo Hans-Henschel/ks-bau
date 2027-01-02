@@ -1,0 +1,23 @@
+{
+  "namen": [
+    {"name": "Claude Code", "aliasse": ["Claude-Code"]},
+    {"name": "Claude Agent SDK", "aliasse": ["Agent SDK"]},
+    {"name": "Anthropic API", "aliasse": ["Claude API"]},
+    {"name": "OpenAI Codex CLI", "aliasse": ["Codex CLI", "Codex"]},
+    {"name": "OpenCode", "aliasse": ["opencode"]},
+    {"name": "Gemini CLI"},
+    {"name": "Model Context Protocol", "aliasse": ["MCP"]},
+    {"name": "Agent Client Protocol", "aliasse": ["ACP"]},
+    {"name": "GitHub Actions"},
+    {"name": "gh CLI", "aliasse": ["GitHub CLI"]},
+    {"name": "fal ai", "aliasse": ["fal"]},
+    {"name": "ComfyUI"},
+    {"name": "Blender MCP"},
+    {"name": "Unity"},
+    {"name": "Unreal Engine"},
+    {"name": "Notion API"},
+    {"name": "Ollama"},
+    {"name": "Prompt Injection", "aliasse": ["LLM Agenten Sicherheit"]},
+    {"name": "Agent Orchestrierung", "aliasse": ["Multi Agent"]}
+  ]
+}
