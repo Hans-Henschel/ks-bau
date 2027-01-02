@@ -135,6 +135,31 @@ def test_ausgelieferte_bots_sind_mit_vorgaben_lesbar(tmp_path, monkeypatch):
             assert all(isinstance(rechte[k], list) and rechte[k] for k in ('allow', 'deny')), name
 
 
+# Naechster: test_ausgelieferte_bots_sind_mit_vorgaben_lesbar prueft nur Lesbarkeit und
+# nichtleere Listen, nicht das Recht auf den Ideen-Eingang.
+# Bauplan 6073, Bau (E1) | „unter `allow`, sonst nichts: `"Read(@@{IDEEN_EINGANG_RECHTE}/**)",`“.
+def test_ideen_eingang_liest_nur_der_spaeher(tmp_path, monkeypatch):
+    from scripts import worker_werte as ww
+
+    monkeypatch.setenv('KS_ABLAGE_ORDNER', str(tmp_path / 'ablage_zustand'))
+    grundkopie_klone(tmp_path, monkeypatch)
+    namen = json.loads((ex.REPO / 'config/worker_werte.json').read_bytes())['werte']
+    werte = {n: ('//z/Kunst Ort' if n.endswith('_RECHTE') else
+                 'Z:/Kunst_Ort' if n == 'BOT_ORT_BASH' else 'Kunst-' + n)
+             for n, e in namen.items() if e['vorgabe'] is None and n not in ww.GRUNDKOPIE_NAMEN}
+    pfad = '//z/Kunst Ordner/Ideen-Eingang'
+    werte['IDEEN_EINGANG_RECHTE'] = pfad
+    ex.werte(tmp_path / 'ablage_zustand/worker_werte_rechner.json', **werte)
+    for bot in ('ks-chef', 'ks-spaeher', 'ks-waechter'):
+        rechte = json.loads(ww.lesen(f'bots/{bot}.settings.json', wurzel=ex.REPO))['permissions']
+        treffer = [r for r in rechte['allow'] if pfad in r]
+        if bot == 'ks-spaeher':
+            assert treffer == [f'Read({pfad}/**)']
+            assert {'Write', 'Edit'} <= set(rechte['deny'])
+        else:
+            assert treffer == [], bot
+
+
 # Naechster: test_ausgelieferte_muster_bestehen_ihre_leser prueft keine Auftragskoepfe.
 # Plan Teil 4, Tests je Etappe: ks-bau allein mit neutralen Vorgabewerten.
 def test_ausgelieferte_auftraege_sind_mit_vorgaben_lesbar(tmp_path, monkeypatch):
