@@ -194,3 +194,5 @@
    weg (5308, 3756, 'DefenderAiPlatformHost.exe', 'running', 7, 0, 2)
    weg (1308, 952, 'MsMpEng.exe', 'running', 19, 0, 9)
    weg (3756, 952, 'MpDefenderCoreService.exe', 'running', 33, 1, 12)
+01:24:15 cpu=100.0 frei_mb=12468 swap%=16.9 n=165 runner={'Runner.Worker.exe': (1412, 'running', 6), 'Runner.Listener.exe': (2020, 'running', 2)}
+   weg (2488, 1308, 'MpCmdRun.exe', 'running', 11, 0, 5)

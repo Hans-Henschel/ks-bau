@@ -108,3 +108,4 @@
 01:23:55 8896 > tests/test_verteiler.py::test_veroeffentlichte_geschichte_wird_nicht_geprueft
 01:23:58 8896 < tests/test_verteiler.py::test_veroeffentlichte_geschichte_wird_nicht_geprueft
 01:23:58 8896 > tests/test_verteiler.py::test_git_ordner_in_den_ergebnissen[_runtime/fremd-True]
+01:24:14 8896 < tests/test_verteiler.py::test_git_ordner_in_den_ergebnissen[_runtime/fremd-True]
