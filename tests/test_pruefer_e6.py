@@ -110,7 +110,8 @@ def test_12_tage_ueber_mehrere_zurueckstellungen_eine_meldung(tmp_path, monkeypa
     meldungen, logs = [], []
     schluessel = None
     for tag, resttage in enumerate(tage):
-        uhr[0] = 1000 + tag * pr.SPERRE_MAX_S
+        # #6084 W-MW-12c: Meldedoppel-Zeitraum ist keine Sperr-Obergrenze.
+        uhr[0] = 1000 + tag * 86400
         # Der echte Reihum-Nachtrag darf abgelaufene Sperren nicht mitsamt
         # Anbieter-Fenster/Meldeschluessel entsorgen.
         assert pr.merke("fixture", [("opencode", "fixture")], pfad=pfad)
@@ -122,7 +123,7 @@ def test_12_tage_ueber_mehrere_zurueckstellungen_eine_meldung(tmp_path, monkeypa
             schluessel = roh["gesperrt"]["opencode-go"]["gemeldet"]
             assert schluessel
         assert roh["gesperrt"]["opencode-go"]["gemeldet"] == schluessel
-        assert pr.lies_sperren(pfad)["opencode-go"]["bis"] == uhr[0] + pr.SPERRE_MAX_S
+        assert pr.lies_sperren(pfad)["opencode-go"]["bis"] == uhr[0] + resttage * 86400
     assert len(meldungen) == 1
     assert sum("steht hinten" in z for z in logs) == len(tage) - 1
 
@@ -152,11 +153,13 @@ def test_unbekannt_acht_mal_3h_nur_einmal_pro_24h(tmp_path, monkeypatch):
     monkeypatch.setattr(pr.time, "time", lambda: uhr[0])
     meldungen = []
     for versuch in range(8):
-        uhr[0] = 1000 + versuch * pr.SPERRE_STD_S
+        # #6084 W-MW-12c: Test-Abstand, keine Betriebs-Frist.
+        uhr[0] = 1000 + versuch * 3 * 3600
         pr.merke("fixture", [("opencode", "fixture")], pfad=pfad)
         meldungen += gc._merke_kontingent_sperren([finding("")], pfad=pfad,
                                                   melder=lambda _: None)
         assert pr.lies_sperren(pfad)["opencode-go"]["fenster_ende"] == "unbekannt"
+        assert pr.lies_sperren(pfad)["opencode-go"]["bis"] is None
     assert len(meldungen) == 1 and "Fenster-Ende unbekannt" in meldungen[0]
     uhr[0] = 1000 + pr.MELDE_ZEITRAUM_S
     assert len(gc._merke_kontingent_sperren([finding("")], pfad=pfad,

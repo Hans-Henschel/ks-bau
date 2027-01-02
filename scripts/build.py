@@ -2558,6 +2558,8 @@ def _cmd_build_inner_lauf(args, task_text, out_dir, welle_id, set_id, main_root,
     # nichts; der Datei-Zustand im --out-dir ist hier nicht geprueft (ein
     # direkt schreibendes Modell kann bereits Dateien hinterlegt haben).
     adapter_exit = res["adapter_exit"]
+    if res.get("returncode") == 0:
+        _merke_bau_kontingent(res)
     grund = adapter_puls.grund_text(res)
     if adapter_exit == 3:  # cli_adapter EX_SECRET
         sys.stderr.write("GEHEIMNIS-RIEGEL (cli_adapter): moegliches Secret -> build.py "
