@@ -820,3 +820,7 @@
 02:32:59 10236 > tests/test_verteiler.py::test_git_repo_im_ignorierten_ordner_sperrt_das_packen_nicht[gitlink]
 02:32:59 10236 < tests/test_verteiler.py::test_git_repo_im_ignorierten_ordner_sperrt_das_packen_nicht[gitlink]
 02:32:59 10236 > tests/test_verteiler.py::test_git_ordner_in_den_ergebnissen[fremd-False]
+02:33:04 10236 < tests/test_verteiler.py::test_git_ordner_in_den_ergebnissen[fremd-False]
+02:33:04 10236 > tests/test_verteiler.py::test_git_ordner_in_den_ergebnissen[_runtime/fremd-True]
+02:33:08 10236 < tests/test_verteiler.py::test_git_ordner_in_den_ergebnissen[_runtime/fremd-True]
+02:33:08 10236 > tests/test_verteiler.py::test_vorhandene_ignorierte_datei_ist_kein_konflikt
