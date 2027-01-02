@@ -576,3 +576,5 @@
 01:00:55 6252 > tests/test_wackler_w2_beispiele.py::test_w2_b2_fehler5_kind_steht_noch_in_frischer_liste_bleibt_ueberlebt
 01:00:55 6252 < tests/test_wackler_w2_beispiele.py::test_w2_b2_fehler5_kind_steht_noch_in_frischer_liste_bleibt_ueberlebt
 01:00:55 6252 > tests/test_verteiler.py::test_aenderung_am_unveraenderten_bestand_ist_konflikt
+01:01:04 6252 < tests/test_verteiler.py::test_aenderung_am_unveraenderten_bestand_ist_konflikt
+01:01:04 6252 > tests/test_verteiler.py::test_packen_laesst_ticket_unberuehrt
