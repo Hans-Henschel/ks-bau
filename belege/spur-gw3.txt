@@ -194,3 +194,5 @@
 01:01:51 4248 > tests/test_verteiler.py::test_fehlender_pfad_bricht_vor_dem_schieben_ab
 01:01:52 4248 < tests/test_verteiler.py::test_fehlender_pfad_bricht_vor_dem_schieben_ab
 01:01:52 4248 > tests/test_verteiler.py::test_git_status_in_der_kopie_wie_im_ticket
+01:01:57 4248 < tests/test_verteiler.py::test_git_status_in_der_kopie_wie_im_ticket
+01:01:57 4248 > tests/test_verteiler.py::test_konflikt_schreibt_nichts
