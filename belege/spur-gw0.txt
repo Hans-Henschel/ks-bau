@@ -564,3 +564,15 @@
 01:09:53 8384 > tests/test_verteiler.py::test_verteiler_laden_bei_umgeleitetem_stderr_mit_einer_puls_kopie[from scripts import adapter_puls]
 01:09:54 8384 < tests/test_verteiler.py::test_verteiler_laden_bei_umgeleitetem_stderr_mit_einer_puls_kopie[from scripts import adapter_puls]
 01:09:54 8384 > tests/test_verteiler.py::test_verteiler_laden_bei_umgeleitetem_stderr_mit_einer_puls_kopie[import verteiler]
+01:09:54 8384 < tests/test_verteiler.py::test_verteiler_laden_bei_umgeleitetem_stderr_mit_einer_puls_kopie[import verteiler]
+01:09:54 8384 > tests/test_verteiler.py::test_verteiler_laden_bei_umgeleitetem_stderr_mit_einer_puls_kopie[from scripts import verteiler]
+01:09:54 8384 < tests/test_verteiler.py::test_verteiler_laden_bei_umgeleitetem_stderr_mit_einer_puls_kopie[from scripts import verteiler]
+01:09:54 8384 > tests/test_w5_pruef_kommentar.py::test_beispiel_1_urteil_ohne_planaenderung
+01:09:55 8384 < tests/test_w5_pruef_kommentar.py::test_beispiel_1_urteil_ohne_planaenderung
+01:09:55 8384 > tests/test_w5_pruef_kommentar.py::test_beispiel_2_geaenderter_plan_ohne_freigabe
+01:09:55 8384 < tests/test_w5_pruef_kommentar.py::test_beispiel_2_geaenderter_plan_ohne_freigabe
+01:09:55 8384 > tests/test_wackler_w2_beispiele.py::test_w2_b1_fehler5_kind_fehlt_in_frischer_liste_ist_schon_beendet
+01:09:56 8384 < tests/test_wackler_w2_beispiele.py::test_w2_b1_fehler5_kind_fehlt_in_frischer_liste_ist_schon_beendet
+01:09:56 8384 > tests/test_wackler_w2_beispiele.py::test_w2_b2_fehler5_kind_steht_noch_in_frischer_liste_bleibt_ueberlebt
+01:09:56 8384 < tests/test_wackler_w2_beispiele.py::test_w2_b2_fehler5_kind_steht_noch_in_frischer_liste_bleibt_ueberlebt
+01:09:56 8384 > tests/test_verteiler.py::test_aenderung_am_unveraenderten_bestand_ist_konflikt
