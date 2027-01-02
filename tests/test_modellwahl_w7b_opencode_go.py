@@ -90,21 +90,25 @@ def test_e4_reset_parser(text, expected):
 
 
 def test_e4_merker_duration_and_cap(tmp_path):
-    for index, (line, duration) in enumerate(((LINES[2], rotation.SPERRE_MAX_S),
+    # #6084 W-MW-12c: Anbieterzeit ungekappt, ohne Messwert kein Zeitersatz.
+    for index, (line, duration) in enumerate(((LINES[2], 8 * 86400),
                                                (LINES[4], 40140), (LINES[5], 13686),
-                                               (LINES[0], rotation.SPERRE_STD_S))):
+                                               (LINES[0], None))):
         # A fresh file per case to avoid existing longer locks masking durations.
         pfad = str(tmp_path / ("rotation_%d.json" % index))
         finding = _finding(line)
         before = __import__("time").time()
         gc._merke_kontingent_sperren([finding], pfad=pfad, melder=lambda _: None)
         until = rotation.lies_sperren(pfad)["opencode-go"]["bis"]
-        assert abs(until - before - duration) < 5
+        if duration is None:
+            assert until is None
+        else:
+            assert abs(until - before - duration) < 5
         if index == 0:
-            # A longer existing lock must not shrink on a shorter reset.
+            # #6084 W-MW-12c: neue Anbieterzeit ersetzt den normalen Limit-Merker.
             gc._merke_kontingent_sperren([_finding(LINES[5])], pfad=pfad,
                                           melder=lambda _: None)
-            assert rotation.lies_sperren(pfad)["opencode-go"]["bis"] == until
+            assert abs(rotation.lies_sperren(pfad)["opencode-go"]["bis"] - before - 13686) < 5
 
 
 def test_e3_limit_before_timeout_only_with_evidence():

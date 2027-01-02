@@ -2508,6 +2508,8 @@ def _cmd_build_inner_lauf(args, task_text, out_dir, welle_id, set_id, main_root,
         res = run_adapter(args.cli, args.model, tmp, args.timeout, args.effort,
                           **marker_kwargs)
         args._agy_waechter = res.get("agy_waechter")
+        if res.get("returncode") == 0:
+            _merke_bau_kontingent(res)
     finally:
         if tmp and os.path.exists(tmp):
             try:

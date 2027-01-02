@@ -69,6 +69,8 @@ Seit Entscheid 2027-01-01 (#6468) prüfen DeepSeek und GLM vorläufig nur als Er
 Einzige Schalt-Stelle ist `PRUEFER_NUR_ERSATZ` in `scripts/gegencheck.py`; Menge leeren nimmt den Nachrang zurück.
 Jeder aktive Einsatz steht mit Platz, Modell und konkretem Grund im Berichtsfeld `ersatz_pruefer` und im Klartext; die Mitschrift nennt „nur als Ersatz“.
 
+**Messung vor Absage (W-MW-12c, #6084):** `eskalation._merker_rang()` bewertet Modell und Konto gemeinsam. Eine jüngere Messung mit Rest hebt den Leer-Nachrang auf; alte oder fehlende Messwerte lassen das Konto als letzten Ausweg wählbar. Ausschluss und Rückkehr stammen nur aus der Leermessung. Anbieterzeiten werden nicht gekappt, ohne Anbieterzeit bleibt der Nachrang offen. Ein erfolgreicher Endbefund entfernt ihn unter Schloss; Melde- und Aktenfelder sowie das Auftragsgedächtnis bleiben. Das gilt auch beim Bauen, in der GO-Nachprüfung und im Prüfgut; Holdout meldet weiterhin weder Absage noch Erfolg.
+
 ## 2a · Freigabe statt Erzeuger (W-MODELLEINSATZ-2) — mit Bau-Ausschluss (SYS-FREMD-REPARATUR-01 W1)
 
 **Ablöse-Vermerk:** `SYS-PRUEFER-BAUER-01` war bis 2026-09-26 die Regel für

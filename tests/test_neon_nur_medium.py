@@ -597,7 +597,7 @@ def test_messung_speichert_startnamen(tmp_path, monkeypatch):
     pfad = tmp_path / "rotation.json"
     monkeypatch.setenv(pr.SPEICHER_ENV, str(pfad))
     monkeypatch.setattr(pg, "_rotation_kandidaten", lambda *a, **k: [
-        dict(_NEONS[2], familie="google", konto="agy", rang_gesperrt=0)])
+        dict(_NEONS[2], familie="google", konto="agy", rang_gesperrt=0, rang_sperre=0)])
     assert pg.modell_aus_rotation("pruefgut_schreiber")["model"] == _MEDIUM
     assert pr.lies(str(pfad))["pruefgut_schreiber"] == [pr.schluessel("agy", _STUFEN[2])]
 
