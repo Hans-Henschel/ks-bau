@@ -11,3 +11,5 @@
    weg (9996, 10236, 'node.exe', 'running', 36, 0, 12)
    weg (2200, 8912, 'python.exe', 'running', 20, 0, 5)
 02:29:55 cpu=95.2 frei_mb=12609 swap%=0.0 n=163 runner={'Runner.Listener.exe': (4388, 'running', 1), 'Runner.Worker.exe': (6660, 'running', 3)}
+02:30:02 cpu=97.9 frei_mb=12615 swap%=0.0 n=169 runner={'Runner.Listener.exe': (4388, 'running', 1), 'Runner.Worker.exe': (6660, 'running', 3)}
+   weg (1244, 4732, 'powershell.exe', 'running', 86, 0, 19)
