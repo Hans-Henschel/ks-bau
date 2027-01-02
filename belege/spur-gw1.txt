@@ -750,3 +750,7 @@
 01:09:12 1340 > tests/test_verteiler.py::test_vertreten_startet_eigenstaendigen_worker
 01:09:23 1340 < tests/test_verteiler.py::test_vertreten_startet_eigenstaendigen_worker
 01:09:23 1340 > tests/test_verteiler.py::test_pfade_werden_in_einem_durchgang_ersetzt[False]
+01:09:24 1340 < tests/test_verteiler.py::test_pfade_werden_in_einem_durchgang_ersetzt[False]
+01:09:24 1340 > tests/test_verteiler.py::test_pfade_werden_in_einem_durchgang_ersetzt[True]
+01:09:25 1340 < tests/test_verteiler.py::test_pfade_werden_in_einem_durchgang_ersetzt[True]
+01:09:25 1340 > tests/test_verteiler.py::test_pfade_in_verschachteltem_json_werden_uebersetzt[1]
