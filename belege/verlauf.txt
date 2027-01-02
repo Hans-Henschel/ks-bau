@@ -13,3 +13,17 @@
 00:58:58 cpu=98.8 frei_mb=13289 swap%=0.0 n=158 runner={'Runner.Listener.exe': (1236, 'running', 2), 'Runner.Worker.exe': (8212, 'running', 5)}
 00:59:05 cpu=97.1 frei_mb=13288 swap%=0.0 n=158 runner={'Runner.Listener.exe': (1236, 'running', 2), 'Runner.Worker.exe': (8212, 'running', 5)}
 00:59:13 cpu=99.3 frei_mb=13152 swap%=0.0 n=184 runner={'Runner.Listener.exe': (1236, 'running', 2), 'Runner.Worker.exe': (8212, 'running', 5)}
+00:59:21 cpu=99.7 frei_mb=13176 swap%=0.0 n=168 runner={'Runner.Listener.exe': (1236, 'running', 2), 'Runner.Worker.exe': (8212, 'running', 5)}
+   weg (3096, 740, 'dllhost.exe', 'running', 14, 0, 10)
+   weg (824, 952, 'svchost.exe', 'running', 21, 0, 11)
+   weg (864, 8280, 'python.exe', 'running', 4, 0, 3)
+   weg (3024, 8412, 'python.exe', 'running', 4, 0, 3)
+   weg (10084, 6632, 'python.exe', 'running', 4, 0, 3)
+   weg (1464, 4616, 'sh.exe', 'running', 11, 0, 7)
+   weg (8616, 5104, 'updater.exe', 'running', 12, 0, 8)
+   weg (8280, 2224, 'python.exe', 'running', 14, 0, 3)
+   weg (2224, 5548, 'python.exe', 'running', 4, 0, 3)
+   weg (5104, 2532, 'updater.exe', 'running', 15, 0, 13)
+   weg (5732, 864, 'python.exe', 'running', 31, 0, 6)
+   weg (6632, 3024, 'python.exe', 'running', 14, 0, 3)
+   weg (10140, 10084, 'python.exe', 'running', 31, 0, 5)
