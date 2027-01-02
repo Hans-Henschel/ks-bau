@@ -272,6 +272,23 @@ def test_ab2_pruefen_findet_luecken_und_schreibt_nicht(gh, capsys):
     assert ab.fertig_eintrag(5)["herkunft_aktuell"] is True and ab.fertig_eintrag(7) is None
 
 
+def test_ab2_pruefen_sieht_schliessen_trotz_folgekommentar(gh, capsys):
+    """GitHub-Zeiten haben Sekunden: Schliess-Kommentar und Folge-Kommentar tragen dieselbe wie `closedAt`."""
+    assert eintragen(5) == 0
+    def kommentar(body, wann):
+        return {"body": body, "createdAt": wann, "url": "u"}
+    tafel_zu(gh, 7, eltern=10)
+    gh.tickets[7]["comments"].append(kommentar("Nachzug (erfunden)", "2027-01-01T12:00:00Z"))
+    tafel_zu(gh, 8, eltern=10)                                   # frueher Tafel-Beleg, dann mit Hans' Wort zu
+    gh.tickets[8]["comments"][0]["createdAt"] = "2027-01-01T09:00:00Z"
+    gh.tickets[8]["comments"] += [kommentar("wieder offen (erfunden)", "2027-01-01T10:00:00Z"),
+                                  kommentar("ja, zu", "2027-01-01T12:00:00Z")]
+    capsys.readouterr()
+    assert ab.main(["pruefen", "10"]) == 1
+    aus = capsys.readouterr().out
+    assert "Fehlender Eintrag: #7" in aus and "#8" not in aus
+
+
 def test_ab2_pruefen_kennt_initiativ_seiten(gh, capsys):
     gh.ticket(20, "Erfundener Planer")
     gh.kinder[20] = [10]
