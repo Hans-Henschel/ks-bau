@@ -190,3 +190,7 @@
 00:49:19 1360 > tests/test_verteiler.py::test_ordner_mit_versionierten_dateien_ohne_hinweis[False]
 00:49:24 1360 < tests/test_verteiler.py::test_ordner_mit_versionierten_dateien_ohne_hinweis[False]
 00:49:24 1360 > tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[netz-False]
+00:49:31 1360 < tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[netz-False]
+00:49:31 1360 > tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[netz-True]
+00:49:40 1360 < tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[netz-True]
+00:49:40 1360 > tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[http403-False]

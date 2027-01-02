@@ -764,3 +764,7 @@
 00:49:14 1616 > tests/test_verteiler.py::test_blinder_ordner_liegt_ausserhalb_von_git
 00:49:23 1616 < tests/test_verteiler.py::test_blinder_ordner_liegt_ausserhalb_von_git
 00:49:23 1616 > tests/test_verteiler.py::test_unveraenderte_eingabe_kommt_nicht_zurueck[False]
+00:49:31 1616 < tests/test_verteiler.py::test_unveraenderte_eingabe_kommt_nicht_zurueck[False]
+00:49:31 1616 > tests/test_verteiler.py::test_unveraenderte_eingabe_kommt_nicht_zurueck[True]
+00:49:39 1616 < tests/test_verteiler.py::test_unveraenderte_eingabe_kommt_nicht_zurueck[True]
+00:49:39 1616 > tests/test_verteiler.py::test_verschwundener_auftrag_endet_benannt[unbekannt]
