@@ -618,3 +618,5 @@
 01:22:17 6056 > tests/test_verteiler.py::test_beendet_ohne_ergebnis_ist_eigener_fehler
 01:22:20 6056 < tests/test_verteiler.py::test_beendet_ohne_ergebnis_ist_eigener_fehler
 01:22:20 6056 > tests/test_verteiler.py::test_neues_origin_main_bricht_wiederfinden_nicht
+01:22:24 6056 < tests/test_verteiler.py::test_neues_origin_main_bricht_wiederfinden_nicht
+01:22:24 6056 > tests/test_verteiler.py::test_wiederfinden_nach_fingerabdruck
