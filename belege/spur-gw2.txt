@@ -84,3 +84,5 @@
 01:12:42 4944 > tests/test_verteiler.py::test_unlesbare_datei_gilt_nicht_als_geloescht[lesen]
 01:12:50 4944 < tests/test_verteiler.py::test_unlesbare_datei_gilt_nicht_als_geloescht[lesen]
 01:12:50 4944 > tests/test_verteiler.py::test_rundlauf_neu_geloescht_umlaut
+01:12:58 4944 < tests/test_verteiler.py::test_rundlauf_neu_geloescht_umlaut
+01:12:58 4944 > tests/test_verteiler.py::test_unveraenderter_crlf_checkout_ist_kein_konflikt
