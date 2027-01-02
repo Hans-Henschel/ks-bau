@@ -156,3 +156,5 @@
 01:10:26 2964 > tests/test_verteiler.py::test_abbrechen_ticket_liste_nicht_erreichbar
 01:10:29 2964 < tests/test_verteiler.py::test_abbrechen_ticket_liste_nicht_erreichbar
 01:10:29 2964 > tests/test_verteiler.py::test_kontra_wiederholung_nach_abgeholtem_lauf_startet_neu
+01:10:48 2964 < tests/test_verteiler.py::test_kontra_wiederholung_nach_abgeholtem_lauf_startet_neu
+01:10:48 2964 > tests/test_verteiler.py::test_vertreten_packt_nach_abbruch_neu
