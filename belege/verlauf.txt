@@ -55,3 +55,8 @@
    weg (7156, 4020, 'git-receive-pack.exe', 'running', 10, 0, 3)
    weg (1608, 6992, 'git-receive-pack.exe', 'running', 8, 0, 4)
    weg (4020, 7420, 'sh.exe', 'running', 11, 0, 7)
+01:10:15 cpu=95.3 frei_mb=12359 swap%=0.0 n=161 runner={'Runner.Listener.exe': (4308, 'running', 1), 'Runner.Worker.exe': (5688, 'running', 4)}
+   weg (6124, 3920, 'MpCmdRun.exe', 'running', 9, 0, 5)
+   weg (9308, 984, 'MsMpEng.exe', 'running', 37, 2, 10)
+   weg (3928, 984, 'MpDefenderCoreService.exe', 'running', 33, 1, 13)
+   weg (5332, 3928, 'DefenderAiPlatformHost.exe', 'running', 7, 0, 2)
