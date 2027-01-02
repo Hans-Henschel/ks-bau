@@ -210,3 +210,5 @@
 02:32:27 10224 > tests/test_verteiler.py::test_abgeliefertes_ergebnis_trotz_statusfehler
 02:32:32 10224 < tests/test_verteiler.py::test_abgeliefertes_ergebnis_trotz_statusfehler
 02:32:32 10224 > tests/test_verteiler.py::test_worker_orte_gelangen_nicht_zum_modell
+02:32:37 10224 < tests/test_verteiler.py::test_worker_orte_gelangen_nicht_zum_modell
+02:32:37 10224 > tests/test_verteiler.py::test_fremder_ergebnis_ref_endet_statt_endlos
