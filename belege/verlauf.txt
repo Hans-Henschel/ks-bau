@@ -3,3 +3,6 @@
    angehalten (7580, 716, 'backgroundTaskHost.exe', 'stopped', 16, 0, 7)
 01:16:49 cpu=15.6 frei_mb=13813 swap%=0.0 n=147 runner={'Runner.Listener.exe': (1488, 'running', 1), 'Runner.Worker.exe': (2312, 'running', 5)}
    weg (6176, 2312, 'powershell.exe', 'running', 103, 1, 21)
+01:16:56 cpu=85.9 frei_mb=13434 swap%=0.0 n=153 runner={'Runner.Listener.exe': (1488, 'running', 1), 'Runner.Worker.exe': (2312, 'running', 5)}
+   weg (7556, 716, 'smartscreen.exe', 'running', 13, 0, 4)
+   weg (7820, 988, 'svchost.exe', 'running', 35, 0, 7)
