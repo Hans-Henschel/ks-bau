@@ -21,3 +21,5 @@
 00:59:34 cpu=99.0 frei_mb=12576 swap%=0.0 n=161 runner={'Runner.Listener.exe': (3732, 'running', 1), 'Runner.Worker.exe': (6808, 'running', 4)}
    weg (4508, 792, 'TiWorker.exe', 'running', 22, 6, 11)
    weg (8608, 940, 'TrustedInstaller.exe', 'running', 10, 0, 7)
+00:59:41 cpu=97.5 frei_mb=12548 swap%=0.0 n=165 runner={'Runner.Listener.exe': (3732, 'running', 1), 'Runner.Worker.exe': (6808, 'running', 4)}
+   weg (6576, 940, 'svchost.exe', 'running', 28, 1, 11)
