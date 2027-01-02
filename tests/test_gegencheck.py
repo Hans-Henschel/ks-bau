@@ -761,8 +761,11 @@ def test_papier_opencode_profil_no_vcs_motorpfad(tmp_path):
 def test_claude_treue_profil_startet_bis_prozessgrenze(monkeypatch, tmp_path):
     import cli_adapter as ca
     import modellkarte
+    # Beide unten gestarteten Offline-Zugaenge brauchen eine Pruef-Freigabe,
+    # damit auch OpenCode bis zu seinem eigenen Versionstor gelangt.
     monkeypatch.setattr(modellkarte, "kategorie_quelle", lambda: {
-        ("claude", "fixture"): {"freigabe": {"pruefung"}}})
+        ("claude", "fixture"): {"freigabe": {"pruefung"}},
+        ("opencode", "fixture"): {"freigabe": {"pruefung"}}})
     source = tmp_path / "control"
     (source / ".claude").mkdir(parents=True)
     (source / ".mcp.json").write_text('{"mcpServers": {}}', encoding="utf-8")
