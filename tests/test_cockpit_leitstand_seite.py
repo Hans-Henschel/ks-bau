@@ -252,3 +252,149 @@ def test_startseite_unveraendert(seite, blatt):
     assert regeln > 0, 'leitstand.css ist nicht geladen'
     blatt.route('**/assets/leitstand.css*', lambda r: r.fulfill(status=200, content_type='text/css', body=''))
     assert bild() == mit
+
+
+def test_zurueck_nach_verschwundener_initiative(seite, blatt):
+    offen, unter = b._familie({10: [11], 20: [21], 30: [31]})
+    offen[10]['blockiert_von'] = [20]
+    offen[20]['blockiert_von'] = [30]
+    datei = b._datei(Alpha=(80, 10), Beta=(40, 20), Gamma=(20, 30))
+    detail = blatt.locator('#ls-detail')
+
+    def kette(*nrs):
+        blatt.locator(f'#ls-k-{nrs[0]}').dispatch_event('click')
+        for nr in nrs[1:]:
+            blatt.locator(f'#ls-detail [data-ls="verbindung"][data-nr="{nr}"]').click()
+        blatt.locator(f'#ls-detail[data-nr="{nrs[-1]}"]').wait_for()
+
+    def ohne_20():
+        rest = {k: dict(v, blockiert_von=[n for n in v['blockiert_von'] if n != 20])
+                for k, v in offen.items() if k not in (20, 21)}
+        b._ausgeliefert(seite, b._stand(seite, rest, {k: v for k, v in unter.items() if k != 20}, datei))
+        b._takt(blatt)
+
+    # Die offene Initiative verschwindet: der alte Weg darf in keiner fremden enden.
+    b._oeffnen(seite, blatt, b._stand(seite, offen, unter, datei))
+    kette(10, 20)
+    ohne_20()
+    assert detail.count() == 0
+    kette(30)
+    blatt.keyboard.press('Escape')
+    assert detail.count() == 0, '„Zurück“ öffnet eine fremde Initiative'
+
+    # Eine Initiative mitten im Weg verschwindet: „Zurück“ überspringt nur sie.
+    b._oeffnen(seite, blatt, b._stand(seite, offen, unter, datei))
+    kette(10, 20, 30)
+    ohne_20()
+    assert blatt.locator('#ls-detail[data-nr="30"]').count() == 1
+    blatt.keyboard.press('Escape')
+    assert blatt.locator('#ls-detail[data-nr="10"]').count() == 1, 'verschwundene Nummer bleibt im Weg'
+
+
+def test_wartet_unbekannt_nirgends_null(seite, blatt, monkeypatch):
+    echt = b.cl.bauen
+    monkeypatch.setattr(b.cl, 'bauen', lambda *a: echt(*a[:5], (None, 'Erfundener Grund'), a[6]))
+    offen, unter = b._familie({10: [11, 12, 13, 14], 20: [21]})
+    unter[10][1].update(state='CLOSED', closedAt=b._mittag(0))
+    del offen[12]
+    offen[13]['marken'] = ['laeuft']
+    offen[14]['marken'] = ['geparkt']
+    b._oeffnen(seite, blatt, b._stand(seite, offen, unter, b._datei(Alpha=(80, 10))))
+
+    def pruefen(kaestchen):
+        label = kaestchen.get_attribute('aria-label')
+        assert 'wartet: unbekannt' in label and 'wartet auf Hans' not in label, label
+        assert '1 läuft' in label and '1 geschlossen' in label
+
+    pruefen(blatt.locator('#ls-k-10 .zellen'))
+    titel = blatt.locator('#ls-k-10 .zellen span').evaluate_all('l => l.map(e => e.title)')
+    assert all(('wartet: unbekannt' in t) != ('geschlossen' in t) for t in titel), titel
+    blatt.locator('#ls-rest summary').click()
+    assert 'wartet: unbekannt' in blatt.locator('#ls-z-20 .stack').get_attribute('title')
+
+    blatt.locator('#ls-k-10').dispatch_event('click')
+    blatt.locator('#ls-detail td.um').first.wait_for()
+    staende = {int(z.locator('a').inner_text().split()[0][1:]): z.locator('td').nth(2).inner_text()
+               for z in blatt.locator('#ls-detail tbody tr').all()}
+    for nr, bekannt in ((11, 'offen'), (13, 'läuft'), (14, 'geparkt')):
+        assert bekannt in staende[nr] and 'wartet: unbekannt' in staende[nr], staende
+    assert staende[12] == 'geschlossen'
+    pruefen(blatt.locator('#ls-detail .zellen'))
+
+
+def test_ohne_kopfleiste_bleibt_eingabe(seite, blatt):
+    # cockpit.js baut die feste Kopfleiste; ohne das Skript erscheint sie nie.
+    blatt.route('**/assets/cockpit.js*', lambda r: r.fulfill(status=200, content_type='text/javascript', body=''))
+    blatt.add_init_script("""(() => {
+      window.__bilder = 0;
+      const echt = window.requestAnimationFrame.bind(window);
+      window.requestAnimationFrame = f => { if (f.name === 'fokusUndLage') window.__bilder++; return echt(f); };
+    })()""")
+    offen, unter = b._familie({10: [11], 20: [21]})
+    b._oeffnen(seite, blatt, b._stand(seite, offen, unter, b._datei(Alpha=(80, 10), Beta=(40, 20))))
+    assert blatt.locator('.ks-kopf-platz').count() == 0
+    feld = blatt.locator('#ls-suchwort')
+    detail = blatt.locator('#ls-detail[data-nr="10"]')
+
+    def neu_laden():
+        blatt.reload()
+        b._bereit(blatt)
+
+    feld.fill('alt')
+    neu_laden()
+    feld.wait_for()
+    blatt.clock.run_for(2000)
+    bilder = blatt.evaluate('window.__bilder')
+    blatt.clock.run_for(2000)
+    assert blatt.evaluate('window.__bilder') == bilder, 'Schleife je Bild läuft weiter'
+
+    feld.fill('neu')
+    blatt.locator('#ls-k-10 .titelz').click()
+    detail.wait_for()
+    neu_laden()
+    assert detail.is_visible(), 'offene Initiative verloren'
+    assert feld.input_value() == 'neu', 'alter Merker überschreibt die neue Eingabe'
+
+    # Fokus und Cursor kommen auch ohne Kopfleiste zurück.
+    # Esc statt Knopf: die nie verschobene feste Leiste verdeckt ihn in diesem Aufbau.
+    blatt.keyboard.press('Escape')
+    detail.wait_for(state='detached')
+    feld.focus()
+    neu_laden()
+    blatt.wait_for_function("document.activeElement.id === 'ls-suchwort'")
+
+
+def test_kleines_gewicht_zahlt_ein(seite, blatt):
+    offen, unter = b._familie({10: [11], 20: [21]})
+    datei = b._datei(Alpha=(1, 10))
+    datei['schwerpunkte'][0].update(direkt=[], rand=[10])
+    b._oeffnen(seite, blatt, b._stand(seite, offen, unter, datei, wartet={11: 'frage'}))
+    assert b._karten(blatt) == [10]
+    assert blatt.locator('#ls-rest [data-nr="10"]').count() == 0, 'steht unter „keinen Schwerpunkt“'
+    assert blatt.locator('#ls-lage').inner_text().startswith('1 von 2 ')
+    assert blatt.locator('#leitstand .gross b').inner_text() == '1', 'wartendes Ticket fehlt beim Schwerpunkt'
+
+
+def test_hinweise_bleiben_offen(seite, blatt):
+    offen, unter = b._familie({10: [11]})
+    b._oeffnen(seite, blatt, b._stand(seite, offen, unter, b._datei(Alpha=(80, 10))))
+    hinweise = blatt.locator('#leitstand details', has_text='zu den Daten')
+    assert not hinweise.evaluate('d => d.open')
+    hinweise.locator('summary').click()
+    b._takt(blatt)
+    assert hinweise.evaluate('d => d.open'), 'Hinweise nach dem Auffrischen zu'
+    hinweise.locator('summary').click()
+    b._takt(blatt)
+    assert not hinweise.evaluate('d => d.open'), 'zugeklappte Hinweise gehen wieder auf'
+
+
+def test_detail_ohne_abnahme_seite(seite, blatt):
+    offen, unter = b._familie({10: [11], 20: [21]})
+    b._oeffnen(seite, blatt, b._stand(seite, offen, unter, b._datei(Alpha=(80, 10), Beta=(40, 20))))
+    blatt.locator('#ls-k-20 .mehr', has_text='mehr → Detail').click()
+    satz = blatt.locator('#ls-detail[data-nr="20"] .abnahme')
+    satz.wait_for()
+    assert 'noch keine Abnahme-Seite' in satz.inner_text()
+    link = satz.locator('a')
+    assert link.get_attribute('href').endswith('/issues/20')
+    assert '#20' in link.inner_text()
