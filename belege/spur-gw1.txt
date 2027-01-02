@@ -6,3 +6,7 @@
 00:58:29 7192 > tests/test_verteiler.py::test_kopie_nach_schieben_weg_sonst_noch_da
 00:58:37 7192 < tests/test_verteiler.py::test_kopie_nach_schieben_weg_sonst_noch_da
 00:58:37 7192 > tests/test_verteiler.py::test_workerfehler_nach_modelllauf_endet_mit_null
+00:58:45 7192 < tests/test_verteiler.py::test_workerfehler_nach_modelllauf_endet_mit_null
+00:58:45 7192 > tests/test_verteiler.py::test_holen_scheitert_ist_ablehnung
+00:58:48 7192 < tests/test_verteiler.py::test_holen_scheitert_ist_ablehnung
+00:58:48 7192 > tests/test_verteiler.py::test_beendet_ohne_ergebnis_ist_eigener_fehler

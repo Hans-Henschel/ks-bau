@@ -14,3 +14,7 @@
 00:58:38 5548 > tests/test_verteiler.py::test_fehlende_einstellung_beendet_warten[worker-warten]
 00:58:41 5548 < tests/test_verteiler.py::test_fehlende_einstellung_beendet_warten[worker-warten]
 00:58:41 5548 > tests/test_verteiler.py::test_fehlende_einstellung_beendet_warten[worker-einreichen]
+00:58:46 5548 < tests/test_verteiler.py::test_fehlende_einstellung_beendet_warten[worker-einreichen]
+00:58:46 5548 > tests/test_verteiler.py::test_leerraum_vor_transport_adresse
+00:58:49 5548 < tests/test_verteiler.py::test_leerraum_vor_transport_adresse
+00:58:49 5548 > tests/test_verteiler.py::test_altes_origin_main_wird_geprueft
