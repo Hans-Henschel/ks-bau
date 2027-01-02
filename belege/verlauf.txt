@@ -115,3 +115,6 @@
    weg (7264, 2672, 'provtool.exe', 'running', 22, 0, 6)
 01:21:48 cpu=97.2 frei_mb=13103 swap%=18.4 n=159 runner={'Runner.Listener.exe': (3220, 'running', 2), 'Runner.Worker.exe': (4940, 'running', 6)}
    weg (1260, 908, 'dllhost.exe', 'running', 10, 0, 9)
+01:21:55 cpu=97.6 frei_mb=13335 swap%=19.0 n=177 runner={'Runner.Listener.exe': (3220, 'running', 2), 'Runner.Worker.exe': (4940, 'running', 6)}
+   weg (8112, 4048, 'DefenderSessionHelper.exe', 'running', 6, 0, 1)
+   weg (4048, 960, 'MsMpEng.exe', 'running', 92, 13, 12)
