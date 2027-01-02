@@ -34,3 +34,5 @@
 01:09:35 4992 > tests/test_verteiler.py::test_unlesbare_datei_gilt_nicht_als_geloescht[lesen]
 01:09:43 4992 < tests/test_verteiler.py::test_unlesbare_datei_gilt_nicht_als_geloescht[lesen]
 01:09:43 4992 > tests/test_verteiler.py::test_ungeeignetes_nebenprodukt_kostet_nicht_das_ergebnis[gross]
+01:09:51 4992 < tests/test_verteiler.py::test_ungeeignetes_nebenprodukt_kostet_nicht_das_ergebnis[gross]
+01:09:51 4992 > tests/test_verteiler.py::test_ungeeignetes_nebenprodukt_kostet_nicht_das_ergebnis[runtime]
