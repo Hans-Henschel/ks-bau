@@ -165,10 +165,8 @@ def test_erstwahl_rueckkehr_je_modell_nicht_je_konto(monkeypatch, welt):
 
     monkeypatch.setattr(es, "kandidaten", kandidaten)
     profil = {"aktiv": True, "stationen": {"bauer": {"erstwahl": True}}}
-    with pytest.raises(gp.ErstwahlKontingentLeer) as exc:
-        gp.erstwahl("bauer", profil)
-    assert "frueheste Rueckkehr " + ks.bis_kurz(merker) in str(exc.value)
-    assert ks.bis_kurz(reset) not in str(exc.value)
+    # #6084 W-MW-12c: nur Gemini ist leer; Claude desselben Kontos bleibt waehlbar.
+    assert gp.erstwahl("bauer", profil) == anderes
 
 
 @pytest.mark.parametrize("frueherer_versuch", [False, True])
@@ -270,8 +268,10 @@ def test_ersatz_ohne_lesbaren_stand_diagnose_wie_main(monkeypatch, welt, lage):
     fp = es.fingerprint(es.Situation.PRUEF_INFRA_SONST, st, rep)
     st.update(stufe=1, fingerprint_historie=[fp], versuche_infra=1)
     ent = es._entscheide_kern(st, rep, "pruefung", jetzt=1001.0)
-    assert ent.abbruch and not ent.nicht_pruefbar and not ent.kontingent_bis
-    assert erwartet == [ent] and not gegenrechnungen and reserve == [1]
+    # #6084 W-MW-12c: ohne Messung bleibt B trotz Merker als Ersatz waehlbar.
+    assert not ent.abbruch and not ent.nicht_pruefbar and not ent.kontingent_bis
+    assert ent.pruefer_override == [(0, *B)]
+    assert erwartet == [] and not gegenrechnungen and reserve == []
 
 
 @pytest.mark.parametrize("mit_merker", [False, True])
@@ -1031,8 +1031,9 @@ def test_ersatz_nur_smoke_merker_zieht_zen_reserve_wie_bisher(
     st.update(stufe=1, fingerprint_historie=[fp], versuche_infra=1)
     ent = es._entscheide_kern(st, rep, "pruefung", jetzt=1001.0)
     assert not ent.abbruch and not ent.nicht_pruefbar
-    assert ent.pruefer_override == [(0, *R)]
-    assert reserve == [1]
+    # #6084 W-MW-12c: Merker allein erfordert keine Zen-Reserve.
+    assert ent.pruefer_override == [(0, *B)]
+    assert reserve == []
     assert len(aufrufe) == (0 if lesen_aus else 1)
 
 
@@ -1092,12 +1093,17 @@ def test_ersatz_gegenrechnung_hebt_smoke_merker_auf(monkeypatch, welt, lage):
     fp = es.fingerprint(es.Situation.PRUEF_INFRA_SONST, st, rep)
     st.update(stufe=1, fingerprint_historie=[fp], versuche_infra=1)
     ent = es._entscheide_kern(st, rep, "pruefung", jetzt=1001.0)
-    assert reserve == ([1] if lage == "nur_merker" else [])
-    erwartet = merker if lage == "nur_merker" else max(reset, merker)
-    assert ent.abbruch and ent.nicht_pruefbar == "kontingent"
-    assert ent.kontingent_bis == ks.bis_kurz(erwartet)
-    assert ent.kontingent_bis in ent.grund
-    assert not ent.pruefer_override
+    # #6084 W-MW-12c: nur Messung schliesst aus und bestimmt die Rueckkehr.
+    assert reserve == []
+    if lage == "nur_merker":
+        assert not ent.abbruch and not ent.nicht_pruefbar
+        assert ent.pruefer_override == [(0, *B)]
+        assert ent.kontingent_bis is None
+    else:
+        assert ent.abbruch and ent.nicht_pruefbar == "kontingent"
+        assert ent.kontingent_bis == ks.bis_kurz(reset)
+        assert ent.kontingent_bis in ent.grund
+        assert not ent.pruefer_override
     assert len(aufrufe) == 1
 
 
@@ -1181,7 +1187,8 @@ def test_halt_vor_zen_reserve_nur_bei_zulaessigem_leeren_konto(
         reserve.append(1)
         return _paare([R])
 
-    erwartet = ks.bis_kurz(merker if lage == "beides" else reset)
+    # #6084 W-MW-12c: Merker verlaengert den Messreset nicht.
+    erwartet = ks.bis_kurz(reset)
     if stelle == "ersatz":
         monkeypatch.setattr(es, "kandidaten", zen)
         rep = _report(1, [_finding(adapter_exit=1, verdict=None,
@@ -1192,7 +1199,7 @@ def test_halt_vor_zen_reserve_nur_bei_zulaessigem_leeren_konto(
         ent = es._entscheide_kern(st, rep, "pruefung", jetzt=1001.0)
         if lage == "unzulaessig_leer":
             assert not ent.abbruch and not ent.nicht_pruefbar
-            assert ent.pruefer_override == [(0, *R)]
+            assert ent.pruefer_override == [(0, *B)]
         else:
             assert ent.abbruch and ent.nicht_pruefbar == "kontingent"
             assert ent.kontingent_bis == erwartet
@@ -1206,14 +1213,14 @@ def test_halt_vor_zen_reserve_nur_bei_zulaessigem_leeren_konto(
             rotation_pfad=str(welt / "halt-vor-reserve.json"),
             melder=meldungen.append, statistik=statistik)
         if lage == "unzulaessig_leer":
-            assert paar == [A, R]
-            assert quelle.endswith("+zen-reserve")
+            assert paar == [A, B]
+            assert not quelle.endswith("+zen-reserve")
         else:
             assert paar == [A]
             assert gc._nicht_pruefbar_ausschluss(statistik, 2) == erwartet
             assert any("Kontingent ist der Grund" in m and erwartet in m
                        for m in meldungen)
-    assert reserve == ([1] if lage == "unzulaessig_leer" else [])
+    assert reserve == []
     assert len(aufrufe) == 1
 
 
@@ -1461,7 +1468,9 @@ def test_unerwarteter_leser_fehler_laeuft_mit_merker(monkeypatch, welt, capsys, 
         "claude", kandidaten_fn=lambda: _paare([A, B]), karte_fn=lambda: KARTE,
         pruef_art="smoke", rotation_pfad=str(welt / "rotation.json"),
         statistik=stat, melder=lambda text: None)
-    assert {(k["cli"], k["model"]) for k in kand} == {B}
+    # #6084 W-MW-12c: Leserfehler laesst Merker nur nachrangig wirken.
+    assert [(k["cli"], k["model"]) for k in kand] == [B, A]
+    assert not stat["kontingent_leer"]
     text = capsys.readouterr().err
     assert "[kontingent] HINWEIS:" in text and "privat" not in text
 
@@ -1512,7 +1521,8 @@ def test_smoke_rueckkehr_nimmt_spaetere_sperre(monkeypatch, welt, spaeter):
         "claude", kandidaten_fn=lambda: _paare([A, B]), karte_fn=lambda: KARTE,
         pruef_art="smoke", rotation_pfad=str(welt / "rotation.json"),
         statistik=stat, kontingent=_stand(zeile), melder=lambda text: None)
-    erwartet = ks.bis_kurz(ks.merker_zeit(max(reset.timestamp(), merker.timestamp())))
+    # #6084 W-MW-12c: nur Messreset, Merker darf nichts verlaengern.
+    erwartet = ks.bis_kurz(reset)
     assert gc._nicht_pruefbar_ausschluss(stat, 2) == erwartet
 
 
@@ -1540,7 +1550,8 @@ def test_leser_mit_falschem_rueckgabeformat_laeuft_mit_merker(
         "claude", kandidaten_fn=lambda: _paare([A, B]), karte_fn=lambda: KARTE,
         pruef_art="smoke", rotation_pfad=str(welt / "format-rotation.json"),
         melder=lambda text: None)
-    assert {(k["cli"], k["model"]) for k in kand} == {B}
+    # #6084 W-MW-12c: kaputter Stand sperrt A nicht allein wegen des Merkers.
+    assert [(k["cli"], k["model"]) for k in kand] == [B, A]
     assert "Orca-Stand nicht lesbar" in capsys.readouterr().err
 
 
@@ -1576,7 +1587,8 @@ def test_frueheste_rueckkehr_in_doppelter_stunde(monkeypatch, welt, aufrufer, me
 
     monkeypatch.setattr(es, "kandidaten", kandidaten)
     monkeypatch.setattr(gc, "zugangsliste", lambda fn=None: _paare([A, B]))
-    erwartet = "2026-10-25 02:10 CET" if merker and aufrufer in {"bau", "pruefer", "graph"} else "2026-10-25 02:50 CEST"
+    # #6084 W-MW-12c: die UTC-Reihenfolge der Messresets bleibt autoritativ.
+    erwartet = "2026-10-25 02:50 CEST"
     if aufrufer == "pruefer":
         stat = {}
         assert gc.kandidaten_pruefer(
@@ -1690,7 +1702,8 @@ def test_leser_mit_kaputten_eintraegen_laeuft_mit_merker(
         "claude", kandidaten_fn=lambda: _paare([A, B]), karte_fn=lambda: KARTE,
         pruef_art="smoke", rotation_pfad=str(welt / "eintrag-rotation.json"),
         melder=lambda text: None)
-    assert {(k["cli"], k["model"]) for k in kand} == {B}
+    # #6084 W-MW-12c: Merker bleibt nur Nachrang trotz kaputter Messzeile.
+    assert [(k["cli"], k["model"]) for k in kand] == [B, A]
     assert "Orca-Stand nicht lesbar" in capsys.readouterr().err
     assert ks.main([], kandidaten=_paare([A, CL])) == 1
     assert "Orca-Stand nicht lesbar" in capsys.readouterr().err
@@ -1740,12 +1753,8 @@ def test_erstwahl_haelt_wenn_nur_gemerkte_sperren_uebrig(monkeypatch, welt, lage
         bisher = kandidaten("bauer")[0]
         assert gp.erstwahl("bauer", profil) == (bisher["cli"], bisher["model"])
     else:
-        erwartet = ks.bis_kurz(ks.zeit_wahl([
-            ks.zeit_wahl([reset, merker_a], spaeteste=True), merker_b]))
-        with pytest.raises(gp.ErstwahlKontingentLeer) as exc:
-            gp.erstwahl("bauer", profil)
-        assert "Kontingent" in str(exc.value)
-        assert "frueheste Rueckkehr " + erwartet in str(exc.value)
+        # #6084 W-MW-12c: B hat nur einen Merker, keine Leermessung.
+        assert gp.erstwahl("bauer", profil) == B
 
 
 # Runde vierzehn, notwendigkeit: muss. Abhaengigkeiten vor Aenderung:
@@ -1855,10 +1864,15 @@ def test_ersatz_gegenrechnung_nach_zen_reserve(monkeypatch, welt, lage):
     fp = es.fingerprint(es.Situation.PRUEF_INFRA_SONST, st, rep)
     st.update(stufe=1, fingerprint_historie=[fp], versuche_infra=1)
     ent = es._entscheide_kern(st, rep, "pruefung", jetzt=1001.0)
-    assert ent.abbruch and not ent.pruefer_override
-    if lage == "unzulassig":
+    # #6084 W-MW-12c: Reserve-Konto mit blossem Merker bleibt nutzbar.
+    if lage == "merker":
+        assert not ent.abbruch and ent.pruefer_override == [(0, *B)]
+        assert not ent.nicht_pruefbar and ent.kontingent_bis is None
+    elif lage == "unzulassig":
+        assert ent.abbruch and not ent.pruefer_override
         assert not ent.nicht_pruefbar and not ent.kontingent_bis
     else:
+        assert ent.abbruch and not ent.pruefer_override
         assert ent.nicht_pruefbar == "kontingent"
         assert ent.kontingent_bis == ks.bis_kurz(reset)
         assert ent.kontingent_bis in ent.grund
@@ -1911,10 +1925,11 @@ def test_gegenrechnung_nach_reserve_neu(monkeypatch, welt):
         reserve_fn=lambda: _paare([R]), karte_fn=lambda: KARTE,
         pruef_art="smoke", rotation_pfad=pfad, statistik=stat,
         melder=lambda text: None)
-    assert len(paar) < 2
-    assert gc._nicht_pruefbar_ausschluss(stat, 2) == ks.bis_kurz(ks.merker_zeit(9999999999))
+    # #6084 W-MW-12c: A ist nur nachrangig, die Reserve ergaenzt die zweite Familie.
+    assert set(paar) == {A, R}
+    assert gc._nicht_pruefbar_ausschluss(stat, 2) is None
     assert len(aufrufe) == 1
-    assert pr.lies(pfad=pfad).get("claude", []) == []
+    assert set(pr.lies(pfad=pfad)["claude"]) == {pr.schluessel(*p) for p in (A, R)}
 
 
 @pytest.mark.parametrize("anfang,cli,abbruch", [
@@ -1922,9 +1937,10 @@ def test_gegenrechnung_nach_reserve_neu(monkeypatch, welt):
     ("The ChatGPT user has reached their Subscription Sharing usage limit.",
      "pi", "pi_assistant_error"),
 ])
-@pytest.mark.parametrize("reset,dauer", [(" Resets in 2 days", 24 * 3600),
-                                         (" Resets in 2hr 0min", 2 * 3600),
-                                         ("", 3 * 3600)])
+# #6084 W-MW-12c: volle Anbieterzeit, ohne Anbieterzeit keine Ersatzfrist.
+@pytest.mark.parametrize("reset,dauer", [(" Resets in 2 days", 2 * 24 * 3600),
+                                          (" Resets in 2hr 0min", 2 * 3600),
+                                          ("", None)])
 def test_chatgpt_limit_mit_reset_zeit(monkeypatch, welt, anfang, cli, abbruch, reset, dauer):
     jetzt = 1800000000.0
     finding = _finding(adapter_exit=1, returncode=1, verdict=None, cli=cli)
@@ -1934,7 +1950,7 @@ def test_chatgpt_limit_mit_reset_zeit(monkeypatch, welt, anfang, cli, abbruch, r
     gc._merke_kontingent_sperren([finding], pfad=pfad, jetzt=jetzt,
                                melder=lambda text: None)
     sperren = pr.lies_sperren(pfad=pfad, jetzt=jetzt)
-    assert sperren[gc.konto(A[1], cli=cli)]["bis"] == jetzt + dauer
+    assert sperren[gc.konto(A[1], cli=cli)]["bis"] == (jetzt + dauer if dauer else None)
     assert (finding["fenster_ende"] == "unbekannt") is (not reset)
 
 
@@ -1950,7 +1966,8 @@ def test_reset_zeit_aus_stderr_bleibt_erhalten(welt):
     gc._merke_kontingent_sperren([finding], pfad=pfad, jetzt=jetzt,
                                melder=lambda text: None)
     sperre = pr.lies_sperren(pfad=pfad, jetzt=jetzt)[gc.konto(A[1], cli=A[0])]
-    assert sperre["bis"] == jetzt + 24 * 3600
+    # #6084 W-MW-12c: keine Kappung der zwoelf Anbietertage.
+    assert sperre["bis"] == jetzt + 12 * 24 * 3600
     assert finding["fenster_ende"] == gc._iso_kurz(jetzt + 12 * 24 * 3600)
 
 
@@ -2056,7 +2073,8 @@ def test_leser_import_fehler_laeuft_mit_merker(monkeypatch, welt, capsys):
         "claude", kandidaten_fn=lambda: _paare([A, B]), karte_fn=lambda: KARTE,
         pruef_art="smoke", rotation_pfad=str(welt / "import-rotation.json"),
         melder=lambda text: None)
-    assert {(k["cli"], k["model"]) for k in kand} == {B}
+    # #6084 W-MW-12c: ohne Leser bleibt A letzter Ausweg.
+    assert [(k["cli"], k["model"]) for k in kand] == [B, A]
     assert len(versuche) == 1
     text = capsys.readouterr().err
     assert "[kontingent] HINWEIS:" in text and "privat" not in text
@@ -2167,13 +2185,11 @@ def test_rueckkehr_beim_bauen_zaehlt_reine_merker_sperre(monkeypatch, welt, leer
     monkeypatch.setattr(es, "kandidaten", kandidaten_mit_pool)
     monkeypatch.setattr(build, "_bau_karte", lambda melder=None: KARTE)
     meldungen, info = [], {}
-    assert build._waehle_bau_modell(melder=meldungen.append, wahl_info=info) is None
+    # #6084 W-MW-12c: B hat keinen leeren Messwert und bleibt letzter Ausweg.
+    assert build._waehle_bau_modell(melder=meldungen.append, wahl_info=info) == (B if leer else A)
     rueckkehr = [m for m in meldungen if "kein_modell_frei" in m]
-    # Plan 4a, Unterschied (3): reine Merker nennen jetzt ebenfalls ihre Rueckkehr.
-    erwartet = ks.bis_kurz(ks.merker_zeit(frueh.timestamp()))
-    assert info == {"kontingent_bis": erwartet}
-    assert len(rueckkehr) == 1
-    assert erwartet in rueckkehr[0]
+    assert not info.get("kontingent_bis")
+    assert rueckkehr == []
 
 
 @pytest.mark.parametrize("spaeter", ["merker", "stand"])
@@ -2197,7 +2213,8 @@ def test_rueckkehr_beim_bauen_nimmt_spaetere_merker_sperre(monkeypatch, welt, sp
     assert build._waehle_bau_modell(melder=meldungen.append) is None
     rueckkehr = [m for m in meldungen if "kein_modell_frei" in m]
     assert len(rueckkehr) == 1
-    assert ks.bis_kurz(ks.merker_zeit(max(reset.timestamp(), merker.timestamp()))) in rueckkehr[0]
+    # #6084 W-MW-12c: der Messreset allein bestimmt die Rueckkehr.
+    assert ks.bis_kurz(reset) in rueckkehr[0]
 
 
 @pytest.mark.parametrize("lage", ["alter", "reset_vorn", "reset_erreicht"])
@@ -2257,10 +2274,8 @@ def test_rueckkehr_nennt_im_aufruf_geleertes_konto(monkeypatch, welt, gedaechtni
     if gedaechtnis == "ohne_schreibrecht":
         assert info == {}
     else:
-        # Runde 4/Fund 1: benutztes leeres Bau-Konto behaelt die Merker-Zeit;
-        # nur Modell-Ausschluss und fehlende Freigabe bleiben draussen.
-        zeit = (frueh.isoformat() if gedaechtnis in {"leere_konten", "konto_ausschluss", "benutzt"}
-                else zeile["reset"])
+        # #6084 W-MW-12c: Aufruf-Sperren bleiben; Merker liefern keine Zeit.
+        zeit = zeile["reset"]
         assert info == {"kontingent_bis": ks.bis_kurz(zeit)}
 
 

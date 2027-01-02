@@ -330,14 +330,11 @@ def test_b_alle_konten_leer_ende_kein_konto_mehr_frei(tmp_path, monkeypatch):
     assert "kein bau-faehiges Modell frei" in stderr, stderr
     assert ("In diesem Aufruf leer gemeldete Konten: konto-a, konto-b — "
             "nach 2 Modell-Lauf/Laeufen.") in stderr, stderr
-    # 4b R2: Konto UND Paar sind gemerkt; die Konto-Merker-Zeit muss
-    # trotzdem im Wahl-Bericht stehen (kein blosses Erschoepfungs-Signal).
-    import kontingent_stand
+    # #6084 W-MW-12c: eigenes Auftragsgedaechtnis bleibt; kein erfundener Reset.
     sperren = pruefer_rotation.sperren_auswerten(
         json.loads((tmp_path / "vermerk.json").read_text(encoding="utf-8")))
-    frueheste = min(kontingent_stand.merker_zeit(s["bis"]) for s in sperren.values())
-    assert json.loads(bericht_pfad.read_text(encoding="utf-8")) == {
-        "wahl": "kein_modell_frei", "kontingent_bis": kontingent_stand.bis_kurz(frueheste)}
+    assert all(s["bis"] is None for s in sperren.values())
+    assert json.loads(bericht_pfad.read_text(encoding="utf-8")) == {"wahl": "kein_modell_frei"}
     # Je leerem Lauf eine Ausfall-Zeile (Automatik, Recorder) — bei JEDEM.
     assert len(ausfall) == 2, ausfall
     # (n/e) Vermerk-Zeile auch beim Ende "kein Konto frei", zusaetzlich zur
@@ -348,13 +345,13 @@ def test_b_alle_konten_leer_ende_kein_konto_mehr_frei(tmp_path, monkeypatch):
 
 
 def test_b2_erster_zug_nichts_frei_bleibt_byte_gleich(tmp_path, monkeypatch):
-    """Ohne vorherigen leeren Lauf fehlt die Zusatz-Zeile (byte-gleich)."""
+    """#6084 W-MW-12c: Merker allein erlaubt den ersten Zug, keine Leer-Meldung."""
     pool, karte = _pool(_k("opencode", "m1", konto="konto-a", gesperrt=1))
     code, laeufe, stderr, _out, _berichte, _ausfall = _lauf(
         monkeypatch, tmp_path, pool, karte, [dict(_KONT_ERFOLG)])
-    assert code == build.EX_RUN_ERROR, code
-    assert laeufe == [], laeufe
-    assert "kein bau-faehiges Modell frei" in stderr, stderr
+    assert code == 0, code
+    assert len(laeufe) == 1, laeufe
+    assert "kein bau-faehiges Modell frei" not in stderr, stderr
     assert "In diesem Aufruf leer gemeldete Konten" not in stderr, stderr
     assert "weitergezogen" not in stderr, stderr
 

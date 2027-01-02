@@ -118,7 +118,8 @@ def test_rueckkehr_merker_nur_wo_er_ausschliesst(welt, monkeypatch, rolle, art, 
         kandidaten_fn=lambda: [dict(cli=paare[0][0], model=paare[0][1])],
         kontingent={"lesbar": True})
     assert wahl.model is None
-    assert wahl.kontingent_bis == (merker if merker_sperrt else reset)
+    # #6084 W-MW-12c: alle Rollen nutzen ausschliesslich den Messreset.
+    assert wahl.kontingent_bis == reset
 
 
 @pytest.mark.parametrize("mit_stand_leerem_konto", (True, False))
@@ -139,9 +140,8 @@ def test_rueckkehr_mit_hart_gesperrtem_konto(welt, monkeypatch, mit_stand_leerem
     wahl = es.waehle("bauer", rotation_pfad=pfad, kontingent={"lesbar": True},
         kandidaten_fn=lambda: [dict(cli=c, model=m) for c, m in pool], **kw)
     assert wahl.model is None
-    # Runde 4/Fund 1: ein leeres Bau-Konto zaehlt auch mit benutztem Paar;
-    # der fruehe Leer-Merker bleibt in beiden Gedaechtnis-Faellen massgeblich.
-    assert wahl.kontingent_bis == frueh
+    # #6084 W-MW-12c: Aufruf-Sperre bleibt, Merker erfindet keine Rueckkehr.
+    assert wahl.kontingent_bis == (spaet if mit_stand_leerem_konto else None)
 
 
 @pytest.mark.parametrize("als_paar", (True, False))
@@ -258,7 +258,9 @@ def test_rueckkehr_ohne_schon_benutzte(welt, monkeypatch, rolle, blockade, merke
     wahl = es.waehle(rolle, rotation_pfad=pfad, kontingent={"lesbar": True},
         kandidaten_fn=lambda: [dict(cli=paare[0][0], model=paare[0][1])], **kw)
     assert wahl.model is None
-    assert wahl.kontingent_bis == (reset if blockade == "konto" or rolle == "bauer" else None)
+    # #6084 W-MW-12c: ohne Leermessung kein Rueckkehrtermin.
+    assert wahl.kontingent_bis == (
+        reset if not merker and (blockade == "konto" or rolle == "bauer") else None)
 
 
 @pytest.mark.parametrize("rolle", ("bauer", "worker", "pruefer", "smoke"))
@@ -283,13 +285,13 @@ def test_rueckkehr_eine_regel(welt, monkeypatch, rolle, lage):
     wahl = es.waehle(rolle, rotation_pfad=pfad, kontingent={"lesbar": True},
         benutzt=(paare[0],) if lage == "benutzt-und-leer" else (),
         kandidaten_fn=lambda: [dict(cli=c, model=m) for c, m in paare[:2]])
-    if lage == "alle-nur-merker" and rolle in ("worker", "pruefer"):
+    # #6084 W-MW-12c: reiner Merker sperrt in keiner Rolle.
+    if lage == "alle-nur-merker":
         assert wahl.model is not None
         assert wahl.kontingent_bis is None
     else:
         assert wahl.model is None
-        assert wahl.kontingent_bis == (reset if lage == "benutzt-und-leer"
-            or rolle in ("worker", "pruefer") else spaet)
+        assert wahl.kontingent_bis == reset
 
 
 def test_smoke_waehlt_nach_pruefer_regeln(welt):
