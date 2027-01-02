@@ -288,7 +288,7 @@ def test_kartenfehler_bricht_nur_einen_fall_ab(monkeypatch, welt, capsys):
     assert "Modellkarte unlesbar" in ausfaelle[0][-1]
 
 
-@pytest.mark.parametrize("ausschluss", [None, "versucht", "konto", "modell"])
+@pytest.mark.parametrize("ausschluss", [None, "versucht", "konto", "modell", "name"])
 @pytest.mark.parametrize("zustand", ["frei", "gebremst", "stand_leer", "merker_leer", "aufruf_leer"])
 def test_rueckkehr_text_verspricht_kein_fruehestens(monkeypatch, welt, capsys, ausschluss, zustand):
     import graph_prototype_w_graph2 as gp
@@ -310,21 +310,28 @@ def test_rueckkehr_text_verspricht_kein_fruehestens(monkeypatch, welt, capsys, a
             if zustand == "gebremst" else "kontingent_erschoepft"))}
         if zustand in ("gebremst", "merker_leer") else {})
     kwargs = (dict(benutzt={welt.paare[0]}) if ausschluss == "versucht" else
+              dict(ausschluss=("konto", None, welt.paare[0][1].upper())) if ausschluss == "name" else
               dict(ausschluss=(ausschluss, *welt.paare[0])) if ausschluss else {})
     if zustand == "aufruf_leer":
         kwargs["leere_konten"] = {"konto-pi"}
-    frueher = ausschluss is not None and zustand in ("frei", "gebremst")
+    frueher = ausschluss not in (None, "name") and zustand in ("frei", "gebremst")
     # Auskunft entsteht in der Wahl, nicht durch Nachrechnen im Bau.
     wahl = es.waehle("bauer", kontingent={"lesbar": True}, konten_hart=True,
         benutzt=kwargs.get("benutzt", ()), gesperrte_konten=kwargs.get("leere_konten", ()),
         **({"ausgeschlossene_basismodelle" if ausschluss == "modell" else
-            "ausgeschlossene_modelle": (welt.paare[0],)}
-           if ausschluss in ("konto", "modell") else {}))
+            "ausgeschlossene_modelle": (welt.paare[0][1].upper() if ausschluss == "name"
+                                        else welt.paare[0],)}
+           if ausschluss in ("konto", "modell", "name") else {}))
     info, meldungen = {}, []
     assert build._waehle_bau_modell(wahl_info=info, melder=meldungen.append, **kwargs) is None
     assert info.get("kontingent_frueher_moeglich", False) is frueher
     rueckkehr = ks.bis_kurz(wahl.kontingent_bis)
     assert info["kontingent_bis"] == rueckkehr
+    if ausschluss == "name":
+        # Test-Schreiber bleibt fuer diesen Start unzulaessig: weder seine
+        # kuerzere Merker-Zeit noch seine Freiheit begruenden eine Rueckkehr.
+        assert wahl.kontingent_bis == bis
+        assert not wahl.kontingent_frueher_moeglich
     if ausschluss in ("versucht", "konto") and zustand == "merker_leer":
         assert wahl.kontingent_bis == merker_bis < bis
     # Echter Bericht-Leser: Zusatzinfo muss den Prozesswechsel ueberleben.

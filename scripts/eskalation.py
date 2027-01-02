@@ -1377,6 +1377,9 @@ def wahl_reihe(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
         liste = pr.sortiere(liste, rolle=slot, gesperrt=sperren, kategorie=karte)
     versucht = {aufloesen(paar) for paar in benutzt}
     ausgeschlossene_startnamen = {aufloesen(e) for e in ausgeschlossene_modelle}
+    # CLI-ungebundene Namen: derselbe Vergleich wie beim Test-Schreiber.
+    ausgeschlossene_namen = {name.casefold() for name in ausgeschlossene_startnamen
+                            if isinstance(name, str)}
     wunsch_paar = aufloesen(wunsch) if wunsch is not None else None
 
     leere_paare = {(c, m) for c, m, _fam, _zeit in statistik.get("kontingent_leer", ())}
@@ -1404,11 +1407,14 @@ def wahl_reihe(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
         if not ohne_aufruf and (karte.get(paar, {}).get("basismodell") in ausgeschlossene_basen
                 or start in basis_ausschluesse or start[1] in basis_ausschluesse):
             return "Basismodell ausgeschlossen"
-        start_ausgeschlossen = (start[1] in ausgeschlossene_startnamen
-                                or start in ausgeschlossene_startnamen)
+        # Bei Bau-Rollen bleibt der Test-Schreiber auch fuer einen neuen
+        # Aufruf ausgeschlossen; sonst sind Namen nur Fall-Gedaechtnis.
+        if (bau_rolle or not ohne_aufruf) and start[1].casefold() in ausgeschlossene_namen:
+            return "Modell ausgeschlossen"
+        start_ausgeschlossen = start in ausgeschlossene_startnamen
         leeres_konto = rueckkehr and (paar in leere_paare or k["konto"] in leer_sperren)
-        # Bau uebergibt Art=konto als Startname; andere Rollen nutzen dieses
-        # Feld fuer Modell-/Versuchs-Ausschluesse, nicht fuer leere Konten.
+        # Nur CLI-gebundene Bau-Paare (Art=konto) zaehlen fuer die
+        # Leer-Konto-Ausnahme; reine Namensausschluesse niemals.
         konto_ausschluss = bau_rolle and start_ausgeschlossen
         if not ohne_aufruf and start_ausgeschlossen and not (leeres_konto and konto_ausschluss):
             return "Modell ausgeschlossen"

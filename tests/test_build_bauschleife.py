@@ -278,11 +278,14 @@ def test_a_zwei_leere_konten_dann_erfolg_ein_aufruf_drei_laeufe(tmp_path, monkey
     # Das Gedaechtnis wirkt laut (Melder-Zeile je gefiltertem Zug).
     assert stderr.count(
         "Kandidat(en) fallen weg: Konto in diesem Aufruf leer gemeldet") == 2, stderr
-    # Wahl-Bericht je Zug neu gezogen, am Ende das LETZTE Paar; Felder/Worte
-    # unveraendert (kein neues Feld).
+    # Wahl-Bericht je Zug neu gezogen, einschliesslich des zu DIESEM Paar
+    # gehoerenden Grundes (4d); kein Wegfiltern mitreisender Herkunft.
     assert len(berichte) == 3, berichte
-    assert berichte[-1] == {"wahl": "gezogen", "cli": "claude",
-                            "model": "konto-c/m3"}, berichte[-1]
+    for bericht, (cli, model) in zip(berichte, laeufe):
+        grund = bericht["wahl_grund"]
+        assert grund.startswith("Wahl bauer: " + cli + "/" + model + " ")
+        assert bericht == {"wahl": "gezogen", "cli": cli,
+                           "model": model, "wahl_grund": grund}, bericht
     assert json.loads(bericht_pfad.read_text(encoding="utf-8")) == berichte[-1]
     # stdout-JSON traegt das zuletzt gezogene Paar.
     report = json.loads(out)

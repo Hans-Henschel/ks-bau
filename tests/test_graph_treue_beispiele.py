@@ -1109,7 +1109,7 @@ def _starter_basis(tmp_path, **over):
         "--plan-doc", _REL_VORHABEN + "/bau-system/2022-sys-schlank-01-e4-rest/BAUPLAN_SYS-GRAPH-PLANPHASE-01.md",
         "--plan-modell", "claude-sonnet-5-5",
         # SYS-HELFER-FREIGABE-01 B.5 (E2): freigegebenes Bau-Modell (CLI opencode).
-        "--build-model", "opencode-go/deepseek-v4.1-flash",
+        "--build-cli", "opencode", "--build-model", "opencode-go/deepseek-v4.1-flash",
         "--build-task-file", str(task),
         "--prompt-file", str(prompt),
         "--build-out-dir", str(bau),
