@@ -1,0 +1,2 @@
+00:45:31 cpu=33.8 frei_mb=13586 swap%=0.0 n=144 runner={'Runner.Listener.exe': (1708, 'running', 1), 'Runner.Worker.exe': (1796, 'running', 3)}
+   angehalten (92, 4, '', 'stopped', 0, 0, 0)
