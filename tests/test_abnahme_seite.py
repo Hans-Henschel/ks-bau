@@ -508,3 +508,21 @@ def test_ab2_fremde_unlesbare_seite_sperrt_nicht(gh, capsys):
     gh.stand(gh.tickets[5], "FERTIG: neuere Fassung", kennung=2)
     with pytest.raises(ab.Fehler, match=r"20\.md"):
         ab.fertig_eintrag(5)
+
+
+def test_ab2_wortgleiche_bilanz_behaelt_abnahme(gh, capsys):
+    assert eintragen(5) == 0 and abnehmen(5) == 0
+    vorher = gh.seite()
+    alt, zeile = vorher.bilanzen[5], vorher.zeile(5)
+    gh.stand(gh.tickets[5], alt.text, kennung=2)
+    capsys.readouterr()
+    assert eintragen(5) == 0
+    aus = capsys.readouterr().out
+    neu = gh.seite()
+    assert neu.zeile(5) == zeile and neu.bilanzen[5].wort == alt.wort
+    assert neu.bilanzen[5].url != alt.url and "Neuere Bilanz" not in aus
+    assert ab.fertig_eintrag(5)["herkunft_aktuell"]
+    gh.stand(gh.tickets[5], alt.text + " anders", kennung=3)
+    assert eintragen(5) == 0
+    assert gh.seite().zeile(5).zustand == "neu" and gh.seite().bilanzen[5].wort == ""
+    assert "Neuere Bilanz" in capsys.readouterr().out

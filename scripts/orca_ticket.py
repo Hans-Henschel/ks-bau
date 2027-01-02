@@ -3452,15 +3452,21 @@ def ohne_wort_pruefen(naht, nr, herkunft):
                   '--satz "<Satz>" --ziel "ja|teils · <Grund>|nicht geprüft"`, dann `ende` wiederholen')
 
 
-def abschluss_stellung(naht, nr):
+def abschluss_stellung(naht, nr, zustand):
     """(stellung, herkunft) von `abschluss` MIT der Planer-Stufe (#6418 AB-3) fuer einen wirkenden Lauf ohne Hans' Wort,
     offen wie geschlossen: Fortsetzen gilt dieselbe Stellung wie Schliessen. Alle anderen Wege (`naht.stellung`) lesen
-    wie zuvor Ticket und Tafel; ein Lesefehler der Eltern-Kette haelt sie nicht auf. Hier haelt er alles an."""
+    wie zuvor Ticket und Tafel; ein Lesefehler der Eltern-Kette haelt sie nicht auf. Hier haelt er alles an.
+
+    Ein schon GESCHLOSSENES Ticket unter Planer `aus` kommt als `an` zurueck: Ohne Wort ist dann nur noch das Loeschen
+    offen, und dafuer gilt die O1-Schranke (`loeschfreigabe`). `aus` vom Ticket oder von der Tafel bleibt `aus`."""
     try:
-        return naht.stellung(nr, planer=True)
+        st, herkunft = naht.stellung(nr, planer=True)
     except Abbruch as exc:
         raise Abbruch(f"#{nr}: {exc}; nichts geschlossen oder geraeumt. Nächster Schritt: Lesefehler beheben und "
                       f'wiederholen, oder mit Hans\' Wort `ende --ticket {nr} --hans-wort "<Wortlaut>"`') from exc
+    if zustand == "CLOSED" and st == "aus" and herkunft.startswith("Planer #"):
+        st = "an"
+    return st, herkunft
 
 
 def pruefen(naht, ziel, wort, lesend, *, sammel=False, repo_wurzeln=None):
@@ -3487,7 +3493,7 @@ def pruefen(naht, ziel, wort, lesend, *, sammel=False, repo_wurzeln=None):
         raise Abbruch(f"Ticket #{nr}: ungueltiger Zustand {zustand}")
     ohne_wort = kann_ohne_wort and zustand == "OPEN"
     if kann_ohne_wort:
-        st, herkunft = abschluss_stellung(naht, nr)
+        st, herkunft = abschluss_stellung(naht, nr, zustand)
     try:
         doppelt = zweiter_code_ordner(naht, nr)
     except PfadUnlesbar as exc:
@@ -8792,7 +8798,7 @@ def _ohne_ordner_beenden_markiert(naht, nr, wort, lesend, ort=None, verworfen=Fa
         raise Abbruch(f"Ticket #{nr}: ungueltiger Zustand {zustand}")
     ohne_wort = kann_ohne_wort and zustand == "OPEN"
     if kann_ohne_wort:
-        st, herkunft = abschluss_stellung(naht, nr)
+        st, herkunft = abschluss_stellung(naht, nr, zustand)
         # Wie in `pruefen()`: nur ein offenes Ticket braucht bei `an` das Wort; ein geschlossenes wird fortgesetzt.
         if st == "an" and zustand == "OPEN":
             raise Abbruch("Schliessen braucht Hans' Wort")
