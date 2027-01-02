@@ -21,3 +21,9 @@
 01:07:55 cpu=99.9 frei_mb=12492 swap%=0.0 n=174 runner={'Runner.Listener.exe': (5656, 'running', 1), 'Runner.Worker.exe': (9080, 'running', 4)}
    weg (1800, 944, 'svchost.exe', 'running', 21, 0, 11)
    weg (2700, 732, 'dllhost.exe', 'running', 14, 0, 10)
+01:08:02 cpu=99.8 frei_mb=12490 swap%=0.0 n=169 runner={'Runner.Listener.exe': (5656, 'running', 1), 'Runner.Worker.exe': (9080, 'running', 4)}
+   weg (4440, 2336, 'firefox.exe', 'running', 69, 0, 30)
+   weg (2336, 212, 'firefox.exe', 'running', 10, 0, 4)
+   weg (8096, 4440, 'crashhelper.exe', 'running', 10, 0, 5)
+   weg (3580, 5428, 'python.exe', 'running', 4, 0, 3)
+   weg (212, 2568, 'default-browser-agent.exe', 'running', 7, 0, 4)
