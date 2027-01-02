@@ -125,3 +125,16 @@
    weg (3824, 948, 'svchost.exe', 'running', 8, 0, 2)
 01:02:19 cpu=72.1 frei_mb=13540 swap%=14.6 n=156 runner={'Runner.Worker.exe': (3848, 'running', 4), 'Runner.Listener.exe': (4624, 'running', 1)}
    weg (6880, 2620, 'provtool.exe', 'running', 10, 0, 4)
+01:02:25 cpu=13.5 frei_mb=14051 swap%=12.0 n=145 runner={'Runner.Worker.exe': (3848, 'running', 4), 'Runner.Listener.exe': (4624, 'running', 1)}
+   weg (2892, 6744, 'python.exe', 'running', 107, 24, 4)
+   weg (6104, 2384, 'python.exe', 'running', 105, 21, 4)
+   weg (8432, 8372, 'python.exe', 'running', 43, 3, 5)
+   weg (8368, 8100, 'bash.exe', 'running', 8, 0, 2)
+   weg (3792, 8432, 'python.exe', 'running', 4, 0, 2)
+   weg (9412, 3792, 'python.exe', 'running', 115, 37, 5)
+   weg (2008, 8432, 'python.exe', 'running', 4, 0, 2)
+   weg (7004, 6600, 'tee.exe', 'running', 5, 1, 2)
+   weg (2384, 8432, 'python.exe', 'running', 4, 0, 2)
+   weg (4248, 2008, 'python.exe', 'running', 82, 32, 9)
+   weg (6744, 8432, 'python.exe', 'running', 4, 0, 2)
+   weg (8372, 8368, 'python.exe', 'running', 4, 0, 1)

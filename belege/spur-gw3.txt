@@ -202,3 +202,4 @@
 01:02:09 4248 > tests/test_verteiler.py::test_gleichnamige_runtime_datei_zweier_auftraege
 01:02:18 4248 < tests/test_verteiler.py::test_gleichnamige_runtime_datei_zweier_auftraege
 01:02:18 4248 > tests/test_verteiler.py::test_packen_ignoriert_fremde_git_umgebung
+01:02:20 4248 < tests/test_verteiler.py::test_packen_ignoriert_fremde_git_umgebung
