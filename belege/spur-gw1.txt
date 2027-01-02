@@ -90,3 +90,7 @@
 01:10:33 2844 > tests/test_verteiler.py::test_attrappe_liest_waehrend_der_worker_schreibt[exit_atomar-False]
 01:10:34 2844 < tests/test_verteiler.py::test_attrappe_liest_waehrend_der_worker_schreibt[exit_atomar-False]
 01:10:34 2844 > tests/test_verteiler.py::test_vertreten_startet_eigenstaendigen_worker
+01:10:45 2844 < tests/test_verteiler.py::test_vertreten_startet_eigenstaendigen_worker
+01:10:45 2844 > tests/test_verteiler.py::test_pfade_werden_in_einem_durchgang_ersetzt[False]
+01:10:46 2844 < tests/test_verteiler.py::test_pfade_werden_in_einem_durchgang_ersetzt[False]
+01:10:46 2844 > tests/test_verteiler.py::test_pfade_werden_in_einem_durchgang_ersetzt[True]
