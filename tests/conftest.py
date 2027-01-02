@@ -47,6 +47,8 @@ import atexit
 import gc
 import os
 import shutil
+import site
+import sqlite3
 import sys
 import tempfile
 import warnings
@@ -444,6 +446,33 @@ def _halte_tafel_nie_echtes_gh(monkeypatch):
     # Literal gleich orca_ticket.SESSION_VAR (scripts/orca_ticket.py:1281); kein Import des grossen Moduls.
     monkeypatch.delenv("ORCA_AGENT_SESSION_ID", raising=False)
     monkeypatch.setattr(halte_tafel, "_gh", gesperrt)
+
+
+# --- #5594 L1a: weder geerbte Helfer-Marken noch die echte Orca-Datenbank ---------------------------------------
+# Ein Testlauf startet oft selbst aus einem Helfer; `nachzug._helferlauf` bliebe dann still. Die Datenbank liegt
+# unter %APPDATA% (`ereignis.journal_pfad`), Unterprozesse erben die Umleitung. PYTHONUSERBASE haelt dabei die
+# Benutzer-Pakete auffindbar, die sonst an APPDATA haengen. Ein Test, der eine Marke oder APPDATA selbst setzt,
+# gewinnt.
+_APPDATA_TMP = tempfile.mkdtemp(prefix="ks_appdata_test_")
+atexit.register(shutil.rmtree, _APPDATA_TMP, ignore_errors=True)
+# Leere Datenbank in der Form, die `nachzug._orca_frage` liest: "unbekannt" statt "nicht lesbar". Wer den Ausfall
+# prueft, setzt APPDATA selbst.
+os.makedirs(os.path.join(_APPDATA_TMP, "orca"))
+_leer = sqlite3.connect(os.path.join(_APPDATA_TMP, "orca", "agent-session-domain.db"))
+_leer.executescript(
+    "CREATE TABLE agent_session_records (session_id TEXT PRIMARY KEY, record_json TEXT, adopted_native_id TEXT);"
+    "CREATE TABLE agent_session_past_conversations (session_id TEXT, provider TEXT, native_id TEXT);"
+    "PRAGMA user_version = 2;")
+_leer.close()
+_PYTHONUSERBASE = site.getuserbase()
+
+
+@pytest.fixture(autouse=True)
+def _keine_geerbten_helfer_zeichen(monkeypatch):
+    for name in ("KS_OC_SITZUNG_ART", "KS_AGY_PRUEFER", "KS_HAKEN_WERKZEUG", "ORCA_AGENT_SESSION_ID"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("PYTHONUSERBASE", _PYTHONUSERBASE)
+    monkeypatch.setenv("APPDATA", _APPDATA_TMP)
 
 
 @pytest.fixture(autouse=True)

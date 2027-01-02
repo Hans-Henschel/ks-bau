@@ -40,6 +40,9 @@ from start_hilfe import verborgen_kwargs  # noqa: E402
 
 # Marke eines Fremd-CLI-Kindlaufs (Setzer: scripts/cli_adapter.py SELBSTLAUF_STILL_VAR).
 STILL_ENV = "KS_SELBSTLAUF_STILL"
+# Marke eines Antigravity-Pruefer-Laufs (gleiche Bedingung wie `PRUEFER_ENV` in agy_gate_adapter.py): nur
+# dieser Anschluss gibt sie als Feld `agy_pruefer` an den Kern (#5594).
+PRUEFER_ENV = "KS_AGY_PRUEFER"
 # Test-Naht und Ablage des Merkers (ausserhalb des Repos).
 STATE_DIR_ENV = "KS_AGY_STOP_STATE_DIR"
 STATE_DIR_NAME = "ks_agy_stop"
@@ -209,6 +212,8 @@ def entscheide(payload):
     for name, skript, argv, sekunden in waechter:
         daten = {"cwd": cwd, "session_id": gespraech, "last_assistant_message": text,
                  "stop_hook_active": merker[name]}
+        if os.environ.get(PRUEFER_ENV):
+            daten["agy_pruefer"] = True
         grund = _block_grund(_lauf(skript, argv, daten, sekunden))
         if grund:
             merker[name] = True
