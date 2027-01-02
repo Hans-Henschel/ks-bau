@@ -1267,6 +1267,8 @@ Kontra gehalten.
 
 def gh_ersatz(repo, monkeypatch, schliesst=True, rumpf=PR_RUMPF, plan_im_rumpf="BAUPLAN_X-01.md"):
     def antwort(root, *args):
+        if args[:2] == ("repo", "view"):                      # #6506: Namensabfrage vor der Suche
+            return dict(nameWithOwner="Hans-Henschel/ks-bau")
         if args[:2] == ("issue", "view"):
             return dict(createdAt="2026-10-30T12:00:00Z", title="t",
                         body=("Plan: " + _REL_VORHABEN + "/bau-system/1500-t/") + plan_im_rumpf + "\nStand ticket-7",

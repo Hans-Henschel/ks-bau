@@ -32,6 +32,14 @@ pytestmark = pytest.mark.schwer(
 )
 
 
+@pytest.fixture(autouse=True)
+def _repo_name_nicht_gemerkt():
+    """#6506: gemerkte Repo-Namen gelten je Test."""
+    ot.wurzeln._REPO_GEMERKT.clear()
+    yield
+    ot.wurzeln._REPO_GEMERKT.clear()
+
+
 @pytest.mark.parametrize("fall,versuche", [("einmal", 2), ("zweimal", 2), ("gh_fehler", 1)])
 def test_halte_stellung_holt_haengende_seite_einmal_neu(monkeypatch, fall, versuche):
     """#5423 / Kommentar 8027769242: Naht.halte_stellung muss den Neuversuch erreichen."""
@@ -658,6 +666,8 @@ class Fake:
         return [{"body": f"<!-- ks-ruht #{nr} {self.zweig}@{'b' * 40} -->\nRuhen", "createdAt": "2026-12-16T10:00:00Z"}]
 
     def gh(self, *args):
+        if args[:2] == ("repo", "view"):                      # #6506: Namensabfrage vor der PR-Suche
+            return json.dumps({"nameWithOwner": args[2] if args[2] != "--json" else "Hans-Henschel/kalter-stern"})
         self.calls.append(("gh", *args))
         if args[:2] == ("issue", "view") and "labels,comments" in args:
             return json.dumps({"labels": [], "comments": self.weg_kommentare(args[2])})
@@ -898,6 +908,8 @@ class FernNaht:
         return SimpleNamespace(stdout=out, returncode=code)
 
     def gh(self, *args):
+        if args[:2] == ("repo", "view"):                      # #6506: Namensabfrage vor der PR-Suche
+            return json.dumps({"nameWithOwner": args[2] if args[2] != "--json" else "Hans-Henschel/kalter-stern"})
         if args[:2] == ("pr", "list"):
             return "[]"
         if args[:2] == ("issue", "view") and "labels,comments" in args:
@@ -2288,6 +2300,8 @@ class FakeAuf(Fake):
     def gh(self, *args):
         """SYS-TICKET-DOPPEL-01: `issue list` fuer die Treffersuche liefert `offene_liste` als JSON und ist
         eine reine Lesung (nur `calls`, kein `log`, kein `effects`)."""
+        if args[:2] == ("repo", "view"):                      # #6506: Namensabfrage vor der PR-Suche
+            return json.dumps({"nameWithOwner": args[2] if args[2] != "--json" else "Hans-Henschel/kalter-stern"})
         # V-1: auch Selbstmeldungen lesen bei fehlender lokaler Zeile das Issue nach.
         if args[:2] == ("issue", "view") and args[-1] == "body":
             self.calls.append(("gh", *args))
@@ -6129,6 +6143,8 @@ class FakeLage:
         raise AssertionError(args)
 
     def gh(self, *args):
+        if args[:2] == ("repo", "view"):                      # #6506: Namensabfrage vor der PR-Suche
+            return json.dumps({"nameWithOwner": args[2] if args[2] != "--json" else "Hans-Henschel/kalter-stern"})
         self.aufrufe.append(("gh", *args))
         if self.gh_fehler is not None:
             raise ot.Abbruch(self.gh_fehler)

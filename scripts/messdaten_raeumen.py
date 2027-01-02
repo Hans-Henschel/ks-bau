@@ -2406,9 +2406,20 @@ def _repo_name(klon):
         raise NichtPruefbar(f"{handgriff}: {exc}") from exc
 
 
+def _name_passt(projekt, repo):
+    """Herkunft `<Eigentuemer>/<Repo>` zum Projektordner. Das Code-Projekt nimmt beide Namen an, beide nur
+    unter dem Eigentuemer des Code-Repos (#6506); andere Projekte vergleichen wie bisher den Repo-Namen."""
+    if projekt == wurzeln.CODE_ORDNERNAME:
+        return wurzeln.repo_passt(repo, wurzeln.CODE_REPO)
+    return repo.split("/")[1] == projekt
+
+
 def _quellen_historie(runtime, repos, aufgegeben=()):
     """Nie vom wegwerfbaren Cache abhaengig; auch kaputte Protokolle sperren."""
     heute = {repo.split("/")[1].casefold() for _, repo in repos}
+    # #6506: Ist das Code-Repo noch da (oder sein Projekt aufgegeben), gilt es unter beiden Namen.
+    code_da = (wurzeln.CODE_ORDNERNAME in aufgegeben
+               or any(wurzeln.repo_passt(repo, wurzeln.CODE_REPO) for _, repo in repos))
     try:
         if not _quelle_vorhanden(runtime):
             return
@@ -2441,7 +2452,8 @@ def _quellen_historie(runtime, repos, aufgegeben=()):
                             if not isinstance(repo, str) or len(repo.split("/")) != 2:
                                 raise ValueError("ungueltige Repo-Quelle")
                             name = repo.split("/")[1]
-                            if name.casefold() not in heute and name.casefold() not in aufgegeben:
+                            if (name.casefold() not in heute and name.casefold() not in aufgegeben
+                                    and not (code_da and wurzeln.repo_passt(repo, wurzeln.CODE_REPO))):
                                 raise NichtPruefbar(f"Projekt/Repo {repo} fehlt: zuruecklegen oder Ordner mit dem alten Namen {name} und der Datei AUFGEGEBEN ohne _haupt anlegen")
         except (OSError, UnicodeError, ValueError, KeyError, TypeError) as exc:
             raise NichtPruefbar(f"Loesch-Protokoll {pfad} unlesbar: pruefen und reparieren, nicht loeschen: {exc}") from exc
@@ -2581,8 +2593,8 @@ def umgebung(nr=None, *, lesend=False, gh=gh_lesen, wiederherstellen=False,
                 continue
             try:
                 remote = git(klon, "remote", "get-url", "origin").decode("utf-8").strip()
-                name = re.search(r"[:/]([^/:]+?)(?:\.git)?/?$", remote)
-                if name is not None and name[1] != projekt.name:
+                name = re.search(r"([^/:]*)[:/]([^/:]+?)(?:\.git)?/?$", remote)
+                if name is not None and not _name_passt(projekt.name, name[1] + "/" + name[2]):
                     continue
             except (OSError, UnicodeError, NichtPruefbar):
                 pass  # Spaetere Repo-Pruefung sperrt neue Loeschungen weiterhin.
@@ -2606,7 +2618,7 @@ def umgebung(nr=None, *, lesend=False, gh=gh_lesen, wiederherstellen=False,
             repo = _repo_name(klon)
             repos.append((klon, repo))
             tickets.projekt_repos[projekt.name] = klon
-            if repo.split("/")[1] != projekt.name:
+            if not _name_passt(projekt.name, repo):
                 tickets.projekt_fehler[projekt.name] = f"Projekt {projekt.name}: Name passt nicht zum Repo {repo}; Ordner/Repo-Zuordnung pruefen"
         lokal = {p.name for p in _ablage_eintraege(projekt, nummern=True)}
         lokale_tickets = _tickets_orte(lokal, projekt, orte.arbeitsordner_dach)

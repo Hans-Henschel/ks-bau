@@ -57,6 +57,7 @@ import re
 import stat
 import subprocess
 import sys
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -136,6 +137,16 @@ PAPIER_ORDNERNAME = "kalter-stern"
 KLON_PAAR = ("ks-bau", "_haupt")
 # Code-Ordner der Tickets am neuen Ort: `<Ort>/ks-bau/<nr>`; Papier: `<Ort>/kalter-stern/<nr>`.
 CODE_ORDNERNAME = "ks-bau"
+# --- Code-Repo auf GitHub (#6506) ------------------------------------------
+# Nur der Repo-NAME hat zwei gueltige Werte (bisher, kuenftig); Projekt-,
+# Ordner- und Markenname bleiben `ks-bau`.
+CODE_REPO_NAMEN = ("ks-bau", "bothends")
+# Heute ausgegebene Schreibweise `<Eigentuemer>/<Repo>`.
+CODE_REPO = "Hans-Henschel/" + CODE_REPO_NAMEN[0]
+_REPO_FORM = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+# Aktueller Name je Prozess; Fehler werden nicht gemerkt.
+_REPO_GEMERKT: dict = {}
+_REPO_SPERRE = threading.Lock()
 # Schalter-Eintraege je Projekt: `<Ort>/_betrieb/umzug/<projekt>.json`.
 UMZUG_REL = "_betrieb/umzug"
 UMZUG_VERSION = 1
@@ -1150,6 +1161,61 @@ def worktree_prefix_re():
     return re.compile(r"^(?:%s)/" % aeste, re.IGNORECASE)
 
 
+# --- Repo-Namen des Code-Repos (#6506) ---------------------------------------
+def code_repo_varianten(repo: str) -> tuple:
+    """Alle gueltigen Schreibweisen von `[<Host>/]<Eigentuemer>/<Repo>`: fuer das Code-Repo beide Namen, sonst
+    nur `repo`. Host und Eigentuemer bleiben stehen; eine Angabe mit Host passt nie auf eine ohne."""
+    *vorn, name = repo.split("/")
+    if len(vorn) not in (1, 2) or not all(vorn) or name.casefold() not in CODE_REPO_NAMEN:
+        return (repo,)
+    return tuple("/".join((*vorn, n)) for n in CODE_REPO_NAMEN)
+
+
+def repo_passt(gefunden: str, erwartet: str) -> bool:
+    """`<Eigentuemer>/<Repo>` ohne Gross-/Kleinschreibung; der Eigentuemer ist Pflicht."""
+    return gefunden.casefold() in (r.casefold() for r in code_repo_varianten(erwartet))
+
+
+def repo_namen_vergessen() -> None:
+    """Gemerkte Repo-Namen verwerfen; die naechste :func:`repo_name_aktuell` fragt neu."""
+    with _REPO_SPERRE:
+        _REPO_GEMERKT.clear()
+
+
+def repo_name_aktuell(repo, gh, *, ordner=None, fehler=WurzelFehler) -> str:
+    """Aktueller Name des Repos, unmittelbar vor einer PR-Suche (#6506): GitHub leitet alte Namen um,
+    `gh pr list --search` liefert unter ihnen aber still `[]`.
+
+    `gh(args)` ist die gh-Naht des Aufrufers (Antwort als Text oder gelesenes JSON); ihre Fehler gehen
+    unveraendert durch. Andere Repos als das Code-Repo kommen ohne Netz zurueck. Ohne `repo` gilt das Repo
+    des Ordners `ordner` (sonst Arbeitsordner); `GH_REPO` liest diese Funktion nicht, wer ihm folgt, gibt es
+    als `repo` an. Ein Host in `repo` steht auch vor dem Ergebnis. Eine unbrauchbare Antwort ist `fehler`;
+    ein Rueckfall auf den alten Namen findet nicht statt.
+    Wert 0,6 bis 1,1 s je Abfrage (Messung Bauplan, 2027-01-02): deshalb einmal je Prozess. Ein Dauerprozess
+    leert den Merkspeicher je Takt (:func:`repo_namen_vergessen`), sonst suchte er nach einem Umbenennen
+    still unter dem alten Namen weiter."""
+    if repo is not None and len(code_repo_varianten(repo)) == 1:
+        return repo
+    schluessel = (("repo", code_repo_varianten(repo)[0].casefold()) if repo is not None     # beide Namen: ein Repo
+                  else ("ordner", os.path.normcase(os.path.abspath(ordner or os.getcwd()))))
+    with _REPO_SPERRE:
+        if schluessel not in _REPO_GEMERKT:
+            args = ["repo", "view", *([repo] if repo is not None else []), "--json", "nameWithOwner"]
+            antwort = gh(args)
+            try:
+                daten = json.loads(antwort) if isinstance(antwort, str) else antwort
+                name = daten["nameWithOwner"]
+                if not _REPO_FORM.fullmatch(name):
+                    raise ValueError("nameWithOwner hat nicht die Form <Eigentuemer>/<Repo>")
+            except (ValueError, KeyError, TypeError) as exc:
+                raise fehler("Aktueller Repo-Name nicht abfragbar (gh %s): unbrauchbare Antwort %.200r (%s)"
+                             % (" ".join(args), antwort, exc)) from exc
+            if repo is not None and repo.count("/") == 2:     # `nameWithOwner` nennt keinen Host
+                name = "%s/%s" % (repo.split("/")[0], name)
+            _REPO_GEMERKT[schluessel] = name
+        return _REPO_GEMERKT[schluessel]
+
+
 # --- Werkzeug-Klon erkennen und Loesch-Schutz (#5849) -------------------------
 def _klon_endung(pfad) -> bool:
     return tuple(t.casefold() for t in Path(pfad).parts[-2:]) == KLON_PAAR
@@ -1177,7 +1243,7 @@ def ist_werkzeug_klon(pfad, git=None) -> bool:
     WurzelFehler - das ist kein "kein Klon"."""
     if not _klon_endung(pfad):
         return False
-    return _herkunft_name(pfad, git) == KLON_PAAR[0]
+    return _herkunft_name(pfad, git) in CODE_REPO_NAMEN
 
 
 def _herkunft_name(pfad, git=None) -> str:

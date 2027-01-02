@@ -70,7 +70,7 @@ _PROTOKOLL = "protokoll.jsonl"
 _HANDGRIFF_DATEI = "handgriffe.md"
 # Wert · Quelle: BAUPLAN_SYS-KSBAU-01, W-KSBAU-6 Etappe 6.1 (K1-A).
 # Folge: main dieses Repos wird installiert; Tests ersetzen die URL per Parameter/CLI.
-KS_BAU_URL = "https://github.com/Hans-Henschel/ks-bau.git"
+KS_BAU_URL = "https://github.com/%s.git" % wurzeln.CODE_REPO
 
 
 class AbgleichFehler(RuntimeError):
@@ -837,7 +837,10 @@ def installierte_pruefen(p: Plan, pfad: str | None = None) -> tuple:
         if top.returncode or og._norm(top.stdout.strip()) != og._norm(pfad):
             return "abweichung", "kein Git-Arbeitsbaum an diesem Pfad"
         origin = og.git_lauf(["config", "--local", "--get-all", "remote.origin.url"], pfad)
-        if origin.returncode or origin.stdout.strip() != p.install_url:
+        # #6506: nur die Vorgabe gilt unter beiden Repo-Namen; eine gesetzte andere Adresse bleibt exakt.
+        vorgaben = ["https://github.com/%s.git" % r for r in wurzeln.code_repo_varianten(wurzeln.CODE_REPO)]
+        erlaubt = vorgaben if p.install_url in vorgaben else [p.install_url]
+        if origin.returncode or origin.stdout.strip() not in erlaubt:
             return "abweichung", "origin fehlt, ist mehrdeutig oder stimmt nicht mit der Herkunft ueberein"
         branch = og.git_lauf(["symbolic-ref", "--quiet", "HEAD"], pfad)
         if branch.returncode or branch.stdout.strip() != "refs/heads/main":
