@@ -27,6 +27,8 @@ from worker_tafel import werkstatt_pruefen, werkstatt_wurzel
 VORGABE = Path(__file__).resolve().parents[1] / 'config/worker_werte.json'
 RECHNER_DATEI = 'worker_werte_rechner.json'
 NAME = re.compile(r'[A-Z0-9_]+\Z')
+# Ohne Eintrag in der Rechner-Datei aus der Regel alt/neu in `wurzeln` berechnet, relativ zum System-Ort.
+GRUNDKOPIE_NAMEN = ('BOT_HAUPT_ORDNER', 'BOT_KOPIE_ORDNER')
 
 
 class WorkerTemplate(string.Template):
@@ -72,11 +74,42 @@ def _mit_rechnerwerten(namen, werte):
     return _werte_validieren(namen, eigene, datei), datei
 
 
+def _grundkopie_ordner(name):
+    """Pfad der Grundkopie unter dem System-Ort mit `/`; nicht bestimmbar oder ausserhalb: WorkerFehler."""
+    import wurzeln
+    try:
+        orte = wurzeln.systemorte()
+        pfad = (orte.hauptordner if name == 'BOT_HAUPT_ORDNER'
+                else wurzeln.code_grundkopie(orte.fremd_ordner))
+    except wurzeln.WurzelFehler as exc:
+        raise WorkerFehler('Wert %s nicht bestimmbar: %s' % (name, exc)) from exc
+    for meldung in orte.meldungen:
+        print('WARNUNG · %s: %s' % (name, meldung), file=sys.stderr)
+    try:
+        rel = Path(pfad).relative_to(orte.system_ort).as_posix()
+    except ValueError as exc:
+        raise WorkerFehler('Wert %s nicht bestimmbar: %s liegt nicht unter dem System-Ort %s' %
+                           (name, pfad, orte.system_ort)) from exc
+    if rel == '.':
+        raise WorkerFehler('Wert %s nicht bestimmbar: %s ist der System-Ort selbst' % (name, pfad))
+    return rel
+
+
 def _einsetzen(text, herkunft, werte, datei):
     tpl = WorkerTemplate(text)
     if not tpl.is_valid():
         raise WorkerFehler('Ungueltiger Platzhalter in %s (erwartet @@{NAME})' % herkunft)
     namen = tpl.get_identifiers()
+    # Nur benutzte Namen berechnen; ein Eintrag (auch ein leerer) geht vor.
+    werte = dict(werte, **{n: _grundkopie_ordner(n) for n in namen
+                           if n in GRUNDKOPIE_NAMEN and n in werte and werte[n] is None})
+    for n in GRUNDKOPIE_NAMEN:
+        # Stehen unzitiert in Bash-Regeln hinter BOT_ORT_BASH.
+        if n in namen and (werte.get(n) or '').strip() and (
+                not re.fullmatch(r'[^/\\:\s]+(?:/[^/\\:\s]+)*', werte[n])
+                or any(t.endswith('.') for t in werte[n].split('/'))):
+            raise WorkerFehler('Wert %s in %s: erwartet Ordner/Unterordner unter dem System-Ort, mit /, ohne '
+                               'Leerzeichen, Laufwerk, . oder .. (Quelle %s)' % (n, datei, herkunft))
     fehlt = sorted(n for n in namen if not (werte.get(n) or '').strip())
     if fehlt:
         raise WorkerFehler('Fehlende oder leere Werte in %s: %s; eintragen in %s' %

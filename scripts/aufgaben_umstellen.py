@@ -3,8 +3,9 @@
 
 Ohne Schalter oder mit `--pruefen`: Trockenlauf, aendert nichts. `--ausfuehren` stellt um,
 `--zurueck` spielt die gesicherten Aufgaben wieder ein (beides im Administrator-Fenster: die
-S4U-Aufgaben darf das eigene Konto sonst nur lesen). Geaendert wird nur der Skript-Pfad in den
-Argumenten; Ausloeser, Konto und Arbeitsordner bleiben. Alle Zugriffe nach aussen stehen in
+S4U-Aufgaben darf das eigene Konto sonst nur lesen). Geaendert werden der Skript-Pfad in den
+Argumenten und ein Arbeitsordner unter einem verlassenen Ort von Hauptordner oder Werkzeug-Kopie (er
+zieht auf die Kopie mit); Ausloeser und Konto bleiben. Alle Zugriffe nach aussen stehen in
 `Aussen` (Test-Naht). Exit 0 fertig bzw. bereit, 1 abgebrochen.
 """
 import argparse
@@ -97,8 +98,35 @@ def _start_von(xml):
     return _absolut(os.path.expandvars(treffer.group().strip('"')), ordner), rest
 
 
+def _grundkopie_orte():
+    try:
+        return wurzeln.grundkopie_orte()
+    except wurzeln.WurzelFehler as exc:
+        raise UmstellFehler(str(exc)) from exc
+
+
+def _verlassene_orte(klon):
+    """Grundkopie-Orte, die weder der jetzige Hauptordner noch die Ziel-Kopie sind: ohne Umzug bleibt ein
+    Arbeitsordner im Hauptordner stehen."""
+    try:
+        genutzt = (str(klon), wurzeln.systemorte().hauptordner)
+    except wurzeln.WurzelFehler as exc:
+        raise UmstellFehler(str(exc)) from exc
+    return [o for o in _grundkopie_orte() if not any(hu._gleich(o, g) for g in genutzt)]
+
+
+def _unter(ordner, orte):
+    """Rest von `ordner` hinter dem ersten Ort, unter dem er liegt ("" = der Ort selbst), sonst None."""
+    pfad = ntpath.normpath(os.path.expandvars(ordner.strip('"'))) if ordner else ""
+    for ort in orte:
+        wurzel = ntpath.normpath(ort)
+        if ntpath.normcase(pfad + "\\").startswith(ntpath.normcase(wurzel + "\\")):
+            return pfad[len(wurzel) + 1:]
+    return None
+
+
 def _umgestellt(name, xml, klon):
-    """(neues XML, neuer Skript-Pfad) oder (None, Pfad), wenn die Aufgabe schon dorthin zeigt."""
+    """(neues XML, neuer Skript-Pfad) oder (None, Pfad), wenn Skript und Arbeitsordner schon passen."""
     baum, argumente, _, treffer = _aktion(xml)
     alt = treffer.group().strip('"')
     datei = ntpath.basename(alt)
@@ -108,11 +136,17 @@ def _umgestellt(name, xml, klon):
             raise UmstellFehler("unerwartetes Skript %s (erwartet %s)" % (datei, bisher))
         datei = kuenftig
     neu = str(Path(klon) / "scripts" / datei)
-    if hu._gleich(alt, neu):
+    arbeit = baum.find("{%s}Actions/{%s}Exec/{%s}WorkingDirectory" % (hu.NS, hu.NS, hu.NS))
+    rest = None if arbeit is None else _unter(arbeit.text, _verlassene_orte(klon))
+    skript_passt = hu._gleich(alt, neu)
+    if skript_passt and rest is None:
         return None, neu
-    ersatz = '"%s"' % neu if treffer.group().startswith('"') or " " in neu else neu
-    feld = baum.find("{%s}Actions/{%s}Exec/{%s}Arguments" % (hu.NS, hu.NS, hu.NS))
-    feld.text = argumente[:treffer.start()] + ersatz + argumente[treffer.end():]
+    if rest is not None:
+        arbeit.text = str(Path(klon) / rest)
+    if not skript_passt:
+        ersatz = '"%s"' % neu if treffer.group().startswith('"') or " " in neu else neu
+        feld = baum.find("{%s}Actions/{%s}Exec/{%s}Arguments" % (hu.NS, hu.NS, hu.NS))
+        feld.text = argumente[:treffer.start()] + ersatz + argumente[treffer.end():]
     return hu._als_text(baum), neu
 
 
@@ -145,13 +179,20 @@ BEREICHE = {"Triggers": "Ausloeser", "Settings": "Einstellungen", "Principals": 
             "Actions": "Aktion"}
 
 
-def _abweichungen(jetzt, gesichert):
-    """Bereiche, in denen sich `jetzt` ausser Skript-Pfad und Ein/Aus von `gesichert` unterscheidet."""
+def _abweichungen(jetzt, gesichert, klon):
+    """Bereiche, in denen sich `jetzt` ausser Skript-Pfad, Ein/Aus und dem Wechsel des Arbeitsordners zwischen
+    den Grundkopie-Orten von `gesichert` unterscheidet."""
+    orte = (str(klon), *_grundkopie_orte())
+
     def teile(xml):
         baum = hu._baum(xml)
         hu._setze_aktiv(baum, True)
         for feld in baum.iterfind(f"{{{hu.NS}}}Actions/{{{hu.NS}}}Exec/{{{hu.NS}}}Arguments"):
             feld.text = _SKRIPT.sub("SKRIPT", feld.text or "", count=1)
+        for feld in baum.iterfind(f"{{{hu.NS}}}Actions/{{{hu.NS}}}Exec/{{{hu.NS}}}WorkingDirectory"):
+            rest = _unter(feld.text, orte)
+            if rest is not None:
+                feld.text = "GRUNDKOPIE\\" + rest
         ergebnis = {}
         for kind in baum:
             bereich = BEREICHE.get(kind.tag.rsplit("}", 1)[-1], "Sonstiges")
@@ -244,7 +285,7 @@ class Umstellung:
                 continue
             try:
                 bereiche = _abweichungen(vorhanden[name],
-                                         self._sicherung(name).read_bytes().decode("utf-16"))
+                                         self._sicherung(name).read_bytes().decode("utf-16"), self.klon)
             except ABBRUECHE as exc:
                 print(f"Hinweis: Sicherung von {name} nicht vergleichbar: {hu._grund(exc)}")
                 continue
@@ -656,7 +697,7 @@ class Umstellung:
                     uebersprungen.append("%s: das alte Skript fehlt: %s" % (name, skript))
                     continue
                 try:  # spaetere Aenderungen gingen sonst beim Zurueckschreiben verloren
-                    bereiche = _abweichungen(jetzt, gesichert_xml)
+                    bereiche = _abweichungen(jetzt, gesichert_xml, self.klon)
                     if bereiche:
                         pfad = self._jetzt_sichern(name, jetzt)
                         print(f"ACHTUNG: {name} weicht von der Sicherung ab ({', '.join(bereiche)}); "

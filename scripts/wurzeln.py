@@ -893,6 +893,20 @@ def code_grundkopie(ablage, *, system_ort=None, env=None) -> str:
     return grundkopie_ort(alt, neu)
 
 
+def grundkopie_orte(*, system_ort=None, env=None) -> tuple:
+    """Alle alten und neuen Orte beider Grundkopien (Hauptordner und Werkzeug-Kopie), ob vorhanden oder nicht.
+    Fuer Umsteller: wer dort noch hinzeigt, zeigt nach einem Umzug womoeglich ins Leere."""
+    orte = systemorte(system_ort=system_ort, env=env)
+    traeger = orte.system_ort
+    return tuple(dict.fromkeys((
+        _ort_pfad(traeger, HAUPTORDNER_NAME),
+        _ort_pfad(_ort_pfad(traeger, PAPIER_ORDNERNAME), KLON_PAAR[1]),
+        _ort_pfad(_ort_pfad(orte.fremd_ordner, CODE_ORDNERNAME), KLON_PAAR[1]),
+        _ort_pfad(_ort_pfad(traeger, CODE_ORDNERNAME), KLON_PAAR[1]),
+        orte.hauptordner,
+    )))
+
+
 def neues_dach(projekt: str, *, system_ort=None, env=None):
     """`<Ort>/<projekt>` - nur bei ausdruecklich gesetztem Ort (Parameter oder
     `KS_SYSTEM_ORT`), sonst None (kein neuer Ort)."""

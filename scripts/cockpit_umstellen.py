@@ -109,6 +109,11 @@ def _aus_kopie(text, kopie):
             and _norm(kopie / "scripts/cockpit_takt_start.py") in _norm(args))
 
 
+def _quell_orte(haupt, kopie):
+    """Alte und neue Orte von Hauptordner und Werkzeug-Kopie, ohne das Ziel `kopie`."""
+    return [o for o in (str(haupt), *wurzeln.grundkopie_orte()) if _norm(o) != _norm(kopie)]
+
+
 def _schreiben(pfad, text):
     # Plan C: Aufgaben-Dateien ausschliesslich UTF-16 mit BOM, atomar.
     _xml_kern(text)
@@ -454,7 +459,7 @@ def main(argv=None):
                         text = rueck[n]
                     else:
                         # Aktuell deaktivierte Definition: kein aktivierter Zwischentakt.
-                        text, _ = abgleich.ort_ersetzen(_lesen(n), [str(haupt)], str(kopie))
+                        text, _ = abgleich.ort_ersetzen(_lesen(n), _quell_orte(haupt, kopie), str(kopie))
                         if not _aus_kopie(text, kopie):
                             raise ValueError(f"{n}: alter Ort nicht ersetzbar")
                         # Alle anderen Felder (insbesondere Konto, Programm, Takt) unveraendert.

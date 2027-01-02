@@ -271,6 +271,38 @@ Teilstück-Rand und kein End-Punkt (Windows schneidet End-Punkte ab, die Sperre
 liefe ins Leere); ein Leerzeichen mitten in einem Teilstück bleibt erlaubt.
 `BOT_ORT_BASH` verlangt entsprechend `X:/Ordner` mit großem Laufwerksbuchstaben
 und **ohne jedes Leerzeichen**, weil der Pfad unzitiert in Bash-Regeln steht.
+
+`BOT_HAUPT_ORDNER` (Hauptordner) und `BOT_KOPIE_ORDNER` (Werkzeug-Kopie) sind
+Pfade **unter** dem System-Ort mit Vorwärts-Schrägstrichen und stehen in den
+Mustern hinter `BOT_ORT_BASH` bzw. `BOT_ORT_RECHTE`. Sie brauchen keinen Eintrag:
+`einsetzen()` berechnet sie, wenn ein Text sie benutzt, aus `systemorte()` und
+`code_grundkopie()` in `scripts/wurzeln.py` (unverändert `Bau_System` und
+`Bau_System.fremd/ks-bau/_haupt`, nach dem Umzug `kalter-stern/_haupt` und
+`ks-bau/_haupt`). Liegt der Ordner nicht unter dem System-Ort oder ist er nicht
+bestimmbar, bricht der Aufruf laut ab. Ein Eintrag in der Rechner-Datei geht vor
+(ohne Leerzeichen, Laufwerk, `.` und `..`). Die neue Werkzeug-Kopie wird nur mit
+gesetztem `KS_SYSTEM_ORT` erkannt. `gleichlauf` berechnet die beiden Werte ebenso:
+Nach einem Umzug meldet er Werkstatt-Texte, die noch den alten Ordner nennen.
+
+### Nach einem Umzug der Grundkopien
+
+In dieser Reihenfolge, auf dem Rechner mit Bots und Weckern:
+
+1. **Rechte** für Chef, Späher und Wächter neu ausgeben und einspielen (`ausgeben`, siehe unten).
+2. **Rollen** angleichen: `python scripts/worker_automationen.py soul-angleichen --bot <name> --schreiben`.
+3. **Wecker:** aus der neuen Werkzeug-Kopie `worker_automationen.py umstellen` (Trockenlauf),
+   dann mit `--ausfuehren`. Quelle sind alle alten und neuen Orte beider Grundkopien außer
+   dem Ziel. Zeilen „nennt einen Ort, den es nicht gibt“ (Exit 1) von Hand klären.
+4. **Cockpit:** `python scripts/cockpit_umstellen.py` aus der neuen Kopie.
+5. **Aufgaben:** `python scripts/aufgaben_umstellen.py` (Trockenlauf), dann `--ausfuehren`
+   im Administrator-Fenster. Ein Arbeitsordner unter einem verlassenen Ort zieht auf die Kopie
+   mit; im jetzigen Hauptordner bleibt er stehen.
+
+Quelle der Muster ist der Text-Ort: Steht `text_ort` auf `werkstatt`, kommen Schritt 1 und 2
+aus den Werkstatt-Texten; dort müssen die neuen Ordner selbst stehen.
+
+Die Prompts aus `morgen-briefing.md`, `neuerungen-prompt.md` und `spiele-ernte.md`, die in
+Weckern gespeichert sind, erneuert keiner dieser Schritte.
 Falsche Form: lauter `WorkerFehler` mit Name und erwarteter Form, vor Ausgabe.
 Die Formprüfung gilt nur für die Namen im jeweiligen Text; ein unbenutzter
 falsch geformter Pfad blockiert keinen anderen Auftrag. Sie prüft nicht,
