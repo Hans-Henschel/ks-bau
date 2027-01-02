@@ -3,3 +3,6 @@
 01:07:09 cpu=15.7 frei_mb=13838 swap%=0.0 n=143 runner={'Runner.Worker.exe': (772, 'running', 4), 'Runner.Listener.exe': (8420, 'running', 1)}
    weg (2004, 772, 'powershell.exe', 'running', 103, 1, 21)
 01:07:17 cpu=90.1 frei_mb=13455 swap%=0.0 n=151 runner={'Runner.Worker.exe': (772, 'running', 4), 'Runner.Listener.exe': (8420, 'running', 1)}
+01:07:24 cpu=99.8 frei_mb=13414 swap%=0.0 n=149 runner={'Runner.Worker.exe': (772, 'running', 4), 'Runner.Listener.exe': (8420, 'running', 1)}
+   weg (5484, 980, 'TrustedInstaller.exe', 'running', 10, 0, 6)
+   weg (2888, 720, 'TiWorker.exe', 'running', 27, 2, 5)
