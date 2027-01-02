@@ -206,3 +206,5 @@
 01:21:18 8312 > tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[wert-True]
 01:21:27 8312 < tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[wert-True]
 01:21:27 8312 > tests/test_verteiler.py::test_neustart_nach_abgeliefertem_ergebnis_baut_nicht_neu
+01:21:35 8312 < tests/test_verteiler.py::test_neustart_nach_abgeliefertem_ergebnis_baut_nicht_neu
+01:21:35 8312 > tests/test_verteiler.py::test_abgeliefertes_ergebnis_trotz_statusfehler
