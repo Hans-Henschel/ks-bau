@@ -622,3 +622,5 @@
 01:22:56 2860 > tests/test_verteiler.py::test_wiederfinden_nach_fingerabdruck
 01:23:06 2860 < tests/test_verteiler.py::test_wiederfinden_nach_fingerabdruck
 01:23:06 2860 > tests/test_verteiler.py::test_paket_enthaelt_nur_geaenderte_dateien[crlf]
+01:23:18 2860 < tests/test_verteiler.py::test_paket_enthaelt_nur_geaenderte_dateien[crlf]
+01:23:18 2860 > tests/test_verteiler.py::test_paket_enthaelt_nur_geaenderte_dateien[waehrend_packen]
