@@ -770,3 +770,7 @@
 02:32:01 1276 > tests/test_verteiler.py::test_verschwundener_auftrag_endet_benannt[unbekannt]
 02:32:05 1276 < tests/test_verteiler.py::test_verschwundener_auftrag_endet_benannt[unbekannt]
 02:32:05 1276 > tests/test_verteiler.py::test_verschwundener_auftrag_endet_benannt[wrapper_langer_lauf]
+02:32:07 1276 < tests/test_verteiler.py::test_verschwundener_auftrag_endet_benannt[wrapper_langer_lauf]
+02:32:07 1276 > tests/test_verteiler.py::test_verschwundener_auftrag_endet_benannt[wrapper_startfehler]
+02:32:09 1276 < tests/test_verteiler.py::test_verschwundener_auftrag_endet_benannt[wrapper_startfehler]
+02:32:09 1276 > tests/test_verteiler.py::test_langer_pfad_in_der_vorgabe_kopie

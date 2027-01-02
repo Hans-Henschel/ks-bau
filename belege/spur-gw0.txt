@@ -588,3 +588,7 @@
 02:31:54 4328 > tests/test_verteiler.py::test_programmstarts_ohne_sichtbares_fenster
 02:32:00 4328 < tests/test_verteiler.py::test_programmstarts_ohne_sichtbares_fenster
 02:32:00 4328 > tests/test_verteiler.py::test_rundlauf_neu_geloescht_umlaut
+02:32:06 4328 < tests/test_verteiler.py::test_rundlauf_neu_geloescht_umlaut
+02:32:06 4328 > tests/test_verteiler.py::test_unveraenderter_crlf_checkout_ist_kein_konflikt
+02:32:11 4328 < tests/test_verteiler.py::test_unveraenderter_crlf_checkout_ist_kein_konflikt
+02:32:11 4328 > tests/test_verteiler.py::test_ps1_behaelt_crlf_in_der_kopie
