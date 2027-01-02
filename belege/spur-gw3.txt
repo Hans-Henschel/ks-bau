@@ -48,3 +48,7 @@
 02:31:18 5452 > tests/test_verteiler.py::test_abbrechen_ticket_nur_eigenes_ticket
 02:31:25 5452 < tests/test_verteiler.py::test_abbrechen_ticket_nur_eigenes_ticket
 02:31:25 5452 > tests/test_verteiler.py::test_abbrechen_ticket_findet_auftrag_ohne_akte
+02:31:28 5452 < tests/test_verteiler.py::test_abbrechen_ticket_findet_auftrag_ohne_akte
+02:31:28 5452 > tests/test_verteiler.py::test_abbrechen_ticket_liste_nicht_erreichbar
+02:31:30 5452 < tests/test_verteiler.py::test_abbrechen_ticket_liste_nicht_erreichbar
+02:31:30 5452 > tests/test_verteiler.py::test_kontra_wiederholung_nach_abgeholtem_lauf_startet_neu
