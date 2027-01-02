@@ -28,3 +28,5 @@
 00:59:52 6060 > tests/test_verteiler.py::test_git_ordner_in_den_ergebnissen[fremd-True]
 01:00:01 6060 < tests/test_verteiler.py::test_git_ordner_in_den_ergebnissen[fremd-True]
 01:00:01 6060 > tests/test_verteiler.py::test_git_ordner_in_den_ergebnissen[_runtime/fremd-False]
+01:00:11 6060 < tests/test_verteiler.py::test_git_ordner_in_den_ergebnissen[_runtime/fremd-False]
+01:00:11 6060 > tests/test_verteiler.py::test_git_ordner_in_den_ergebnissen[_runtime/fremd-True]
