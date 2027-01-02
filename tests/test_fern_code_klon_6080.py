@@ -124,8 +124,7 @@ def ordnerlos(fern, monkeypatch):
 
 @pytest.mark.parametrize("weg", ["alt", None, "ks-bau", "unklar"])
 def test_6080_ruhen_ordnerlos_waehlt_nach_weg(fern, ordnerlos, monkeypatch, capsys, weg):
-    # Fehler vor RED: Zweitlauf eines Alt-/weglosen Tickets startet ks-bau;
-    # ein unklarer Weg wird nicht erkannt und startet ebenfalls ein Terminal.
+    # Fehler: ein unklarer Weg wird nicht erkannt und startet ein zweites Terminal.
     erkannt = []
     fehler = ot.Abbruch("Weg unklar")
 
@@ -146,7 +145,8 @@ def test_6080_ruhen_ordnerlos_waehlt_nach_weg(fern, ordnerlos, monkeypatch, caps
     else:
         with pytest.raises(GrenzeErreicht):
             lauf(fern, "ruhen")
-        erwartet = "bau" if weg == "ks-bau" else "alt"
+        # V7 (#6533): ruhen nimmt in beiden Laeufen den ks-bau-Code, auch bei Weg alt/None.
+        erwartet = "bau"
         t = terminal(fern, 1)
         assert t[t.index("--worktree") + 1] == "path:D:/test/" + erwartet
         assert "Set-Location -LiteralPath 'D:/test/" + erwartet + "'" in t[-1]
@@ -154,7 +154,8 @@ def test_6080_ruhen_ordnerlos_waehlt_nach_weg(fern, ordnerlos, monkeypatch, caps
         # V7: Vertrag prueft Einstieg und Freigabe, nicht die genaue Aufruf-Schreibweise.
         assert "fern_ruhen_vor_ort(" in code(fern, 1)
         assert "ordnerlos_erlaubt=True" in code(fern, 1)
-        assert ("kalter-stern" in capsys.readouterr().err) == (weg != "ks-bau")
+        # V7 (#6533): ohne Alt-Code-Wahl kein kalter-stern-Hinweis; die Alt-Zusage prueft neustart unten.
+        assert "kalter-stern" not in capsys.readouterr().err
     assert erkannt == [weg]
     assert "ordnerlos_erlaubt=False" in code(fern)
     assert "path:D:/test/bau" in terminal(fern)
@@ -219,8 +220,9 @@ def test_6080_vergleichs_commit_aus_code_repo(fern, herkunft, alt, befehl):
         fern.eintraege[0]["repoId"] = "alt"
     with pytest.raises(GrenzeErreicht):
         lauf(fern, befehl)
-    # V7 (#6466): Ende nutzt ks-bau-Code; ruhen/neustart sichern die bisherige Alt-Zusage.
-    repo = "kalter-stern" if alt and befehl != "ende" else "ks-bau"
+    # V7 (#6466): Ende nutzt ks-bau-Code.
+    # V7 (#6533): ruhen ebenso; die Alt-Zusage bleibt vollstaendig an neustart geprueft.
+    repo = "kalter-stern" if alt and befehl == "neustart" else "ks-bau"
     erwartet = ot.ROOT if herkunft == repo else Path(fern.grundkopie_pfad(repo))
     gelesen = [kw.get("cwd", ot.ROOT) for args, kw in fern.git_calls if args[0] == "merge-base"]
     assert gelesen == [erwartet]
@@ -232,27 +234,29 @@ def test_6080_alt_ordner_bleibt_bei_kalter_stern(fern, capsys, befehl):
     fern.eintraege[0]["repoId"] = "alt"
     with pytest.raises(GrenzeErreicht):
         lauf(fern, befehl)
-    # V7 (#6466): Nur Ende wechselt den Code; Alt-Repo-Zusage fuer ruhen/neustart bleibt.
-    repo = "bau" if befehl == "ende" else "alt"
+    # V7 (#6466): Ende wechselt den Code.
+    # V7 (#6533): ruhen ebenso; die Alt-Repo-Zusage bleibt an neustart geprueft.
+    repo = "alt" if befehl == "neustart" else "bau"
     assert "path:D:/test/" + repo in terminal(fern)
-    assert ("kalter-stern" in capsys.readouterr().err) == (befehl != "ende")
+    assert ("kalter-stern" in capsys.readouterr().err) == (befehl == "neustart")
 
 
 @pytest.mark.parametrize("laufwerk", ["D", "E"])
 @pytest.mark.parametrize("prunable", [False, True])
 @pytest.mark.parametrize("befehl", ["ende", "ruhen", "neustart"])
 def test_6080_alt_ordner_unter_anderem_dach(fern, capsys, laufwerk, prunable, befehl):
-    # V7 (#6466): Ende-Code aus ks-bau an jedem Dach; ruhen/neustart weiterhin kalter-stern.
+    # V7 (#6466): Ende-Code aus ks-bau an jedem Dach.
+    # V7 (#6533): ruhen ebenso; neustart weiterhin kalter-stern.
     fern.eintraege = [dict(fern.ordner("alt", laufwerk + ":/test/anderes.worktrees/6080"),
                            prunable=prunable)]
     with pytest.raises(GrenzeErreicht):
         lauf(fern, befehl)
     t = terminal(fern)
-    repo = "bau" if befehl == "ende" else "alt"
+    repo = "alt" if befehl == "neustart" else "bau"
     assert t[t.index("--worktree") + 1] == "path:D:/test/" + repo
     assert "Set-Location -LiteralPath 'D:/test/" + repo + "'" in t[-1]
     assert "_ks_klon = 'D:/test/" + repo + "'" in code(fern)
-    assert ("kalter-stern" in capsys.readouterr().err) == (befehl != "ende")
+    assert ("kalter-stern" in capsys.readouterr().err) == (befehl == "neustart")
 
 
 def test_6080_papier_ordner_ist_kein_alt_ordner(fern, capsys):
@@ -278,7 +282,8 @@ def test_6080_ohne_ks_bau_klon_kein_rueckfall(fern, fehler):
 
 
 @pytest.mark.parametrize("befehl,weg,erwartet", [
-    ("ende", "alt", "bau"), ("ruhen", "ks-bau", "bau"), ("ruhen", "alt", "alt")])
+    # V7 (#6533): ruhen bei Weg alt nimmt ks-bau-Code.
+    ("ende", "alt", "bau"), ("ruhen", "ks-bau", "bau"), ("ruhen", "alt", "bau")])
 def test_6080_ordnerlos_mit_verwaistem_eintrag(fern, ordnerlos, monkeypatch, capsys, befehl, weg, erwartet):
     # Fehler: der verwaiste Alt-Eintrag ueberstimmt den Weg im zweiten Lauf.
     fern.eintraege = [fern.ordner("alt", "D:/test/alt.worktrees/6080")]
@@ -287,10 +292,10 @@ def test_6080_ordnerlos_mit_verwaistem_eintrag(fern, ordnerlos, monkeypatch, cap
         lauf(fern, befehl)
     assert "path:D:/test/" + erwartet in terminal(fern, 1)
     assert "Set-Location -LiteralPath 'D:/test/" + erwartet + "'" in terminal(fern, 1)[-1]
-    # Je Alt-Code-Lauf genau eine Hinweiszeile, nicht doppelt im Zweitlauf.
     hinweise = [z for z in capsys.readouterr().err.splitlines() if "Code aus" in z]
     # V7 (#6466): Ende laeuft schon im Erstlauf aus ks-bau, ohne Alt-Code-Hinweis.
-    assert len(hinweise) == (0 if befehl == "ende" else 1 + (erwartet == "alt"))
+    # V7 (#6533): ruhen ebenso, in beiden Laeufen.
+    assert hinweise == []
 
 
 def test_6080_ruhen_ordnerlos_alt_bei_unlesbarem_klon(fern, ordnerlos, monkeypatch, capsys):
@@ -302,11 +307,12 @@ def test_6080_ruhen_ordnerlos_alt_bei_unlesbarem_klon(fern, ordnerlos, monkeypat
     monkeypatch.setattr(ot, "_weg_schon_alt", lambda *a: True)
     with pytest.raises(GrenzeErreicht):
         lauf(fern, "ruhen")
-    assert "path:D:/test/alt" in terminal(fern, 1)
-    assert "Set-Location -LiteralPath 'D:/test/alt'" in terminal(fern, 1)[-1]
+    # V7 (#6533): auch der eindeutige Alt-Befund laeuft aus ks-bau; der Weg-Hinweis bleibt.
+    assert "path:D:/test/bau" in terminal(fern, 1)
+    assert "Set-Location -LiteralPath 'D:/test/bau'" in terminal(fern, 1)[-1]
     text = capsys.readouterr().err
     assert "Alt-Vermerk eindeutig alt" in text
-    assert text.count("Code aus") == 1
+    assert text.count("Code aus") == 0
 
 
 @pytest.mark.parametrize("befehl", ["ende", "auf"])

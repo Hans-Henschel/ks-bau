@@ -401,7 +401,8 @@ def test_ordnerlos_weg_unlesbare_marken_bricht_ab(tmp_path, monkeypatch, herkunf
 @pytest.mark.parametrize("befehl", ["ende", "ruhen", "auf"])
 def test_ende_ohne_ordner_alt_aufruf_nennt_fehlende_schalter(tmp_path, monkeypatch, befehl):
     """T7-92/cr-4 (auch T7-93): Ersatz-Aufruf nennt Pflichtwort und ausgelassene Schalter."""
-    w = _Ordnerlos(tmp_path, monkeypatch)
+    # V7 (#6533): ruhen bricht aus ks-bau nur noch ohne erkannten Weg (`None`) mit dem Ersatz-Aufruf ab.
+    w = _Ordnerlos(tmp_path, monkeypatch, **({"weg": None} if befehl == "ruhen" else {}))
     if befehl == "ende":
         w.p_reg = True  # #6049: der Ersatzaufruf bleibt bei vorhandenem Papier-Worktree erforderlich.
         with pytest.raises(ot.Abbruch) as exc:
