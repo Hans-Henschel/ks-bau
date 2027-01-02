@@ -210,3 +210,5 @@
 01:21:48 8504 > tests/test_verteiler.py::test_abgeliefertes_ergebnis_trotz_statusfehler
 01:22:00 8504 < tests/test_verteiler.py::test_abgeliefertes_ergebnis_trotz_statusfehler
 01:22:00 8504 > tests/test_verteiler.py::test_worker_orte_gelangen_nicht_zum_modell
+01:22:10 8504 < tests/test_verteiler.py::test_worker_orte_gelangen_nicht_zum_modell
+01:22:10 8504 > tests/test_verteiler.py::test_fremder_ergebnis_ref_endet_statt_endlos

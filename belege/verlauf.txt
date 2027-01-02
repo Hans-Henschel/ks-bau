@@ -129,3 +129,9 @@
    weg (5356, 3752, 'DefenderAiPlatformHost.exe', 'running', 7, 0, 2)
    weg (9204, 7084, 'python.exe', 'running', 31, 0, 5)
    weg (8692, 968, 'python.exe', 'running', 4, 0, 3)
+01:22:11 cpu=100.0 frei_mb=13203 swap%=18.7 n=160 runner={'Runner.Listener.exe': (3220, 'running', 2), 'Runner.Worker.exe': (4940, 'running', 6)}
+   weg (7164, 6376, 'wuaucltcore.exe', 'running', 14, 0, 8)
+   weg (3880, 960, 'svchost.exe', 'running', 59, 4, 29)
+   weg (7912, 4048, 'MpCmdRun.exe', 'running', 16, 0, 7)
+   weg (8304, 7164, 'UpdatePlatform.amd64fre.exe', 'running', 10, 2, 6)
+   weg (2304, 8304, 'MpSigStub.exe', 'running', 11, 0, 5)
