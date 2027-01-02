@@ -20,7 +20,6 @@ import subprocess
 import sys
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from functools import partial
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import welle_merge
@@ -641,7 +640,7 @@ def befehl_eintragen(a):
         raise Aufruffehler("Für „neu“ sind --bereich, --satz und --ziel Pflicht.")
     zeit = jetzt()
     abnahme = []   # "bleibt", "nachgezogen" oder "entfaellt", je Schreibversuch neu
-    zurueck = {}   # Seiten-Nummer -> Hans' Wort, das dort wegen des wieder offenen Tickets entfaellt
+    zurueck = {}   # Seiten-Nummer -> (Grund, Hans' Wort) je Abnahme, die dieser Lauf aufhebt
     # Die anderen Seiten einmal je Lauf; die Zielseite liest erst der Schreibversuch.
     seiten, unlesbar = seiten_lesen(ohne=a.seite)
     for meldung in unlesbar:
@@ -678,7 +677,7 @@ def befehl_eintragen(a):
                                  "Abnahme bleibt stehen, solange das Ticket geschlossen ist; nach neuer Arbeit die neue "
                                  "FERTIG-Meldung mit `eintragen %d --seite %d --bereich … --satz … --ziel …` eintragen "
                                  "(geänderte Bilanz: wieder „neu“)." % (a.nr, n, b.wort, a.nr, n))
-                zurueck[n] = b.wort
+                zurueck[n] = ("Ticket wieder offen", b.wort)
         abgenommen = [(n, z, b) for n, z, b in vorhanden if z.zustand == ABGENOMMEN]
         gleich = next(((n, z, b) for n, z, b in abgenommen if bilanz is not None and b.text == bilanz.text), None)
         if gleich:
@@ -694,6 +693,7 @@ def befehl_eintragen(a):
             return seite
         if abgenommen and zustand == NEU:
             abnahme.append("entfaellt")
+            zurueck.update((n, ("neue Bilanz", b.wort)) for n, _, b in abgenommen)
         if alt is not None:
             vorlage, alt_bereich = alt, next(b.name for b in seite.bereiche if alt in b.zeilen)
         else:
@@ -711,22 +711,20 @@ def befehl_eintragen(a):
 
     def nachricht(n, betreff):
         """Commit-Nachricht fuer Seite `n`; eine dort entfallende Abnahme steht mit Hans' Wort darin."""
-        return lambda: betreff + ("\n\nAbnahme entfällt (Ticket wieder offen): %s" % zurueck[n] if n in zurueck else "")
+        return lambda: betreff + ("\n\nAbnahme entfällt (%s): %s" % zurueck[n] if n in zurueck else "")
 
-    def melden(n):
-        if n in zurueck:
-            print("ACHTUNG: Die Abnahme von #%d (%d.md) entfällt, das Ticket ist wieder offen: %s"
-                  % (a.nr, n, zurueck[n]))
+    def melden():
+        """Gleich nach der Zielseite: Uebersicht und Umzug koennen noch scheitern."""
+        for n, (grund, wort) in zurueck.items():
+            print("ACHTUNG: Die Abnahme von #%d (%d.md) entfällt (%s): %s" % (a.nr, n, grund, wort))
 
     _seite_und_uebersicht(a.seite, aenderung,
-                          nachricht(a.seite, "Abnahme-Seite %d: #%d %s" % (a.seite, a.nr, zustand)),
-                          partial(melden, a.seite))
+                          nachricht(a.seite, "Abnahme-Seite %d: #%d %s" % (a.seite, a.nr, zustand)), melden)
     # Erst jetzt die alten Zeilen: ein Abbruch dazwischen laesst hoechstens doppelt stehen.
     for n, (z, b, _) in anderswo.items():
         try:
             _seite_und_uebersicht(n, _alte_zeile_raus(n, a.nr, z, b),
-                                  nachricht(n, "Abnahme-Seite %d: #%d umgezogen nach %d" % (n, a.nr, a.seite)),
-                                  partial(melden, n))
+                                  nachricht(n, "Abnahme-Seite %d: #%d umgezogen nach %d" % (n, a.nr, a.seite)))
         except Fehler as exc:
             raise Fehler("#%d steht auf %d.md; der Umzug von %d.md ist nicht fertig: %s"
                          % (a.nr, a.seite, n, exc)) from exc

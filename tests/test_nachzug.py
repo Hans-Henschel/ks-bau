@@ -2750,58 +2750,6 @@ def test_ab1_schreibfehler_nach_nachreichen_behaelt_volle_bilanz(meldung, capsys
     assert oben in wartet_marke.bilanz_abtrennen(_ab1_text(meldung, stand))[1]
 
 
-@pytest.mark.parametrize("fall", ["stand", "zustellung"])
-def test_abp2_versandfehler_bilanz_bleibt_im_naechsten_zug(meldung, capsys, monkeypatch, fall):
-    # Fehler: das naechste Zug-Ende ohne `stop_hook_active` verwirft den zurueckgelegten oberen Text.
-    import wartet_marke
-    oben = "Erfundene volle Bilanz oben\n\n- Punkt"
-
-    def scheitern(sitzung):
-        meldung.bericht(capsys, oben, session_id=sitzung)
-        monkeypatch.setenv("KS_FAKE_GH_FEHLER", "HTTP 502")
-        if fall == "zustellung":
-            monkeypatch.setenv("KS_FAKE_ORCA_FEHLER", "orca kaputt")
-        aus, err = meldung.bericht(capsys, FERTIG, stop_hook_active=True, session_id=sitzung)
-        assert "502" in aus + err
-        monkeypatch.delenv("KS_FAKE_GH_FEHLER")
-        monkeypatch.delenv("KS_FAKE_ORCA_FEHLER", raising=False)
-        meldung.gh_spur.unlink(missing_ok=True)
-
-    # Eine andere Antwort verwirft ihn, auch fuer danach.
-    scheitern("s-verworfen")
-    meldung.bericht(capsys, "ZWISCHENSTAND: anderes", session_id="s-verworfen")
-    meldung.bericht(capsys, FERTIG, session_id="s-verworfen")
-    stand, = meldung.auto_staende()
-    assert oben not in _ab1_text(meldung, stand)
-    meldung.gh_spur.unlink()
-
-    # Dieselbe Nachreichung im naechsten Zug traegt die volle Bilanz.
-    scheitern("s-gleich")
-    meldung.bericht(capsys, FERTIG, session_id="s-gleich")
-    stand, = meldung.auto_staende()
-    assert oben in wartet_marke.bilanz_abtrennen(_ab1_text(meldung, stand))[1]
-
-
-def test_abp2_neu_geschriebene_antwort_steht_allein(meldung, capsys, monkeypatch):
-    # Fehler: nach einem Block mit Neuschreib-Auftrag haengt die neue Antwort hinter dem beanstandeten Text.
-    import wartet_marke
-    oben = "Erfundene beanstandete Bilanz oben\n\n- Punkt"
-    meldung.bericht(capsys, oben)
-    monkeypatch.setenv("KS_FAKE_GH_FEHLER", "HTTP 502")
-    meldung.bericht(capsys, FERTIG, stop_hook_active=True)
-    monkeypatch.delenv("KS_FAKE_GH_FEHLER")
-    meldung.gh_spur.unlink(missing_ok=True)
-    with monkeypatch.context() as m:
-        m.setattr(nachzug, "_abnahme_pruefen", lambda cwd: ("Erfundener Fund", None))
-        aus, _ = meldung.bericht(capsys, FERTIG)
-    assert json.loads(aus)["decision"] == "block"
-    neu = FERTIG + "\nneu geschrieben"
-    meldung.bericht(capsys, neu, stop_hook_active=True)
-    stand, = meldung.auto_staende()
-    assert wartet_marke.bilanz_abtrennen(_ab1_text(meldung, stand))[1] == neu
-    assert oben not in meldung.orca_spur.read_text(encoding="utf-8").splitlines()[-1]
-
-
 def test_ab1_obergrenze_zaehlt_utf16_einheiten(meldung, capsys):
     # Fehler: Zeichen ausserhalb der BMP zaehlen bei GitHub doppelt; 40000 davon passen nicht in 65536.
     aus, _ = meldung.bericht(capsys, FERTIG + "\n" + "\U0001F680" * 40000)

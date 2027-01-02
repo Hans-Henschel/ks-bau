@@ -574,6 +574,28 @@ def test_abp2_wieder_geoeffnet_nimmt_abnahme_laut_zurueck(gh, capsys, fall):
     assert ab.main(["pruefen", str(ziel)]) == 0
 
 
+def test_abp2_entfallene_abnahme_wird_vor_der_uebersicht_gemeldet(gh, capsys):
+    # Fehler: nach einem spaeteren Schreibfehler verschwindet die Abnahme ohne Meldung.
+    gh.ticket(20, "Erfundener Planer")
+    assert ab.main(["text", "20", "--text", "Kopf"]) == 0
+    for nr, ziel, mehr in ((5, 10, []), (6, 20, ["--umziehen"])):
+        assert eintragen(nr) == 0 and abnehmen(nr, wort="Wort %d" % nr) == 0
+        wort = gh.seite().bilanzen[nr].wort
+        gh.stand(gh.tickets[nr], "FERTIG: zweite Fassung", kennung=2)
+        gh.nach_schreiben["%d.md" % ziel] = lambda: gh.ohne_inhalt.add("README.md")   # die Uebersicht scheitert
+        gh.nachrichten.clear()
+        capsys.readouterr()
+        assert eintragen(nr, *mehr, seite=ziel) == 1
+        aus = capsys.readouterr().out
+        assert "Abnahme von #%d (10.md) entfällt" % nr in aus and wort in aus
+        assert gh.seite(ziel).zeile(nr).zustand == "neu"
+        gh.ohne_inhalt.clear()
+        assert eintragen(nr, *mehr, seite=ziel) == 0
+        if mehr:   # beim Umzug nimmt erst die alte Seite die Abnahme weg: ihre Commit-Nachricht traegt den Satz
+            assert gh.seite().zeile(nr) is None
+        assert any(wort in n for n in gh.nachrichten)
+
+
 def test_abp2_ticket_steht_nur_auf_einer_seite(gh, capsys):
     gh.ticket(20, "Erfundener Planer")
     gh.ticket(30, "Erfundene Kaputte")
