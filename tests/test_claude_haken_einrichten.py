@@ -21,6 +21,12 @@ def _konto(tmp_path, monkeypatch):
         ordner = tmp_path / teil
         ordner.mkdir(exist_ok=True)
         monkeypatch.setenv(name, str(ordner))
+    # --schreiben nur aus dem Werkzeug-Klon: Attrappe unter tmp_path (Naht wie in test_codex_haken_einrichten.py).
+    klon = tmp_path / "fremd" / "ks-bau" / "_haupt"
+    klon.mkdir(parents=True)
+    monkeypatch.setenv("KS_CODEX_HAUPTORDNER", str(klon))
+    monkeypatch.setenv("KS_FREMD_ABLAGE", str(tmp_path / "fremd"))
+    monkeypatch.setenv("KS_SYSTEM_ORT", str(tmp_path))
 
 
 def _modul():
@@ -125,3 +131,45 @@ def test_claude_einrichter_fremdes_bleibt_und_kein_inhalt(tmp_path, capsys, monk
     monkeypatch.setattr(modul, "PROJEKT_DATEI", ohne)
     vorher = datei.read_bytes()
     assert modul.main(["--schreiben"]) == 2 and datei.read_bytes() == vorher
+
+
+def test_claude_einrichter_fremder_befehl_mit_aehnlichem_pfad_bleibt(tmp_path):
+    # Faengt: ein fremder Haken wird geloescht, weil sein Befehl den Melder-Pfad nur als Textstueck enthaelt; oder
+    # eine abweichende Fassung der eigenen Zeile bleibt neben der richtigen stehen.
+    eintrag = _projekt_eintrag()
+    skript = "scripts/hooks/disziplin_melder.sh"
+    fremd = [{"type": "command", "command": b} for b in (
+        "cat x/%s" % skript,
+        "bash x/%s.bak" % skript,
+        "bash pruefe.sh x/%s" % skript,
+        "bash x/alte%s" % skript,
+        'echo "bash x/%s"' % skript,
+        "bash x/%s && bash anderes.sh" % skript,
+        'bash -c "cat x/%s"' % skript)]
+    eigen = [{"type": "command", "command": b} for b in (
+        eintrag["command"].replace('"', ""),
+        eintrag["command"].replace(" || ", "  ||  "),
+        'bash "C:\\Mein Ordner\\x\\scripts\\hooks\\disziplin_melder.sh"',
+        'bash "$CLAUDE_PROJECT_DIR/%s" || exit 0' % skript)]
+    datei = _benutzer(tmp_path)
+    datei.parent.mkdir()
+    datei.write_text(json.dumps({"hooks": {"UserPromptSubmit": [{"hooks": fremd + eigen}]}}), encoding="utf-8")
+    assert _modul().main(["--schreiben"]) == 0
+    assert _lies(datei)["hooks"]["UserPromptSubmit"] == [{"hooks": fremd}, {"hooks": [eintrag]}]
+
+
+def test_claude_einrichter_schreibt_nur_aus_werkzeug_klon(tmp_path, monkeypatch, capsys):
+    # Faengt: --schreiben laeuft aus einem Ticket-Ordner oder ohne KS_SYSTEM_ORT; der Trockenlauf wird mitgesperrt.
+    klon = tmp_path / "fremd" / "ks-bau" / "_haupt"
+    for name, wert in (("KS_CODEX_HAUPTORDNER", str(tmp_path / "ticket")), ("KS_SYSTEM_ORT", "")):
+        with monkeypatch.context() as fall:
+            fall.setenv(name, wert)
+            assert _modul().main(["--schreiben"]) == 2, name
+            assert not _benutzer(tmp_path).exists(), name
+            assert _modul().main([]) == 0, name
+            assert not _benutzer(tmp_path).exists(), name
+        aus = capsys.readouterr()
+        assert "nichts geschrieben" in aus.err, name
+        if name == "KS_CODEX_HAUPTORDNER":
+            assert klon.resolve().as_posix() + "/scripts/claude_haken_einrichten.py" in aus.err.replace("\\", "/")
+    assert _modul().main(["--schreiben"]) == 0 and _benutzer(tmp_path).exists()

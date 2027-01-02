@@ -6,7 +6,11 @@ Ziele: `~/.claude/settings.json` (fehlt sie, wird sie mit nur diesem Eintrag ang
 `.claude/settings.json` gelesen: Claude fuehrt nur wortgleiche Haken-Zeilen aus zwei Dateien einmal aus
 (gemessen 2026-12-31). Fehlt er dort oder steht er nicht genau einmal: Exit 2.
 
-Vorgabe Trockenlauf; `--schreiben` schreibt nur bei Aenderung, vorher Sicherungskopie neben der Datei.
+Vorgabe Trockenlauf (laeuft ueberall). `--schreiben` nur aus dem Werkzeug-Klon und mit gesetztem
+`KS_SYSTEM_ORT` (sonst Exit 2, nichts geschrieben; wie beim Codex-Einrichter); es schreibt nur bei Aenderung,
+vorher Sicherungskopie neben der Datei.
+Als Melder gilt nur ein Befehl, der das Skript startet oder die bekannte Projekt-Zeile ist; ein Befehl, der den
+Pfad nur enthaelt, bleibt stehen.
 Ein anderer oder mehrfacher Melder-Eintrag wird durch genau den richtigen ersetzt (eigene Gruppe am Ende
 von `UserPromptSubmit`); alle anderen Eintraege und Schluessel bleiben. Unlesbar, kein JSON oder fremde
 Form: diese Datei bleibt unberuehrt, die anderen laufen weiter, Exit 2.
@@ -21,19 +25,42 @@ import contextlib
 import io
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
-from codex_haken_einrichten import (PROJEKT, _form_ok, _neuer_text, _schreibprobe, _sicherung, _vorhanden,
-                                    atomic_write_text)
+from codex_haken_einrichten import (PROJEKT, _form_ok, _gleicher_ordner, _klon_aufruf, _neuer_text, _schreibprobe,
+                                    _sicherung, _vorhanden, _werkzeug_klon, atomic_write_text, hauptordner)
 
 SKRIPT_MARKE = "scripts/hooks/disziplin_melder.sh"
 EREIGNIS = "UserPromptSubmit"
 PROJEKT_DATEI = PROJEKT / ".claude" / "settings.json"
 
 
+_SKRIPT_PFAD = r"(?:[^\s;|&]*/)?" + re.escape(SKRIPT_MARKE)
+# Die Projekt-Zeile ohne Anfuehrungszeichen und mit einfachen Leerzeichen (abweichende eigene Fassungen).
+_BEKANNTE_ZEILE = re.compile(r"f=%s ?; ?\[ -f \$f \] ?\|\| ?f=%s ?; ?\[ ! -f \$f \] ?\|\| ?bash \$f"
+                             % (_SKRIPT_PFAD, _SKRIPT_PFAD))
+_WORT = re.compile(r"""(?:"[^"]*"|'[^']*'|[^\s"'])+""")
+
+
 def _ist_melder(haken):
-    return SKRIPT_MARKE in str(haken.get("command", "")).replace("\\", "/")
+    """True nur, wenn der Befehl das Melder-Skript startet oder die bekannte Zeile ist; im Zweifel False."""
+    befehl = str(haken.get("command", "")).replace("\\", "/")
+    if _BEKANNTE_ZEILE.fullmatch(" ".join(befehl.replace('"', "").split())):
+        return True
+    befehl = re.sub(r"\s*\|\|\s*(?:exit 0|true)$", "", befehl.strip())
+    if befehl.count('"') % 2 or "\n" in befehl:
+        return False
+    worte = _WORT.findall(befehl)
+    if len(worte) > 1 and re.fullmatch(r"(?:.*/)?(?:bash|sh)(?:\.exe)?", worte[0].strip("\"'"), re.IGNORECASE):
+        worte = worte[1:]
+        while len(worte) > 1 and re.fullmatch(r"-[elux]+", worte[0]):
+            worte = worte[1:]
+    if len(worte) != 1:
+        return False
+    pfad = worte[0].strip("\"'")
+    return pfad == SKRIPT_MARKE or pfad.endswith("/" + SKRIPT_MARKE)
 
 
 def _funde(hooks):
@@ -135,12 +162,28 @@ def _richte_ein(pfad, name, eintrag, schreiben):
     return 0
 
 
+def _schreib_sperre():
+    """Grund, warum --schreiben hier nicht darf (Pruefungen wie beim Codex-Einrichter), sonst None."""
+    if not os.environ.get("KS_SYSTEM_ORT", "").strip():
+        return "KS_SYSTEM_ORT ist nicht gesetzt"
+    ordner, klon = hauptordner(), _werkzeug_klon()
+    if ordner is not None and klon is not None and _gleicher_ordner(ordner, klon):
+        return None
+    aufruf = _klon_aufruf(klon).replace("codex_haken_einrichten.py", Path(__file__).name)
+    return "nicht aus dem Werkzeug-Klon gestartet; richtiger Aufruf: %s" % aufruf
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Regel-Melder in die persoenlichen Claude-Einstellungen eintragen (Vorgabe: Trockenlauf).")
     parser.add_argument("--schreiben", action="store_true",
                         help="wirklich schreiben (vorher Sicherungskopie daneben)")
     args = parser.parse_args(argv)
+    if args.schreiben:
+        grund = _schreib_sperre()
+        if grund:
+            sys.stderr.write("Abbruch: %s (nichts geschrieben)\n" % grund)
+            return 2
     eintrag = projekt_eintrag()
     if eintrag is None:
         sys.stderr.write("Abbruch: der Melder-Eintrag steht nicht genau einmal in der Projekt-Datei "

@@ -5,7 +5,8 @@
 # T6109 E4: Das Python-Skript liegt neben diesem Anlasser. Er spricht nur, wenn vom Start-Ordner
 # (CLAUDE_PROJECT_DIR, sonst laufender Ordner) aufwaerts regeln/disziplin_kern_titel.txt liegt.
 # Selbsttest: tests/test_disziplin_melder.py
-SCRIPT="$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd)/disziplin_melder.py"
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd)"
+SCRIPT="$SCRIPT_DIR/disziplin_melder.py"
 [ -f "$SCRIPT" ] || exit 0   # fail-open: Melder nicht gefunden -> stumm durchlassen
 ORT="$(CDPATH= cd -- "${CLAUDE_PROJECT_DIR:-.}" 2>/dev/null && pwd)"
 while [ -n "$ORT" ] && [ ! -f "$ORT/regeln/disziplin_kern_titel.txt" ]; do
