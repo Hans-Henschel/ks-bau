@@ -1,2 +1,4 @@
 01:11:52 7496 start
 01:12:04 7496 > tests/test_verteiler.py::test_ordner_wird_zur_datei_und_umgekehrt[fremd-datei_ordner]
+01:12:12 7496 < tests/test_verteiler.py::test_ordner_wird_zur_datei_und_umgekehrt[fremd-datei_ordner]
+01:12:12 7496 > tests/test_verteiler.py::test_abgeliefertes_ergebnis_trotz_statusfehler

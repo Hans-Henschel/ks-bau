@@ -24,3 +24,5 @@
 01:12:05 9688 > tests/test_verteiler.py::test_abbrechen_ticket_weist_falsche_nummer_ab[##5547-None]
 01:12:06 9688 < tests/test_verteiler.py::test_abbrechen_ticket_weist_falsche_nummer_ab[##5547-None]
 01:12:06 9688 > tests/test_verteiler.py::test_abholen_laeuft_unter_ablage_sperre
+01:12:13 9688 < tests/test_verteiler.py::test_abholen_laeuft_unter_ablage_sperre
+01:12:13 9688 > tests/test_verteiler.py::test_abbruch_beendet_den_ganzen_baum_vor_der_aktensuche[True]
