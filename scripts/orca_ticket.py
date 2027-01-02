@@ -2394,7 +2394,9 @@ def _skript_weg(naht):
 
 
 def _alt_aufruf(naht, befehl, nr=None, titel=None, *, verworfen=False, lesend=False):
-    """U6 F3: PowerShell-Aufruf aus dem Papier-Hauptordner; --pruefen bleibt lesend.
+    """U6 F3: Handlauf fuer nicht umleitbare Alt-Faelle; --pruefen bleibt lesend.
+
+    Ende mit altem Ordner laeuft aus ks-bau; ordnerlose Alt-Faelle behalten diesen Hinweis.
 
     Pfad/Titel sind woertliche Argumente; <WORT> bleibt ein nicht ausfuehrbarer Platzhalter.
     """
@@ -2428,8 +2430,8 @@ def _alt_aufruf(naht, befehl, nr=None, titel=None, *, verworfen=False, lesend=Fa
 class _AltEndeNaht:
     """#6049: implizite Git-/PR-Aufrufe ans Papier-Repo; explizite Orte bleiben erhalten.
 
-    Lokale patch.object-Huellen und die bereits markierte innere Naht bleiben unabhaengig
-    patchbar; gebundene Methoden benutzen weiter die innere Naht samt Ende-Marke.
+    Ende aus ks-bau nutzt denselben Abschluss-Kern fuer alte Ordner.
+    Ende-Marken werden an der inneren Naht gebunden, auch fuer deren Methoden.
     """
     def __init__(self, naht):
         self._naht = naht
@@ -2618,7 +2620,8 @@ def worktrees(naht, zeit=None, lesend=False, nr=None, sammel=False):
     from ticket_sitzung import WERKZEUG_PROJEKT, rolle_von_pfad
     quellen = [None]
     klon = naht.grundkopie_pfad(WERKZEUG_PROJEKT)      # ueber die Naht (wie `ohne_ordner_beenden`), nie am echten Rechner vorbei
-    if (klon / ".git").exists():
+    # #6466: umgeleitet ist ein nicht lesbarer Klon ein Abbruch, nie "fehlt"
+    if (_pfad_steht if isinstance(naht, _AltEndeNaht) else Path.exists)(klon / ".git"):
         quellen.append(klon)
     ziele = {}
     beginn = None if zeit is None else time.monotonic()    # Uhr nur mit Frist (Fern-Anlage lebt ohne Stoppuhr)
@@ -2628,15 +2631,19 @@ def worktrees(naht, zeit=None, lesend=False, nr=None, sammel=False):
         if rest is not None and rest <= 0:
             raise Abbruch(f"git worktree list: Zeitgrenze {zeit} s")
         try:
-            roh = naht.git("worktree", "list", "--porcelain", "-z",
-                           **({} if repo is None else {"cwd": repo}),
-                           **({} if rest is None else {"zeit": rest})).stdout
+            liste = naht.git("worktree", "list", "--porcelain", "-z",
+                             **({} if repo is None else {"cwd": repo}),
+                             **({} if rest is None else {"zeit": rest}))
+            if isinstance(naht, _AltEndeNaht) and (warn := lesung_vollstaendig(liste)):
+                raise LesungUnvollstaendig(warn)    # #6466: Exit 0 mit Lesewarnung ist keine Liste
+            roh = liste.stdout
         except subprocess.TimeoutExpired as exc:          # nur mit `zeit` moeglich
             raise Abbruch(f"git worktree list: Zeitgrenze {zeit} s") from exc
         except (Abbruch, OSError) as exc:
             if repo is None:
                 raise
-            if not lesend and not sammel and not _weg_schon_alt(naht, nr, ziele.values()):
+            if not lesend and not sammel and (isinstance(naht, _AltEndeNaht)
+                                             or not _weg_schon_alt(naht, nr, ziele.values())):
                 raise Abbruch(f"ks-bau-Klon {repo} nicht lesbar (git worktree list: {exc}); "
                               "nichts geaendert") from exc
             # reiner Lese-Weg, Ticket mit eindeutigem Alt-Weg (Runde 2, cr-7) oder Sammellauf ohne `nr` (Runde 3, cr-4): keine
@@ -2659,6 +2666,56 @@ def worktrees(naht, zeit=None, lesend=False, nr=None, sammel=False):
                     ziele[norm(pfad)] = ziel
                 pfad, zweig, prunable = None, None, False
     return list(ziele.values())
+
+
+def ende_naht(naht, nr, *, lesend=False):
+    """#6466: alte Ordner sichtbar machen; Abschluss-Entscheide bleiben im Kern."""
+    from ticket_sitzung import PAPIER_PROJEKT, WERKZEUG_PROJEKT
+    from welle_merge import TICKET_REPO
+    haupt = Path(naht.grundkopie_pfad(PAPIER_PROJEKT))
+    if not _pfad_steht(haupt / ".git"):
+        return naht            # ohne kalter-stern-Hauptordner kein zusaetzlicher Git-Aufruf
+    if _skript_weg(naht) != "ks-bau":
+        return naht
+    umleitung = _AltEndeNaht(naht)
+    ziele = [z for z in worktrees(umleitung, lesend=lesend, nr=str(nr)) if z.nr == str(nr)
+             # ks-bau-Ordner <nr> ohne Ticket-Zweig (HEAD los, fremder Zweig) zaehlt mit
+             or (z.repo is not None and z.pfad.name == str(nr) and _pfad_steht(z.pfad))]
+    alte = [z for z in ziele if z.repo is None]
+    if not alte:
+        return naht
+    if not any(_pfad_steht(z.pfad) for z in alte):
+        print(f"HINWEIS: Ticket #{nr}: alte Registrierung ohne Ordner; ks-bau-Weg unveraendert",
+              file=sys.stderr)
+        return naht
+    if any(z.repo is not None for z in ziele):
+        raise Abbruch(f"Ticket #{nr}: {len(ziele)} passende Worktrees; Ziel nicht eindeutig: "
+                      + ", ".join(str(z.pfad) for z in ziele))
+    _herkunft_pruefen(naht, haupt, TICKET_REPO)
+    klon = Path(naht.grundkopie_pfad(WERKZEUG_PROJEKT))
+    ort = f"lokal/origin ticket/{nr}-*"
+    try:
+        lokal = naht.git("for-each-ref", "--format=%(refname:short) %(objectname)",
+                         f"refs/heads/ticket/{nr}-*", cwd=klon)
+        warn = lesung_vollstaendig(lokal, f"Ticket-Zweige {klon}")
+        if warn:
+            raise Abbruch(warn)
+        zweige = [(name, sha, "lokal") for name, sha in
+                  (zeile.split() for zeile in lokal.stdout.splitlines())]
+        zweige += [(name, sha, "origin") for name, sha in _remote_ticket_zweige(naht, nr, klon, streng=True)]
+        for name, sha, quelle in zweige:
+            ort = f"{quelle} {name} ({sha})"
+            beleg = naht.git("merge-base", "--is-ancestor", sha, "origin/main",
+                             cwd=klon, erlaubt=(0, 1, 128))
+            warn = lesung_vollstaendig(beleg, f"Vorfahren-Test {ort}")
+            if warn or beleg.returncode != 0:
+                raise Abbruch(warn or "nicht in origin/main belegt")
+    except (Abbruch, OSError, ValueError) as exc:
+        nachlesen = subprocess.list2cmdline(["git", "-C", str(klon), "fetch", "origin"])
+        raise Abbruch(f"ks-bau-Klon {klon}: {ort} nicht als gelandet lesbar: {exc}; "
+                      f"origin/main kann veraltet sein: {nachlesen} (git fetch), dann wiederholen; "
+                      "nichts geaendert") from exc
+    return umleitung
 
 
 def ignorierte_dateien(naht, pfad):
@@ -5393,11 +5450,13 @@ def _ruht_marken(kommentare, nr):
             if (m := re.fullmatch(muster, k["body"].split("\n", 1)[0].rstrip("\r")))]
 
 
-def _remote_ticket_zweige(naht, nr, cwd=None):
+def _remote_ticket_zweige(naht, nr, cwd=None, *, streng=False):
     """Frisch gelesen: [(Name, SHA)] aller `ticket/<nr>-*` auf origin (nur lesend)."""
-    zeilen = naht.git("ls-remote", "--heads", "origin", f"ticket/{nr}-*", **_cw(cwd)).stdout.splitlines()
+    ergebnis = naht.git("ls-remote", "--heads", "origin", f"ticket/{nr}-*", **_cw(cwd))
+    if streng and (warn := lesung_vollstaendig(ergebnis)):
+        raise LesungUnvollstaendig(f"ls-remote origin ticket/{nr}-*: {warn}")
     treffer = []
-    for zeile in zeilen:
+    for zeile in ergebnis.stdout.splitlines():
         sha, ref = zeile.split()
         name = ref.removeprefix("refs/heads/")
         if (re.fullmatch(rf"ticket/{re.escape(str(nr))}-.+", name) is None
@@ -7720,6 +7779,8 @@ def praxis_vorschau(naht, nr, zustand, *, code=None):
 def ende_kommentare(naht, nr):
     """Nur Kommentare dieses Abschluss-Tickets markieren, auch ueber gebunden()."""
     from absender_vormerkung import mit_endemarke
+    if isinstance(naht, _AltEndeNaht):
+        naht = naht._naht
     gh = naht.gh
 
     def markiert(*args, **kwargs):
@@ -8079,6 +8140,18 @@ def _beenden(naht, b, wort, *, raeumwirkungen, hinweise_ausgegeben, sammel=False
             # GL-39 N1: `rm` ist gescheitert (Exit 0 mit Ordner noch da ODER Exit!=0 als OrcaAusfall, dann ist die
             # "noch da"-Pruefung uebersprungen) und der Ordner steht noch: nur lesend, wer ihn haelt.
             text += " · " + halter_nach_fehler(naht, nr, pfad, text)
+        elif rm_angefordert and not os.path.lexists(pfad) and isinstance(naht, _AltEndeNaht):
+            # #6466: nach Ordner-Verlust keinen neuen Raeum-Entscheid treffen;
+            # nur einen belegten Rest im richtigen Repo als ausfuehrbaren Handgriff nennen.
+            from ticket_sitzung import PAPIER_PROJEKT
+            try:
+                haupt = Path(naht.grundkopie_pfad(PAPIER_PROJEKT))
+                rest = naht.git("branch", "--list", b.ziel.zweig, cwd=haupt)
+                if rest.returncode == 0 and not lesung_vollstaendig(rest) and rest.stdout.strip():
+                    text += " · Rest-Befehl: " + subprocess.list2cmdline(
+                        ["git", "-C", str(haupt), "branch", "-d", b.ziel.zweig])
+            except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit, subprocess.SubprocessError):
+                pass  # Fehler-Nachlese an der Git-Grenze darf den urspruenglichen Abbruch nicht ersetzen.
         raise Abbruch(ergebnis(nr, zustand, ordner, zweig, orca, len(b.ignoriert), text)) from exc
     grund = "; ".join(filter(None, (grund, "Papier: schon weg" if b.papier_schon_weg else "",
                                    abschluss_nachziehen(naht, nr))))
@@ -10364,6 +10437,7 @@ def fern_beenden_vor_ort(naht, nr, wort, lesend, ort=None, handgriffe=None, *, o
     """
     if ort is None:
         ort = "Fern-Rechner"
+    urspruengliche_naht = naht
     original = naht.orca
 
     def gezielt(*args, **kwargs):
@@ -10386,11 +10460,12 @@ def fern_beenden_vor_ort(naht, nr, wort, lesend, ort=None, handgriffe=None, *, o
 
     naht.orca = gezielt
     try:
+        naht = ende_naht(naht, nr, lesend=lesend)
         # Erst das Ziel bestimmen, dann je Ordner lokal belegen: ausgelassene Fremdhosts
         # (`hostScope.omittedHostIds`) werden nur uebergangen, wenn der bezogene Ordner
         # nachweislich lokal ist (`lokal_belegt`, wie `orca_liste`/`beenden` es lokal tun).
         naht.orca("worktree", "list")  # Schema auch ohne registriertes Git-Ziel pruefen.
-        ziele = [z for z in worktrees(naht, nr=str(nr)) if z.nr == nr]
+        ziele = [z for z in worktrees(naht, nr=str(nr), lesend=lesend) if z.nr == nr]
         if len(ziele) > 1:
             raise Abbruch(f"Ticket #{nr}: {len(ziele)} passende Worktrees; Ziel nicht eindeutig")
         if (not ziele or not os.path.lexists(ziele[0].pfad)) and not ordnerlos_erlaubt:
@@ -10439,7 +10514,7 @@ def fern_beenden_vor_ort(naht, nr, wort, lesend, ort=None, handgriffe=None, *, o
             raise Abbruch(f"{ziel.pfad}: {b.urteil}{ursache_text(b)}; nichts geschlossen oder geraeumt")
         return beenden(naht, b, wort, handgriffe=handgriffe)
     finally:
-        naht.orca = original
+        urspruengliche_naht.orca = original
 
 
 # B'7.5a (b): Der Fern-Weg (`--rechner`) laeuft auch fuer `ks-bau`-Tickets; die Sperr-Tafel von B'7.3 (b) (E7-7,
@@ -10479,7 +10554,7 @@ def fern_beenden(naht, args, handgriffe=None):
                   f"{args.pruefen!r}, {ort!r}, {handgriffe!r}, ordnerlos_erlaubt={erlaubt!r}"
                   + (", verworfen=True" if getattr(args, "verworfen", False) else "") + ")")
         return fern_lauf(naht, args.rechner, nr, funktionen, aufruf, ort, nur_lesen=args.pruefen,
-                         repo="ks-bau" if erlaubt else None)
+                         repo="ks-bau")
     try:
         return lauf(False)
     except _FernOrdnerFehlt as exc:
@@ -10840,7 +10915,9 @@ KS_BAU_KLON_HANDGRIFFE = (
 
 
 def fern_code_klon(naht, rechner, nr, worktrees, *, klon=None, repo=None, start=False):
-    """#6080: Code aus ks-bau; fuer belegte Alt-Tickets zaehlt jedes Dach.
+    """#6080/#6466: Ende immer aus ks-bau; ruhen/neustart behalten die Repo-Wahl.
+
+    Fuer deren belegte Alt-Tickets zaehlt jedes Dach.
 
     Eine Repo-Vorgabe zaehlt allein. Beim Start ohne Ordner entscheidet ein erkannter
     Alt-Weg vor dem Schalter; unlesbare Listen/Wege prueft der Ziel-Code selbst.
@@ -14758,6 +14835,7 @@ def _befehl_ausfuehren(argv, naht):
         if args.ticket is not None and not args.alle_pruefen:
             # Sammel-Nachbesserung 2 (gc-s1-v0-2): ein Einzel-Ticket liest den Klon fail-closed (`nr`, `lesend`), nie als
             # Sammellauf; sonst gilt ein ks-bau-Ticket bei unlesbarem Klon faelschlich als ordnerlos.
+            n = ende_naht(n, str(args.ticket), lesend=lesend)
             ziele = worktrees(n, lesend=lesend, nr=str(args.ticket))
         else:
             ziele = worktrees(n, sammel=True)
