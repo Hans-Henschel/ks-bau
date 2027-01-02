@@ -1,2 +1,4 @@
 01:16:53 cpu=26.4 frei_mb=13831 swap%=0.0 n=145 runner={'Runner.Worker.exe': (1412, 'running', 5), 'Runner.Listener.exe': (2020, 'running', 1)}
    angehalten (92, 4, '', 'stopped', 0, 0, 0)
+01:17:00 cpu=18.0 frei_mb=13830 swap%=0.0 n=150 runner={'Runner.Worker.exe': (1412, 'running', 6), 'Runner.Listener.exe': (2020, 'running', 1)}
+   weg (4172, 1412, 'powershell.exe', 'running', 104, 1, 20)
