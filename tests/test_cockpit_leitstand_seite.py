@@ -196,7 +196,7 @@ def test_z5_ausnahme_bleibt_eng(tmp_path):
     assets = tmp_path / 'tools/cockpit/assets'
     assets.mkdir(parents=True)
     (tmp_path / 'scripts').mkdir()
-    for name in ('cockpit_erzeuger.py', 'cockpit_quellen.py', 'cockpit_leitstand.py'):
+    for name in ('cockpit_erzeuger.py', 'cockpit_quellen.py', 'cockpit_leitstand.py', 'cockpit_review_bot.py'):
         (tmp_path / 'scripts' / name).write_text('', encoding='utf-8')
     for name in ('cockpit.js', 'leitstand.js'):
         shutil.copyfile(pruefen_e15.ROOT / 'tools/cockpit/assets' / name, assets / name)
