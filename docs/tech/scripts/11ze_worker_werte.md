@@ -271,6 +271,50 @@ Teilstück-Rand und kein End-Punkt (Windows schneidet End-Punkte ab, die Sperre
 liefe ins Leere); ein Leerzeichen mitten in einem Teilstück bleibt erlaubt.
 `BOT_ORT_BASH` verlangt entsprechend `X:/Ordner` mit großem Laufwerksbuchstaben
 und **ohne jedes Leerzeichen**, weil der Pfad unzitiert in Bash-Regeln steht.
+
+`BOT_HAUPT_ORDNER` (Hauptordner) und `BOT_KOPIE_ORDNER` (Werkzeug-Kopie) sind
+Pfade **unter** dem System-Ort mit Vorwärts-Schrägstrichen und stehen in den
+Mustern hinter `BOT_ORT_BASH` bzw. `BOT_ORT_RECHTE`. `einsetzen()` berechnet sie,
+wenn ein Text sie benutzt, allein mit `grundkopien()` aus
+`scripts/wurzeln.py` (unverändert `Bau_System` und
+`Bau_System.fremd/ks-bau/_haupt`, nach dem Umzug `kalter-stern/_haupt` und
+`ks-bau/_haupt`). Jeder Eintrag dafür in der Rechner-Datei, auch ein leerer oder ein
+gleicher, bricht beim Einsetzen eines Texts, der den Namen benutzt, laut ab.
+Handgriff: den Eintrag entfernen.
+
+**Voraussetzung:** `KS_SYSTEM_ORT` ist im laufenden Fenster gesetzt. Nur daraus und aus
+der Regel alt/neu entstehen die Orte; `KS_MAIN_ROOT`, `MAIN_ROOT`, `REPO_ROOT` und
+`KS_FREMD_ABLAGE` zählen nicht. Fehlt die Variable, sind beide Orte derselbe oder steht
+an einem kein Klon, bricht der Aufruf laut ab. Handgriff: `KS_SYSTEM_ORT` als
+Benutzer-Variable setzen und ein neues Fenster öffnen. Dieselbe Regel liefert die
+Quell-Orte für `umstellen` der Wecker und die Aufgaben- und Cockpit-Umsteller.
+`gleichlauf` berechnet die beiden Werte ebenso: Nach einem Umzug meldet er
+Werkstatt-Texte, die noch den alten Ordner nennen.
+
+### Nach einem Umzug der Grundkopien
+
+In dieser Reihenfolge, auf dem Rechner mit Bots und Weckern:
+
+1. **Rechte** für Chef, Späher und Wächter neu ausgeben und einspielen (`ausgeben`, siehe unten).
+2. **Rollen** angleichen: `python scripts/worker_automationen.py soul-angleichen --bot <name> --schreiben`.
+3. **Wecker:** aus der neuen Werkzeug-Kopie `worker_automationen.py umstellen` (Trockenlauf),
+   dann mit `--ausfuehren`. Quelle sind alle alten und neuen Orte beider Grundkopien außer
+   dem Ziel. Ist das Ziel nicht die Werkzeug-Kopie, für die die Rechte gelten (etwa wenn
+   alte und neue Kopie nebeneinander stehen), bricht `umstellen` vor jeder Änderung mit beiden
+   Pfaden ab; `--zurueck` nicht. Zeilen „nennt einen Ort, den es nicht gibt“ (Exit 1) von Hand klären.
+   `umstellen --zurueck` lässt einen Wecker aus, dessen Sicherung an diesen Orten Skripte nennt,
+   die es nicht gibt (genannt, Exit 1, die Sicherung bleibt).
+4. **Cockpit:** `python scripts/cockpit_umstellen.py` aus der neuen Kopie. `--zurueck` ändert nichts,
+   wenn Skript oder Arbeitsordner einer Sicherung fehlen (genannt, Exit 1).
+5. **Aufgaben:** `python scripts/aufgaben_umstellen.py` (Trockenlauf), dann `--ausfuehren`
+   im Administrator-Fenster. Ein Arbeitsordner unter einem alten Ort zieht mit: vom Hauptordner
+   zum jetzigen Hauptordner, von der Werkzeug-Kopie zur jetzigen Kopie (Details in 16.2).
+
+Quelle der Muster ist der Text-Ort: Steht `text_ort` auf `werkstatt`, kommen Schritt 1 und 2
+aus den Werkstatt-Texten; dort müssen die neuen Ordner selbst stehen.
+
+Die Prompts aus `morgen-briefing.md`, `neuerungen-prompt.md` und `spiele-ernte.md`, die in
+Weckern gespeichert sind, erneuert keiner dieser Schritte.
 Falsche Form: lauter `WorkerFehler` mit Name und erwarteter Form, vor Ausgabe.
 Die Formprüfung gilt nur für die Namen im jeweiligen Text; ein unbenutzter
 falsch geformter Pfad blockiert keinen anderen Auftrag. Sie prüft nicht,

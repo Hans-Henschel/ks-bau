@@ -11542,7 +11542,8 @@ def klon_pfad(naht, rechner, kennung=KS_KENNUNG, _repos=None, *, leer_erlaubt=Fa
 
     _repos uebernimmt einen bereits gelesenen Repo-Snapshot des Fern-Aufrufers.
 
-    Genau ein Nicht-Ticket-Repo-Pfad ist der Klon. Ist nur ein Ticket-Ordner
+    Genau ein Nicht-Ticket-Repo-Pfad ist der Klon; ein ausgeblendeter (`hiddenAt`, umgezogenes altes
+    Projekt) zaehlt nicht, wenn ein sichtbarer mit derselben Kennung da ist. Ist nur ein Ticket-Ordner
     angemeldet, bestimmt dessen repoId den einen isMainWorktree am Ziel (E0).
     Mehrdeutigkeit bleibt Abbruch; die lokale Naht.repo_id() bleibt unveraendert.
     """
@@ -11555,7 +11556,7 @@ def klon_pfad(naht, rechner, kennung=KS_KENNUNG, _repos=None, *, leer_erlaubt=Fa
         repos = naht.orca("repo", "list", "--environment", rechner)["repos"] if _repos is None else _repos
         if not isinstance(repos, list):
             raise TypeError("repo list ohne Liste")
-        treffer, ticket_repos = [], []
+        treffer, ticket_repos, sichtbar = [], [], []
         for repo in repos:
             identitaet = repo.get("gitRemoteIdentity") or {}
             if identitaet.get("canonicalKey") != kennung:
@@ -11570,6 +11571,9 @@ def klon_pfad(naht, rechner, kennung=KS_KENNUNG, _repos=None, *, leer_erlaubt=Fa
                 ticket_repos.append(repo)
             else:
                 treffer.append(pfad)
+                if not repo.get("hiddenAt"):
+                    sichtbar.append(pfad)
+        treffer = sichtbar or treffer
         if not treffer and len(ticket_repos) == 1:
             repo_id = ticket_repos[0]["id"]
             if not isinstance(repo_id, str) or not repo_id.strip():

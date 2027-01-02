@@ -891,6 +891,14 @@ def _andere_fundstellen(texte, haupt):
     return [t[0] for text in texte.values() if text for t in re.finditer(muster, text, _PFAD_FLAGS)]
 
 
+def _grundkopie_quellen(orte, ziel):
+    """Alle Orte, an denen ein Wecker Hauptordner oder Werkzeug-Kopie suchen kann (alt und neu), ohne das Ziel."""
+    def form(ort):
+        return os.path.normcase(os.path.normpath(ort))
+
+    return list({form(o): o for o in orte if form(o) != form(ziel)}.values())
+
+
 def _wecker_texte(wecker):
     """Auftragstext und Vorpruefung (None = der Wecker hat keine)."""
     da, prompt = _feld(wecker, "prompt")
@@ -1042,7 +1050,15 @@ def umstellen(*, ausfuehren=False, nur=None, zurueck=False, orca=orca_lauf, ausg
     if ausfuehren and not aus_kopie:
         raise WorkerFehler("--ausfuehren läuft nur aus der Werkzeug-Kopie: python %s/scripts/worker_automationen.py "
                            "umstellen (nichts geändert)" % ziel_ordner.as_posix())
-    haupt, ziel = wecker_hauptordner(), ziel_ordner.as_posix()
+    try:
+        orte = wurzeln.grundkopien()
+    except wurzeln.WurzelFehler as exc:
+        raise WorkerFehler(str(exc)) from exc
+    haupt, ziel = Path(orte.hauptordner).as_posix(), ziel_ordner.as_posix()
+    # Die Bot-Rechte gelten nur der Kopie aus der Regel: ein Wecker anderswo wuerde bei jedem Lauf abgelehnt.
+    kopie = Path(orte.werkzeug_kopie).as_posix()
+    if not zurueck and os.path.normcase(os.path.realpath(ziel)) != os.path.normcase(os.path.realpath(kopie)):
+        raise WorkerFehler("Ziel %s ist nicht die Werkzeug-Kopie der Bot-Rechte %s (nichts geändert)" % (ziel, kopie))
     if os.path.normcase(os.path.realpath(haupt)) == os.path.normcase(os.path.realpath(ziel)):
         raise WorkerFehler("Hauptordner und Werkzeug-Kopie sind derselbe Ort: %s" % ziel)
     ausgabe("Hauptordner %s · Ziel %s%s" % (haupt, ziel, " · zurück" if zurueck else ""))
@@ -1054,10 +1070,25 @@ def umstellen(*, ausfuehren=False, nur=None, zurueck=False, orca=orca_lauf, ausg
         if not wecker:
             raise WorkerFehler("kein Wecker namens %r" % nur)
 
+    quellen = _grundkopie_quellen((haupt, *orte.haupt_orte, *orte.kopie_orte), ziel)
+
     def umgestellt(stand):
         """Derselbe Stand mit getauschtem Skript-Pfad in Auftragstext und Vorpruefung."""
-        return dict(stand, **{f: stand[f] if stand[f] is None else _pfad_tauschen(stand[f], haupt, ziel)
-                              for f in ("prompt", "precheck")})
+        neu = dict(stand)
+        for f in ("prompt", "precheck"):
+            for quelle in quellen:
+                if neu[f] is not None:
+                    neu[f] = _pfad_tauschen(neu[f], quelle, ziel)
+        return neu
+
+    def tote_orte(name, stand):
+        """Nennt der Wecker einen Ort, den es nicht (mehr) gibt? Melden; True, wenn ja."""
+        texte = {f: stand[f] for f in ("prompt", "precheck")}
+        stellen = [s for q in quellen if not os.path.isdir(q) for s in _andere_fundstellen(texte, q)]
+        # Skript-Pfade dort nennt `_andere_fundstellen` mit; je Fundstelle eine Zeile.
+        for stelle in dict.fromkeys(stellen):
+            ausgabe("%s · nennt einen Ort, den es nicht gibt · %s" % (name, stelle))
+        return bool(stellen)
 
     plan, am_ziel, ausgelassen, offen = [], [], [], False
     nicht_ruecksetzbar = {}     # id -> Felder, die schon als `fest` gemeldet sind
@@ -1069,14 +1100,25 @@ def umstellen(*, ausfuehren=False, nur=None, zurueck=False, orca=orca_lauf, ausg
                 if nur is not None:
                     ausgabe("%s · keine Sicherung, nichts zurückzusetzen" % name)
                 continue
+            # Ein Rueckweg auf Skripte, die es nicht (mehr) gibt, liefe bei jedem Wecken ins Leere.
+            texte = {f: gesichert[f] for f in ("prompt", "precheck")}
+            weg = ["%s/%s" % (q.replace("\\", "/"), s)
+                   for q in (*quellen, ziel) for s in _fehlende_skripte(texte, q)[0]]
+            if weg:
+                ausgabe("%s · ausgelassen · die Sicherung nennt Skripte, die es nicht gibt: %s"
+                        % (name, ", ".join(dict.fromkeys(weg))))
+                offen = True
+                continue
             if not _abweichungen(alt, gesichert):
                 am_ziel.append(w)
                 continue
             neu, fest = _rueck_ziel(alt, gesichert)
         else:
             neu = umgestellt(alt)
-            for stelle in _andere_fundstellen({f: neu[f] for f in ("prompt", "precheck")}, haupt):
+            for stelle in [s for q in quellen if os.path.isdir(q)
+                           for s in _andere_fundstellen({f: neu[f] for f in ("prompt", "precheck")}, q)]:
                 ausgabe("%s · nur genannt, bleibt · %s" % (name, stelle))
+            offen = tote_orte(name, neu) or offen
             if neu == alt:
                 continue
             fehlt, unzitiert = _fehlende_skripte({f: neu[f] for f in ("prompt", "precheck")}, ziel)
@@ -1092,6 +1134,8 @@ def umstellen(*, ausfuehren=False, nur=None, zurueck=False, orca=orca_lauf, ausg
         _unterschied_ausgeben(name, alt, neu, ausgabe)
         if nur is None and name in NUR_EINZELN:
             ausgelassen.append(name)
+            if not zurueck:
+                offen = tote_orte(name, alt) or offen      # er bleibt auf dem alten Stand stehen
             continue
         if zurueck:
             # Stand direkt nach der Umstellung: der Ursprung mit getauschtem Pfad, alles andere gleich.

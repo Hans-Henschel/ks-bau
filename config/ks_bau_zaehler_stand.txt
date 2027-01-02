@@ -334,6 +334,7 @@ C5	tests/test_reviewbot_b2_beispiele.py	1
 C5	tests/test_schliessen_gegenprobe.py	4
 C5	tests/test_startkoordination_gl47.py	1
 C5	tests/test_ticket_repo_bindung_b3.py	1
+C5	tests/test_umzug_alte_kopie_verbraucher.py	2
 C5	tests/test_vergleichslauf_beispiele.py	2
 C5	tests/test_verteiler.py	2
 C5	tests/test_wackler_w12_beispiele.py	1

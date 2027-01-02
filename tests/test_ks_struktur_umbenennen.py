@@ -17,6 +17,7 @@ import pytest
 
 import ks_claude_verlauf as kv
 import ks_struktur_migration as sm
+import prozess_kennung
 from tests import test_umzug_zwei_orte as zwei_orte
 from tests.test_umzug_zwei_orte import gleich, ordner, schalter
 from tests.test_wurzeln_ticket_papier import git, repo
@@ -30,6 +31,17 @@ pytestmark = pytest.mark.schwer(
 )
 
 PROJEKTE = ("ks-bau", "kalter-stern")
+# Ueber jeder vorgegebenen PID: in einem kleinen PID-Raum galt sonst der fremde Prozess 15 als der eigene, und
+# der Umsteller nahm eine vorgegebene PID wie 31 als eigene von der Pruefung aus.
+EIGENE_PID = 2 ** 31 - 3
+
+
+@pytest.fixture(autouse=True)
+def _feste_eigene_pid(monkeypatch):
+    lebt = prozess_kennung._pid_alive
+    monkeypatch.setattr(os, "getpid", lambda: EIGENE_PID)
+    # Quittungen im Test nennen den eigenen Prozess als laufenden Graph: er lebt.
+    monkeypatch.setattr(prozess_kennung, "_pid_alive", lambda pid: pid == EIGENE_PID or lebt(pid))
 
 
 class Ps:
@@ -54,12 +66,13 @@ class Ps:
         return list(self.r.prozesse)
 
     def Process(self, pid=None):
+        # `os.getpid` ist in dieser Datei fest (`_feste_eigene_pid`): der eigene Prozess ist nie ein vorgegebener.
+        if pid in (None, os.getpid()):
+            return SimpleNamespace(pid=pid, username=lambda: "ich", parents=lambda: list(self.r.eltern))
         for p in self.r.prozesse:
             if p.pid == pid:
                 return p
-        if pid not in (None, os.getpid()):
-            raise self.NoSuchProcess(pid)
-        return SimpleNamespace(pid=pid, username=lambda: "ich", parents=lambda: list(self.r.eltern))
+        raise self.NoSuchProcess(pid)
 
 
 def prozess(pid, zeile=(), cwd=None, benutzer="ich", name="x.exe"):
