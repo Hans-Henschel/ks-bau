@@ -55,3 +55,5 @@
    weg (4020, 9016, 'git-receive-pack.exe', 'running', 10, 0, 3)
 01:10:09 cpu=98.7 frei_mb=13289 swap%=0.0 n=155 runner={'Runner.Listener.exe': (944, 'running', 2), 'Runner.Worker.exe': (8956, 'running', 5)}
    weg (1236, 5536, 'sh.exe', 'running', 11, 0, 7)
+01:10:16 cpu=99.2 frei_mb=13239 swap%=0.0 n=165 runner={'Runner.Listener.exe': (944, 'running', 2), 'Runner.Worker.exe': (8956, 'running', 5)}
+   weg (5428, 812, 'smartscreen.exe', 'running', 13, 0, 4)
