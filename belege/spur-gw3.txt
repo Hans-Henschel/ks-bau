@@ -104,3 +104,7 @@
 01:23:42 8896 > tests/test_verteiler.py::test_halbes_uebernehmen_mit_loeschung[True]
 01:23:52 8896 < tests/test_verteiler.py::test_halbes_uebernehmen_mit_loeschung[True]
 01:23:52 8896 > tests/test_verteiler.py::test_genannte_datei_in_anderer_grossschreibung
+01:23:55 8896 < tests/test_verteiler.py::test_genannte_datei_in_anderer_grossschreibung
+01:23:55 8896 > tests/test_verteiler.py::test_veroeffentlichte_geschichte_wird_nicht_geprueft
+01:23:58 8896 < tests/test_verteiler.py::test_veroeffentlichte_geschichte_wird_nicht_geprueft
+01:23:58 8896 > tests/test_verteiler.py::test_git_ordner_in_den_ergebnissen[_runtime/fremd-True]

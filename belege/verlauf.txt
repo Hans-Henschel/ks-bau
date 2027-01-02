@@ -186,3 +186,6 @@
 01:23:47 cpu=99.3 frei_mb=13180 swap%=22.2 n=157 runner={'Runner.Worker.exe': (1412, 'running', 6), 'Runner.Listener.exe': (2020, 'running', 2)}
    weg (692, 952, 'sppsvc.exe', 'running', 17, 1, 10)
 01:23:54 cpu=99.8 frei_mb=13125 swap%=22.2 n=163 runner={'Runner.Worker.exe': (1412, 'running', 6), 'Runner.Listener.exe': (2020, 'running', 2)}
+01:24:01 cpu=100.0 frei_mb=13123 swap%=16.1 n=164 runner={'Runner.Worker.exe': (1412, 'running', 6), 'Runner.Listener.exe': (2020, 'running', 2)}
+   weg (4040, 952, 'MsMpEng.exe', 'running', 89, 13, 14)
+   weg (2672, 4040, 'DefenderSessionHelper.exe', 'running', 6, 0, 2)
