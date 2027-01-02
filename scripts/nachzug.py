@@ -11,7 +11,9 @@ Aufrufe (Details: docs/tech/SCRIPTS.md):
   nachzug.py --start   startup/resume/fork -> ruhig; clear -> zug (helfer bleibt); stumm
   nachzug.py --werkzeug jede Aktivitaet, auch von Helfern, erneuert zug samt Uhr; helfer bleibt
   nachzug.py --bericht Stop-Hook fuer Ticket-Sitzungen (SYS-RUHE-01 E4): Bericht muss mit einer Marke beginnen;
-                       FERTIG/BLOCKER/ENTSCHEIDUNG gehen an den Planer; ohne Zuordnung bleibt der Starter-/Eltern-Weg
+                       FERTIG/BLOCKER/ENTSCHEIDUNG gehen an den Planer; ohne Zuordnung bleibt der Starter-/Eltern-Weg.
+                       Helfer- und Probelaeufe bleiben still (#5594, `_helferlauf`)
+  nachzug.py --herkunft nur lesend: wertet die Messzeilen `ereignis=herkunft` aus (#5594 L1a)
 Funktion fuer den Melder: pruefe(cwd, session_id, erinnern=False) -> Text oder None.
 
 Wer: nur Ordner, deren Auftrag.md unter `## Rolle` Manager oder Planer traegt. Es schweigt ohne diese Rolle, bei
@@ -40,8 +42,10 @@ import sys
 import tempfile
 import time
 import math
+from collections import Counter
 from time import monotonic as _uhr_monotonic
 from pathlib import Path
+from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import oc_sitzung_art  # SYS-FIXDIENST-01: eine Quelle der Maschinen-Rollen
@@ -791,6 +795,169 @@ def _kindlauf(daten):
     return False
 
 
+# --- #5594 L1a: Helfer- oder echter Chat ------------------------------------------------------------------------
+
+AGY_PRUEFER_ENV = "KS_AGY_PRUEFER"          # `cli_adapter.AGY_PRUEFER_ENV`
+HAKEN_WERKZEUG_ENV = "KS_HAKEN_WERKZEUG"    # setzt `hooks/codex_user_einstieg.py`, nur fuer die Messzeile
+# Wert 80 Zeilen; Quelle: Messung 02.01.2027 (Plan L1a: Herkunft in den ersten 80 Zeilen gesucht). Konsequenz: eine
+# spaetere Angabe wird nicht gesehen, der Lauf meldet wie ohne Angabe.
+HERKUNFT_ZEILEN = 80
+
+
+class _Herkunft(NamedTuple):
+    schritt: int            # 1 bis 6, der zuerst getroffene; 5 heisst "haette" (L1a wendet ihn nicht an)
+    orca: str               # bekannt | unbekannt | unlesbar
+    orca_anbieter: str
+    umgebungs_chat: str     # gleich | anders | fehlt
+
+    @property
+    def helfer(self):
+        return self.schritt in (1, 3, 4)
+
+
+def _orca_frage(sitzung, env_chat):
+    """(orca, anbieter, umgebungs_chat, grund): fuehrt Orca `sitzung` als jetziges oder frueheres Gespraech eines
+    Chats? Nur lesend (`mode=ro`, ohne Warten auf Sperren); jeder Fehler ist `unlesbar`, nie `unbekannt`."""
+    try:
+        import sqlite3
+        import ereignis
+        pfad = ereignis.journal_pfad().resolve()
+        if not pfad.is_file():
+            return "unlesbar", "", "fehlt", "Datei fehlt"
+        db = sqlite3.connect(pfad.as_uri() + "?mode=ro", uri=True, timeout=0)
+        try:
+            if db.execute("PRAGMA user_version").fetchone()[0] != 2:       # wie `ereignis.journal_lesen`
+                return "unlesbar", "", "fehlt", "unbekanntes user_version"
+            treffer = sitzung and (db.execute(
+                "SELECT CASE WHEN json_valid(record_json) THEN json_extract(record_json, '$.provider') END "
+                "FROM agent_session_records WHERE adopted_native_id = ?", (sitzung,)).fetchone() or db.execute(
+                "SELECT provider FROM agent_session_past_conversations WHERE native_id = ?", (sitzung,)).fetchone())
+            umgebung = "fehlt"
+            jetzt = env_chat and db.execute(
+                "SELECT adopted_native_id FROM agent_session_records WHERE session_id = ?", (env_chat,)).fetchone()
+            if jetzt and jetzt[0]:
+                frueher = db.execute("SELECT 1 FROM agent_session_past_conversations WHERE session_id = ? "
+                                     "AND native_id = ?", (env_chat, sitzung)).fetchone()
+                umgebung = "gleich" if jetzt[0] == sitzung or frueher else "anders"
+        finally:
+            db.close()
+    except Exception as exc:                  # Systemgrenze fremde Datenbank: im Zweifel melden, nur die Fehlerart
+        return "unlesbar", "", "fehlt", type(exc).__name__
+    if treffer:
+        return "bekannt", str(treffer[0] or ""), umgebung, None
+    return "unbekannt", "", umgebung, None
+
+
+def _stille_marke(daten):
+    """Name der Umgebungs-Marke eines Helfer-Laufs oder None. OpenCode reicht seine zusaetzlich als Feld herein."""
+    if os.environ.get(STILL_ENV) == "1":
+        return STILL_ENV
+    if os.environ.get(AGY_PRUEFER_ENV):
+        return AGY_PRUEFER_ENV
+    schluessel, wert = next(iter(oc_sitzung_art.OC_SUB_ENV.items()))
+    if wert in (os.environ.get(schluessel), daten.get("oc_sitzung_art")):
+        return schluessel
+    return None
+
+
+def _transkript_herkunft(daten):
+    """Helfer-Herkunft laut Transkript (Claude `entrypoint`, Codex `session_meta.payload.source`) oder None.
+    Nicht lesbar ist None; die Zeile dazu schreibt schon `_kindlauf()`."""
+    try:
+        with open(daten["transcript_path"], encoding="utf-8") as datei:
+            for _, zeile in zip(range(HERKUNFT_ZEILEN), datei):
+                eintrag = json.loads(zeile)
+                if eintrag.get("type") == "session_meta":
+                    quelle = eintrag["payload"].get("source")
+                    if quelle in ("exec", "subagent"):
+                        return "Codex source %s" % quelle
+                    return "Codex source subagent" if isinstance(quelle, dict) and "subagent" in quelle else None
+                if "entrypoint" in eintrag:
+                    if eintrag["entrypoint"] != "sdk-cli":
+                        return None
+                    # `Meldeweg: worker`: diese Sitzung laeuft gewollt ueber die Kommandozeile.
+                    if _meldeweg(_auftrag_ordner(_cwd(daten))) == "worker":
+                        return None
+                    return "Claude entrypoint sdk-cli"
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+    return None
+
+
+def _helferlauf(daten):
+    """Reihenfolge (Plan #5594 L1a), erster Treffer gilt: 1 sichere Zeichen des Gespraechs, 2 Orca kennt es
+    (echter Chat), 3 Umgebungs-Marke, 4 Herkunft im Transkript, 5 Orca fuehrt den Chat der Umgebung mit einem anderen
+    Gespraech (nur gemessen), 6 melden. Helfer sind 1, 3 und 4."""
+    orca, anbieter, umgebung, grund = _orca_frage(
+        _sitzung(daten), (os.environ.get(ORCA_SESSION_ENV) or "").strip())
+
+    def urteil(schritt):
+        return _Herkunft(schritt, orca, anbieter, umgebung)
+
+    if "agent_id" in daten or _kindlauf(daten):
+        return urteil(1)
+    rolle = daten.get("agent_name")
+    if isinstance(rolle, str) and rolle in oc_sitzung_art.OC_MASCHINEN_ROLLEN:
+        _protokoll_zeile(f"Maschinen-Rolle {rolle}: keine Meldung")
+        return urteil(1)
+    if orca == "bekannt":
+        return urteil(2)
+    marke = _stille_marke(daten)
+    if marke:
+        _protokoll_zeile(f"Helfer-Lauf (Marke {marke}): keine Meldung")
+        return urteil(3)
+    quelle = _transkript_herkunft(daten)
+    if quelle:
+        _protokoll_zeile(f"Helfer-Lauf (Transkript: {quelle}): keine Meldung")
+        return urteil(4)
+    if umgebung == "anders":
+        return urteil(5)
+    if orca == "unlesbar":
+        _protokoll_zeile(f"Herkunft: Orca-Datenbank nicht lesbar ({grund}), Meldung wie bisher")
+    return urteil(6)
+
+
+def _herkunft_auswerten():
+    """`--herkunft`: nur lesende Auswertung der Messzeilen `ereignis=herkunft`. Jede Schritt-5-Kennung wird Orca
+    erneut vorgelegt: inzwischen bekannt heisst, das Urteil "Helfer" waere falsch gewesen."""
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+    except (AttributeError, ValueError):
+        pass
+    pfad = os.path.join(merk_ordner(), MESS_LOG)
+    zeilen, kaputt = [], 0
+    try:
+        with open(pfad, encoding="utf-8", errors="replace") as fh:
+            for roh in fh:
+                try:
+                    z = json.loads(roh)
+                    if z["ereignis"] == "herkunft":
+                        zeilen.append(z)
+                except (ValueError, TypeError, KeyError):
+                    kaputt += 1
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        print("nachzug --herkunft: Messprotokoll nicht lesbar (%s)" % type(exc).__name__)
+        return
+    if kaputt:
+        print("Unlesbare Protokollzeilen: %d" % kaputt)
+    if not zeilen:
+        print("nachzug --herkunft: keine Messung (%s)" % pfad)
+        return
+    zeit = lambda wert: datetime.datetime.fromtimestamp(wert).isoformat(sep=" ", timespec="minutes")
+    anbieter = Counter(z.get("orca_anbieter") or z.get("werkzeug") or "unbekannt" for z in zeilen)
+    treffer = [z for z in zeilen if z.get("schritt") == 5]
+    jetzt = Counter(_orca_frage(z.get("session_id"), "")[0] for z in treffer)
+    codex = [z for z in zeilen if "codex" in (z.get("werkzeug"), z.get("orca_anbieter"))]
+    mit = sum(z.get("transcript_feld") == "ja" for z in codex)
+    print("Zeitraum: %s bis %s" % (zeit(min(z["zeit"] for z in zeilen)), zeit(max(z["zeit"] for z in zeilen))))
+    print("Zeilen je Anbieter: " + ", ".join("%s %d" % paar for paar in sorted(anbieter.items())))
+    print("Schritt-5-Treffer: %d" % len(treffer))
+    print("davon falsch: %d, nicht prüfbar: %d" % (jetzt["bekannt"], jetzt["unlesbar"]))
+    print("Codex-Zeilen: %d mit transcript_feld, %d ohne" % (mit, len(codex) - mit))
+
+
 @_hook_frist
 def _bericht(daten, *, start=None):
     """SYS-RUHE-01 E4: Zug-Ende einer Ticket-Sitzung. Der Bericht muss mit einer Marke beginnen; sonst einmal
@@ -800,6 +967,7 @@ def _bericht(daten, *, start=None):
     Nur bei fehlenden Pflichtzeilen braucht die FERTIG-Marke direkt einen Doppelpunkt (Ticket/Klammer erlaubt).
     Sichere Versandfehler blocken einmal; nur ungewisse Zielversuche werden nichtblockend gemerkt.
     Eigene Fehler ausserhalb des Versandwegs werden durch main() laut durchgelassen.
+    #5594 L1a: Helfer (`_helferlauf`) bekommen weder Versand noch Rueckweisung.
     E4-0: das Stop-Hook-Eingabefeld trennt Hans' getippte Zuege nicht von selbst ausgeloesten (nicht bestaetigt),
     darum traegt jeder Zug einer Ticket-Sitzung eine Marke.
 
@@ -810,16 +978,14 @@ def _bericht(daten, *, start=None):
     Versand laeuft auch im zweiten Durchlauf (`stop_hook_active`): der erste kann nur der Marken-Block gewesen
     sein (oder der eines anderen Stop-Hooks). Ein gescheiterter Versuch wird in jedem Durchlauf laut: als Block,
     im zweiten Durchlauf als stderr-Zeile. ZWISCHENSTAND sendet nichts."""
-    if "agent_id" in daten:
-        return
-    if _kindlauf(daten):
-        return
-    rolle = daten.get("agent_name")
-    if isinstance(rolle, str) and rolle in oc_sitzung_art.OC_MASCHINEN_ROLLEN:
-        _protokoll_zeile(f"Maschinen-Rolle {rolle}: keine Meldung")
-        return
     cwd = _cwd(daten)
-    if os.environ.get(STILL_ENV) == "1" or _rolle(cwd) != "ticket":
+    if _rolle(cwd) != "ticket":
+        return
+    herkunft = _helferlauf(daten)
+    _messung(cwd, _sitzung(daten), "herkunft", **herkunft._asdict(),    # vor jedem Ausstieg; keine Inhalte
+             transcript_feld="ja" if daten.get("transcript_path") else "nein",
+             werkzeug="codex" if os.environ.get(HAKEN_WERKZEUG_ENV) == "codex" else "")
+    if herkunft.helfer:
         return
     if daten.get("stop_hook_active") is not True:
         _sperre_loesen(daten, cwd)
@@ -2074,7 +2240,7 @@ def _fuellstand_verarbeiten(daten, werte, start=None):
     if "agent_id" in daten:
         _protokoll_zeile("Füllstand: Unter-Agent, kein Versand")
         return
-    if _kindlauf(daten) or os.environ.get(STILL_ENV) == "1":
+    if _helferlauf(daten).helfer:
         return
     cwd = _cwd(daten)
     ordner = _auftrag_ordner(cwd)
@@ -2324,8 +2490,10 @@ def main(argv=None):
         if "--bericht" in argv:
             daten = _eingabe_lesen(streng=True)
         else:
-            daten = {} if "--zug" in argv else _eingabe_lesen()
-        if "--zugestellt" in argv:
+            daten = {} if "--zug" in argv or "--herkunft" in argv else _eingabe_lesen()
+        if "--herkunft" in argv:
+            _herkunft_auswerten()
+        elif "--zugestellt" in argv:
             _zugestellt(argv)
         elif "--fuellstand" in argv:
             _fuellstand(daten, argv, start)

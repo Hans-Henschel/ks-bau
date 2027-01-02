@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import site
 import subprocess
 import sys
 
@@ -17,6 +18,7 @@ if str(Path(__file__).resolve().parents[1] / "scripts") not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 from start_hilfe import verborgen_kwargs
+from tests.test_melde_weg_2_4403 import orca_db
 
 
 pytestmark = [
@@ -106,6 +108,10 @@ def node_lauf(root, zuege, plugin, directory, env_extra=None, **config):
     env = dict(os.environ)
     env.pop("KS_SELBSTLAUF_STILL", None)
     env.pop("KS_OC_SITZUNG_ART", None)
+    env.pop("KS_AGY_PRUEFER", None)
+    env.pop("ORCA_AGENT_SESSION_ID", None)
+    env["PYTHONUSERBASE"] = site.getuserbase()           # Benutzer-Pakete (psutil) haengen sonst an APPDATA
+    env["APPDATA"] = str(root / "appdata")               # nie die echte Orca-Datenbank
     env["PATH"] = os.path.dirname(sys.executable) + os.pathsep + env.get("PATH", "")
     env.update(env_extra or {})
     p = subprocess.run(["node", "driver.mjs"], cwd=root, env=env, capture_output=True, text=True,
@@ -207,9 +213,11 @@ def test_unter_sitzung_tut_nichts(run, art):
         out = run([zug()], parentID="ses_eltern", selbstanklage="block")
     else:
         out = run([zug()], env_extra={"KS_OC_SITZUNG_ART": "sub"}, selbstanklage="block")
-    assert out["calls"] == []
+    # #5594 L1a: die Marke allein steigt nicht mehr aus; nur der Bericht-Kern bekommt sie als Feld und entscheidet.
+    assert namen(out) == ([] if art == "parentID" else ["bericht"])
+    assert [c["data"]["oc_sitzung_art"] for c in out["calls"]] == ([] if art == "parentID" else ["sub"])
     assert out["prompts"] == out["logs"] == out["toasts"] == []
-    assert [name for name, _ in out["abfragen"]] == (["get"] if art == "parentID" else [])
+    assert [name for name, _ in out["abfragen"]] == (["get"] if art == "parentID" else ["get", "context"])
 
 
 # V3-Abweichung: "timeout" wartet die echten 10 s, weil der Produktiv-Wert selbst geprueft wird.
@@ -337,8 +345,8 @@ def echt(tmp_path):
     env["KS_SELBSTANKLAGE_LOG"] = str(tmp_path / "selbstanklage.log")
     env["KS_FREMD_ABLAGE"] = str(_leerer_ks_bau(tmp_path / "ablage"))     # W17-1: keine sichtbare Landung
 
-    def execute(zuege):
-        out = node_lauf(tmp_path, zuege, REPO / PLUGIN, ordner, env)
+    def execute(zuege, **zusatz):
+        out = node_lauf(tmp_path, zuege, REPO / PLUGIN, ordner, {**env, **zusatz})
         out["sends"] = zeilen(tmp_path / "orca.jsonl")
         # #5107 E1: bei zugestelltem FERTIG schreibt nachzug den Auto-Stand ans eigene Ticket; sonst kein gh-Schreiben.
         out["gh"] = zeilen(tmp_path / "gh.jsonl")
@@ -390,3 +398,15 @@ def test_echter_kern_selbstanklage_sendet_erst_nach_korrektur(echt):
     assert len(out["sends"]) == 1
     assert len(out["gh"]) == 1                      # genau ein Auto-Stand (E1)
     assert out["sends"][0][-1] == FERTIG_KURZ
+
+
+@pytest.mark.parametrize("gespraech, sendungen", [("ses_test", 1), ("ses_anderes", 0)],
+                         ids=["orca_bekannt", "unbekannt"])
+def test_sub_marke_geht_als_feld_an_den_kern(echt, tmp_path, gespraech, sendungen):
+    # #5594 L1a Testliste 4 | "durch den echten Anschluss". Faengt: der Anschluss steigt bei der geerbten
+    # Dienst-Marke selbst aus, ein echter Chat erreicht den Orca-Abgleich nie.
+    orca_db(tmp_path / "appdata", chats=[("chat-1", gespraech, "opencode")])
+    out = echt([zug(FERTIG)], KS_OC_SITZUNG_ART="sub")
+    assert out["prompts"] == [], out["stderr"]
+    assert len(out["sends"]) == sendungen, out["stderr"]
+    assert ("Marke KS_OC_SITZUNG_ART" in out["stderr"]) == (sendungen == 0)

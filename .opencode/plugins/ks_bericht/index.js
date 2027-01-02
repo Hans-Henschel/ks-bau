@@ -11,8 +11,10 @@
 // endet. Je Waechter ein eigener Merker: er geht als `stop_hook_active` an seinen Kern,
 // jeder Waechter blockt hoechstens einmal je Kette; am Kettenende werden beide geloescht.
 //
-// Schweigen: Unter-Sitzung (Eltern-Verweis ODER `KS_OC_SITZUNG_ART=sub`, wie
-// ks_wieder.js). Maschinen-Rollen: der Bericht-Kern entscheidet anhand der Rolle
+// Schweigen: Unter-Sitzung mit Eltern-Verweis. `KS_OC_SITZUNG_ART=sub` (#5594): ein
+// Dienst vererbt die Marke auch an echte Chats, darum entscheidet der Bericht-Kern; er
+// bekommt sie als Feld `oc_sitzung_art`. Selbstanklage-Waechter und Hinweis entfallen dann.
+// Maschinen-Rollen: der Bericht-Kern entscheidet anhand der Rolle
 // der letzten Antwort (agent_name); die Rollen-Menge liegt nur in oc_sitzung_art.py.
 // Alles andere, was die Pruefung verhindert, wird sichtbar gemeldet und blockt nicht.
 //
@@ -203,14 +205,17 @@ export default { id: "ks-bericht", async setup(ctx) {
     const rolle = letzte && typeof letzte.agent === "string" && letzte.agent ? letzte.agent : null;
     if (rolle === null) hinweis("KS: Sitzungs-Rolle fehlt an der Antwort; Meldung wie bisher.");
 
+    const sub = process.env[KS_SUB_ENV] === "sub";
     const aktiv = merker.get(sessionID) || { selbstanklage: false, bericht: false };
     merker.set(sessionID, aktiv);
     for (const waechter of KS_WAECHTER) {
+      if (sub && waechter.name !== "bericht") continue;
       const urteil = await kern(waechter, {
         cwd: directory,
         session_id: sessionID,
         last_assistant_message: text,
         ...(rolle === null ? {} : { agent_name: rolle }),
+        ...(sub ? { oc_sitzung_art: "sub" } : {}),
         stop_hook_active: aktiv[waechter.name],
       });
       if (urteil && urteil.decision === "block" && !aktiv[waechter.name]) {
@@ -224,7 +229,7 @@ export default { id: "ks-bericht", async setup(ctx) {
     }
     // Hinweis erst nach der Schleife und nur ohne Block: nie zwei Weiterlaeufe in Folge (der Bericht-Block
     // verlangt "Marke zuerst", der Hinweis einen Neustart); zusammenfuehren waere widerspruechlich.
-    const hinweisInhalt = await hinweisText(sessionID, text);
+    const hinweisInhalt = sub ? "" : await hinweisText(sessionID, text);
     if (hinweisInhalt) {
       await sdk("session.synthetic", () => client.session.synthetic({ ...ziel, text: hinweisInhalt }));
       hinweisZugestellt(sessionID, hinweisInhalt);
@@ -246,7 +251,6 @@ export default { id: "ks-bericht", async setup(ctx) {
 
   ctx.session.hook("experimental.idle", async (event) => {
       if (event.background?.length) return;
-      if (process.env[KS_SUB_ENV] === "sub") return;
       const sessionID = event.sessionID;
       if (typeof sessionID !== "string" || !sessionID || !directory) {
         hinweis("KS: experimental.idle ohne sessionID oder Verzeichnis; Waechter und Meldung uebersprungen.");

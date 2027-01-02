@@ -24,6 +24,7 @@ import inspect
 import io
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -128,6 +129,30 @@ def keine_sichtbare_landung(monkeypatch):
     monkeypatch.setattr(abnahme_sicht, "_juengste_sichtbare", lambda git, nr: None)
 
 
+def orca_db(appdata, chats=(), fruehere=(), version=2):
+    """Wegwerf-Orca-Datenbank unter `<appdata>/orca/` in der echten Form (Schema gelesen 02.01.2027).
+
+    `chats`: (Chat-Kennung, Gespraech oder None, Anbieter); `fruehere`: (Chat-Kennung, Anbieter, Gespraech)."""
+    pfad = appdata / "orca" / "agent-session-domain.db"
+    pfad.parent.mkdir(parents=True, exist_ok=True)
+    pfad.unlink(missing_ok=True)
+    c = sqlite3.connect(pfad)
+    c.execute("CREATE TABLE agent_session_records (session_id TEXT PRIMARY KEY, record_json TEXT NOT NULL, "
+              "adopted_native_id TEXT GENERATED ALWAYS AS (CASE WHEN json_valid(record_json) THEN "
+              "json_extract(record_json,'$.providerHandleChain[#-1].handle.sessionId') END) VIRTUAL)")
+    c.execute("CREATE TABLE agent_session_past_conversations (session_id TEXT NOT NULL, provider TEXT NOT NULL, "
+              "native_id TEXT NOT NULL, PRIMARY KEY (session_id, provider, native_id))")
+    for chat, gespraech, anbieter in chats:
+        kette = [] if gespraech is None else [{"handle": {"sessionId": gespraech}}]
+        c.execute("INSERT INTO agent_session_records (session_id, record_json) VALUES (?, ?)",
+                  (chat, json.dumps({"provider": anbieter, "providerHandleChain": kette})))
+    c.executemany("INSERT INTO agent_session_past_conversations VALUES (?, ?, ?)", fruehere)
+    c.execute("PRAGMA user_version = %d" % version)
+    c.commit()
+    c.close()
+    return pfad
+
+
 class Welt:
     """Ticket-Ordner `<nr>` mit Auftrag.md (Rolle Ticket-Sitzung), gh-/orca-Stub und Spur-Dateien."""
 
@@ -158,6 +183,11 @@ class Welt:
         monkeypatch.delenv("KS_SELBSTLAUF_STILL", raising=False)
         monkeypatch.delenv("KS_FAKE_GH_FEHLER", raising=False)
         monkeypatch.delenv("ORCA_AGENT_SESSION_ID", raising=False)   # kein Absender-Stempel, kein Nachfolge-Merker
+        for marke in ("KS_AGY_PRUEFER", "KS_OC_SITZUNG_ART", "KS_HAKEN_WERKZEUG"):
+            monkeypatch.delenv(marke, raising=False)
+        self.appdata = basis / "appdata"                 # nie die echte Orca-Datenbank
+        monkeypatch.setenv("APPDATA", str(self.appdata))
+        orca_db(self.appdata)
 
     def parent(self, modus):
         self.monkeypatch.setenv("KS_FAKE_GH_PARENT", modus)

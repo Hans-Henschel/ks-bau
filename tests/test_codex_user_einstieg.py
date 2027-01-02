@@ -152,6 +152,7 @@ def test_bash_ziel_aus_fremdem_toplevel_reicht_stdin_stderr_exit_durch(tmp_path)
             b"#!/usr/bin/env bash\n"
             b"cat\n"
             b"printf '\\nCLAUDE_PROJECT_DIR=%s\\n' \"${CLAUDE_PROJECT_DIR:-}\"\n"
+            b"printf 'KS_HAKEN_WERKZEUG=%s\\n' \"${KS_HAKEN_WERKZEUG:-}\"\n"
             b"echo 'fake-stderr' >&2\n"
             b"exit 7\n")
         eingabe = _payload(wt)
@@ -165,6 +166,7 @@ def test_bash_ziel_aus_fremdem_toplevel_reicht_stdin_stderr_exit_durch(tmp_path)
         assert zeilen, text
         gemeldet = Path(zeilen[0].split("=", 1)[1]).resolve()
         assert gemeldet == wt.resolve(), "Kind muss den Sitzungs-Toplevel in CLAUDE_PROJECT_DIR sehen"
+        assert "KS_HAKEN_WERKZEUG=codex" in text.splitlines()       # #5594 L1a: Messfeld `werkzeug`
 
         # Fehlt das Ziel-Skript im Toplevel: still Exit 0 mit einer stderr-Zeile.
         p = _lauf(tmp_path, "selbstanklage", _payload(wt))

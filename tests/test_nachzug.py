@@ -1749,7 +1749,9 @@ def test_t5175_3_pruefer_ohne_marke_bericht_prozess_schweigt(meldung):
     assert p.stdout == b""
     assert "Maschinen-Rolle ks-pruefer: keine Meldung" in p.stderr.decode("utf-8")
     assert meldung.sendungen() == meldung._spur() == []
-    assert not (Path(os.environ["KS_NACHZUG_MERK_ORDNER"])).exists()
+    # V7-Abweichung (#5594 L1a): jedes Zug-Ende einer Ticket-Sitzung schreibt eine Messzeile, auch dieses; weiter
+    # verboten bleibt jeder Merker (Meldung, Sperre, Zustand).
+    assert [d.name for d in Path(os.environ["KS_NACHZUG_MERK_ORDNER"]).iterdir()] == ["nachzug_messung.jsonl"]
 
 
 @pytest.mark.parametrize("rolle", ["ks-pruefer", "ks-maschine"])
