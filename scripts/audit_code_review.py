@@ -921,6 +921,7 @@ class AuditLauf:
         self.urteile = []
         self.kommentar_id = None
         self.nummer = 0
+        self.versuch_urteile = {}
         # W-AR-8: je (Quelle, Einwand-Text) die vergebene Kennung; der Resume
         # laedt sie aus den gesicherten Rohbelegen nach.
         self.kennungen = {}
@@ -959,8 +960,18 @@ class AuditLauf:
             self.kennungen[(quelle, text)] = kennung
             self.platz_kennungen[(quelle, _platz(kennung), text)] = kennung
         urteil = (quelle + " [Versuch %s]" % nummer,
-                  finding["verdict"] if finding["verdict"] is not None else "Ausfall")
-        if urteil in self.urteile and quelle in self.daten["quellen"]:
+                  pruef_zeilen.urteil_mit_ersatz(
+                      finding["verdict"] if finding["verdict"] is not None else "Ausfall", finding))
+        # Platz/Versuch sind optionale Adapter-Metadaten (Hand-Befunde ohne sie).
+        versuch = (finding["cli"], finding["model"],
+                   finding.get("pruef_platz"), finding.get("pruef_versuch"))
+        self.versuch_urteile[versuch] = urteil[0]
+        # Ein spaeter ergaenzter Grund aendert nicht die Identitaet des Versuchs.
+        bekannt = any(n == urteil[0] and (u == urteil[1] or (
+            not finding.get("ersatz_grund")
+            and u.startswith(urteil[1] + " · nur als Ersatz: ")))
+            for n, u in self.urteile)
+        if bekannt and quelle in self.daten["quellen"]:
             alt = self.daten["quellen"][quelle]
             if (not set(q["fund_ids"]).issubset(alt["fund_ids"])
                     or q["bericht"] not in alt["bericht"].split("; ")):
@@ -977,6 +988,25 @@ class AuditLauf:
         self.daten["quellen"][quelle] = q
         self.urteile.append(urteil)
         self._sichern()
+
+    def ersatz_nachtragen(self, findings):
+        """Nach der Ersatz-Kette den Grund am bereits gesicherten Versuch ergaenzen."""
+        geaendert = False
+        for finding in findings:
+            if not finding.get("ersatz_grund"):
+                continue
+            versuch = (finding["cli"], finding["model"],
+                       finding.get("pruef_platz"), finding.get("pruef_versuch"))
+            name = self.versuch_urteile[versuch]
+            for i, (n, urteil) in enumerate(self.urteile):
+                if n == name and " · nur als Ersatz: " not in urteil:
+                    neu = pruef_zeilen.urteil_mit_ersatz(
+                        finding["verdict"] if finding["verdict"] is not None else "Ausfall", finding)
+                    if neu != urteil:
+                        self.urteile[i] = (n, neu)
+                        geaendert = True
+        if geaendert:
+            self._sichern()
 
     def _kennungen_nachladen(self):
         """Resume: Kennung je Pruefer und Text aus den gesicherten Rohbelegen."""
