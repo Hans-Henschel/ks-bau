@@ -64,3 +64,5 @@
 01:01:48 5548 > tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[http503-True]
 01:01:58 5548 < tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[http503-True]
 01:01:58 5548 > tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[wert-False]
+01:02:06 5548 < tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[wert-False]
+01:02:06 5548 > tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[wert-True]
