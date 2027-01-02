@@ -47,12 +47,16 @@ def test_direktstart_ohne_freigabe_abgewiesen(welt, capsys, monkeypatch):
     monkeypatch.setattr(mk, "kategorie_quelle", defekt)
     assert ca.cmd_run(args(freigabe_ausnahme="Messung")) == ca.EX_USAGE
     assert "Karte fehlt" in capsys.readouterr().err
+    # Auch die fruehe Alias-Aufloesung darf keinen Karten-Traceback ausloesen.
+    assert ca.main(["run", "--cli", "claude", "--model", "haiku",
+                    "--prompt-file", "nicht-gelesen.txt", "--lauf-rolle", "helfer"]) == ca.EX_USAGE
+    assert "Freigabe-Riegel" in capsys.readouterr().err
     monkeypatch.setenv("KS_FAKE_CLI", "Attrappe")
     with pytest.raises(StartGrenze):
         ca.cmd_run(args())
 
 
-def test_papier_helfer_bleibt_offen(welt):
+def test_papier_helfer_bleibt_offen(welt, monkeypatch):
     args, _, gelesen = welt
     with pytest.raises(StartGrenze):
         ca.cmd_run(args(model="haiku", helfer_lauf=True, erlaube_datei_schreiben=True))
@@ -60,6 +64,18 @@ def test_papier_helfer_bleibt_offen(welt):
     with pytest.raises(StartGrenze):
         ca.cmd_run(args(model="claude-haiku-5-5", lauf_rolle="helfer",
                         erlaube_datei_schreiben=True))
+    # Main muss bereits vor der Mitschrift denselben vollen Startnamen tragen.
+    gesehen = []
+    def trace(fn, a):
+        gesehen.append((a.model, ca._trace_felder(a, mit_kontingent=False)["model"]))
+        return fn(a)
+    monkeypatch.setattr(ca, "_mit_trace", trace)
+    vorher = len(gelesen)
+    with pytest.raises(StartGrenze):
+        ca.main(["run", "--cli", "claude", "--model", "haiku",
+                 "--prompt-file", "nicht-gelesen.txt", "--helfer-lauf"])
+    assert gesehen == [("claude-haiku-5-5", "claude-haiku-5-5")]
+    assert len(gelesen) == vorher + 1, "Alias vor Mitschrift und Riegel teilen eine Karte"
 
 
 def test_messung_nur_mit_grund(welt, capsys):

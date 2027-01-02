@@ -404,8 +404,6 @@ def soll_wecker(plan, r, agent, modell, main_root=None, *, chats=None, chat_fehl
         if len(agenten) != 1:
             raise WorkerFehler("Wache %s: keine eindeutige gemessene Agent-ID fuer %s" % (wecker_name(r), modell))
         agent = agenten[0]
-        if agent not in GEMESSENE_AGENTEN:
-            raise WorkerFehler("Nicht gemessene Orca-Agent-ID: %s" % agent)
         modell_pruefen(agent, modell)
         try:
             urteil = modellkarte.darf_starten("worker", agent, modell)
@@ -473,12 +471,18 @@ def befehlstext(argv):
 # --------------------------------------------------------------------------- #
 # Befehle
 # --------------------------------------------------------------------------- #
+def _braucht_modellwahl(eintraege):
+    """Nur eine Wache mit eigenem Modell umgeht die allgemeine Wahl."""
+    return any(r.get("runs_in", RUNS_IN) == "new"
+               and not ("wache" in r and "modell" in r) for r in eintraege)
+
+
 def erzeugen(plan, bot, routine=None, *, orca=orca_lauf, routing=None, ausgabe=print):
     """Orca wird nur gelesen (Chat-Liste), wenn eine gewaehlte Routine einen festen Chat nutzt."""
     gewaehlt, inaktiv = auswahl(plan, bot, routine)
     wahl_info = {"wahl_grund": None}
     agent = modell = None
-    if any(r.get("runs_in", RUNS_IN) == "new" and "modell" not in r for r in gewaehlt):
+    if _braucht_modellwahl(gewaehlt):
         agent, modell = modell_waehlen(routing, wahl_info=wahl_info)
     chats = chats_lesen(orca, bot) if _braucht_chats(gewaehlt) else None
     soll_liste = [soll_wecker(plan, r, agent, modell, chats=chats,
@@ -496,7 +500,7 @@ def anlegen(plan, bot, routine=None, *, ausfuehren=False, orca=orca_lauf, routin
     gewaehlt, inaktiv = auswahl(plan, bot, routine)
     wahl_info = {"wahl_grund": None}
     agent = modell = None
-    if any(r.get("runs_in", RUNS_IN) == "new" and "modell" not in r for r in gewaehlt):
+    if _braucht_modellwahl(gewaehlt):
         agent, modell = modell_waehlen(routing, wahl_info=wahl_info)
     if bot_id(bots_lesen(orca), bot) is None:
         raise WorkerFehler("Bot %r kennt `orca bot list` nicht; dieses Skript legt keinen Bot an" % bot)
@@ -617,7 +621,7 @@ def zeigen(plan, bot, *, orca=orca_lauf, routing=None, ausgabe=print):
     eigene = routinen_des_bots(plan, bot)
     wahl_info = {"wahl_grund": None}
     agent = modell = None
-    if any(r.get("runs_in", RUNS_IN) == "new" and "modell" not in r for r in eigene):
+    if _braucht_modellwahl(eigene):
         agent, modell = modell_waehlen(routing, wahl_info=wahl_info)
     kennung = bot_id(bots_lesen(orca), bot)
     wecker = wecker_lesen(orca)
@@ -636,8 +640,13 @@ def zeigen(plan, bot, *, orca=orca_lauf, routing=None, ausgabe=print):
                                wahl_grund=wahl_info["wahl_grund"])
         except WorkerFehler as exc:
             # Ein unzulaessiges Modell verdeckt keine anderen Eintraege.
-            abweichungen += 1
-            ausgabe("%s · ABWEICHUNG · %s" % (name, exc))
+            aktiv = r.get("aktiv", True)
+            abweichungen += 1 if aktiv else 0
+            ausgabe("%s · %s · %s" % (name, "ABWEICHUNG" if aktiv else "Info", exc))
+            if not aktiv:
+                ausgabe("%s · nicht geplant (aktiv: false)" % name)
+                for w in treffer:
+                    ausgabe("%s · Info · Wecker vorhanden, %s" % (name, _zustand(w)))
             continue
         ausgabe("%s · %s" % (name, soll["wahl_grund"]))
         if kennung is None:

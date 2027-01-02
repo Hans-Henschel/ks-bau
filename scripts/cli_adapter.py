@@ -6307,10 +6307,14 @@ def cmd_run(args):
             rolle = "helfer" if getattr(args, "helfer_lauf", False) else "bauer"
         ausnahme = getattr(args, "freigabe_ausnahme", None)
         try:
+            kartenfehler = getattr(args, "_startname_kartenfehler", None)
+            if kartenfehler is not None:
+                raise kartenfehler
             urteil = modellkarte.darf_starten(
                 rolle, args.cli, args.model,
                 claude_code_review=getattr(args, "claude_code_review", False),
-                freigabe_ausnahme=ausnahme)
+                freigabe_ausnahme=ausnahme,
+                karte=getattr(args, "_startname_karte", None))
         except (modellkarte.ModellkarteError, OSError, UnicodeError) as exc:
             sys.stderr.write(f"FEHLER (Freigabe-Riegel): Rolle {rolle}, Modell "
                              f"{args.cli}/{args.model}: Modellkarte unlesbar: {exc}; "
@@ -7576,6 +7580,16 @@ def _startname_setzen(args):
     bei Aenderung laut; so nennen Start, Bericht und Mitschrift denselben Namen.
     Eine genannte Denkstufe folgt dem Startnamen (bei agy laeuft die aus dem Namen),
     auch wenn der Name selbst schon der Startname ist."""
+    if (args.cli == "claude" and args.model in model_registry.CLAUDE_ALIASE
+            and not os.environ.get("KS_FAKE_CLI")):
+        import modellkarte
+        try:
+            args._startname_karte = modellkarte.kategorie_quelle()
+            args.model = modellkarte.agent_alias(args.model, karte=args._startname_karte)
+        except (modellkarte.ModellkarteError, OSError, UnicodeError) as exc:
+            # Die benannte Ablehnung gehoert in den Riegel, nicht vor die Huelle.
+            args._startname_kartenfehler = exc
+            return
     aufgabe = getattr(args, "aufgabe", None)
     grund: str | None = model_registry.startgrund(args.model, aufgabe=aufgabe)
     if grund is None:
