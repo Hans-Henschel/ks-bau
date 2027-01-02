@@ -1,0 +1,46 @@
+01:16:56 gw0 tests/test_verteiler.py::test_kontra_wiederholung_nach_abgeholtem_lauf_startet_neu (call) Nr 1: OSError OSError('Unterbrechung vor Schreiben')
+Traceback (most recent call last):
+  File "D:\diag6512\diag_spur.py", line 28, in einreichen
+    try: return echt(auftrag, angaben)
+                ^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\a\ks-bau\ks-bau\scripts\verteiler.py", line 426, in einreichen
+    return _listen_aufruf('einreichen', auftrag, angaben)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\a\ks-bau\ks-bau\scripts\verteiler.py", line 420, in _listen_aufruf
+    return getattr(_liste(), name)(*args)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\a\ks-bau\ks-bau\tests\fixtures\verteiler_attrappe.py", line 92, in einreichen
+    _start(auftrag, a)
+  File "D:\a\ks-bau\ks-bau\tests\fixtures\verteiler_attrappe.py", line 83, in _start
+    _schreiben(auftrag, a)
+  File "D:\a\ks-bau\ks-bau\tests\fixtures\verteiler_attrappe.py", line 35, in _schreiben
+    atomar(pfad, json.dumps(a).encode('utf-8'))
+  File "D:\a\ks-bau\ks-bau\tests\test_verteiler.py", line 2412, in abbrechen
+    raise OSError('Unterbrechung vor Schreiben')
+OSError: Unterbrechung vor Schreiben
+
+01:16:56 gw0 tests/test_verteiler.py::test_kontra_wiederholung_nach_abgeholtem_lauf_startet_neu (call) Nr 2: OSError OSError('Unterbrechung vor Schreiben')
+Traceback (most recent call last):
+  File "D:\diag6512\diag_spur.py", line 28, in einreichen
+    try: return echt(auftrag, angaben)
+                ^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\a\ks-bau\ks-bau\scripts\verteiler.py", line 426, in einreichen
+    return _listen_aufruf('einreichen', auftrag, angaben)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\a\ks-bau\ks-bau\scripts\verteiler.py", line 420, in _listen_aufruf
+    return getattr(_liste(), name)(*args)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\a\ks-bau\ks-bau\tests\fixtures\verteiler_attrappe.py", line 92, in einreichen
+    _start(auftrag, a)
+  File "D:\a\ks-bau\ks-bau\tests\fixtures\verteiler_attrappe.py", line 83, in _start
+    _schreiben(auftrag, a)
+  File "D:\a\ks-bau\ks-bau\tests\fixtures\verteiler_attrappe.py", line 35, in _schreiben
+    atomar(pfad, json.dumps(a).encode('utf-8'))
+  File "D:\a\ks-bau\ks-bau\tests\test_verteiler.py", line 2412, in abbrechen
+    raise OSError('Unterbrechung vor Schreiben')
+OSError: Unterbrechung vor Schreiben
+
+01:16:56 gw0 tests/test_verteiler.py::test_kontra_wiederholung_nach_abgeholtem_lauf_startet_neu (call) Nr 3: OSError OSError('Unterbrechung vor Schreiben')
+01:16:56 gw0 tests/test_verteiler.py::test_kontra_wiederholung_nach_abgeholtem_lauf_startet_neu (call) Nr 4: OSError OSError('Unterbrechung vor Schreiben')
+01:16:56 gw0 tests/test_verteiler.py::test_kontra_wiederholung_nach_abgeholtem_lauf_startet_neu (call) Nr 5: OSError OSError('Unterbrechung vor Schreiben')
+01:16:56 gw0 tests/test_verteiler.py::test_kontra_wiederholung_nach_abgeholtem_lauf_startet_neu (call) Nr 6: OSError OSError('Unterbrechung vor Schreiben')

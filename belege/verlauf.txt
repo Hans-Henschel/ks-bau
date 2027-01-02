@@ -4,3 +4,9 @@
 01:16:44 cpu=7.7 frei_mb=13734 swap%=0.0 n=153 runner={'Runner.Worker.exe': (1456, 'running', 4), 'Runner.Listener.exe': (9128, 'running', 1)}
    weg (9164, 1456, 'powershell.exe', 'running', 104, 0, 20)
 01:16:51 cpu=27.8 frei_mb=13571 swap%=0.0 n=156 runner={'Runner.Worker.exe': (1456, 'running', 4), 'Runner.Listener.exe': (9128, 'running', 1)}
+01:16:58 cpu=53.2 frei_mb=13590 swap%=0.0 n=188 runner={'Runner.Worker.exe': (1456, 'running', 4), 'Runner.Listener.exe': (9128, 'running', 1)}
+   weg (9196, 8028, 'bash.exe', 'running', 8, 0, 5)
+   weg (5464, 9196, 'python.exe', 'running', 4, 0, 3)
+   weg (8028, 6568, 'bash.exe', 'running', 11, 0, 9)
+   weg (6664, 1976, 'python.exe', 'running', 4, 0, 3)
+   weg (8128, 6664, 'python.exe', 'running', 132, 2, 11)

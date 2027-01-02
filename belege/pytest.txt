@@ -1,0 +1,47 @@
+bringing up nodes...
+bringing up nodes...
+
+.F                                                                       [100%]
+================================== FAILURES ===================================
+__________ test_kontra_wiederholung_nach_abgeholtem_lauf_startet_neu __________
+[gw0] win32 -- Python 3.12.10 D:\a\_temp\ks-venv\Scripts\python.exe
+
+welt = {'ticket': WindowsPath('D:/a/_temp/pytest-basetemp-53228111424-1-1/popen-gw0/test_kontra_wiederholung_nach_0/ticket'),...lon'), 'tmp': WindowsPath('D:/a/_temp/pytest-basetemp-53228111424-1-1/popen-gw0/test_kontra_wiederholung_nach_0'), ...}
+
+    def test_kontra_wiederholung_nach_abgeholtem_lauf_startet_neu(welt):
+        argv, _ = auftrag(welt)
+        for _lauf in range(2):
+>           code, _, err = v.vertreten(argv, ticket_ordner=welt['ticket'], puls_datei=None)
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+D:\a\ks-bau\ks-bau\tests\test_verteiler.py:2762: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+D:\a\ks-bau\ks-bau\scripts\verteiler.py:2287: in vertreten
+    einreichen(a['auftrag'], angaben)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+auftrag = 'b52e22a6404c4145984bd35025c0e377'
+angaben = {'ablehnungen': [], 'auftrag': 'b52e22a6404c4145984bd35025c0e377', 'eingabe': 'dcbf1daab625a2085607fa0143d5eea5dc9edceb', 'eingabe_ref': 'refs/ks-auftrag/b52e22a6404c4145984bd35025c0e377/eingabe', ...}
+
+    def einreichen(auftrag, angaben):
+        try: return echt(auftrag, angaben)
+        except OSError as exc:
+            zahl[auftrag] = zahl.get(auftrag, 0) + 1
+            with open("D:/diag6512/spur-fehler.txt", "a", encoding="utf-8") as f:
+                f.write(f"{time.strftime('%H:%M:%S')} {W} {os.environ.get('PYTEST_CURRENT_TEST')} Nr {zahl[auftrag]}: {type(exc).__name__} {exc!r}\n")
+                if zahl[auftrag] <= 2: f.write(traceback.format_exc() + "\n")
+>           if zahl[auftrag] >= 6: raise DiagHalt("Neu-Einreichen endlos") from None
+                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E           diag_spur.DiagHalt: Neu-Einreichen endlos
+
+D:\diag6512\diag_spur.py:34: DiagHalt
+---------------------------- Captured stderr call -----------------------------
+[verteiler] offenen Auftrag wiedergefunden: b52e22a6404c4145984bd35025c0e377
+[verteiler] Einreichen fehlgeschlagen; Holen wird wiederholt
+[verteiler] Einreichen fehlgeschlagen; Holen wird wiederholt
+[verteiler] Einreichen fehlgeschlagen; Holen wird wiederholt
+[verteiler] Einreichen fehlgeschlagen; Holen wird wiederholt
+[verteiler] Einreichen fehlgeschlagen; Holen wird wiederholt
+=========================== short test summary info ===========================
+FAILED tests/test_verteiler.py::test_kontra_wiederholung_nach_abgeholtem_lauf_startet_neu - diag_spur.DiagHalt: Neu-Einreichen endlos
+1 failed, 1 passed in 10.25s
