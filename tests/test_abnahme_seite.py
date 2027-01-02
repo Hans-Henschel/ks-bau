@@ -36,7 +36,6 @@ class GitHub:
         self.dateien, self.tickets, self.kinder = {"README.md": platzhalter}, {}, {}
         self.schreibaufrufe, self.dazwischen, self.ohne_inhalt = [], None, set()
         self.fassung = {"README.md": 1}
-        self.aufrufe = []
 
     def ticket(self, nr, titel="Erfundenes Ticket", state="OPEN", eltern=None, bilanz=None, kommentare=()):
         t = {"number": nr, "title": titel, "state": state, "comments": list(kommentare),
@@ -60,7 +59,7 @@ class GitHub:
         self.fassung[datei] = self.fassung.get(datei, 0) + 1
 
     def __call__(self, args, eingabe=None):
-        self.aufrufe.append(list(args))
+        # Gilt fuer jeden Aufruf jedes Tests dieser Datei; darum kein eigener Test dafuer (#6418).
         assert nennt_repo(args), "Aufruf ohne Ticket-Repo: %s" % args
         if args[0] == "issue":
             assert args[1] == "view"
@@ -409,14 +408,6 @@ def test_ab2_pruefen_nennt_eintrag_auf_anderer_seite(gh, capsys):
     assert ab.main(["pruefen", "10"]) == 1
     aus = capsys.readouterr().out
     assert "Fehlender Eintrag: #8" in aus and "#7" not in aus and gh.schreibaufrufe == []
-
-
-def test_ab2_jeder_aufruf_nennt_das_ticket_repo(gh):
-    gh.aufrufe.clear()
-    assert eintragen(5) == 0 and abnehmen(5) == 0
-    assert ab.main(["pruefen", "10"]) in (0, 1)
-    assert {a[0] for a in gh.aufrufe} == {"issue", "api"}
-    assert all(nennt_repo(a) for a in gh.aufrufe)
 
 
 @pytest.mark.parametrize("fall", ["satz_darunter", "satz_in_zeile", "ohne_marke"])

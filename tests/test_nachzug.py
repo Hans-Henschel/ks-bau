@@ -2715,6 +2715,19 @@ def test_ab1_merker_rechnet_ueber_stand_und_bilanz(meldung, capsys):
     assert len(meldung.auto_staende()) == 2
 
 
+def test_ab1_nachgereichte_marke_behaelt_volle_bilanz(meldung, capsys):
+    # Fehler: die wiederholte Marken-Zeile ohne oberen Text legt einen zweiten, kurzen Stand ab.
+    import wartet_marke
+    oben = "Erfundene volle Bilanz oben\n\n- Punkt eins — ä\n- Punkt zwei"
+    meldung.bericht(capsys, oben)
+    meldung.bericht(capsys, FERTIG, stop_hook_active=True)
+    meldung.bericht(capsys, FERTIG, stop_hook_active=True)
+    stand, = meldung.auto_staende()
+    assert oben in wartet_marke.bilanz_abtrennen(_ab1_text(meldung, stand))[1]
+    meldung.bericht(capsys, FERTIG + "\nneuer Satz", stop_hook_active=True)
+    assert len(meldung.auto_staende()) == 2
+
+
 def test_ab1_obergrenze_zaehlt_utf16_einheiten(meldung, capsys):
     # Fehler: Zeichen ausserhalb der BMP zaehlen bei GitHub doppelt; 40000 davon passen nicht in 65536.
     aus, _ = meldung.bericht(capsys, FERTIG + "\n" + "\U0001F680" * 40000)
