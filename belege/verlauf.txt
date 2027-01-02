@@ -167,3 +167,7 @@
    weg (2160, 8440, 'tee.exe', 'running', 6, 1, 4)
    weg (7952, 2132, 'python.exe', 'running', 4, 0, 3)
    weg (4896, 2132, 'python.exe', 'running', 4, 0, 3)
+01:04:48 cpu=27.4 frei_mb=14064 swap%=5.8 n=151 runner={'Runner.Listener.exe': (1236, 'running', 2), 'Runner.Worker.exe': (8212, 'running', 6)}
+   weg (3948, 952, 'MsMpEng.exe', 'running', 95, 13, 13)
+   weg (1328, 3948, 'DefenderSessionHelper.exe', 'running', 6, 0, 2)
+   weg (2200, 740, 'dllhost.exe', 'running', 10, 0, 8)
