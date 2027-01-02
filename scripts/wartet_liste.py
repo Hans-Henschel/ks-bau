@@ -86,8 +86,7 @@ def _stand_notiz(body, kommentare):
     stellen = [i for i, k in enumerate(kommentare)
                if ts._STAND_ZEILE.match(ts._erste_zeile(k.get("body")))]
     if stellen:
-        text = (kommentare[stellen[-1]].get("body") or "").replace("\r\n", "\n").strip()
-        return text or None
+        return ts._stand_ohne_bilanz(kommentare[stellen[-1]].get("body")) or None
     return ts._stand_aus_text(body)
 
 

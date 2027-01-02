@@ -96,7 +96,7 @@ def test_nachzug(pruefe, monkeypatch, tmp_path):
         assert args[1:3] == ['issue', 'comment']
         # B'3 E15: Ticket-Repo ist fest, nicht mehr aus repo view abgeleitet.
         assert args[args.index('--repo') + 1] == wm.TICKET_REPO
-        pruefe(args[3], args[args.index('--body') + 1])
+        pruefe(args[3], kwargs['input'].decode('utf-8'))
         return SimpleNamespace(returncode=0, stdout='', stderr='')
 
     ordner = tmp_path / '3119'
@@ -121,7 +121,7 @@ def test_nachzug_fremdrepo_sendet_ohne_vormerkung(monkeypatch, tmp_path):
         assert args[args.index('--repo') + 1] == 'other/repo'
         assert not list(tmp_path.rglob('absender.json'))
         # Neuer Vertrag W9.7, Plan-Gegencheck W9 R5 E4, keine Abschwaechung.
-        assert 'ks-sitzung' not in args[args.index('--body') + 1]
+        assert 'ks-sitzung' not in kwargs['input'].decode('utf-8')
         gesendet.append(args)
         return SimpleNamespace(returncode=0, stdout='', stderr='')
 

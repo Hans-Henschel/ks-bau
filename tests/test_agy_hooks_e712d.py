@@ -411,7 +411,11 @@ if sys.argv[1:3] == ["issue", "view"] and sys.argv[-1] == "body":
     print(json.dumps({"body": ""}))
     sys.exit(0)
 if sys.argv[1:3] == ["issue", "comment"]:   # #5107 E1: Auto-Stand bei FERTIG; Spur fuer die Tests
-    zeile_anhaengen(os.environ["KS_FAKE_GH_SPUR"], json.dumps(sys.argv[1:], ensure_ascii=False))
+    # AB-1: Kommentar kommt ueber die Standard-Eingabe; die Spur haelt ihn wie bisher hinter `--body`.
+    spur = sys.argv[1:]
+    if spur[-2:] == ["--body-file", "-"]:
+        spur[-2:] = ["--body", sys.stdin.buffer.read().decode("utf-8")]
+    zeile_anhaengen(os.environ["KS_FAKE_GH_SPUR"], json.dumps(spur, ensure_ascii=False))
     print("https://github.com/test/repo/issues/2984#issuecomment-1")
     sys.exit(0)
 if sys.argv[1] == "api" and sys.argv[2].endswith("/parent"):
@@ -500,7 +504,9 @@ def test_stop_selbstanklage_mit_marke_meldet_erst_im_folgelauf(stop):
     assert len(stop.sendungen()) == 1
     assert stop.zug(FERTIG, continuationActive=True) == {"decision": ""}
     assert len(stop.sendungen()) == 1
-    assert len(stop.auto_staende()) == 1                           # genau ein Auto-Stand (E1)
+    # #6418 AB-1: geaenderter FERTIG-Text = geaenderte Bilanz, sie wird neu abgelegt (Plan: es gilt der juengste Stand).
+    alt, neu = stop.auto_staende()
+    assert "mein Fehler" in alt[-1] and "mein Fehler" not in neu[-1]
 
 
 def test_stop_fertig_sendet_genau_einmal(stop, tmp_path):

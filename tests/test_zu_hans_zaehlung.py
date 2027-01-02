@@ -1399,3 +1399,20 @@ def test_stunden_ausgabe_schema():
         assert 0 <= z["offen"] <= z["faelle"]
     assert [(z["grund"], z["stunden"], z["faelle"], z["offen"]) for z in zeilen] == [
         ("zielkarte", 1.0, 1, 0), ("admin", 2.0, 1, 1)]
+
+
+def test_ab1_zaehlung_liest_keinen_text_aus_der_bilanz():
+    # Fehler: zitierte "Planer #5136"/"Antwort auf ..." im Auto-Stand aendern anderer_chat, Bezug oder Satzmitte.
+    stand = ("## Stand 2026-11-06 (ticket-1) — fertig gemeldet\nQuelle: FERTIG-Meldung (nachzug)\n"
+             "Fertig: Hans: 'ja'\nWartet auf Hans: Nichts")
+    bilanz = ("Planer #5136\nAntwort auf die Frage „Gibst Du das Go fuer E6?“\nText Wartet auf Hans: x")
+    voll = zz.wartet_marke.bilanz_anhaengen(stand, 1, bilanz)
+
+    def lauf(text):
+        erg = zaehle1(_t(1, [_frage(1), _k("2026-11-05T18:00:00Z", text, 2)]))
+        halte = [{k: v for k, v in h.items() if k != "antwort_kommentar"} for h in erg["halte"]]
+        return erg["stat"], halte, [h["antwort_kommentar"] for h in erg["halte"]]
+
+    assert lauf(voll) == lauf(stand)
+    k, o = _k("2026-11-05T18:00:00Z", voll), _k("2026-11-05T18:00:00Z", stand)
+    assert zz.antwort_eintrag(k, 1) == zz.antwort_eintrag(o, 1)

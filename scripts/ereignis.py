@@ -1044,7 +1044,8 @@ def _stand_abgleich_parsen(text):
 def _stand_ereigniskandidat(text):
     """Nummernkopf oder beschaedigter Kopf mit Ereignis-Signatur, nie Codebeispiele."""
     from absender_vormerkung import marke_abtrennen
-    body, _ = marke_abtrennen(text.rstrip('\r\n'))
+    from wartet_marke import bilanz_abtrennen
+    body, _ = marke_abtrennen(bilanz_abtrennen(text)[0].rstrip('\r\n'))  # #6418: Bilanz ist Erzaehltes
     if NUMMER.match(body):
         return True
     if not body.lstrip().startswith('## '):

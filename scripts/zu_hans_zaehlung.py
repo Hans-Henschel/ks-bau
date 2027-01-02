@@ -156,9 +156,14 @@ def klassifiziere(zitat, skala=False):
     return "u", "Freitext"
 
 
+def _ohne_bilanz(kommentar):
+    """AB-1 (#6418): Kommentar ohne die zitierte Bilanz im Auto-Stand; einmal beim Einlesen, danach nur dieser."""
+    return dict(kommentar, body=wartet_marke.bilanz_abtrennen(kommentar.get("body") or "")[0])
+
+
 def antwort_eintrag(kommentar, ticket_nr):
     """Hans' Antwort in einem Kommentar oder None (Einzelheiten: `_pruefe_eintrag`)."""
-    return _pruefe_eintrag(kommentar, ticket_nr)[0]
+    return _pruefe_eintrag(_ohne_bilanz(kommentar or {}), ticket_nr)[0]
 
 
 def _zitat_aus(q):
@@ -307,7 +312,7 @@ class _Ticket:
         self.nr = t["number"]
         self.body = t.get("body") or ""
         self.seit, self.ende_zeit = seit, ende
-        kom = [k for k in (t.get("comments") or []) if (k.get("createdAt") or "") <= ende]
+        kom = [_ohne_bilanz(k) for k in (t.get("comments") or []) if (k.get("createdAt") or "") <= ende]
         self.kom = sorted(kom, key=lambda k: k.get("createdAt") or "")
         ev = [e for e in (t.get("events") or []) if (e.get("createdAt") or "") <= ende]
         self.ev = sorted(ev, key=lambda e: e["createdAt"])
