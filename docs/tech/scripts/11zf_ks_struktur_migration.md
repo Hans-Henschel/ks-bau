@@ -50,3 +50,14 @@
 - **Exit-Codes:** 0 fertig, nichts zu tun oder Vorschau · 2 Abbruch vor der ersten Wirkung (auch eine Vorschau mit unerfüllter Bedingung) · 1 Fehler danach. Nach jedem Fehler stehen die Befehle für weiter und zurück in der Ausgabe, bei `verlauf` und `orca` zusätzlich Ersatz-Befehle.
 - **Risiko:** hoch mit `--ja-echt`: benennt eine Grundkopie um. Nicht belegt durch die Tests: Prozess-Sperren auf großen Bäumen, die installierte Orca-Fassung (insbesondere `repo hide`/`unhide`, das Schließen der App und `orca open`) und die Windows-Aufgaben; dafür der Probelauf auf einem leeren Rechner.
 - **Tests:** `python -m pytest -q tests/test_ks_struktur_umbenennen.py`.
+
+### `ks_umzug_fenster.py` (W-KSBAU-6 B′8.2b, der ganze Umzug in einem Aufruf)
+
+- **Laien-Ebene:** Hans startet es allein im ruhigen Fenster. Es zeigt, was noch stört, fragt einmal, hält Herzschlag und Sammler an, zieht beide Projektordner um und schaltet alles wieder ein.
+- **Aufruf** (PowerShell außerhalb von Orca, in `C:\`): `python <Ticket-Ordner>\scripts\ks_umzug_fenster.py`, zurück mit `--zurueck`. Aus einer Grundkopie bricht es ab.
+- **Ablauf:** prüfen (Messung von `umbenennen`; Herzschlag samt Terminal-Shell und Sammler halten nicht an) → „ja“ → Orca-Liste und Vorzustand sichern → Herzschlag aus, Sammler aus → `umbenennen` (hin `ks-bau`, dann `kalter-stern`; zurück umgekehrt; ein zweiter Versuch nach 15 s nur beim zweiten Projekt und nur bei OpenCode) → `pruefen` → Codex-Haken → Probe (nur hin, überspringbar) → Herzschlag an → Sammler und Link-Dienst → `ks_ort_abgleich.py pruefen`.
+- **Dateien** unter `<Ort>/_sicherung`: `umzug_fenster.json` (Vorzustand), `orca_vor_umzug.json`, `umzug_fenster.log`. Die ersten zwei werden nie überschrieben. Vor dem „ja“ wird nichts geschrieben; während der Probe auch nicht.
+- **Zweiter Start:** derselbe Befehl; ein Projektordner, der schon richtig steht, wird nicht erneut umgezogen. Ein vorher gesperrter Herzschlag bleibt gesperrt, eine vorher ausgeschaltete Aufgabe aus.
+- **Exit-Codes:** 0 fertig · 2 nichts verändert · 1 angehalten; die Ausgabe nennt, wo beide Projektordner stehen, je einen Befehl für weiter und zurück und ob Herzschlag und Sammler an sind.
+- **Risiko:** hoch. Die Tests fangen Orca, Aufgabenplanung, Rechte und Datei-Sperren nicht; dafür die Probe auf razer.
+- **Tests:** `python -m pytest -q tests/test_ks_umzug_fenster.py`.
