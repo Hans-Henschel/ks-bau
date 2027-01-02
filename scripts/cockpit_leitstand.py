@@ -78,6 +78,10 @@ _ABNAHME = """query($owner: String!, $repo: String!) {
     }
   }
 }""" % abnahme_seite.ZWEIG
+# Eigenes Zeitlimit nur für diesen Zusatz-Abruf. ⚠ BAUCH: er dauert sonst wenige Sekunden, ein ganzer Lauf
+# dauerte live höchstens 26 s; der Sammler beendet die Quelle nach `ZEITGRENZE_S` (120 s, cockpit_erzeuger).
+# Folge: nach 30 s ist jede Abnahme-Seite unbekannt, die übrige Quelle bleibt.
+ABNAHME_ZEITGRENZE_S = 30
 _ABNAHME_DATEI = re.compile(r"^(\d+)\.md$")
 _ZWEIG_NUMMER = re.compile(r"^ticket/(\d+)(?:-|$)")
 _MANAGER = re.compile(r"\(Projekt-Manager\)|\(Manager\)|Projekt-Manager")
@@ -86,8 +90,9 @@ _PLANER = re.compile(r"\((?:Projekt-)?Planer\)")
 
 # ---------------------------------------------------------------- Abrufe
 
-def _graphql(query, felder):
-    antwort = json.loads(cq.aufruf(["gh", "api", "graphql", *felder, "-f", "query=" + query]))
+def _graphql(query, felder, **grenze):
+    """`grenze`: `timeout=` für diesen Abruf; ohne gilt das Zeitlimit von `cq.aufruf`."""
+    antwort = json.loads(cq.aufruf(["gh", "api", "graphql", *felder, "-f", "query=" + query], **grenze))
     if antwort.get("errors"):
         raise ValueError("leitstand: GraphQL-Fehler: " + str(antwort["errors"]))
     return antwort["data"]
@@ -316,7 +321,8 @@ def abnahme_lesen(repo):
     """{Initiativ-Nummer: Blob} der Dateien `<nr>.md`; None, wenn der Zweig fehlt."""
     owner, name = repo.split("/")
     try:
-        baum = _graphql(_ABNAHME, ["-F", "owner=" + owner, "-F", "repo=" + name])["repository"]["object"]
+        baum = _graphql(_ABNAHME, ["-F", "owner=" + owner, "-F", "repo=" + name],
+                        timeout=ABNAHME_ZEITGRENZE_S)["repository"]["object"]
         if baum is None:
             return None
         treffer = ((_ABNAHME_DATEI.match(e["name"]), e) for e in baum["entries"] if e["type"] == "blob")

@@ -891,6 +891,17 @@ def sammeln_quelle(quelle, befehl, ziel, *, zeitgrenze=ZEITGRENZE_S, uhr=jetzt_i
     return _sammeln_quelle(quelle, befehl, ziel, zeitgrenze=zeitgrenze, uhr=uhr, preis_laden=preis_laden)
 
 
+def _alter_stand(quelle, daten):
+    """Prüf-Sicht auf alte Daten: `leitstand` von vor W18 E4 kennt `nicht_eingeordnet` und `abnahme` nicht.
+
+    Nur wenn beide Felder ganz fehlen, ist das ein gültiger alter Stand. Gespeichert bleibt das Original,
+    die Seite nennt die Abnahme-Seiten dann unbekannt. Frisch gesammelte Daten gehen nicht hier durch."""
+    if (quelle != "leitstand" or "nicht_eingeordnet" in daten
+            or any("abnahme" in i for i in daten["initiativen"])):
+        return daten
+    return {**daten, "nicht_eingeordnet": [], "initiativen": [{**i, "abnahme": None} for i in daten["initiativen"]]}
+
+
 def _alte_huelle(pfad, quelle):
     """Aufrufer haelt bei realkosten die kurze Dateisperre."""
     alt = None
@@ -906,7 +917,7 @@ def _alte_huelle(pfad, quelle):
             if kandidat["zustand"] == "ausgefallen" and kandidat["fehler"] is None:
                 raise ValueError("ausgefallene alte Hülle ohne Fehler")
             if kandidat["daten"] is not None:
-                schema_pruefen(quelle, kandidat["daten"])
+                schema_pruefen(quelle, _alter_stand(quelle, kandidat["daten"]))
                 pruefe(kandidat["erzeugt_um"], ISO)
             elif kandidat["erzeugt_um"] is not None or kandidat["zustand"] == "ok":
                 raise ValueError("alte Hülle mit widersprüchlicher Erzeugungszeit/Daten")

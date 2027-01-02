@@ -58,7 +58,7 @@ class Gh:
         self.unter_seite_weiter = False
         self.aufrufe = []
 
-    def __call__(self, args):
+    def __call__(self, args, *, timeout=None):
         self.aufrufe.append(args)
         assert args[:2] == ["gh", "api"], args
         assert not {"-X", "--method"} & set(args), "nur lesende Abrufe"
@@ -431,7 +431,7 @@ def test_abnahme_abruf_ausfall_laesst_quelle_stehen():
 
     def lauf(antwort):
         basis = familie()
-        return lesen(lambda args: antwort(args) if any("object(expression:" in a for a in args) else basis(args))
+        return lesen(lambda args, **_: antwort(args) if any("object(expression:" in a for a in args) else basis(args))
 
     for antwort, wort in ((gh_fehler, "erfundener 502"), (zeitlimit, "Zeitlimit"),
                           (graphql, "erfundener GraphQL-Fehler"), (fremd, "unerwartete Antwort"),
@@ -447,6 +447,29 @@ def test_abnahme_abruf_ausfall_laesst_quelle_stehen():
 
     with pytest.raises(RuntimeError):
         lauf(programmfehler)
+
+
+def test_abnahme_abruf_eigenes_zeitlimit(monkeypatch):
+    """Nachbar: test_abnahme_abruf_ausfall_laesst_quelle_stehen wirft `TimeoutExpired` sofort;
+    nur neu: der Abruf läuft mit dem Standard-Zeitlimit, und der Erzeuger beendet vorher die ganze Quelle.
+    """
+    basis, limits = familie(), {}
+
+    def aufruf(args, *, timeout=cq.ZEITGRENZE_S, env=None):
+        if any("object(expression:" in a for a in args):
+            limits["abnahme"] = timeout
+            raise subprocess.TimeoutExpired(args, timeout)
+        limits.setdefault("sonst", set()).add(timeout)
+        return basis(args)
+
+    monkeypatch.setattr(cq, "aufruf", aufruf)
+    d = cl.lesen(ticket_repo=TICKETS, bau_repo=BAU, jetzt=JETZT)
+    assert limits == {"abnahme": 30, "sonst": {cq.ZEITGRENZE_S}}
+    assert limits["abnahme"] < ce.ZEITGRENZE_S
+    i = nach_nr(d)[10]
+    assert i["gesamt"] == 3, "die übrigen Daten fehlen"
+    assert i["abnahme"] == {"fehler": "Zeitlimit 30 s überschritten"}
+    assert d["hinweise"] == ["Abnahme-Seiten unbekannt, Abruf gescheitert: Zeitlimit 30 s überschritten"]
 
 
 def test_nicht_eingeordnete_initiative():
