@@ -39,7 +39,10 @@ ERSETZEN_WIEDERHOLUNGEN, ERSETZEN_PAUSE_S = 3, 0.1
 PORT = 8080
 QUELLEN = ("wartende", "halte", "wiedervorlagen", "routinen", "tests_quarantaene",
            "tests_ci", "system", "leistung", "graph", "tickets", "vergessen", "modelle", "hooks_skripte", "herzschlag",
-           "mutation_trend", "langfuse", "modell_hinweise", "limits", "realkosten")
+           "mutation_trend", "langfuse", "modell_hinweise", "limits", "realkosten", "leitstand")
+# Folge-Quelle -> (Vorgänger, Schalter für dessen fertige Hülle). V2/V3 und W18: kein zweiter Abruf.
+ABHAENGIG = {"vergessen": ("wiedervorlagen", "--wiedervorlagen-datei"),
+             "leitstand": ("wartende", "--wartende-datei")}
 ROOT = Path(__file__).resolve().parents[1]
 ISO, TAG = "ISO", "TAG"
 ZAHL = (float, int)
@@ -104,7 +107,23 @@ REAL_KACHEL = {'text': str, 'kopf_zusatz': str, 'fehler': str,
     'nicht_lieferbar': bool, 'pille': str, 'datenalter': str, 'grund': str,
     'angeschlossen': bool, 'orca_alter_s': nullable(ZAHL), 'orca_veraltet': bool,
     'zeilen': [{'name': str, 'wert': str}]}
+LS_TAG = {"d": TAG, "n": int, "nrs": [int]}
+LS_WOCHE = {"von": TAG, "bis": TAG, "n": int}
+LS_INITIATIVE = {"nr": int, "titel": str, "text": str, "rolle": ("Planer", "Manager", "Ticket"),
+    "eltern": nullable(int), "bereich": nullable(str), "dringlichkeit": nullable(str),
+    "fokus": {str: ("direkt", "rand")}, "angelegt": ISO, "geaendert": ISO, "blockiert_von": [int],
+    "fertig": int, "gesamt": int, "geschlossen7": int,
+    "unter": [{"nr": int, "titel": str, "zu": bool, "zu_am": nullable(TAG), "geparkt": bool, "laeuft": bool}],
+    "wf": nullable(int), "wm": nullable(int), "tage7": [LS_TAG], "wochen9": [LS_WOCHE]}
 SCHEMATA = {
+    # W18 E1: `wartet` null = unbekannt (Grund in `wartet_grund`), nie 0.
+    "leitstand": {"stand_tag": TAG, "offen_gesamt": int,
+        "datei": {"fehler": nullable(str), "hinweise": [str]},
+        "schwerpunkte": [{"name": str, "gewicht": ZAHL}], "initiativen": [LS_INITIATIVE],
+        "wartet": nullable({"anzahl": int, "frage": int, "marke": int, "aussen_frage": int,
+                            "aussen_marke": int, "alle": {str: ("frage", "marke")}}),
+        "wartet_grund": nullable(str), "ausserhalb": {"tage7": [LS_TAG], "wochen9": [LS_WOCHE]},
+        "ohne_nummer": {"tage7": int, "wochen9": int}, "hinweise": [str]},
     "realkosten": {
         'kacheln': {'rk_zahlt': RK_KACHEL, 'rk_bringt': RK_KACHEL,
             'ke_woche': {**REAL_KACHEL, 'detail': DETAIL, 'sieben_tage': nullable(ZAHL), 'kopfsatz': str,
@@ -574,6 +593,17 @@ def schema_pruefen(quelle, daten):
                 or sum(r['anzahl'] for r in stufen) + zeilen['alter_unbekannt'] != zeilen['anzeige']
                 or zeilen['anzeige'] != sicht['handgriffe']['anzeige'] + sicht['protokolle']['anzeige']):
             raise ValueError('halte: Altersstufen oder Zeilensumme widersprüchlich')
+    if quelle == "leitstand":
+        wartet = daten['wartet']
+        if (wartet is None) != (daten['wartet_grund'] is not None) or any(
+                (i[feld] is None) != (wartet is None) for i in daten['initiativen'] for feld in ('wf', 'wm')):
+            raise ValueError('leitstand: unbekanntes „wartet“ widerspricht Zahlen oder Grund')
+        if wartet is not None and (wartet['frage'] + wartet['marke'] != wartet['anzahl'] or any(
+                sum(i[feld] for i in daten['initiativen']) + wartet['aussen_' + art] != wartet[art]
+                for art, feld in (('frage', 'wf'), ('marke', 'wm')))):
+            raise ValueError('leitstand: Wartet-Teilzahlen != anzahl')
+        if daten['datei']['fehler'] is not None and daten['schwerpunkte']:
+            raise ValueError('leitstand: Datei-Fehler mit Schwerpunkten')
     if quelle == "wartende" and daten["anzahl"] != len(daten["eintraege"]):
         raise ValueError("wartende: Teilzahl != anzahl")
     if quelle == "wiedervorlagen" and (daten["faellig"] != len(daten["eintraege"])
@@ -1128,32 +1158,37 @@ def sammeln(ziel, befehle, *, zeitgrenze=ZEITGRENZE_S, parallel=PARALLEL, uhr=je
     if 'tafel' in befehle:
         raise ValueError('tafel nur ueber --tafel: kein zweiter Schreiber im Gesamtlauf')
     schreibfehler = {} if schreibfehler is None else dict(schreibfehler)
-    abhaengig = "vergessen" in befehle
-    if abhaengig and "wiedervorlagen" not in befehle:
-        befehle["wiedervorlagen"] = [sys.executable, "scripts/cockpit_quellen.py", "wiedervorlagen"]
+    folge = {q: v for q, v in ABHAENGIG.items() if q in befehle}
+    for vorher, _ in folge.values():
+        befehle.setdefault(vorher, [sys.executable, "scripts/cockpit_quellen.py", vorher])
     with ThreadPoolExecutor(max_workers=parallel) as pool:
-        # V2/V3: Wiedervorlagen zuerst einreihen, Vergessen erst nach deren
+        # V2/V3: Vorgänger zuerst einreihen, Folge-Quelle erst nach deren
         # fertiger Hülle starten (auch bei Timeout). Kein wartender Pool-Slot,
-        # kein verschachteltes Zeitbudget; 15 Quellen bleiben vier V2-Wellen.
-        reihenfolge = sorted(befehle, key=lambda q: q != "wiedervorlagen")
-        jobs = [pool.submit(sammeln_quelle, q, b, ziel, zeitgrenze=zeitgrenze, uhr=uhr)
-                for q in reihenfolge if not (abhaengig and q == "vergessen")
-                for b in [befehle[q]]]
+        # kein verschachteltes Zeitbudget; 20 Quellen bleiben vier V2-Wellen.
+        vorgaenger = {vorher for vorher, _ in folge.values()}
+        reihenfolge = sorted(befehle, key=lambda q: q not in vorgaenger)
+        jobs = [pool.submit(sammeln_quelle, q, befehle[q], ziel, zeitgrenze=zeitgrenze, uhr=uhr)
+                for q in reihenfolge if q not in folge]
+        nachlauf = []
+
+        def uebernehmen(h):
+            huellen[h["quelle"]] = h
+            if h.get("schreibfehler"):
+                schreibfehler[h["quelle"]] = h["fehler"]
+
         for job in as_completed(jobs):
             h = job.result()  # Andere Schreib-/Dateisystemfehler bleiben laut.
-            huellen[h["quelle"]] = h
-            if h.get("schreibfehler"):
-                schreibfehler[h["quelle"]] = h["fehler"]
-            if abhaengig and h["quelle"] == "wiedervorlagen":
-                vergessen = pool.submit(sammeln_quelle, "vergessen",
-                    [*befehle["vergessen"], "--wiedervorlagen-datei",
-                     str(Path(ziel) / "assets/daten/wiedervorlagen.json")],
-                    ziel, zeitgrenze=zeitgrenze, uhr=uhr)
-        if abhaengig:
-            h = vergessen.result()
-            huellen[h["quelle"]] = h
-            if h.get("schreibfehler"):
-                schreibfehler[h["quelle"]] = h["fehler"]
+            uebernehmen(h)
+            for q, (vorher, schalter) in folge.items():
+                if vorher != h["quelle"]:
+                    continue
+                befehl = befehle[q]
+                # Nicht ersetzte Datei = alter Lauf: nicht weiterreichen (W18: „unbekannt“).
+                if not (q == "leitstand" and h.get("schreibfehler")):
+                    befehl = [*befehl, schalter, str(Path(ziel) / f"assets/daten/{vorher}.json")]
+                nachlauf.append(pool.submit(sammeln_quelle, q, befehl, ziel, zeitgrenze=zeitgrenze, uhr=uhr))
+        for job in nachlauf:
+            uebernehmen(job.result())
     index = {"schema": 1, "sammler_lauf_um": uhr(), "quellen": list(befehle),
               "dauer_s": time.monotonic() - start, "hinweise": []}
     zeile = {"start": start_iso, "ende": index["sammler_lauf_um"], "dauer_s": index["dauer_s"],

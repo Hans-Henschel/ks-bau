@@ -944,6 +944,7 @@ def test_z5_dateiarten_und_fundstellen(pruefer,tmp_path):
     (d/'pruefen.py').write_text("fetch('Messmuster')",encoding='utf-8')
     (s/'cockpit_erzeuger.py').write_text('# POST Kommentar',encoding='utf-8')
     (s/'cockpit_quellen.py').write_text('fetch_name = 1',encoding='utf-8')
+    (s/'cockpit_leitstand.py').write_text('',encoding='utf-8')
     assert pruefer.z5_funde(tmp_path) == {'browser_konfiguration':[],'python':[],
         'schaltflaechen': [], 'schaltflaechen_mit_wirkung': []}
     (d/'cockpit.js').write_text("fetch('/write')",encoding='utf-8')
@@ -1506,7 +1507,7 @@ def test_w16_z5_ausnahme_nur_dieses_feld(pruefer, tmp_path):
     """
     pfade = ('tools/cockpit/assets/abo_eingabe.js', 'tools/cockpit/assets/cockpit.js',
              'tools/cockpit/glance.yml', 'scripts/cockpit_abo_dienst.py',
-             'scripts/cockpit_erzeuger.py', 'scripts/cockpit_quellen.py')
+             'scripts/cockpit_erzeuger.py', 'scripts/cockpit_quellen.py', 'scripts/cockpit_leitstand.py')
     faelle = {
         'original': None,
         'zweites_fetch': ('tools/cockpit/assets/abo_eingabe.js', '\nfetch(DIENST + pfad);'),
@@ -1598,7 +1599,7 @@ def test_z5_liste_aller_gelesenen_knopfe_und_unbekannter_laut(pruefer, tmp_path)
     assert all(r['handler'] and ':' in r['fundstelle'] and r['einordnung'] for r in f['schaltflaechen'])
     d = tmp_path / 'tools/cockpit'; d.mkdir(parents=True)
     s = tmp_path / 'scripts'; s.mkdir()
-    for name in ('cockpit_erzeuger.py', 'cockpit_quellen.py'):
+    for name in ('cockpit_erzeuger.py', 'cockpit_quellen.py', 'cockpit_leitstand.py'):
         (s / name).write_text('', encoding='utf-8')
     (d / 'neu.html').write_text('<button onclick="schreiben()">Go</button>', encoding='utf-8')
     f = pruefer.z5_funde(tmp_path)
@@ -2820,3 +2821,14 @@ def test_pruefer_meldet_ausfall_statt_abzubrechen(pruefer, tmp_path):
             probieren('Mutations-Trend Seite ohne Bestand', lambda: mut(page, aus))
     maengel = [re.sub(r'\s+', ' ', m) for m in maengel]
     assert not maengel, f'{len(maengel)} Mängel:\n' + '\n'.join(maengel)
+
+
+def test_z5_leitstand_schreibaufruf(pruefer, tmp_path):
+    """W18: ohne die dritte Datei in der Python-Prüfung bliebe ein Schreibaufruf der Quelle unsichtbar."""
+    (tmp_path / 'tools/cockpit').mkdir(parents=True)
+    s = tmp_path / 'scripts'; s.mkdir()
+    for name in ('cockpit_erzeuger.py', 'cockpit_quellen.py'):
+        (s / name).write_text('', encoding='utf-8')
+    (s / 'cockpit_leitstand.py').write_text("args = ['gh', 'api', '-X', 'PUT', pfad]", encoding='utf-8')
+    funde = pruefer.z5_funde(tmp_path)['python']
+    assert len(funde) == 1 and 'cockpit_leitstand.py:1:' in funde[0]

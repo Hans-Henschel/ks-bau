@@ -2941,7 +2941,7 @@ def test_z5_python_ohne_system_schreibaufrufe():
         r"\bgh[\s\"',]+api[^\n]*(?:-X|--method)[\s\"',]+(?:POST|PUT|PATCH|DELETE)\b",
         r"(?:urlopen|Request|requests\.(?:post|put|patch|delete))\([^\n]*(?:data\s*=|method\s*=\s*['\"](?:POST|PUT|PATCH|DELETE))",
     )
-    for name in ("cockpit_erzeuger.py", "cockpit_quellen.py"):
+    for name in ("cockpit_erzeuger.py", "cockpit_quellen.py", "cockpit_leitstand.py"):
         text = (ROOT / "scripts" / name).read_text(encoding="utf-8")
         for pattern in muster:
             assert not re.search(pattern, text, re.I), (name, pattern)
@@ -3648,7 +3648,8 @@ def test_alle_13_quellen_und_hinweise_sind_abgedeckt():
     quellen = {Path(w["url"]).stem for w in widgets if "url" in w}
     # W9-A eigene Quelle ausserhalb des Gesamtlaufs ist absichtlich sichtbar.
     # W13 E5b: beide Quellen sind jetzt an die drei neuen Kacheln angeschlossen.
-    assert quellen == set(ce.QUELLEN) | {'tafel'}
+    # W18 E1: `leitstand` hat absichtlich keine Startseiten-Kachel (eigener Reiter, Welle E2).
+    assert quellen == set(ce.QUELLEN) - {'leitstand'} | {'tafel'}
     hints = {w["options"]["teil"] for w in widgets if w["options"]["art"] == "hinweis"}
     # W9-A ht_tafel ist eine echte Datenquelle, kein Quellenluecken-Hinweis.
     # W13 E5b: echte Quellen, im bestehenden Hinweis-/Fenster-Rahmen.

@@ -1306,7 +1306,7 @@ def test_windows_zeitgrenze_taskkill_ohne_fenster(monkeypatch):
     assert aufrufe == [["taskkill", "/PID", "123", "/T", "/F"]]
 
 
-@pytest.mark.parametrize("name", ["cockpit_erzeuger.py", "cockpit_quellen.py"])
+@pytest.mark.parametrize("name", ["cockpit_erzeuger.py", "cockpit_quellen.py", "cockpit_leitstand.py"])
 def test_fenster_gate_gesamte_neue_skripte(name):
     quelle = (QUELLE.parent / name).read_text(encoding="utf-8")
     # Neue Dateien werden im PR vollständig geprüft, nicht nur der Reparatur-Diff.
@@ -1560,3 +1560,39 @@ def test_w16_preisfehler_startet_quelle_nicht(w16_welt, monkeypatch):
     assert h == json.loads(w16_welt.pfad.read_text(encoding='utf-8'))
     assert (h['zustand'], h['erzeugt_um'], h['daten']) == ('ausgefallen', vorher['erzeugt_um'], vorher['daten'])
     assert h['fehler']['text'] == 'Preisteil: erfunden: Liste gesperrt'
+
+
+def test_leitstand_startet_nach_wartende(tmp_path, monkeypatch):
+    """W18: `leitstand` liest die fertige Wartende-Hülle desselben Laufs, auch bei Einzelauswahl."""
+    gestartet = []
+
+    def prozess(befehl, **kwargs):
+        if befehl[0] != "leitstand":
+            gestartet.append(("wartende", None))
+        else:
+            pfad = Path(befehl[befehl.index("--wartende-datei") + 1]) if "--wartende-datei" in befehl else None
+            gestartet.append(("leitstand", pfad and json.loads(pfad.read_text(encoding="utf-8"))["versuch_um"]))
+        return subprocess.CompletedProcess(befehl, 1)
+
+    monkeypatch.setattr(ce, "quellprozess", prozess)
+    # Alte Hülle eines früheren Laufs: sie darf nicht gelesen werden, bevor `wartende` neu geschrieben hat.
+    (tmp_path / "assets/daten").mkdir(parents=True)
+    alt = "2026-01-01T00:00:00+00:00"
+    ce.json_schreiben(tmp_path / "assets/daten/wartende.json", {"schema": 1, "quelle": "wartende",
+        "erzeugt_um": None, "versuch_um": alt, "zustand": "ausgefallen", "dauer_s": 0.0, "daten": None,
+        "fehler": {"art": "exit", "text": "Probe", "seit": alt}})
+    index = ce.sammeln(tmp_path, {"leitstand": ["leitstand"]}, uhr=lambda: ZEIT)
+    assert gestartet == [("wartende", None), ("leitstand", ZEIT)]
+    assert index["quellen"] == ["leitstand", "wartende"]
+    # Nicht ersetzbare Wartende-Hülle: die alte Datei wird nicht weitergereicht.
+    gestartet.clear()
+    echt = ce.json_schreiben
+
+    def gesperrt(pfad, daten):
+        if Path(pfad).name == "wartende.json":
+            raise PermissionError("Probe")
+        echt(pfad, daten)
+
+    monkeypatch.setattr(ce, "json_schreiben", gesperrt)
+    ce.sammeln(tmp_path, {"leitstand": ["leitstand"], "wartende": ["wartende"]}, uhr=lambda: ZEIT)
+    assert gestartet == [("wartende", None), ("leitstand", None)]
