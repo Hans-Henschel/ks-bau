@@ -220,3 +220,7 @@
 02:32:43 10224 > tests/test_verteiler.py::test_pfad_vor_satzzeichen_und_andere_grossschreibung[C:\\a\\T]
 02:32:43 10224 < tests/test_verteiler.py::test_pfad_vor_satzzeichen_und_andere_grossschreibung[C:\\a\\T]
 02:32:43 10224 > tests/test_verteiler.py::test_relative_pfade_und_ordnerziele_im_auftrag
+02:32:49 10224 < tests/test_verteiler.py::test_relative_pfade_und_ordnerziele_im_auftrag
+02:32:49 10224 > tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[Pfad]
+02:32:53 10224 < tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[Pfad]
+02:32:53 10224 > tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[JSON]
