@@ -1969,8 +1969,14 @@ def _agy_inline_settings(profil):
     verschleierte Shell-Befehle (Skriptdatei, zusammengesetzter Pfad) und `git reset --hard`,
     `git clean` im eigenen Ordner.
 
+    Profil `treue` (#6477 E3): `agentMode: ""`, `allow` haengt `_agy_argv` fuer genau die
+    zwei Papiere an; Shell, Schreiben, URL und MCP sind gesperrt.
+
     Jedes andere Profil -> ValueError.
     """
+    if profil == "treue":
+        return {"agentMode": "", "permissions": {
+            "allow": [], "deny": ["command(*)", "write_file(*)", "read_url(*)", "mcp(*)"]}}
     if profil == "lese":
         return {"agentMode": "", "permissions": {
             "allow": ["read_file(*)", "command(regex:%s)" % _agy_lese_regex()],
@@ -1987,7 +1993,8 @@ def _agy_inline_settings(profil):
     if profil == "bau":
         return {"permissions": {"allow": ["read_file(*)", "write_file(*)", "command(*)"],
                                 "deny": []}}
-    raise ValueError("cli=agy: Erlaubnis-Profil %r ist nicht gebaut (nur 'lese', 'bau')" % profil)
+    raise ValueError("cli=agy: Erlaubnis-Profil %r ist nicht gebaut (nur 'lese', 'bau', "
+                     "'treue')" % profil)
 
 
 def _agy_git_hauptordner(ort):
@@ -2179,6 +2186,23 @@ def _agy_haken_befehl_echt(befehl, haken_ordner):
         return False
 
 
+def _agy_treue_haken_anlegen(jobordner):
+    """#6477 E2: Haken im Treue-Jobordner fuer JEDES Werkzeug; Nachweis vor dem Start."""
+    ordner = Path(jobordner) / ".agents"
+    ordner.mkdir(exist_ok=True)
+    skript = AGY_HAKEN_SKRIPT.as_posix()
+    if " " in skript:
+        skript = '"%s"' % skript
+    # E11: 45 s, weil der Rechner bis 28 s keine Programme startete (#6530) und agy
+    # ab 1.6 bei Zeitueberschreitung durchlaesst; ein haengender Haken kostet bis 45 s.
+    haken = {"type": "command", "command": "python " + skript, "timeout": 45}
+    (ordner / "hooks.json").write_text(json.dumps(
+        {"ks-treue": {"PreToolUse": [{"matcher": "*", "hooks": [haken]}]}}), encoding="utf-8")
+    ok, grund = _agy_haken_aktiv(jobordner)
+    if not ok:
+        raise ValueError("cli=agy Treue ohne nachweisbaren Haken nicht gestartet: %s" % grund)
+
+
 def _agy_haken_aktiv(arbeitsordner):
     """(True, None), wenn `<arbeitsordner>/.agents/hooks.json` einen PreToolUse-Haken
     fuer `run_command` traegt, dessen Befehl wortgleich das echte `agy_gate_adapter.py`
@@ -2193,8 +2217,8 @@ def _agy_haken_aktiv(arbeitsordner):
     for gruppe in gruppen:
         eintraege = gruppe.get("PreToolUse") if isinstance(gruppe, dict) else None
         for eintrag in eintraege if isinstance(eintraege, list) else []:
-            if not isinstance(eintrag, dict) or "run_command" not in str(
-                    eintrag.get("matcher", "")).split("|"):
+            if not isinstance(eintrag, dict) or not {"run_command", "*"}.intersection(
+                    str(eintrag.get("matcher", "")).split("|")):
                 continue
             for haken in eintrag.get("hooks") or []:
                 if not isinstance(haken, dict) or haken.get("type", "command") != "command":
@@ -2270,7 +2294,8 @@ def _agy_bau_erlaubnis(satz):
 
 def _agy_argv(exe, model, effort=None, rolle=None, prompt_text=None,
               timeout=None, workspace_root=None, control_root=None,
-              bau_modus=False, angelegte_dateien=None, werkstueck=None):
+              bau_modus=False, angelegte_dateien=None, werkstueck=None,
+              treue_papiere=None):
     """Antigravity headless: streamende JSONL-Ausgabe, Auftrag ueber `-p` statt stdin.
 
     Belegt in W-AGY-1: `agy` liest stdin nicht (B1), `--effort` kennt nur
@@ -2318,7 +2343,11 @@ def _agy_argv(exe, model, effort=None, rolle=None, prompt_text=None,
     # ebenfalls (Profil `bau`, immer mit command(*)). Im Pruefer-Lauf gilt die
     # command-Regex nur, wenn im agy-Arbeitsordner der Haken liegt (der Dispatcher setzt
     # dazu KS_AGY_PRUEFER=1 an der Kindumgebung); sonst laut ohne Befehle.
-    if bau_modus:
+    if treue_papiere is not None:
+        _agy_treue_haken_anlegen(workspace_root)
+        satz = _agy_inline_settings("treue")
+        satz["permissions"]["allow"] = ["read_file(%s)" % p for p in treue_papiere]
+    elif bau_modus:
         satz = _agy_inline_settings("bau")
         ok, grund = _agy_bau_erlaubnis(satz)
         if not ok:
@@ -2342,7 +2371,8 @@ def _agy_argv(exe, model, effort=None, rolle=None, prompt_text=None,
     befehle = any(r.startswith("command(") for r in erlaubt)
 
     auftrag = prompt_text
-    if len(prompt_text) > AGY_ARGV_MAX_ZEICHEN:
+    # #6477: Treue nie auslagern, der Waechter wiese die Auftragsdatei ab (AGY_ZEILE_MAX gilt).
+    if treue_papiere is None and len(prompt_text) > AGY_ARGV_MAX_ZEICHEN:
         # Zwei Quellen fuer die read_file-Erlaubnis: Inline-Satz, sonst Home-Datei.
         if "read_file(*)" not in erlaubt:
             ok, grund = _agy_read_file_erlaubt()
@@ -2365,7 +2395,10 @@ def _agy_argv(exe, model, effort=None, rolle=None, prompt_text=None,
             % (abs_pfad, "" if befehle else " KEIN Terminal, KEIN run_command."))
 
     argv = [exe, "--model", model_name, "--output-format", "stream-json"]
-    argv += _add_dir_argv("agy", control_root)
+    # #6477 E9: Treue ohne Steuerbaum - dessen Haken wuerde mitgeladen und belegte
+    # den fehlenden eigenen Haken ("loaded <n>" zaehlt nur).
+    if treue_papiere is None:
+        argv += _add_dir_argv("agy", control_root)
     # #3126 E3a: Traegt der Modellname die Stufe (`gemini-4-neon-medium`), gilt sie;
     # agy lehnt `--model …-low --effort high` ab (Beleg 3126_pruefer_messung,
     # e3a_ergebnis.md). Dann kein `--effort`, laut vermerkt statt still verworfen.
@@ -3030,9 +3063,10 @@ def _resolve_bin(cli):
     return None
 
 
-# `agy` fehlt bewusst. Gemessen an 1.6.7 (2027-01-01, #6477): bei ausgefallenem
-# oder haengendem Haken laesst `agy` fremdes Lesen und Web-Suche durch.
-TREUE_CLIS = ("opencode", "claude", "pi")
+# `agy` zugelassen fuer die zwei Papiere. Gemessen an 1.6.7 (#6477): ein Haken mit
+# matcher "*" weist jeden verbotenen Aufruf ab; faellt er aus, laesst `agy` durch -
+# dann zaehlt das Urteil nicht (#6530, `_agy_waechter_protokoll`).
+TREUE_CLIS = ("opencode", "claude", "pi", "agy")
 # Belegte Lese-Grenzen: nur Versionen, deren E6-Messung bestanden ist.
 # Wert: 1.19.6 · Quelle: Papiere zu SYS-TREUE-PRUEFERWAHL-01 (#3120),
 # E6_lesegrenze_1.19.6.txt (Direktlauf (d), Lauf b, 2026-11-30: C im Jobordner
@@ -4588,7 +4622,7 @@ class PapierLeseProtokoll:
     """Lauflokale Eventkorrelation; hält nur genehmigte Pfade, nie Tool-Inhalte.
 
     OpenCode 1.19: tool_use/part.state; Claude: assistant tool_use + user
-    tool_result; Pi: tool_execution_start/end. Belegt meint erfolgreichen
+    tool_result; Pi: tool_execution_start/end; agy: step_update DONE/ERROR. Belegt meint erfolgreichen
     Zugriff, nicht vollstaendige Lektuere und nicht die Rechtewirkung auf ein
     Drittpapier. Verworfene Pi-Endzeilen belegen keinen genehmigten Erfolg,
     zaehlen aber offene fremde Reads konservativ als gelesen.
@@ -4632,6 +4666,26 @@ class PapierLeseProtokoll:
                 self.fremd.add(self.fremd_offen.pop(call))
             self.offen.pop(call, None)
 
+    def _agy_schritt(self, schritt):
+        """agy 1.6.7: DONE = gelesen, ERROR = versucht (ACTIVE zaehlt nicht)."""
+        if not isinstance(schritt, dict) or schritt.get("step_type") != "tool" \
+                or schritt.get("tool_name") not in ("read_file", "view_file"):
+            return
+        info = schritt.get("tool_info")
+        args = info.get("parameters") if isinstance(info, dict) else None
+        roh = args.get("Path", args.get("AbsolutePath")) if isinstance(args, dict) else None
+        if not isinstance(roh, str) or not roh:
+            return
+        pfad = self._pfad(roh)
+        fremd = str((self.cwd / roh).resolve())
+        if schritt.get("state") == "DONE":
+            if pfad is None:
+                self.fremd.add(fremd)
+            else:
+                self.erfolge[(schritt.get("conversation_id"), schritt.get("step_index"))] = pfad
+        elif schritt.get("state") == "ERROR" and pfad is None:
+            self.fremd_versucht.add(fremd)
+
     def zeile(self, zeile):
         try:
             obj = json.loads(zeile)
@@ -4639,7 +4693,9 @@ class PapierLeseProtokoll:
             return
         if not isinstance(obj, dict):
             return
-        if self.cli == "opencode" and obj.get("type") == "tool_use":
+        if self.cli == "agy" and obj.get("event") == "step_update":
+            self._agy_schritt(obj.get("step_update"))
+        elif self.cli == "opencode" and obj.get("type") == "tool_use":
             part = obj.get("part")
             if not isinstance(part, dict) or part.get("tool") != "read":
                 return
@@ -4738,7 +4794,7 @@ class PapierLeseProtokoll:
             # E4: OpenCode-GO may also read additional approved stand/** files.
             status = "belegt"
         nachweis = {"status": status, "erfolgreiche_pfade": pfade}
-        if self.cli in ("pi", "opencode", "claude"):
+        if self.cli in ("pi", "opencode", "claude", "agy"):
             nachweis["fremd_gelesen"] = sorted(self.fremd)
             # Pi zaehlt traditionell auch offene Versuche; bei OpenCode/Claude
             # sind nur explizit abgelehnte Reads als fremd_versucht belegt.
@@ -6729,6 +6785,13 @@ def cmd_run(args):
             zusatz = {}
             if args.cli == "agy":
                 zusatz["angelegte_dateien"] = angelegte_dateien
+                if begrenztes_lesen:
+                    # Jobordner-Riegel VOR dem Haken-Schreiben.
+                    if lauf_workspace is None or any(
+                            p.parent != Path(lauf_workspace).resolve() for p in papier_pfade):
+                        raise ValueError("Treue braucht einen expliziten Jobordner mit genau "
+                                         "den zwei Fachpapieren")
+                    zusatz["treue_papiere"] = [str(p) for p in papier_pfade]
                 if audit_fremd:  # Geheimnis-Sperren auch fuer das fremde Werkstueck
                     zusatz["werkstueck"] = lauf_workspace
             if args.cli == "claude":
@@ -6792,8 +6855,8 @@ def cmd_run(args):
                 if args.cli == "opencode" and grund:
                     sys.stderr.write("HINWEIS: %s\n" % grund)
                     lese_grenze_warnung = grund
-                if args.cli == "pi":
-                    pass  # _pi_argv(treue=True): nur read; Kind-ENV begrenzt die Pfade.
+                if args.cli in ("pi", "agy"):
+                    pass  # pi: nur read + Kind-ENV; agy: Haken + --settings aus _agy_argv.
                 elif args.cli == "claude":
                     argv += treue_claude_profil(papier_pfade, lauf_workspace)
                     argv = _settings_fuer_cmd_shim(exe, argv)
@@ -6921,6 +6984,10 @@ def cmd_run(args):
             and not getattr(args, "erlaube_datei_schreiben", False)):
         spawn_kwargs["extra_env"] = {**spawn_kwargs.get("extra_env", {}), AGY_PRUEFER_ENV: "1",
                                     **_agy_git_haertung_env()}
+    if args.cli == "agy" and begrenztes_lesen:
+        # #6477 E2: die Papierliste nur am Kindprozess.
+        spawn_kwargs["extra_env"] = {**spawn_kwargs.get("extra_env", {}),
+            _agy_haken_module()[0].TREUE_ENV: json.dumps([str(p) for p in papier_pfade])}
     # W-LADELAST-1: die opencode-Dienst-Sperre reist auf DEMSELBEN Kanal (nur der
     # Kindprozess bekommt sie; `_spawn` bleibt unveraendert). Nur gesetzt, wenn
     # etwas zu sperren ist — schliesst den agy-Zweig aus (cli=opencode). Ein
@@ -7296,9 +7363,15 @@ def cmd_run(args):
                                                 st.st_size, st.st_mode, st.st_ino]
         agy_waechter = {"ausfaelle": len(ausfaelle), "geladen": geladen,
                         "protokoll": agy_protokoll if behalten else None}
-        # Ein Ausfall zaehlt immer; fehlender Ladebeleg nur bei sonst gruenem Lauf mit Befehlen.
-        if (abbruch_grund is None and not getattr(args, "erlaube_datei_schreiben", False)
-                and (ausfaelle or (not geladen and _agy_befehl_erlaubt(argv)
+        # Ein Ausfall zaehlt immer; fehlender Ladebeleg nur bei sonst gruenem Lauf mit
+        # Befehlen oder begrenztem Lesen (#6477 E4).
+        # E8: bei begrenztem Lesen verdeckt "unbekanntes Ereignis" den Ausfall nicht,
+        # denn kontra.py zaehlt diesen Grund als Antwort.
+        if ((abbruch_grund is None
+             or (begrenztes_lesen and abbruch_grund == "agy_unbekanntes_ereignis"))
+                and not getattr(args, "erlaube_datei_schreiben", False)
+                and (ausfaelle or (not geladen
+                                   and (begrenztes_lesen or _agy_befehl_erlaubt(argv))
                                    and returncode == 0 and stdout.strip()))):
             waechter_grund = abbruch_grund = (
                 "agy_waechter_ausfall" if ausfaelle else "agy_waechter_nicht_messbar")

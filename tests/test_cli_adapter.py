@@ -867,7 +867,9 @@ def test_3120_treue_faehig_version_und_prozess_cache(monkeypatch, version, warnu
         assert ("Lese-Grenze unbelegt" in grund) is warnung
         assert ca.treue_faehig("opencode", "papiere_und_stand")[0] is True
     assert aufrufe == [["fixture-opencode", "--version"]]
-    assert ca.treue_faehig("agy")[0] is False
+    # #6477: agy ist fuer die zwei Papiere zugelassen, nicht fuer den Stand-Ordner.
+    assert ca.treue_faehig("agy")[0] is True
+    assert ca.treue_faehig("agy", "papiere_und_stand")[0] is False
     assert ca.treue_faehig("claude")[0] is True
     assert ca.treue_faehig("pi")[0] is True
     assert ca.treue_faehig("pi", "papiere_und_stand")[0] is False
