@@ -315,11 +315,30 @@ def datei_hinweise(datei, offen):
 def abnahme_lesen(repo):
     """{Initiativ-Nummer: Blob} der Dateien `<nr>.md`; None, wenn der Zweig fehlt."""
     owner, name = repo.split("/")
-    baum = _graphql(_ABNAHME, ["-F", "owner=" + owner, "-F", "repo=" + name])["repository"]["object"]
-    if baum is None:
-        return None
-    treffer = ((_ABNAHME_DATEI.match(e["name"]), e) for e in baum["entries"] if e["type"] == "blob")
-    return {int(m[1]): e["object"] for m, e in treffer if m}
+    try:
+        baum = _graphql(_ABNAHME, ["-F", "owner=" + owner, "-F", "repo=" + name])["repository"]["object"]
+        if baum is None:
+            return None
+        treffer = ((_ABNAHME_DATEI.match(e["name"]), e) for e in baum["entries"] if e["type"] == "blob")
+        return {int(m[1]): {feld: e["object"][feld] for feld in ("byteSize", "isTruncated", "isBinary", "text")}
+                for m, e in treffer if m}
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise ValueError(f"leitstand: Abnahme-Abruf: unerwartete Antwort ({type(exc).__name__}: {exc})") from exc
+
+
+def abnahme_versuchen(repo):
+    """(Ergebnis von `abnahme_lesen`, None) oder ({}, Grund): der Zusatz-Abruf lässt die Quelle stehen.
+
+    Gefangen werden nur die Fehlerarten des Abrufs: `gh`-Fehllauf (CalledProcessError), Zeitlimit
+    (TimeoutExpired), GraphQL-Fehler, kein JSON und unerwartete Antwort (ValueError). Alles andere bricht durch."""
+    try:
+        return abnahme_lesen(repo), None
+    except subprocess.CalledProcessError as exc:
+        return {}, (exc.stderr or "").strip() or f"gh Exit {exc.returncode}"
+    except subprocess.TimeoutExpired as exc:
+        return {}, f"Zeitlimit {exc.timeout} s überschritten"
+    except ValueError as exc:
+        return {}, str(exc)
 
 
 # Die Rücknahme der Maskierungen aus `abnahme_seite`, je nach Stelle (`zelle`, `absatz`, `name_bereinigen`).
@@ -484,10 +503,11 @@ def _anzahl(anzahl):
     return f"{anzahl} Ticket" + ("" if anzahl == 1 else "s")
 
 
-def bauen(offen, geschlossen, unter, prs, datei, wartende, heute, *, abnahme=()):
+def bauen(offen, geschlossen, unter, prs, datei, wartende, heute, *, abnahme=(), abnahme_fehler=None):
     """Reine Auswertung: gelesene Rohdaten -> `daten` der Quelle (ohne Netz).
 
-    `abnahme`: {Nummer: Blob} aus `abnahme_lesen`, None = Zweig fehlt."""
+    `abnahme`: {Nummer: Blob} aus `abnahme_lesen`, None = Zweig fehlt.
+    `abnahme_fehler`: Grund, wenn der Abruf scheiterte; dann ist jede Abnahme-Seite unbekannt."""
     wahl = initiativen_waehlen(offen, datei)
     seiten = {} if abnahme is None else dict(abnahme)
     markdown = cq.markdown_leser() if seiten else None
@@ -532,7 +552,8 @@ def bauen(offen, geschlossen, unter, prs, datei, wartende, heute, *, abnahme=())
             "geschlossen7": sum(k["zu"] and (heute - datetime.fromisoformat(k["zu_am"]).date()).days < TAGE
                                 for k in kinder),
             "unter": kinder,
-            "abnahme": abnahme_aufbereiten(nr, seiten[nr], markdown) if nr in seiten else None,
+            "abnahme": {"fehler": abnahme_fehler} if abnahme_fehler is not None
+                       else abnahme_aufbereiten(nr, seiten[nr], markdown) if nr in seiten else None,
             "wf": None if status is None else zahl(menge[nr], "frage"),
             "wm": None if status is None else zahl(menge[nr], "marke"),
             **verlauf(menge[nr], tage, heute)})
@@ -548,6 +569,8 @@ def bauen(offen, geschlossen, unter, prs, datei, wartende, heute, *, abnahme=())
         hinweise.append(f"Eltern-Weg nicht vollständig lesbar: {_anzahl(len(betroffen))}, als außerhalb gezählt")
     if abnahme is None:
         hinweise.append(f"Zweig `{abnahme_seite.ZWEIG}` fehlt: keine Abnahme-Seiten")
+    if abnahme_fehler is not None:
+        hinweise.append(f"Abnahme-Seiten unbekannt, Abruf gescheitert: {abnahme_fehler}")
     hinweise += [f"Abnahme-Seite {nr}.md: #{nr} ist keine Initiative im Leitstand" for nr in sorted(set(seiten) - wahl)]
     # Ohne gültige Datei ist keine Initiative eingeordnet: dann gibt es keinen Hinweis.
     neu = [] if datei is None else [{"nr": nr, "titel": offen[nr]["titel"]} for nr in sorted(wahl - eingeordnet)]
@@ -578,16 +601,16 @@ def lesen(*, ticket_repo, bau_repo, wartende_datei=None, jetzt=None):
         offen_job = pool.submit(offen_mit_unter)
         zu_job = pool.submit(geschlossene_lesen, ticket_repo, ab.strftime("%Y-%m-%dT%H:%M:%SZ"))
         pr_jobs = [pool.submit(prs_lesen, repo, ab) for repo in (ticket_repo, bau_repo)]
-        abnahme_job = pool.submit(abnahme_lesen, ticket_repo)
+        abnahme_job = pool.submit(abnahme_versuchen, ticket_repo)
         datei, datei_fehler = datei_job.result()
         offen, unter = offen_job.result()
         prs = [p for job in pr_jobs for p in job.result()]
         geschlossen = zu_job.result()
-        abnahme = abnahme_job.result()
+        abnahme, abnahme_fehler = abnahme_job.result()
     # Das Fenster kennt nur zuletzt geänderte geschlossene Tickets: fehlende Eltern zählender Tickets nachlesen.
     eltern = eltern_karte(offen, geschlossen, unter)
     zaehlen = set(arbeit(prs, heute)[0]) | set(wartende[0] or ())
     vorfahren_nachlesen(ticket_repo, zaehlen, eltern, initiativen_waehlen(offen, datei))
-    daten = bauen(offen, eltern, unter, prs, datei, wartende, heute, abnahme=abnahme)
+    daten = bauen(offen, eltern, unter, prs, datei, wartende, heute, abnahme=abnahme, abnahme_fehler=abnahme_fehler)
     daten["datei"] = {"fehler": datei_fehler, "hinweise": datei_hinweise(datei, offen)}
     return daten

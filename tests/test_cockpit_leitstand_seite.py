@@ -148,9 +148,12 @@ def test_titel_bleibt_text(seite, blatt):
             blatt.locator('#ls-detail td.um').wait_for()
 
 
-def test_kein_querlaufen(seite, blatt):
+def test_kein_querlaufen(seite, blatt, monkeypatch):
     offen, unter = b._familie({10: [11, 12], 20: [21], 30: [31]})
     lang = 'Erfundenwort' * 20
+    url = 'https://github.com/Hans-Henschel/kalter-stern/issues/21'
+    _einsetzen(monkeypatch, {20: {'kopf': lang, 'bereiche': [{'name': lang, 'text': lang, 'zeilen': [
+        _zeile(21, 'neu', lang, 'teils · ' + lang, bilanz=_bilanz(lang, url))]}]}})
     for nr in (10, 11, 30):
         offen[nr]['titel'] = lang
     unter[10][0]['title'] = lang
@@ -167,6 +170,13 @@ def test_kein_querlaufen(seite, blatt):
         blatt.locator('#ls-k-10').dispatch_event('click')
         blatt.locator('#ls-detail').wait_for()
         assert _quer(blatt) == [0, 0], f'Detail läuft bei {breite} px quer'
+        blatt.locator('#ls-zurueck').click()
+        blatt.locator('#ls-k-20').dispatch_event('click')
+        zeile = blatt.locator('#ls-a-21')
+        if zeile.get_attribute('aria-expanded') == 'false':
+            zeile.locator('td').nth(2).click()
+        blatt.locator('#ls-b-21').wait_for()
+        assert _quer(blatt) == [0, 0], f'Bereichs-Ansicht mit Bilanz läuft bei {breite} px quer'
         blatt.locator('#ls-zurueck').click()
 
 
@@ -498,7 +508,8 @@ def test_abnahme_ordnung_filter_suche(seite, blatt, monkeypatch):
         {'name': 'Eins', 'text': 'Erster Bereich', 'zeilen': [
             _zeile(11, 'neu', 'Lampe brennt', 'teils · Rest', 8), _zeile(12, 'offen', 'Kompass fehlt', '–', 12)]},
         {'name': 'Zwei', 'text': 'Zweiter Bereich', 'zeilen': [
-            _zeile(13, 'abgenommen', 'Segel gesetzt', 'ja', 11), _zeile(14, 'geparkt', 'Anker ruht', '–', 9)]}]}}
+            _zeile(13, 'abgenommen', 'Segel gesetzt', 'ja', 11), _zeile(14, 'geparkt', 'Anker ruht', '–', 9)]},
+        {'name': 'Drei', 'text': 'Bereich ohne Zeilen', 'zeilen': []}]}}
     _einsetzen(monkeypatch, seiten, nicht_eingeordnet=[{'nr': 20, 'titel': 'Erfunden Uneingeordnet'}])
     offen, unter = b._familie({10: [11, 12, 13, 14, 15], 20: [21]})
     stand = b._stand(seite, offen, unter, b._datei(Alpha=(80, 10)), wartet={12: 'frage'})
@@ -515,6 +526,18 @@ def test_abnahme_ordnung_filter_suche(seite, blatt, monkeypatch):
     assert 'Erfundener Kopf' in text and 'Zweiter Bereich' in text
     assert detail.locator('.kz b').all_inner_texts() == ['4', '1', '1', '1', '1']
     assert detail.locator('td.um').all_inner_texts() == ['Teil 15'], 'fehlendes Unter-Ticket'
+
+    # Der Bereich ohne Zeilen steht nur da, solange weder Filter noch Suche aktiv sind.
+    leer = detail.locator('tr.bereich', has_text='Bereich ohne Zeilen')
+    assert leer.count() == 1
+    for an, aus in ((lambda: _wahl(blatt, 'ab-zeigen', 'neu'), lambda: _wahl(blatt, 'ab-zeigen', 'neu')),
+                    (lambda: _wahl(blatt, 'ab-nur', 'teils'), lambda: _wahl(blatt, 'ab-nur', 'teils')),
+                    (lambda: _wahl(blatt, 'ab-nur', 'w'), lambda: _wahl(blatt, 'ab-nur', 'w')),
+                    (lambda: blatt.locator('#ls-ab-suche').fill('lampe'), lambda: blatt.locator('#ls-ab-suche').fill(''))):
+        an()
+        assert leer.count() == 0
+        aus()
+        assert leer.count() == 1
 
     for zustand, rest in (('neu', [12, 13, 14]), ('offen', [11, 13, 14]), ('abgenommen', [11, 12, 14]),
                           ('geparkt', [11, 12, 13])):
@@ -603,6 +626,139 @@ def test_abnahme_bilanz_bleibt_text(seite, blatt, monkeypatch):
     assert '20.md: erfundener Lesefehler' in detail.locator('.abnahme').inner_text()
     assert detail.locator('.abnahme a').get_attribute('href').endswith('/blob/abnahme/20.md')
     assert detail.locator('td.um').count() == 1 and detail.locator('tr[id^="ls-a-"]').count() == 0
+
+
+def test_esc_in_suche_leert_nur_die_suche(seite, blatt, monkeypatch):
+    _einsetzen(monkeypatch, {10: {'kopf': '', 'bereiche': [{'name': 'Eins', 'text': '', 'zeilen': [
+        _zeile(11, 'neu', 'Lampe brennt'), _zeile(12, 'offen', 'Kompass fehlt')]}]}})
+    offen, unter = b._familie({10: [11, 12]})
+    b._oeffnen(seite, blatt, b._stand(seite, offen, unter, b._datei(Alpha=(80, 10))))
+    blatt.locator('#ls-k-10').focus()
+    blatt.keyboard.press('Enter')
+    detail = blatt.locator('#ls-detail[data-nr="10"]')
+    detail.wait_for()
+    assert detail.evaluate('e => e === document.activeElement')
+
+    suche = blatt.locator('#ls-ab-suche')
+    suche.fill('kompass')
+    assert _zeilen(blatt) == [12]
+    # Während einer Zeichen-Eingabe (IME) gehört Esc der Eingabe.
+    suche.evaluate("e => e.dispatchEvent(new KeyboardEvent('keydown', "
+                   "{key: 'Escape', isComposing: true, bubbles: true}))")
+    assert detail.count() == 1 and suche.input_value() == 'kompass'
+    suche.press('Escape')
+    assert detail.count() == 1, 'Esc im Suchfeld schließt das Detail'
+    assert suche.input_value() == '' and _zeilen(blatt) == [11, 12]
+    assert _fokus(blatt) == 'ls-ab-suche' and blatt.evaluate('history.state.ls.offen') == 10
+    # Kein Rahmen um die ganze Ansicht, wenn das Skript ihr den Fokus gibt; Knöpfe behalten ihren.
+    rahmen = 'e => { e.focus(); return getComputedStyle(e).outlineStyle; }'
+    assert detail.evaluate(rahmen) == 'none'
+    assert blatt.locator('#ls-zurueck').evaluate(rahmen) == 'solid'
+    suche.focus()
+    suche.press('Escape')
+    detail.wait_for(state='detached')
+    blatt.wait_for_function('history.state.ls.offen === null')
+
+
+def test_vorwaerts_zeigt_den_anfang(seite, blatt):
+    offen, unter = b._familie({10: list(range(100, 140)), 20: list(range(200, 240)),
+                              **{nr: [nr + 1] for nr in range(30, 90, 10)}})
+    offen[10]['blockiert_von'] = [20]
+    blatt.set_viewport_size({'width': 1440, 'height': 400})
+    b._oeffnen(seite, blatt, b._stand(seite, offen, unter, b._datei(Alpha=(80, 10), Beta=(40, 20))))
+
+    def steht(nr, lage):
+        if nr is None:
+            blatt.locator('#ls-detail').wait_for(state='detached')
+        else:
+            blatt.locator(f'#ls-detail[data-nr="{nr}"]').wait_for(timeout=5000)
+        assert blatt.evaluate('window.scrollY') == lage, (nr, blatt.evaluate('window.scrollY'))
+
+    def scrollen(lage):
+        blatt.evaluate("y => window.scrollTo({top: y, behavior: 'instant'})", lage)
+        assert blatt.evaluate('window.scrollY') == lage, 'Seite ist für den Test zu kurz'
+
+    blatt.locator('#ls-k-10').dispatch_event('click')
+    steht(10, 0)
+    blatt.go_back()
+    steht(None, 0)
+    scrollen(200)
+    blatt.go_forward()
+    steht(10, 0)
+    blatt.locator('#ls-detail [data-ls="verbindung"][data-nr="20"]').dispatch_event('click')
+    steht(20, 0)
+    scrollen(300)
+    blatt.go_back()
+    steht(10, 0)
+    scrollen(250)
+    blatt.go_forward()
+    steht(20, 0)
+    blatt.go_back()
+    steht(10, 0)
+    blatt.go_back()
+    steht(None, 200)
+
+    # Das Auffrischen behält die Leseposition im Detail.
+    blatt.go_forward()
+    steht(10, 0)
+    scrollen(250)
+    b._takt(blatt)
+    blatt.wait_for_function('window.scrollY === 250')
+
+
+def test_schnell_zurueck_bleibt_im_tritt(seite, blatt):
+    offen, unter = b._familie({10: [11], 20: [21], 30: [31]})
+    offen[10]['blockiert_von'] = [20]
+    offen[20]['blockiert_von'] = [30]
+    b._oeffnen(seite, blatt, b._stand(seite, offen, unter, b._datei(Alpha=(80, 10), Beta=(40, 20), Gamma=(20, 30))))
+    blatt.evaluate("addEventListener('popstate', () => { window.__schritte = (window.__schritte || 0) + 1; })")
+    knopf = '#ls-detail [data-ls="verbindung"][data-nr="{}"]'
+
+    def kette():
+        blatt.locator('#ls-k-10').dispatch_event('click')
+        for nr in (20, 30):
+            blatt.locator(knopf.format(nr)).click()
+        blatt.locator('#ls-detail[data-nr="30"]').wait_for()
+
+    def bedienen(*folge):
+        """Alle Eingaben in einem Zug: kein Verlaufs-Ereignis kommt dazwischen."""
+        blatt.evaluate("""folge => {
+          window.__schritte = 0;
+          for (const was of folge) {
+            if (was === 'esc') document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+            else document.querySelector(was).click();
+          }
+        }""", list(folge))
+
+    def steht(schritte, nr, pfad):
+        # Nach allen Verlaufs-Ereignissen müssen Ansicht und Eintrag dasselbe sagen.
+        blatt.wait_for_function('n => window.__schritte === n', arg=schritte)
+        gezeigt = blatt.evaluate("Number(document.getElementById('ls-detail')?.dataset.nr) || null")
+        assert (gezeigt, blatt.evaluate('history.state.ls')) == (nr, {'offen': nr, 'pfad': pfad})
+
+    def zur_uebersicht():
+        while blatt.locator('#ls-detail').count():
+            tiefe = blatt.evaluate('history.state.ls.pfad.length')
+            blatt.keyboard.press('Escape')
+            blatt.wait_for_function('t => history.state.ls.offen === null || history.state.ls.pfad.length < t', arg=tiefe)
+
+    kette()
+    bedienen('esc', 'esc')
+    steht(2, 10, [])
+    zur_uebersicht()
+
+    # Öffnen direkt nach Esc: die Eingabe geht nicht verloren.
+    kette()
+    bedienen('esc', knopf.format(30))
+    steht(1, 30, [10, 20])
+    zur_uebersicht()
+
+    # Öffnen und Zurück, während der erste Schritt noch aussteht.
+    blatt.locator('#ls-k-10').dispatch_event('click')
+    blatt.locator('#ls-detail[data-nr="10"]').wait_for()
+    bedienen('esc', '#ls-k-20', 'esc')
+    steht(2, None, [])
+    assert blatt.url.endswith('/leitstand')
 
 
 def test_browser_zurueck_und_vorwaerts(seite, blatt):

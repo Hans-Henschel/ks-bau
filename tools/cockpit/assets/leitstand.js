@@ -475,10 +475,11 @@
       treffer = liste.length;
       for (const r of liste) rumpf.push(...abnahmeZeile(i, r));
     } else {
+      const gefiltert = s.aus.length > 0 || s.teils || nurWartet || q !== '';
       bereiche.forEach((b, k) => {
         const liste = b.zeilen.filter(passt);
         // Ein Bereich ohne Zeilen bleibt mit seiner Beschreibung stehen, solange nichts gefiltert ist.
-        if (!liste.length && b.zeilen.length) return;
+        if (!liste.length && (b.zeilen.length || gefiltert)) return;
         treffer += liste.length;
         if (rumpf.length) rumpf.push(element('tr', {id: 'ls-ab-l-' + k, class: 'luecke'}, element('td', {colspan: 5})));
         rumpf.push(element('tr', {id: 'ls-ab-b-' + k, class: 'bereich'},
@@ -624,21 +625,30 @@
     z.offen = offen;
     z.pfad = pfad;
     zeichne();
-    if (z.offen !== null) { d.getElementById('ls-detail').focus({preventScroll: true}); return; }
+    // Jede Initiative beginnt oben, auch über den Verlauf.
+    if (z.offen !== null) {
+      d.getElementById('ls-detail').focus({preventScroll: true});
+      // `instant`: Glance scrollt sonst weich, und die Leseposition hinkt der Ansicht nach.
+      window.scrollTo({top: 0, behavior: 'instant'});
+      return;
+    }
     if (vorher === null) return;
-    window.scrollTo(0, z.scrollVor);
+    window.scrollTo({top: z.scrollVor, behavior: 'instant'});
     (d.getElementById('ls-k-' + vorher) || z.root.querySelector('#ls-z-' + vorher + ' button'))?.focus({preventScroll: true});
   }
 
+  // `history.go` wirkt erst mit dem späteren popstate. Bis dahin warten Öffnen und Zurück in `z.wartend`,
+  // sonst liefen Ansicht und Verlauf auseinander.
   function oeffnen(nr) {
+    if (z.unterwegs) { z.wartend.push(() => oeffnen(nr)); return; }
     if (!gibt(nr) || nr === z.offen) return;
     zeige(nr, z.offen === null ? [] : [...z.pfad, z.offen]);
     history.pushState(verlaufStand(), '');
-    window.scrollTo(0, 0);
   }
 
   // Sofort zeichnen, dann den Verlauf um ebenso viele Einträge nachziehen; verschwundene werden übersprungen.
   function zurueck() {
+    if (z.unterwegs) { z.wartend.push(zurueck); return; }
     if (z.offen === null) return;
     const pfad = [...z.pfad];
     let ziel = null, schritte = 1;
@@ -648,6 +658,13 @@
       schritte++;
     }
     zeige(ziel, pfad);
+    // Der Browser behält nur begrenzt viele Einträge (Chromium: 50). Reicht der Verlauf nicht so weit,
+    // käme kein popstate: dann gilt der jetzige Eintrag für die gezeigte Ansicht.
+    if (window.navigation?.currentEntry && window.navigation.currentEntry.index < schritte) {
+      history.replaceState(verlaufStand(), '');
+      return;
+    }
+    z.unterwegs = true;
     history.go(-schritte);
   }
 
@@ -655,10 +672,17 @@
     const s = e.state?.ls;
     if (!z || !z.D || !z.root.isConnected || !verlaufForm(s)) return;
     z.gemerkt = null;
+    z.unterwegs = false;
+    verlaufZeigen(s);
+    // Die zurückgestellten Eingaben der Reihe nach; ein neues „zurück“ lässt den Rest wieder warten.
+    while (!z.unterwegs && z.wartend.length) z.wartend.shift()();
+  }
+
+  function verlaufZeigen(s) {
     if (s.offen === z.offen && s.pfad.join() === z.pfad.join()) return;
     if (s.offen !== null && !gibt(s.offen)) {
       // Eintrag einer verschwundenen Initiative: rückwärts überspringen, vorwärts auf die Übersicht.
-      if (tiefe(s) < tiefe(verlaufStand().ls)) { history.back(); return; }
+      if (tiefe(s) < tiefe(verlaufStand().ls)) { z.unterwegs = true; history.back(); return; }
       zeige(null, []);
       history.replaceState(verlaufStand(), '');
       return;
@@ -885,7 +909,7 @@
     d.querySelector('.ks-seite[href="/leitstand"]')?.setAttribute('aria-current', 'page');
     const app = root.querySelector('#ls-app');
     z = {root, D: null, regler: [], sc: new Map(), ord: [], offen: null, pfad: [], scrollVor: 0, restOffen: false, hinweiseOffen: false, gemerkt: null,
-      nachziehen: null, ab: {o: 'bereich', aus: [], teils: false, w: false}, auf: new Set(), suche: {}};
+      nachziehen: null, unterwegs: false, wartend: [], ab: {o: 'bereich', aus: [], teils: false, w: false}, auf: new Set(), suche: {}};
     let D = null;
     try { D = root.dataset.daten ? JSON.parse(root.dataset.daten) : null; }
     catch (e) { console.error('Leitstand: Daten nicht lesbar', e); }
@@ -935,7 +959,13 @@
   }
 
   d.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && z && z.offen !== null && z.root.isConnected) { e.preventDefault(); zurueck(); }
+    // Während einer Zeichen-Eingabe (IME) gehört Esc der Eingabe.
+    if (e.key !== 'Escape' || e.isComposing || !z || !z.root.isConnected || (z.offen === null && !z.unterwegs)) return;
+    e.preventDefault();
+    if (e.target.id === 'ls-ab-suche' && e.target.value) {
+      e.target.value = z.suche[z.offen] = '';
+      zeichne();
+    } else zurueck();
   });
   for (const art of ['pointerdown', 'keydown', 'input', 'wheel', 'touchstart']) d.addEventListener(art, bedient, true);
   window.addEventListener('pagehide', ansichtMerken);

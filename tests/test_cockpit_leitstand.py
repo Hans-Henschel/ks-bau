@@ -415,6 +415,40 @@ def test_abnahme_fehlt_oder_unlesbar():
     assert len(d["hinweise"]) == 1 and "Zweig `abnahme` fehlt" in d["hinweise"][0]
 
 
+def test_abnahme_abruf_ausfall_laesst_quelle_stehen():
+    def gh_fehler(args):
+        raise subprocess.CalledProcessError(1, args, output="", stderr="gh: erfundener 502")
+
+    def zeitlimit(args):
+        raise subprocess.TimeoutExpired(args, 120)
+
+    def graphql(_):
+        return json.dumps({"data": None, "errors": [{"message": "erfundener GraphQL-Fehler"}]})
+
+    def fremd(_):
+        return json.dumps({"data": {"repository": {"object": {"entries": [
+            {"name": "10.md", "type": "blob", "object": None}]}}}})
+
+    def lauf(antwort):
+        basis = familie()
+        return lesen(lambda args: antwort(args) if any("object(expression:" in a for a in args) else basis(args))
+
+    for antwort, wort in ((gh_fehler, "erfundener 502"), (zeitlimit, "Zeitlimit"),
+                          (graphql, "erfundener GraphQL-Fehler"), (fremd, "unerwartete Antwort"),
+                          (lambda _: "kein json", "Expecting value"), (lambda _: "[]", "unerwartete Antwort")):
+        d = lauf(antwort)
+        i = nach_nr(d)[10]
+        assert i["gesamt"] == 3, "die übrigen Daten fehlen"
+        assert set(i["abnahme"]) == {"fehler"} and wort in i["abnahme"]["fehler"], i["abnahme"]
+        assert len(d["hinweise"]) == 1 and wort in d["hinweise"][0], d["hinweise"]
+
+    def programmfehler(_):
+        raise RuntimeError("erfundener Programmfehler")
+
+    with pytest.raises(RuntimeError):
+        lauf(programmfehler)
+
+
 def test_nicht_eingeordnete_initiative():
     offen = [ticket(nr, unter=1) for nr in (10, 20, 30, 40)]
     gut = datei(schwerpunkte=[{"name": "A", "gewicht": 1, "direkt": [10], "rand": [40]}], bereiche={"B": [20]})
