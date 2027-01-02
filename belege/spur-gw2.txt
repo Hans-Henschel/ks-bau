@@ -148,3 +148,7 @@
 01:18:02 8504 > tests/test_verteiler.py::test_fehlende_einstellung_beendet_warten[einstellung-warten]
 01:18:04 8504 < tests/test_verteiler.py::test_fehlende_einstellung_beendet_warten[einstellung-warten]
 01:18:04 8504 > tests/test_verteiler.py::test_fehlende_einstellung_beendet_warten[einstellung-einreichen]
+01:18:09 8504 < tests/test_verteiler.py::test_fehlende_einstellung_beendet_warten[einstellung-einreichen]
+01:18:09 8504 > tests/test_verteiler.py::test_fehlende_einstellung_beendet_warten[worker-warten]
+01:18:12 8504 < tests/test_verteiler.py::test_fehlende_einstellung_beendet_warten[worker-warten]
+01:18:12 8504 > tests/test_verteiler.py::test_fehlende_einstellung_beendet_warten[worker-einreichen]

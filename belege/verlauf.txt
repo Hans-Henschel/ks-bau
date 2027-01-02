@@ -12,3 +12,5 @@
    weg (4460, 9148, 'node.exe', 'running', 38, 0, 12)
    weg (7836, 908, 'smartscreen.exe', 'running', 13, 0, 4)
 01:18:05 cpu=99.8 frei_mb=12736 swap%=0.0 n=153 runner={'Runner.Listener.exe': (3220, 'running', 1), 'Runner.Worker.exe': (4940, 'running', 6)}
+01:18:13 cpu=99.7 frei_mb=12700 swap%=0.0 n=158 runner={'Runner.Listener.exe': (3220, 'running', 1), 'Runner.Worker.exe': (4940, 'running', 6)}
+   weg (7608, 960, 'svchost.exe', 'running', 35, 0, 7)
