@@ -1,2 +1,5 @@
 02:29:23 cpu=28.6 frei_mb=13797 swap%=0.0 n=142 runner={'Runner.Listener.exe': (4592, 'running', 1), 'Runner.Worker.exe': (9212, 'running', 3)}
    angehalten (92, 4, '', 'stopped', 0, 0, 0)
+02:29:30 cpu=12.9 frei_mb=13785 swap%=0.0 n=146 runner={'Runner.Listener.exe': (4592, 'running', 1), 'Runner.Worker.exe': (9212, 'running', 3)}
+   weg (5848, 9212, 'powershell.exe', 'running', 105, 1, 21)
+   weg (7576, 944, 'svchost.exe', 'running', 35, 0, 8)
