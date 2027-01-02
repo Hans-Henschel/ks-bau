@@ -754,3 +754,5 @@
 01:19:09 8536 > tests/test_verteiler.py::test_pfade_werden_in_einem_durchgang_ersetzt[True]
 01:19:10 8536 < tests/test_verteiler.py::test_pfade_werden_in_einem_durchgang_ersetzt[True]
 01:19:10 8536 > tests/test_verteiler.py::test_pfade_in_verschachteltem_json_werden_uebersetzt[1]
+01:19:18 8536 < tests/test_verteiler.py::test_pfade_in_verschachteltem_json_werden_uebersetzt[1]
+01:19:18 8536 > tests/test_verteiler.py::test_pfade_in_verschachteltem_json_werden_uebersetzt[2]
