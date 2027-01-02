@@ -250,6 +250,9 @@ def test_override_mit_hinweis(welt, monkeypatch):
 
 def test_konsumenten_und_rueckkehr(welt, monkeypatch, tmp_path, capsys):
     """E1: echte Konsumentenketten, Rueckkehr und weicher Graph-Reservefall."""
+    # #6468: Dieser Guthaben-Vertrag setzt den automatischen DeepSeek-Pin voraus;
+    # nur den unabhaengigen Ersatz-Nachrang abschalten, Zusicherungen unveraendert.
+    monkeypatch.setattr(gc, "PRUEFER_NUR_ERSATZ", frozenset())
     import build
     import graph_prototype_w_graph2 as gp
     import go_nachpruefung as gn

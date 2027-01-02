@@ -1251,7 +1251,7 @@ def treue(args: argparse.Namespace) -> int:
                 "raw_output_truncated": bool(finding.get("raw_output_truncated")),
                 "raw_output": finding.get("raw_output"),
             })
-            for feld in ("lese_nachweis", "lese_kontrollantwort", "lese_grenze_warnung"):
+            for feld in ("lese_nachweis", "lese_kontrollantwort", "lese_grenze_warnung", "ersatz_grund"):
                 if feld in finding:
                     pruefer[-1][feld] = finding[feld]
             nachweis = finding.get("lese_nachweis")
@@ -1293,7 +1293,7 @@ def treue(args: argparse.Namespace) -> int:
                         report["findings"][p["platz"]].get("note")) for p in pruefer]
             print("[kontra] KONSTRUKTIONSFEHLER: alle %s Prüfer endeten vor dem Senden "
                   "(Aufruf-/Usage-Fehler): %s" % (len(pruefer), "; ".join(gruende)), file=sys.stderr)
-        for feld in ("familien_gelockert", "familien_hinweis"):
+        for feld in ("familien_gelockert", "familien_hinweis", "ersatz_pruefer"):
             if feld in report:
                 ausgabe[feld] = report[feld]
         if "papier_fassungen" in report:

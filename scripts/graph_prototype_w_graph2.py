@@ -2751,6 +2751,22 @@ def pruefen_node(state: GraphState) -> dict:
                 % (konto, pruefer_rotation.GRUND_GUTHABEN, int(idx)))
             freie_slots.add(int(idx))
             continue
+        # #6468: Paar-/Denkstufen-Pins sind keine dauerhafte Ersatz-Wahl.
+        # Nur ein belegter Eskalations-Wechsel bleibt fest, damit das gerade
+        # ausgefallene Modell nicht sofort wieder nachrueckt.
+        wechsel_pin = (
+            any(int(i) == int(idx) and c == cli and m == model for i, c, m in overrides)
+            and any(w["slot"] == int(idx) and w["ersatz"] == {"cli": cli, "model": model}
+                    and w.get("herkunft") != "vorrunde"
+                    for w in state.get("wechsel_vermerk") or []))
+        if ((idx, cli, model) not in ausdruecklich
+                and gegencheck.familie(model) in gegencheck.PRUEFER_NUR_ERSATZ
+                and not wechsel_pin):
+            sys.stderr.write(
+                "[PRUEFEN] %s/%s nur als Ersatz; automatischer Pruefer-Platz %d "
+                "wird samt Denkstufe frei gewaehlt.\n" % (cli, model, int(idx)))
+            freie_slots.add(int(idx))
+            continue
         cmd += ["--pruefer-override", "%d=%s:%s" % (int(idx), cli, model)]
     for eintrag in state.get("effort_override") or []:
         idx, wert = eintrag
@@ -8271,6 +8287,8 @@ def beispiel_node(state: GraphState) -> dict:
             kontingent_text = _kontingent_ausfall_text(report) or kontingent_text
             if report.get("familien_gelockert"):
                 gelockert[gegencheck.familien_zeile(report["familien_gelockert"])] = None
+            if report.get("ersatz_pruefer"):
+                gelockert[gegencheck.ersatz_zeile(report["ersatz_pruefer"])] = None
             if _kontingent_ausfall_text(report) and not report.get("findings"):
                 break  # Keine Pruefer gestartet: ohne Wiederholung benannt enden.
             for key, finding in _je_vorkommen(report.get("findings", [])):
@@ -9326,6 +9344,8 @@ def _plan_gc_lauf(cmd) -> tuple:
         sys.stderr.write(report["familien_hinweis"] + "\n")
     if report.get("familien_gelockert"):
         sys.stderr.write(gegencheck.familien_zeile(report["familien_gelockert"]) + "\n")
+    if report.get("ersatz_pruefer"):
+        sys.stderr.write(gegencheck.ersatz_zeile(report["ersatz_pruefer"]) + "\n")
     werte = _plan_gc_werte(report, result.returncode)
     return result, report, werte
 

@@ -190,9 +190,12 @@ def modell_waehlen(original, pruef_art="go_nachpruefung", ausgeschlossen=(),
     Kontingent-Ausfall im selben Fall) ganz uebersprungen.
     `bevorzugte_cli_nicht` stellt freie Kandidaten dieser CLI zurueck, noch vor
     Kandidaten auf weich gesperrten Konten; None laesst die Reihenfolge unberuehrt.
-    Rangfolge: frei, frei auf gemiedener CLI, gebremst, gemerkt leer,
-    zuletzt im Lauf leer. `gebremste_konten` wirkt auch ohne schreibbaren Merker;
-    eine Leer-Sperre hat Vorrang. Gebremst bleibt letzter Ausweg, nie Ausschluss.
+    Rangfolge: regulaere Pruefer (frei, frei auf gemiedener CLI, gebremst),
+    dann DeepSeek/GLM als Ersatz, dann gemerkt leer, zuletzt im Lauf leer.
+    Auch innerhalb beider Leer-Gruppen stehen regulaere Pruefer vor Ersatz;
+    bei leerem PRUEFER_NUR_ERSATZ entfaellt dieser Nachrang.
+    `gebremste_konten` wirkt auch ohne schreibbaren Merker; eine Leer-Sperre
+    hat Vorrang. Gebremst ist kein Ausschluss.
     Alle Filter und die Rueckkehr-Zeit kommen aus `eskalation.waehle()`.
     Die Lauf-Rolle folgt der Pruef-Art (auch go_sichtung); das Ergebnis traegt
     Startnamen, Denkstufe und Wahlgrund fuer den Adapter.

@@ -187,9 +187,11 @@ def test_ablauf_und_neue_absage(welt):
     (G, GO_LIMIT_MIT_ZEIT, F, 5 * STUNDE + 29 * 60, 5 * STUNDE + 31 * 60),
     (A, BREMSE, F, 29 * 60, 31 * 60),
 ], ids=["opencode-go-limit", "opencode-go-anbieterzeit", "commandcode-bremse"])
-def test_andere_limits_und_bremse_bleiben_weich(welt, paar, text, nachbar,
+def test_andere_limits_und_bremse_bleiben_weich(welt, monkeypatch, paar, text, nachbar,
                                                 hinten_s, frei_s):
     """Beispiel 3: hinten, aber waehlbar, danach frei. Heute schon gruen (Absicherung)."""
+    # Limit-/Brems-Merker pruefen, nicht den temporaeren Familiennachrang (#6468).
+    monkeypatch.setattr(gc, "PRUEFER_NUR_ERSATZ", frozenset())
     pool: list[tuple[str, str]] = [paar, nachbar]
     # Gegenprobe: ohne Merker steht das Paar vorn, "hinten" ist also messbar.
     for weg, (paare, _, _) in wahlen(welt, pool).items():
