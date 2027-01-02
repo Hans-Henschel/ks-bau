@@ -38,3 +38,7 @@
 00:59:27 9412 > tests/test_verteiler.py::test_geheimnis_in_commit_nachricht_sperrt[committer]
 00:59:30 9412 < tests/test_verteiler.py::test_geheimnis_in_commit_nachricht_sperrt[committer]
 00:59:30 9412 > tests/test_verteiler.py::test_unverwandter_server_holt_keine_fremde_historie
+00:59:33 9412 < tests/test_verteiler.py::test_unverwandter_server_holt_keine_fremde_historie
+00:59:33 9412 > tests/test_verteiler.py::test_gleichzeitige_auftraege_holen_origin_ohne_stoerung
+00:59:36 9412 < tests/test_verteiler.py::test_gleichzeitige_auftraege_holen_origin_ohne_stoerung
+00:59:36 9412 > tests/test_verteiler.py::test_gleichzeitiges_packen_schreibt_nacheinander

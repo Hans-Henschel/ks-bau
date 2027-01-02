@@ -32,3 +32,5 @@
 00:59:24 6104 > tests/test_verteiler.py::test_git_ordner_in_den_ergebnissen[_runtime/fremd-True]
 00:59:31 6104 < tests/test_verteiler.py::test_git_ordner_in_den_ergebnissen[_runtime/fremd-True]
 00:59:31 6104 > tests/test_verteiler.py::test_vorhandene_ignorierte_datei_ist_kein_konflikt
+00:59:37 6104 < tests/test_verteiler.py::test_vorhandene_ignorierte_datei_ist_kein_konflikt
+00:59:37 6104 > tests/test_verteiler.py::test_halbes_uebernehmen_mit_loeschung[False]

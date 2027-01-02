@@ -34,3 +34,5 @@
 00:59:24 2892 > tests/test_verteiler.py::test_halbes_uebernehmen_ohne_auftrag_in_der_liste[netzfehler-vertreten]
 00:59:31 2892 < tests/test_verteiler.py::test_halbes_uebernehmen_ohne_auftrag_in_der_liste[netzfehler-vertreten]
 00:59:31 2892 > tests/test_verteiler.py::test_halbes_uebernehmen_ohne_auftrag_in_der_liste[netzfehler-uebernehmen]
+00:59:37 2892 < tests/test_verteiler.py::test_halbes_uebernehmen_ohne_auftrag_in_der_liste[netzfehler-uebernehmen]
+00:59:37 2892 > tests/test_verteiler.py::test_halbes_uebernehmen_ohne_eingerichtete_liste
