@@ -18,12 +18,15 @@ python "$env:KS_SYSTEM_ORT\Bau_System.fremd\ks-bau\_haupt\scripts\aufgaben_umste
 **Exit:** 0 fertig bzw. bereit · 1 abgebrochen, Hindernis, übersprungene Aufgabe (`--zurueck`) oder ein Dauerläufer,
 der mehrfach läuft bzw. sich nicht starten ließ.
 
-**Geändert wird nur der Skript-Pfad** in den Argumenten (absolut in die Kopie). Auslöser, Konto und
-Arbeitsordner bleiben: `set_phase_prom.py` fragt `gh` ohne Repo-Angabe und läse aus der Kopie als
-Arbeitsordner die Tickets des falschen Repos.
+**Geändert werden der Skript-Pfad** in den Argumenten (absolut in die Kopie) **und ein Arbeitsordner unter
+einem alten Ort** (nach einem Umzug der Grundkopien): vom Hauptordner zum jetzigen Hauptordner, von der
+Werkzeug-Kopie zur jetzigen Kopie, je mit Unterordner. Ein Arbeitsordner am jetzigen Ort oder außerhalb
+beider bleibt, Auslöser und Konto auch. Ein Arbeitsordner des Hauptordners zieht nie in die Kopie:
+`set_phase_prom.py` fragt `gh` ohne Repo-Angabe und läse dort die Tickets des falschen Repos.
 
 **Vor der ersten Änderung geprüft:** Ziel ist ein Werkzeug-Klon (`ist_werkzeug_klon()`), `KS_SYSTEM_ORT` ist
-Benutzer- oder Rechner-Variable, jedes Skript liegt in der Kopie, je Aufgabe ist die Aufgaben-Datei zum
+Benutzer- oder Rechner-Variable, jedes Skript liegt in der Kopie, jeder neue Arbeitsordner ist vorhanden,
+je Aufgabe ist die Aufgaben-Datei zum
 Schreiben zu öffnen (`%SystemRoot%\System32\Tasks\<Name>`; die `S4U`-Aufgaben darf das eigene Konto sonst nur
 lesen).
 
@@ -61,7 +64,8 @@ Befunde trotzdem behandelt, auch wenn er schon an einer Abfrage zu Beginn scheit
 der betroffene Dauerläufer wird wieder gestartet bzw. mit `schtasks /run`-Befehl gemeldet, die übrigen werden
 behandelt, dann steht `ABBRUCH` in der Ausgabe (Exit 1).
 
-**Spätere Änderungen:** Weicht eine Aufgabe außer in Skript-Pfad und Ein/Aus von der Sicherung ab, nennt `--zurueck`
+**Spätere Änderungen:** Weicht eine Aufgabe außer in Skript-Pfad, Ein/Aus und dem Arbeitsordner, den der
+Umsteller selbst aus der Sicherung macht, von der Sicherung ab, nennt `--zurueck`
 die Bereiche (Auslöser, Einstellungen, Konto, Aktion, Sonstiges) und legt die jetzige Fassung vorher als
 `<Aufgabe>_vor_rueckweg_<Zeit>_<Nr>.xml` in die Ablage (gelingt das nicht: Aufgabe übersprungen, Exit 1);
 `--pruefen` nennt die Abweichung ebenso.

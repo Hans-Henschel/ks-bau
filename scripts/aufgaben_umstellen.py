@@ -4,8 +4,8 @@
 Ohne Schalter oder mit `--pruefen`: Trockenlauf, aendert nichts. `--ausfuehren` stellt um,
 `--zurueck` spielt die gesicherten Aufgaben wieder ein (beides im Administrator-Fenster: die
 S4U-Aufgaben darf das eigene Konto sonst nur lesen). Geaendert werden der Skript-Pfad in den
-Argumenten und ein Arbeitsordner unter einem verlassenen Ort von Hauptordner oder Werkzeug-Kopie (er
-zieht auf die Kopie mit); Ausloeser und Konto bleiben. Alle Zugriffe nach aussen stehen in
+Argumenten und ein Arbeitsordner unter einem alten Ort (vom Hauptordner zum jetzigen Hauptordner, von der
+Werkzeug-Kopie zur jetzigen Kopie); Ausloeser und Konto bleiben. Alle Zugriffe nach aussen stehen in
 `Aussen` (Test-Naht). Exit 0 fertig bzw. bereit, 1 abgebrochen.
 """
 import argparse
@@ -64,6 +64,9 @@ class Aussen(hu.Aussen):
             raise UmstellFehler("Zustand der Aufgabe %s nicht lesbar" % name)
         return treffer.group(1) == "Running"
 
+    def ordner_da(self, pfad):
+        return os.path.isdir(pfad)
+
     def darf_aendern(self, name):
         """Oeffnet die Aufgaben-Datei zum Schreiben, ohne etwas zu schreiben."""
         pfad = os.path.join(os.environ["SystemRoot"], "System32", "Tasks", name)
@@ -98,21 +101,21 @@ def _start_von(xml):
     return _absolut(os.path.expandvars(treffer.group().strip('"')), ordner), rest
 
 
-def _grundkopie_orte():
+def _neuer_arbeitsordner(ordner, klon):
+    """Wohin ein Arbeitsordner unter einem alten Ort zieht: vom Hauptordner zum jetzigen Hauptordner (dort fragt
+    `gh` sein Repo ab), von der Werkzeug-Kopie nach `klon`. None: er bleibt."""
     try:
-        return wurzeln.grundkopie_orte()
+        haupt = wurzeln.systemorte().hauptordner
+        haupt_orte, kopie_orte = wurzeln.grundkopie_orte_je()
     except wurzeln.WurzelFehler as exc:
         raise UmstellFehler(str(exc)) from exc
-
-
-def _verlassene_orte(klon):
-    """Grundkopie-Orte, die weder der jetzige Hauptordner noch die Ziel-Kopie sind: ohne Umzug bleibt ein
-    Arbeitsordner im Hauptordner stehen."""
-    try:
-        genutzt = (str(klon), wurzeln.systemorte().hauptordner)
-    except wurzeln.WurzelFehler as exc:
-        raise UmstellFehler(str(exc)) from exc
-    return [o for o in _grundkopie_orte() if not any(hu._gleich(o, g) for g in genutzt)]
+    if _unter(ordner, (haupt, str(klon))) is not None:
+        return None
+    for orte, ziel in ((haupt_orte, haupt), (kopie_orte, klon)):
+        rest = _unter(ordner, orte)
+        if rest is not None:
+            return str(Path(ziel) / rest)
+    return None
 
 
 def _unter(ordner, orte):
@@ -123,6 +126,10 @@ def _unter(ordner, orte):
         if ntpath.normcase(pfad + "\\").startswith(ntpath.normcase(wurzel + "\\")):
             return pfad[len(wurzel) + 1:]
     return None
+
+
+def _arbeitsordner(baum):
+    return baum.find("{%s}Actions/{%s}Exec/{%s}WorkingDirectory" % (hu.NS, hu.NS, hu.NS))
 
 
 def _umgestellt(name, xml, klon):
@@ -136,13 +143,13 @@ def _umgestellt(name, xml, klon):
             raise UmstellFehler("unerwartetes Skript %s (erwartet %s)" % (datei, bisher))
         datei = kuenftig
     neu = str(Path(klon) / "scripts" / datei)
-    arbeit = baum.find("{%s}Actions/{%s}Exec/{%s}WorkingDirectory" % (hu.NS, hu.NS, hu.NS))
-    rest = None if arbeit is None else _unter(arbeit.text, _verlassene_orte(klon))
+    arbeit = _arbeitsordner(baum)
+    ordner = None if arbeit is None else _neuer_arbeitsordner(arbeit.text, klon)
     skript_passt = hu._gleich(alt, neu)
-    if skript_passt and rest is None:
+    if skript_passt and ordner is None:
         return None, neu
-    if rest is not None:
-        arbeit.text = str(Path(klon) / rest)
+    if ordner is not None:
+        arbeit.text = ordner
     if not skript_passt:
         ersatz = '"%s"' % neu if treffer.group().startswith('"') or " " in neu else neu
         feld = baum.find("{%s}Actions/{%s}Exec/{%s}Arguments" % (hu.NS, hu.NS, hu.NS))
@@ -179,20 +186,21 @@ BEREICHE = {"Triggers": "Ausloeser", "Settings": "Einstellungen", "Principals": 
             "Actions": "Aktion"}
 
 
-def _abweichungen(jetzt, gesichert, klon):
-    """Bereiche, in denen sich `jetzt` ausser Skript-Pfad, Ein/Aus und dem Wechsel des Arbeitsordners zwischen
-    den Grundkopie-Orten von `gesichert` unterscheidet."""
-    orte = (str(klon), *_grundkopie_orte())
+def _abweichungen(name, jetzt, gesichert, klon):
+    """Bereiche, in denen sich `jetzt` ausser Skript-Pfad und Ein/Aus von `gesichert` unterscheidet. Beim
+    Arbeitsordner zaehlt auch der Wert nicht, den der Umsteller aus der Sicherung macht."""
+    umgestellt = _umgestellt(name, gesichert, klon)[0] or gesichert
+    erlaubt = {feld.text for feld in map(_arbeitsordner, map(hu._baum, (gesichert, umgestellt)))
+               if feld is not None}
 
     def teile(xml):
         baum = hu._baum(xml)
         hu._setze_aktiv(baum, True)
         for feld in baum.iterfind(f"{{{hu.NS}}}Actions/{{{hu.NS}}}Exec/{{{hu.NS}}}Arguments"):
             feld.text = _SKRIPT.sub("SKRIPT", feld.text or "", count=1)
-        for feld in baum.iterfind(f"{{{hu.NS}}}Actions/{{{hu.NS}}}Exec/{{{hu.NS}}}WorkingDirectory"):
-            rest = _unter(feld.text, orte)
-            if rest is not None:
-                feld.text = "GRUNDKOPIE\\" + rest
+        arbeit = _arbeitsordner(baum)
+        if arbeit is not None and arbeit.text in erlaubt:
+            arbeit.text = "ARBEITSORDNER"
         ergebnis = {}
         for kind in baum:
             bereich = BEREICHE.get(kind.tag.rsplit("}", 1)[-1], "Sonstiges")
@@ -284,7 +292,7 @@ class Umstellung:
             if name not in vorhanden or not self._sicherung(name).exists():
                 continue
             try:
-                bereiche = _abweichungen(vorhanden[name],
+                bereiche = _abweichungen(name, vorhanden[name],
                                          self._sicherung(name).read_bytes().decode("utf-16"), self.klon)
             except ABBRUECHE as exc:
                 print(f"Hinweis: Sicherung von {name} nicht vergleichbar: {hu._grund(exc)}")
@@ -580,6 +588,9 @@ class Umstellung:
                 print("%s: %s -> %s" % (name, _start_von(vorhanden[name])[0], skript))
                 if not self.a.datei_da(skript):
                     gruende.append("%s: in der Kopie fehlt %s" % (name, skript))
+                ordner = hu._aktionen(hu._baum(neu))[0][2]
+                if ordner != hu._aktionen(hu._baum(vorhanden[name]))[0][2] and not self.a.ordner_da(ordner):
+                    gruende.append("%s: der Arbeitsordner fehlt: %s" % (name, ordner))
                 plan.append((name, vorhanden[name], neu))
             except ABBRUECHE as exc:
                 gruende.append("%s: %s" % (name, hu._grund(exc)))
@@ -697,7 +708,7 @@ class Umstellung:
                     uebersprungen.append("%s: das alte Skript fehlt: %s" % (name, skript))
                     continue
                 try:  # spaetere Aenderungen gingen sonst beim Zurueckschreiben verloren
-                    bereiche = _abweichungen(jetzt, gesichert_xml, self.klon)
+                    bereiche = _abweichungen(name, jetzt, gesichert_xml, self.klon)
                     if bereiche:
                         pfad = self._jetzt_sichern(name, jetzt)
                         print(f"ACHTUNG: {name} weicht von der Sicherung ab ({', '.join(bereiche)}); "

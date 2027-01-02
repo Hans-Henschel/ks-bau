@@ -130,7 +130,14 @@ def test_wecker_ziehen_von_alter_zu_neuer_kopie(welt, monkeypatch):
     assert ende == wau.EXIT_ABWEICHUNG, text
     for eintrag, ort in (("KS-Worker-a", alt_kopie), ("KS-Worker-b", alt_haupt)):
         assert any(z.startswith(eintrag) and "%s/docs/worker/x.md" % ort.as_posix() in z for z in aus), text
-    assert not any(z.startswith("KS-Worker-c") and "gibt es nicht" in z for z in aus), text
+    # Die Art der Meldung kommt aus der Zeile des Weckers auf dem verlassenen Ort, nicht aus ihrem Wortlaut.
+    def teile(wecker_name, ort):
+        pfad = "%s/docs/worker/x.md" % ort.as_posix()
+        return [t for t in (z.split(" · ") for z in aus)
+                if len(t) == 3 and t[0] == wecker_name and t[2].startswith(pfad)]
+
+    art = teile("KS-Worker-a", alt_kopie)[0][1]
+    assert not any(z.startswith("KS-Worker-c · %s · " % art) for z in aus), text
 
 
 # Rueckverfolgung: Plan B'8, P-B'8-6 Teil 2 Punkt 4 | "Stellen mit fest eingetragenem Pfad der Werkzeug-Kopie"
@@ -182,7 +189,7 @@ def test_aufgaben_nehmen_den_arbeitsordner_mit(welt, capsys):
         return hu._aktionen(hu._baum(aufgaben.aufgaben[name]))[0][2]
 
     assert au.main(["--ausfuehren"], aussen=aufgaben, klon=kopie) == 0, capsys.readouterr().out
-    assert arbeitsordner("KS-Modell-Hinweise") == str(kopie)
+    assert arbeitsordner("KS-Modell-Hinweise") == str(welt.ort / NEU[0])
     assert arbeitsordner("KS_set_phase") == str(kopie / "scripts")
     assert arbeitsordner("KS_wartezeit") == str(fremd)
     capsys.readouterr()
@@ -192,3 +199,103 @@ def test_aufgaben_nehmen_den_arbeitsordner_mit(welt, capsys):
     assert "weicht von der Sicherung ab" not in aus, aus
     for name in ("KS-Modell-Hinweise", "KS_set_phase"):
         assert hu._aktionen(hu._baum(aufgaben.aufgaben[name])) == hu._aktionen(hu._baum(vorher[name])), aus
+
+
+def aufgaben_welt(welt, **arbeitsordner):
+    """(Werkzeug-Kopie am neuen Ort, nachgestellter Aufgabenplaner) mit den genannten Arbeitsordnern."""
+    kopie = klon(welt.ort, NEU[1])
+    for name in ta.NAMEN_IN_KOPIE:
+        (ordner(kopie, "scripts") / name).write_text("", encoding="utf-8")
+    aufgaben = ta.Welt()
+    aufgaben.aufgaben = {
+        name: ta.aufgabe(ta.ARGUMENTE[name]).replace("<WorkingDirectory>%s<" % ta.HAUPT,
+                                                     "<WorkingDirectory>%s<" % pfad)
+        for name, pfad in arbeitsordner.items()}
+    return kopie, aufgaben
+
+
+def steht_in(aufgaben, name):
+    return hu._aktionen(hu._baum(aufgaben.aufgaben[name]))[0][2]
+
+
+# Rueckverfolgung: Plan B'8, P-B'8-6 Teil 2 Punkt 4 | "Stellen mit fest eingetragenem Pfad der Werkzeug-Kopie"
+def test_arbeitsordner_im_hauptordner_bleibt_beim_hauptordner(welt, capsys):
+    alt_haupt, neu_haupt = welt.ort / ALT[0], klon(welt.ort, NEU[0])
+    kopie, aufgaben = aufgaben_welt(welt, KS_set_phase=alt_haupt, KS_wartezeit=alt_haupt / "teil")
+    vorher = dict(aufgaben.aufgaben)
+    # Den Unterordner gibt es am jetzigen Hauptordner nicht: Hindernis, keine Aufgabe wird geaendert.
+    assert au.main(["--ausfuehren"], aussen=aufgaben, klon=kopie) == 1
+    assert str(neu_haupt / "teil") in capsys.readouterr().out
+    assert aufgaben.aufgaben == vorher
+    ordner(neu_haupt, "teil")
+    assert au.main(["--ausfuehren"], aussen=aufgaben, klon=kopie) == 0, capsys.readouterr().out
+    assert steht_in(aufgaben, "KS_set_phase") == str(neu_haupt)
+    assert steht_in(aufgaben, "KS_wartezeit") == str(neu_haupt / "teil")
+
+
+# Rueckverfolgung: Plan B'8, P-B'8-6 Teil 2 Punkt 4 | "Stellen mit fest eingetragenem Pfad der Werkzeug-Kopie"
+def test_rueckweg_sichert_spaetere_handaenderung(welt, capsys):
+    alt_haupt = klon(welt.ort, ALT[0])
+    kopie, aufgaben = aufgaben_welt(welt, KS_set_phase=alt_haupt)
+    assert au.main(["--ausfuehren"], aussen=aufgaben, klon=kopie) == 0, capsys.readouterr().out
+    assert steht_in(aufgaben, "KS_set_phase") == str(alt_haupt)      # ohne Umzug bleibt er
+    # Von Hand auf einen anderen Grundkopie-Ort gestellt: das war nicht der Umsteller.
+    von_hand = str(welt.ort / NEU[0])
+    aufgaben.aufgaben["KS_set_phase"] = aufgaben.aufgaben["KS_set_phase"].replace(
+        "<WorkingDirectory>%s<" % alt_haupt, "<WorkingDirectory>%s<" % von_hand)
+    assert steht_in(aufgaben, "KS_set_phase") == von_hand
+    capsys.readouterr()
+    assert au.main(["--zurueck"], aussen=aufgaben, klon=kopie) == 0
+    aus = capsys.readouterr().out
+    ablage = Path(ablage_zustand.ordner()) / au.SICHERUNG_ORDNER
+    gesichert = list(ablage.glob("KS_set_phase_vor_rueckweg_*.xml"))
+    assert len(gesichert) == 1 and von_hand in gesichert[0].read_bytes().decode("utf-16"), aus
+    assert gesichert[0].name in aus and steht_in(aufgaben, "KS_set_phase") == str(alt_haupt), aus
+
+
+# Rueckverfolgung: Plan B'8, P-B'8-6 Teil 2 Punkt 4 | "Stellen mit fest eingetragenem Pfad der Werkzeug-Kopie"
+def test_ohne_ortsvariable_keine_falschen_rechte(welt, monkeypatch):
+    rechner_werte()
+    haupt, kopie = klon(welt.ort, ALT[0]), klon(welt.ort, ALT[1])
+    monkeypatch.setattr(w, "_origin_adresse", lambda pfad, *a: (0, "https://example.invalid/t/ks-bau.git"))
+    monkeypatch.delenv("KS_SYSTEM_ORT")
+    # Gefundener Hauptordner ist der Hauptordner: ohne Variable wie bisher.
+    monkeypatch.setattr(w, "_BAU_SYSTEM_MAIN_ROOT", haupt.as_posix())
+    assert ww.einsetzen("@@{BOT_HAUPT_ORDNER}|@@{BOT_KOPIE_ORDNER}", "probe.md") == "|".join(ALT)
+    # Der Aufruf kommt aus der Werkzeug-Kopie: die Regel hielte sie selbst fuer den Hauptordner.
+    monkeypatch.setattr(w, "_BAU_SYSTEM_MAIN_ROOT", kopie.as_posix())
+    for name in ("BOT_HAUPT_ORDNER", "BOT_KOPIE_ORDNER"):
+        with pytest.raises(ww.WorkerFehler):
+            ww.einsetzen("@@{%s}" % name, "probe.md")
+    with pytest.raises(ww.WorkerFehler):
+        fertig("docs/worker/bots/ks-waechter.settings.json")
+
+
+# Rueckverfolgung: Plan B'8, P-B'8-6 Teil 2 Punkt 4 | "Stellen mit fest eingetragenem Pfad der Werkzeug-Kopie"
+def test_rueckweg_der_wecker_prueft_die_skripte(welt, monkeypatch):
+    alt_haupt = skripte(klon(welt.ort, ALT[0]))
+    alt_kopie = skripte(klon(welt.ort, ALT[1]))
+    monkeypatch.setattr(w, "_origin_adresse", lambda pfad, *a: (0, "https://example.invalid/t/ks-bau.git"))
+    monkeypatch.setattr(wau, "_HERE", alt_kopie / "scripts")
+    orca = Orca([wecker(alt_haupt.as_posix(), "KS-Worker-a", 1)])
+    aus = []
+    wau.umstellen(ausfuehren=True, orca=orca, ausgabe=aus.append)
+    assert len(orca.edits()) == 1, aus
+    sicherung = Path(ablage_zustand.pfad(wau.SICHERUNG_ORDNER)) / "id-1.json"
+    gesichert = sicherung.read_bytes()
+    # Der Hauptordner zieht um: die Sicherung nennt Skripte, die es dort nicht mehr gibt.
+    neu_haupt = welt.ort / NEU[0]
+    neu_haupt.parent.mkdir()
+    alt_haupt.rename(neu_haupt)
+    for nur in (None, "a"):
+        aus = []
+        ende = wau.umstellen(ausfuehren=True, zurueck=True, nur=nur, orca=orca, ausgabe=aus.append)
+        assert ende == wau.EXIT_ABWEICHUNG, aus
+        assert any(z.startswith("KS-Worker-a") and "%s/scripts/worker_start.py" % alt_haupt.as_posix() in z
+                   for z in aus), aus
+        assert len(orca.edits()) == 1 and sicherung.read_bytes() == gesichert, aus
+    # Stehen die Skripte wieder, geht der Rueckweg mit derselben Sicherung.
+    neu_haupt.rename(alt_haupt)
+    aus = []
+    assert wau.umstellen(ausfuehren=True, zurueck=True, orca=orca, ausgabe=aus.append) == wau.EXIT_OK, aus
+    assert len(orca.edits()) == 2 and alt_haupt.as_posix() + "/scripts/" in orca.stand[0]["prompt"], aus

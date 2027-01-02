@@ -1096,6 +1096,15 @@ def umstellen(*, ausfuehren=False, nur=None, zurueck=False, orca=orca_lauf, ausg
                 if nur is not None:
                     ausgabe("%s · keine Sicherung, nichts zurückzusetzen" % name)
                 continue
+            # Ein Rueckweg auf Skripte, die es nicht (mehr) gibt, liefe bei jedem Wecken ins Leere.
+            texte = {f: gesichert[f] for f in ("prompt", "precheck")}
+            weg = ["%s/%s" % (q.replace("\\", "/"), s)
+                   for q in (*quellen, ziel) for s in _fehlende_skripte(texte, q)[0]]
+            if weg:
+                ausgabe("%s · ausgelassen · die Sicherung nennt Skripte, die es nicht gibt: %s"
+                        % (name, ", ".join(dict.fromkeys(weg))))
+                offen = True
+                continue
             if not _abweichungen(alt, gesichert):
                 am_ziel.append(w)
                 continue
