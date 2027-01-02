@@ -74,3 +74,5 @@
 01:02:30 5548 > tests/test_verteiler.py::test_worker_orte_gelangen_nicht_zum_modell
 01:02:39 5548 < tests/test_verteiler.py::test_worker_orte_gelangen_nicht_zum_modell
 01:02:39 5548 > tests/test_verteiler.py::test_fremder_ergebnis_ref_endet_statt_endlos
+01:02:46 5548 < tests/test_verteiler.py::test_fremder_ergebnis_ref_endet_statt_endlos
+01:02:46 5548 > tests/test_verteiler.py::test_commit_pruefung_mit_vielen_refs
