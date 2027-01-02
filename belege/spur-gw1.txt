@@ -716,3 +716,7 @@
 00:58:36 7988 > tests/test_verteiler.py::test_grosse_ergebnisse_reisen_als_dateien[datei]
 00:58:41 7988 < tests/test_verteiler.py::test_grosse_ergebnisse_reisen_als_dateien[datei]
 00:58:41 7988 > tests/test_verteiler.py::test_grosse_ergebnisse_reisen_als_dateien[ueber_100_mib]
+00:58:45 7988 < tests/test_verteiler.py::test_grosse_ergebnisse_reisen_als_dateien[ueber_100_mib]
+00:58:45 7988 > tests/test_verteiler.py::test_fehlermeldung_nennt_datei_und_schritt[symlink]
+00:58:47 7988 < tests/test_verteiler.py::test_fehlermeldung_nennt_datei_und_schritt[symlink]
+00:58:47 7988 > tests/test_verteiler.py::test_fehlermeldung_nennt_datei_und_schritt[git]
