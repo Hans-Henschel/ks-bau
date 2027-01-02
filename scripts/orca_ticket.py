@@ -383,7 +383,8 @@ def _pfad_steht(pfad):
 
 
 def _pfad_belegt_weg(pfad):
-    """Nur fuer die Fehlerbehandlung nach dem Schliessen: unlesbar ist kein Beleg fuer eine Raeum-Wirkung."""
+    """True nur, wenn der Pfad belegt fehlt: unlesbar ist kein Beleg, weder fuer eine Raeum-Wirkung noch zum
+    Ausblenden eines Orca-Eintrags."""
     try:
         return not wurzeln.pfad_steht(pfad)
     except wurzeln.WurzelFehler:
@@ -425,9 +426,9 @@ def ort_falsch(ordner, nr, altes_dach, soll_neu):
     return norm(ordner) not in {norm(p) for p in erlaubt}
 
 
-def orca_repos(naht):
+def orca_repos(naht, selektor=(), zeit=None):
     """Repo-Liste an der Orca-Grenze vollstaendig pruefen, bevor ein Verbraucher sie nutzt."""
-    daten = naht.orca("repo", "list")
+    daten = naht.orca("repo", "list", *selektor, **({} if zeit is None else {"zeit": zeit}))
     repos = daten.get("repos") if isinstance(daten, dict) else daten
     if not isinstance(repos, list):
         raise Abbruch("Orca-Repo-Liste unlesbar: repos ist keine Liste")
@@ -1200,7 +1201,7 @@ class Naht:
             if not isinstance(scope, dict) or not isinstance(scope.get("omittedHostIds", []), list):
                 raise Abbruch("orca terminal list: hostScope.omittedHostIds unlesbar")
             if scope.get("omittedHostIds"):
-                lokal = (lokal_belegt(self.orca("worktree", "list"), ordner=ordner)
+                lokal = (lokal_belegt(orca_liste_lokal(self), ordner=ordner)
                          if lokaler_beleg is None else bool(lokaler_beleg))
                 if not lokal:
                     raise Abbruch("orca terminal list: Hosts ausgelassen (hostScope.omittedHostIds nicht leer) "
@@ -1796,7 +1797,7 @@ def werkstueck_rest_pruefen(naht, ziel, p, eintrag, steuer_common, fund_rolle="w
         if erwartet_repo is None or eintrag.get("repoId") != erwartet_repo:
             raise Abbruch(f"Rest-Ordner {p}: Orca-Eintrag {eintrag.get('repoId')!r} passt nicht "
                           f"zur Grundkopie-Repo {erwartet_repo!r}; nichts geraeumt")
-        steuer = eintrag_finden(naht.orca("worktree", "list")["worktrees"], ziel.pfad)
+        steuer = eintrag_finden(orca_liste_lokal(naht)["worktrees"], ziel.pfad)
         if eintrag.get("hostId") != "local":
             raise Abbruch(f"Rest-Ordner {p}: Orca-Eintrag nicht nachweislich lokal; nichts geraeumt")
         if (steuer is None or eintrag.get("parentWorktreeId") != steuer.get("id")
@@ -3432,8 +3433,129 @@ def orca_listen_zahlen(daten):
         return " (unbekannt von unbekannt Ordnern geliefert)"
 
 
+# --- Doppelte Eintraege eines umgezogenen Projekts (W-KSBAU-6 B'8.2b) ------------------------------
+# Nach `repo add <neu>` und `repo hide <alt>` fuehrt `orca worktree list` jeden Baum doppelt: unter dem neuen
+# und unter dem ausgeblendeten alten Repo (gemessen 2027-01-01, Orca 1.4.328); ein Entfernen-Befehl fehlt.
+def _eintrag_repo(eintrag):
+    """Repo eines Eintrags (`repoId`, sonst der Vorspann der Id `<repoId>::<pfad>`); None ohne solche Id."""
+    kennung = eintrag.get("id")
+    if not isinstance(kennung, str) or "::" not in kennung:
+        return None
+    repo = eintrag.get("repoId")
+    return repo if isinstance(repo, str) and repo else kennung.partition("::")[0]
+
+
+def _zwei_repos(eintraege):
+    """Nur dann kann ein umgezogenes Projekt beteiligt sein."""
+    return len({_eintrag_repo(e) for e in eintraege} - {None}) > 1
+
+
+def _eintrag_pfad(eintrag):
+    pfad = eintrag.get("path") if isinstance(eintrag, dict) else None
+    return norm(pfad) if isinstance(pfad, str) else None
+
+
+def _pfad_und_zweig(eintrag):
+    """(Pfad, Zweig); None an der Stelle, die der Eintrag nicht nennt."""
+    zweig = eintrag.get("branch")
+    return _eintrag_pfad(eintrag), zweig if isinstance(zweig, str) and zweig else None
+
+
+def _ohne_eintraege(eintraege, fallen):
+    """`eintraege` ohne `fallen`; deren Ids fallen auch aus `childWorktreeIds` der bleibenden (an einer Kopie),
+    sonst geht die Eltern-Kette in `werkstuecke_finden` nicht auf. `parentWorktreeId` bleibt, wie Orca ihn
+    nennt: ein Verweis auf eine weggefallene Id gilt weiter als fremd und haelt die Aufrufer an."""
+    weg = {id(e) for e in fallen}
+    ids = [e["id"] for e in fallen]
+    erg = []
+    for e in eintraege:
+        if id(e) in weg:
+            continue
+        kinder = e.get("childWorktreeIds") if isinstance(e, dict) else None
+        if isinstance(kinder, list) and any(k in ids for k in kinder):
+            e = {**e, "childWorktreeIds": [k for k in kinder if k not in ids]}
+        erg.append(e)
+    return erg
+
+
+def _repos_oder_keine(naht, selektor=(), zeit=None):
+    """{Repo-Id: Repo}. None bei unlesbarer Repo-Liste: dann bleibt alles stehen und die Aufrufer brechen ab."""
+    try:
+        return {r["id"]: r for r in orca_repos(naht, selektor, zeit)}
+    except Abbruch as exc:
+        print(f"Hinweis: Orca-Repo-Liste unlesbar, alle Eintraege bleiben stehen: {exc}", file=sys.stderr)
+        return None
+
+
+def _ordner_belegt_weg(eintrag):
+    pfad = eintrag.get("path")
+    return isinstance(pfad, str) and bool(pfad) and _pfad_belegt_weg(pfad)
+
+
+def _ohne_umgezogene_lokal(naht, eintraege, nur_doppelte=False):
+    """Dieser Rechner: ein Eintrag eines ausgeblendeten Repos, dessen Klon nicht mehr steht, faellt weg, wenn
+    ein bleibender Eintrag denselben Pfad und denselben Zweig nennt oder sein Ordner belegt fehlt. Fuehrt nur
+    das alte Repo einen vorhandenen Ordner oder dessen Zweig, bleibt er sichtbar. `orca repo list` wird nur bei doppeltem Pfad oder einem Eintrag
+    ohne Ordner gefragt, letzteres nur, wenn die Liste zwei Repos fuehrt: das neue Projekt steht nach
+    `repo add` immer mit seiner Grundkopie darin. `nur_doppelte` (`verschieben`, `umstellen`, `zurueck`):
+    nur der doppelte Pfad loest die Frage aus; ein fehlender Ordner haelt dort weiter auf."""
+    lokale = [e for e in eintraege if isinstance(e, dict) and e.get("hostId") == "local"]
+    pfade = [p for p in map(_eintrag_pfad, lokale) if p is not None]
+    if len(pfade) == len(set(pfade)) and (nur_doppelte or not (
+            _zwei_repos(lokale)
+            and any(_eintrag_repo(e) is not None and _ordner_belegt_weg(e) for e in lokale))):
+        return eintraege
+    repos = _repos_oder_keine(naht)
+    if repos is None:
+        return eintraege
+    weg = {k for k, r in repos.items()
+           if r.get("hiddenAt") and _pfad_belegt_weg(os.path.join(r["path"], ".git"))}
+    bleibend = {s for s in (_pfad_und_zweig(e) for e in lokale if _eintrag_repo(e) not in weg) if None not in s}
+    fallen = [e for e in lokale
+              if _eintrag_repo(e) in weg and (_pfad_und_zweig(e) in bleibend or _ordner_belegt_weg(e))]
+    return _ohne_eintraege(eintraege, fallen)
+
+
+def orca_liste_lokal(naht, nur_doppelte=False):
+    """`orca worktree list` dieses Rechners ohne die Rest-Eintraege eines umgezogenen Projekts, fuer jeden
+    Leser, der ueber Pfad oder Ticket-Nummer sucht. Die Pruefungen bleiben beim Aufrufer: eine gekuerzte oder
+    unlesbare Antwort geht unveraendert zurueck."""
+    daten = naht.orca("worktree", "list")
+    if (isinstance(daten, dict) and daten.get("truncated") is False
+            and isinstance(daten.get("worktrees"), list)):
+        daten = {**daten, "worktrees": _ohne_umgezogene_lokal(naht, daten["worktrees"], nur_doppelte)}
+    return daten
+
+
+def _ohne_umgezogene_fern(naht, eintraege, selektor, zeit=None):
+    """Anderer Rechner (Platte nicht pruefbar): ein Eintrag faellt nur weg, wenn sein Repo ausgeblendet ist und
+    ein sichtbares Repo mit derselben `canonicalKey` denselben Pfad und Zweig fuehrt. Ohne Doppelung zweier
+    Repos, oder wenn jede ein erlaubter Arbeitsbereich ist, kein zusaetzlicher Aufruf. `zeit`: Zeitgrenze der
+    Liste, zu der dieser Aufruf gehoert."""
+    gruppen = {}
+    for e in eintraege:
+        if _eintrag_pfad(e) is not None:
+            gruppen.setdefault(_eintrag_pfad(e), []).append(e)
+    if all(not _zwei_repos(g) or _arbeitsbereich_doppel_erlaubt(g) for g in gruppen.values()):
+        return eintraege
+    repos = _repos_oder_keine(naht, selektor, zeit)
+    if repos is None:
+        return eintraege
+
+    def kennung(e):
+        return (repos.get(_eintrag_repo(e), {}).get("gitRemoteIdentity") or {}).get("canonicalKey")
+
+    def versteckt(e):
+        return bool(repos.get(_eintrag_repo(e), {}).get("hiddenAt"))
+
+    sichtbar = {(*_pfad_und_zweig(e), kennung(e)) for e in eintraege
+                if _eintrag_repo(e) in repos and not versteckt(e) and kennung(e) and None not in _pfad_und_zweig(e)}
+    return _ohne_eintraege(eintraege, [e for e in eintraege
+                                       if versteckt(e) and (*_pfad_und_zweig(e), kennung(e)) in sichtbar])
+
+
 def orca_liste(naht, bei_luecke="Orca-Liste unvollstaendig; keine Loeschung auf unvollstaendiger Grundlage",
-               *, lokaler_pfad=None, lokale_id=None, beleg=False):
+               *, lokaler_pfad=None, lokale_id=None, beleg=False, nur_doppelte=False):
     """Vollstaendige Orca-Worktree-Antwort samt Metadaten, nach dem Vollstaendigkeits-Guard
     (`orca_eintraege` gibt nur die Eintraege weiter). Eine gekuerzte Liste (`truncated`) ist
     je Zweck ein eigener Abbruch (Einwand 4: Loeschen und Start haben verschiedene
@@ -3445,7 +3567,10 @@ def orca_liste(naht, bei_luecke="Orca-Liste unvollstaendig; keine Loeschung auf 
     nur fuer die Nachpruefung nach dem Raeumen (Ordner dann geloescht, dort nicht mehr
     pruefbar), nie als Ersatz fuer eine eigene Pruefung vor einer Wirkung. Ein gescheiterter
     Orca-Aufruf kommt als `OrcaAusfall` von der Naht."""
-    daten = naht.orca("worktree", "list")
+    # Gefiltert vor dem Beleg (`lokal_belegt` verlangt genau einen Eintrag je Ordner). Wer nach der Id
+    # sucht (`lokale_id`), liest ungefiltert: die Sitzung kann unter der alten Repo-Id gefuehrt sein.
+    daten = (naht.orca("worktree", "list") if lokale_id is not None
+             else orca_liste_lokal(naht, nur_doppelte))
     if daten["truncated"] or (daten["hostScope"]["omittedHostIds"]
                               and not (beleg or lokal_belegt(daten, ordner=lokaler_pfad,
                                                              worktree_id=lokale_id))):
@@ -3458,10 +3583,10 @@ def orca_liste(naht, bei_luecke="Orca-Liste unvollstaendig; keine Loeschung auf 
 
 
 def orca_eintraege(naht, bei_luecke="Orca-Liste unvollstaendig; keine Loeschung auf unvollstaendiger Grundlage",
-                   *, lokaler_pfad=None, lokale_id=None, beleg=False):
+                   *, lokaler_pfad=None, lokale_id=None, beleg=False, nur_doppelte=False):
     """Nur die Worktree-Eintraege der vollstaendigen Liste (`orca_liste`)."""
     return orca_liste(naht, bei_luecke, lokaler_pfad=lokaler_pfad, lokale_id=lokale_id,
-                      beleg=beleg)["worktrees"]
+                      beleg=beleg, nur_doppelte=nur_doppelte)["worktrees"]
 
 
 def orca_fehler_code(text):
@@ -3600,7 +3725,8 @@ def start_agenten(naht, daten, folge, *, ordner=None, sitzung=None, lokaler_bele
                            and a.get("orcaSessionId") == sitzung]
                 if len(starter) == 1:
                     wt_id = starter[0].get("worktreeId")
-            lokal = lokal_belegt(naht.orca("worktree", "list"), ordner=ordner, worktree_id=wt_id)
+            liste = orca_liste_lokal(naht) if wt_id is None else naht.orca("worktree", "list")
+            lokal = lokal_belegt(liste, ordner=ordner, worktree_id=wt_id)
     return agenten_aus(daten, folge, lokal=lokal)
 
 
@@ -4724,7 +4850,7 @@ def _verwerfen_seiten(naht, nr, ziel):
     from ticket_sitzung import PAPIER_PROJEKT, WERKZEUG_PROJEKT
     papier, code = _ruhe_seiten(naht, nr, ziel)
     seiten = [papier, code]
-    daten = naht.orca("worktree", "list")
+    daten = orca_liste_lokal(naht)
     if daten["truncated"] is not False or not isinstance(daten["hostScope"]["omittedHostIds"], list):
         raise Abbruch("Orca-Liste unvollstaendig; nichts geaendert")
     import ticket_sitzung
@@ -5385,7 +5511,7 @@ def _verworfen_ohne_ordner_markiert(naht, nr, wort, *, ziel=None, handgriffe=Non
         return verwerfen_ks_bau(naht, nr, wort, ziel, handgriffe=handgriffe,
                                 ordnerlos_erlaubt=ordnerlos_erlaubt)
     naht.git("fetch", "origin")
-    daten = naht.orca("worktree", "list")
+    daten = orca_liste_lokal(naht)
     if (daten["truncated"] is not False
             or not isinstance(daten["hostScope"]["omittedHostIds"], list)):
         raise Abbruch("Orca-Liste unvollstaendig; nichts geaendert")
@@ -6219,7 +6345,7 @@ def ruhen_ohne_ordner(naht, nr, wort, ziel=None, *, ordnerlos_erlaubt=False):
     while True:       # P3-P6; wurde in P6 gewartet, alles neu lesen (Plan Z.348/Z.351, #4649 R9-2)
         lage = _ruhe_ticket(naht, nr)                                               # P3
         naht.git("fetch", "origin")
-        daten = naht.orca("worktree", "list")
+        daten = orca_liste_lokal(naht)
         if (daten["truncated"] is not False
                 or not isinstance(daten["hostScope"]["omittedHostIds"], list)):
             raise Abbruch("Orca-Liste unvollstaendig; nichts geändert")
@@ -6518,10 +6644,10 @@ def ruhen_ks_bau(naht, nr, wort, ziel=None, *, ordnerlos_erlaubt=False, fern_ort
                     if lokal_offen or not any(paare <= m and any(p.startswith(code.praefix) for p in m) for m in marken):
                         raise Abbruch(f"Teilzustand nicht belegt: der {s.art}-Ordner fehlt, aber sein Zweig steht nicht auf "
                                       "origin oder der Ruhe-Vermerk trägt nicht die Paare beider Repos; nichts geräumt")
-        daten = naht.orca("worktree", "list")
+        daten = orca_liste_lokal(naht)
         if daten["truncated"] is not False or not isinstance(daten["hostScope"]["omittedHostIds"], list):
             raise Abbruch("Orca-Liste unvollstaendig; nichts geändert")
-        reste = [e for e in daten["worktrees"] if e["branch"] is not None and e.get("hostId", "local") == "local"
+        reste =[e for e in daten["worktrees"] if e["branch"] is not None and e.get("hostId", "local") == "local"
                  and re.fullmatch(rf"refs/heads/ticket/{re.escape(nr)}-.+", e["branch"])
                  and isinstance(e["path"], str) and e["path"] and not os.path.lexists(e["path"])]
         rest_pfade = [e["path"] for e in reste]
@@ -8403,7 +8529,7 @@ def _ohne_ordner_beenden_markiert(naht, nr, wort, lesend, ort=None, verworfen=Fa
             raise Abbruch("--verworfen braucht --hans-wort und einen wirkenden Lauf")
         return _verworfen_ohne_ordner(naht, nr, wort, handgriffe=handgriffe,
                                       ordnerlos_erlaubt=ordnerlos_erlaubt)
-    daten = naht.orca("worktree", "list")
+    daten = orca_liste_lokal(naht)
     if (not isinstance(daten, dict) or daten.get("truncated") is not False
             or not isinstance(daten.get("hostScope"), dict)
             or not isinstance(daten["hostScope"].get("omittedHostIds"), list)
@@ -9621,7 +9747,7 @@ def lage_eintraege(naht, bei_luecke, *, spiegel_hinweis=True):
     brechen laut ab. Kopien muessen die Herkunft ausdruecklich uebernehmen. Die Zuordnung nutzt
     Objekt-Identitaet, nicht Orcas perspektivabhaengige `hostId` oder Worktree-Id.
     Loesch-/Startpfade nutzen weiter `orca_liste` unveraendert."""
-    daten = naht.orca("worktree", "list")
+    daten = orca_liste_lokal(naht)
     if daten["truncated"]:
         raise Abbruch(bei_luecke + orca_listen_zahlen(daten))
     omitted = daten["hostScope"]["omittedHostIds"]
@@ -9675,6 +9801,7 @@ def lage_eintraege(naht, bei_luecke, *, spiegel_hinweis=True):
             print(f"Hinweis: Host {host} ({text}) fuehrt ausgelassene Hosts "
                   f"{', '.join(str(h) for h in spiegel)}; als Spiegel-Sicht hingenommen",
                   file=sys.stderr)
+        fremd = {**fremd, "worktrees": _ohne_umgezogene_fern(naht, fremd["worktrees"], sel)}
         pfade = {}
         for e in fremd["worktrees"]:
             pfad = norm(e["path"]) if isinstance(e, dict) and isinstance(e.get("path"), str) else None
@@ -9726,6 +9853,8 @@ class _MarkenListen:
         try:
             return self.naht.orca(*args, zeit=MARKEN_FREMD_ZEIT_S)
         except OrcaAusfall:
+            if args[0] == "repo":
+                raise           # nur der Zusatz-Aufruf zum Filtern: der Rechner hat seine Liste geliefert
             self.neu_ausgefallen.add(umgebung)
             self.ausfaelle[umgebung] = jetzt
             ablage_zustand.aendere(MARKEN_AUSFALL_DATEI,
@@ -10706,6 +10835,8 @@ def fern_lauf(naht, umgebung, nr, funktionen, aufruf, ort, *, befehl="ende", nur
                 or not isinstance(daten["hostScope"].get("omittedHostIds"), list)
                 or not isinstance(daten.get("worktrees"), list)):
             raise Abbruch(f"{ort}-Worktree-Liste unvollstaendig; nichts geschlossen oder geraeumt")
+        daten = {**daten, "worktrees": _ohne_umgezogene_fern(naht, daten["worktrees"],
+                                                            ("--environment", umgebung))}
         klon, repo = fern_code_klon(naht, umgebung, nr, daten["worktrees"], repo=repo)
     except Abbruch as exc:
         raise Abbruch(f"{exc}\nErsatz: am {ort} Orca-Verbindung und Repo-Anmeldung pruefen; "
@@ -10987,7 +11118,8 @@ def fern_teilzustand(naht, umgebung, nr, vorher, fernzustand=None, *, repo="kalt
                 or not isinstance(daten["hostScope"].get("omittedHostIds"), list)
                 or not isinstance(daten.get("worktrees"), list)):
             raise ValueError("Worktree-Liste unvollstaendig (truncated/hostScope/worktrees)")
-        liste = daten["worktrees"]
+        # Wie `vorher` in `fern_lauf` gefiltert.
+        liste = _ohne_umgezogene_fern(naht, daten["worktrees"], ("--environment", umgebung))
         jetzt = {(norm(e["path"]), e["branch"]) for e in liste
                  if isinstance(e, dict) and isinstance(e.get("path"), str)
                  and isinstance(e.get("branch"), str) and muster.fullmatch(e["branch"])}
@@ -11293,6 +11425,7 @@ class TicketOrdnerSuche:
     def __init__(self, naht):
         self.naht = naht
         self.listen = {}
+        self.ungefiltert = {}     # dieselben Listen samt alter Eintraege, fuer die Suche nach der Id
         self.klone = {}
         self.nicht_einsehbar = []
         self.sichtgrenzen = []  # Hosts ohne Selektor sind grundsaetzlich nicht abfragbar.
@@ -11314,6 +11447,10 @@ class TicketOrdnerSuche:
             for e in daten["worktrees"]:
                 if not isinstance(e, dict) or not all(isinstance(e[k], str) for k in ("path", "id")):
                     raise ValueError("Worktree-Eintrag unlesbar")
+            self.ungefiltert[umgebung] = daten["worktrees"]
+            daten = {**daten, "worktrees": _ohne_umgezogene_lokal(self.naht, daten["worktrees"])
+                     if umgebung is None
+                     else _ohne_umgezogene_fern(self.naht, daten["worktrees"], flags, **zeit)}
             self.listen[umgebung] = daten
             return daten
         except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
@@ -11490,7 +11627,8 @@ class TicketOrdnerSuche:
                     for host in hosts:
                         daten = self.liste(host)
                         if daten is not None:
-                            treffer.update({(host, e["id"]): e for e in daten["worktrees"]
+                            treffer.update({(host, e["id"]): e
+                                            for e in self.ungefiltert.get(host, daten["worktrees"])
                                             if e["id"] == kennung})
                     if not treffer and self.sichtgrenzen and not self.nicht_einsehbar:
                         # Auf dem Mini endet die belegbare Kette am Haupt-PC ohne Selektor.

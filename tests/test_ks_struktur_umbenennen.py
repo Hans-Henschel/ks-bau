@@ -117,6 +117,10 @@ class Rechner:
         self.orca_aus = None        # True oder (Gruppe, Befehl)
         self.gh_aus = False
         self.git_aus = None         # Anfang eines git-Aufrufs, der scheitert
+        self.app = False            # laeuft die Orca-App?
+        self.app_schliesst = self.app_oeffnet = True
+        self.beim_schliessen = lambda: None     # was waehrend des Schliessens auf der Platte geschieht
+        self.folge = []             # Reihenfolge von Schliessen, Umbenennen, repair, Oeffnen, Orca
         self._naht = sm.ot.Naht()
 
     # --- Naht ---
@@ -124,6 +128,8 @@ class Rechner:
         if self.git_aus and args[:len(self.git_aus)] == self.git_aus:
             raise sm.ot.Abbruch("git scheitert")
         self.gits.append((args, str(cwd)))
+        if args[:2] == ("worktree", "repair"):
+            self.folge.append("repair")
         return self._naht.git(*args, cwd=cwd, zeit=60, **kw)        # 60 s: Haenger wird rot (H6)
 
     def gh(self, *args):
@@ -144,6 +150,23 @@ class Rechner:
             raise self.opencode
         return self.opencode
 
+    def orca_app_laeuft(self):
+        return self.app
+
+    def orca_schliessen_geht(self):
+        return True
+
+    def orca_schliessen(self):
+        self.folge.append("schliessen")
+        self.beim_schliessen()
+        self.app = not self.app_schliesst
+        return self.app_schliesst
+
+    def orca_oeffnen(self):
+        self.folge.append("oeffnen")
+        self.app = self.app_oeffnet
+        return self.app_oeffnet
+
     def prozess_liste(self):
         return sm.Prozessliste(Ps(self))
 
@@ -159,6 +182,8 @@ class Rechner:
         assert args[-2:] == ("--environment", "local"), args
         args = args[:-2]
         self.aufrufe.append(args)
+        if args[:1] in (("repo",), ("worktree",), ("project",)) and args[1] in ("add", "hide", "unhide"):
+            self.folge.append("orca")
         if self.orca_aus is True or self.orca_aus == args[:2]:
             raise sm.ot.OrcaAusfall("antwortet nicht")
         if args == ("worktree", "list"):
@@ -184,7 +209,8 @@ class Rechner:
             return {}
         if args[:2] == ("agent", "list"):
             agenten = [{"orcaSessionId": "s1", "state": "working", "worktreeId": "x::%s" % p}
-                       for p in self.sitzungen if gleich(args[-1].removeprefix("path:"), p)]
+                       for p in self.sitzungen
+                       if len(args) == 2 or gleich(args[-1].removeprefix("path:"), p)]
             return {"agents": agenten, "truncated": False,
                     "hostScope": {"omittedHostIds": list(self.ausgelassen)}}
         if args == ("repo", "list"):
@@ -996,6 +1022,266 @@ def test_wiederaufnahme_mit_gekoppelten_rechnern(umgebung, monkeypatch, projekt)
     abbruch_mitten(monkeypatch, r, projekt, "neu", "ordner")
     assert zieh(r, projekt, "alt") == 0
     heil(r, projekt, "alt")
+
+
+def test_orca_wird_zum_umbenennen_geschlossen_und_wieder_geoeffnet(umgebung, monkeypatch, capsys):
+    welt = umgebung
+    r = Rechner(welt, neue_baeume=False)
+    alt, neu = r.alt["ks-bau"], r.neu["ks-bau"]
+    echt = os.rename
+
+    def rename(quelle, ziel):
+        if r.app:                                   # Orca haelt offene Griffe auf `.git`
+            raise PermissionError(13, "verweigert")
+        r.folge.append("rename")
+        echt(quelle, ziel)
+
+    monkeypatch.setattr(os, "rename", rename)
+    r.app = True
+
+    # Ohne den Schalter ein Grund, der ihn nennt; die Befehle der Ausgabe tragen ihn.
+    vorher = stand(welt)
+    capsys.readouterr()
+    assert zieh(r, "ks-bau") == 2
+    assert "--orca-schliessen" in text(capsys)
+    assert lauf(r, "ks-bau", "--orca-schliessen") == 0
+    assert "--nach neu --orca-schliessen --ja-echt" in text(capsys)
+    assert stand(welt) == vorher and r.folge == []
+
+    def offen(code, schritt):
+        capsys.readouterr()
+        assert zieh(r, "ks-bau", "neu", "--orca-schliessen") == code
+        assert journal(welt)["schritte"]["ordner"] == schritt
+        assert r.folge[0] == "schliessen" and "oeffnen" in r.folge and r.app
+        ausgabe = text(capsys)
+        r.folge.clear()
+        return ausgabe
+
+    # Die App schliesst nicht: nichts umbenannt.
+    r.app_schliesst = False
+    offen(1, "geplant")
+    heil(r, "ks-bau", "alt")
+    r.app_schliesst = True
+
+    # Das Umbenennen scheitert: Orca ist trotzdem wieder offen.
+    with monkeypatch.context() as mp:
+        def verweigert(*a):
+            raise PermissionError(13, "verweigert")
+        mp.setattr(os, "rename", verweigert)
+        offen(1, "geplant")
+    heil(r, "ks-bau", "alt")
+
+    # Strg+C mitten im Schritt: ebenso.
+    with monkeypatch.context() as mp:
+        echt_git = r.git
+
+        def strg_c(*args, **kw):
+            if args[:2] == ("worktree", "repair"):
+                raise KeyboardInterrupt
+            return echt_git(*args, **kw)
+        mp.setattr(r, "git", strg_c)
+        with pytest.raises(KeyboardInterrupt):
+            zieh(r, "ks-bau", "neu", "--orca-schliessen")
+    assert r.folge == ["schliessen", "rename", "oeffnen"] and r.app
+    r.folge.clear()
+    assert zieh(r, "ks-bau", "neu", "--orca-schliessen") == 0      # am Ziel spielt der Schalter keine Rolle
+    assert "schliessen" not in r.folge and "oeffnen" not in r.folge
+    heil(r, "ks-bau", "neu")
+    assert zieh(r, "ks-bau", "alt", "--orca-schliessen") == 0
+    r.folge.clear()
+
+    # Orca kommt nicht wieder: Umbenennen und Verweise gelten, nur der Orca-Schritt bleibt offen.
+    r.app_oeffnet = False
+    capsys.readouterr()
+    assert zieh(r, "ks-bau", "neu", "--orca-schliessen") == 1
+    assert "--nach neu --orca-schliessen --ja-echt" in text(capsys)
+    heil(r, "ks-bau", "neu")
+    schritte = journal(welt)["schritte"]
+    assert (schritte["verweise"], schritte["verlauf"]) == ("geprueft", "geprueft")
+    assert schritte["orca"] != "geprueft" and "orca" not in r.folge
+    r.app_oeffnet = True
+    assert zieh(r, "ks-bau") == 0
+    assert zieh(r, "ks-bau", "alt") == 0
+    r.folge.clear()
+
+    # Der gute Fall; eine Sitzung in einem anderen Projekt ist nur ein Hinweis. Die Konsole faellt aus,
+    # die Datei fuehrt den Verlauf trotzdem.
+    r.app = True
+    r.sitzungen.append(welt.ort / "anderswo")
+    # Waehrend des Schliessens waechst eine ignorierte Datei: kein Inventar-Befund.
+    r.beim_schliessen = lambda: (alt / "_runtime" / "merk.txt").write_text("ignoriert, laenger", encoding="utf-8")
+    capsys.readouterr()
+    assert zieh(r, "ks-bau", "neu", "--orca-schliessen") == 0
+    r.beim_schliessen = lambda: None
+    assert "1 Sitzungen" in text(capsys)
+    assert r.folge[:4] == ["schliessen", "rename", "repair", "oeffnen"] and "orca" in r.folge[4:]
+    heil(r, "ks-bau", "neu")
+    assert not alt.exists()
+
+    protokoll = welt.ort / "_betrieb" / "umzug" / "umbenennen_ks-bau.log"
+    for teil in ("1 Sitzungen", "Notfall-Befehl", str(neu)):   # auch die Zeilen vor der ersten Wirkung
+        assert teil in protokoll.read_text(encoding="utf-8"), teil
+    zeilen = protokoll.read_text(encoding="utf-8").count("\n")
+
+    def konsole_weg(*a, **k):
+        raise OSError("Konsole weg")
+
+    with monkeypatch.context() as mp:
+        mp.setattr("builtins.print", konsole_weg)
+        assert zieh(r, "ks-bau", "alt", "--orca-schliessen") == 0
+    heil(r, "ks-bau", "alt")
+    assert protokoll.read_text(encoding="utf-8").count("\n") > zeilen
+
+    # Wo das Schliessen nicht unterstuetzt ist, ist der Schalter ein Grund.
+    r.folge.clear()
+    r.app = False
+    monkeypatch.setattr(r, "orca_schliessen_geht", lambda: False)
+    assert zieh(r, "ks-bau", "neu", "--orca-schliessen") == 2
+    assert r.folge == []
+
+
+def test_prozess_mit_skript_aus_der_grundkopie_ist_halter(umgebung, capsys):
+    welt = umgebung
+    r = Rechner(welt, neue_baeume=False)
+    haupt = r.alt["ks-bau"]
+    skript = str(haupt / "scripts" / "herzschlag_dauer.py")
+
+    # Arbeitsordner woanders, keine offene Datei: nur die Befehlszeile verraet ihn.
+    for zeile in (["python.exe", "-B", skript, "schleife"], ["python.exe", "--datei=%s" % skript],
+                  ["cmd.exe", "/c", 'python "%s" schleife' % skript]):
+        r.prozesse[:] = [prozess(31, zeile, cwd=welt.ort)]
+        capsys.readouterr()
+        assert zieh(r, "ks-bau") == 2, zeile
+        ausgabe = text(capsys)
+        assert "PID 31" in ausgabe and "Herzschlag" in ausgabe
+        assert (haupt / ".git").is_dir() and journal(welt) is None
+
+    # Nachbar-Ordner mit gleichem Anfang, eigener Prozess und seine Eltern zaehlen nicht.
+    r.eltern[:] = [prozess(32, ["python", skript], cwd=welt.ort)]
+    r.prozesse[:] = [prozess(31, ["python", str(haupt) + "-alt/x.py"], cwd=welt.ort), r.eltern[0],
+                     prozess(os.getpid(), ["python", skript], cwd=welt.ort)]
+    assert zieh(r, "ks-bau") == 0
+    heil(r, "ks-bau", "neu")
+
+
+def app_prozesse(monkeypatch, tmp_path, prozesse):
+    """`psutil.process_iter` und `LOCALAPPDATA` nachgebaut. `prozesse`: (PID, Teilpfad unter LOCALAPPDATA, Argumente)."""
+    import psutil
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    erg = [SimpleNamespace(pid=pid, info={"name": teil.rsplit("/", 1)[-1]},
+                           exe=lambda pfad=os.path.join(str(tmp_path), *teil.split("/")): pfad,
+                           cmdline=lambda zeile=list(argumente): zeile)
+           for pid, teil, argumente in prozesse]
+    monkeypatch.setattr(psutil, "process_iter", lambda attrs=None: list(erg))
+
+
+def test_orca_kommandozeile_zaehlt_nicht_als_app(monkeypatch, tmp_path):
+    app = "Programs/orca/"
+    app_prozesse(monkeypatch, tmp_path, [
+        (1, app + "Orca.exe", []),
+        (2, app + "Orca.exe", ["--type=renderer"]),
+        (3, app + "resources/runtime/bun-aot/orca-runtime.exe", []),
+        (4, app + "resources/bin/orca-sidecar.exe", ["watch"]),
+        (5, app + "resources/bin/orca.exe", ["worktree", "wait"]),      # die Kommandozeile
+        (6, app + "Orca.exe", ["--type=crashpad-handler"]),
+        (7, "Orca/daemon-host-profiles/x/Orca.exe", []),                # der Terminal-Dienst
+    ])
+    assert sorted(sm.orca_app_prozesse()) == [1, 2, 3, 4]
+
+
+def langsame_app(monkeypatch, endet_bei):
+    """Die alte App endet erst `endet_bei` Sekunden nach dem Schliessen. Uhr, `orca` und PowerShell sind
+    nachgebaut. Rueckgabe: (Uhr, `alte_app()`, `app_da()`, Start-Zeiten der neuen App)."""
+    uhr = [0.0]
+    neu_gestartet = []
+
+    def alte_app():
+        return uhr[0] < endet_bei
+
+    def app_da():
+        return alte_app() or bool(neu_gestartet)
+
+    class Naht:
+        def prozess(self, befehl, *a, **kw):
+            if not alte_app():                          # `orca open` bei laufender App startet nichts
+                neu_gestartet.append(uhr[0])
+
+        def orca(self, *args, **kw):
+            return {"app": {"running": app_da()}, "runtime": {"reachable": app_da(), "state": "ready"}}
+
+    def schlafen(sekunden):
+        uhr[0] += sekunden
+
+    monkeypatch.setattr(sm, "time", SimpleNamespace(monotonic=lambda: uhr[0], sleep=schlafen))
+    monkeypatch.setattr(sm, "_ALTE_APP", set())
+    monkeypatch.setattr(sm.subprocess, "run", lambda *a, **kw: None)
+    monkeypatch.setattr(sm.ot, "Naht", Naht)
+    return uhr, alte_app, app_da, neu_gestartet
+
+
+@pytest.mark.parametrize("endet_bei, bereit", [(25, True), (1000, False)])
+def test_langsames_schliessen_laesst_orca_nicht_zu(monkeypatch, endet_bei, bereit):
+    """Die App endet nach der Schliess-Grenze: nie "bereit", solange die alte noch lebt."""
+    uhr, alte_app, app_da, neu_gestartet = langsame_app(monkeypatch, endet_bei)
+    monkeypatch.setattr(sm, "orca_app_prozesse", lambda: [41] if alte_app() else [42] if neu_gestartet else [])
+
+    assert sm.orca_schliessen() is False
+    assert sm.orca_oeffnen() is bereit
+    if bereit:
+        uhr[0] += 60                                    # auch spaeter ist Orca noch offen
+        assert app_da() and not alte_app()
+
+
+def test_lesefehler_beim_warten_wird_wiederholt(monkeypatch, tmp_path):
+    """Ein gerade endender Prozess ist einmal nicht lesbar: je einmal beim Schliessen und beim Oeffnen."""
+    import psutil
+    uhr, alte_app, app_da, neu_gestartet = langsame_app(monkeypatch, 25)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    exe = os.path.join(str(tmp_path), "Programs", "orca", "Orca.exe")
+    unlesbar = [3, 22]                                  # Zeitpunkte: im Schliessen (Grenze 20 s), danach
+
+    def pfad():
+        if unlesbar and uhr[0] >= unlesbar[0]:
+            unlesbar.pop(0)
+            raise psutil.AccessDenied(41)
+        return exe
+
+    def prozesse(attrs=None):
+        pids = [41] if alte_app() else [42] if neu_gestartet else []
+        return [SimpleNamespace(pid=pid, info={"name": "Orca.exe"}, exe=pfad, cmdline=lambda: []) for pid in pids]
+
+    monkeypatch.setattr(psutil, "process_iter", prozesse)
+
+    assert sm.orca_schliessen() is False
+    assert sm.orca_oeffnen() is True
+    assert app_da() and not alte_app() and not unlesbar
+
+    # Bleibt er unlesbar, wird das nach der Grenze gemeldet; die Messung davor ist sofort streng.
+    uhr[0] = 0.0
+    neu_gestartet.clear()
+    unlesbar[:] = [0]
+    with pytest.raises(sm.Vorbedingung):
+        sm.orca_schliessen()
+    assert uhr[0] == 0.0
+    unlesbar[:] = [0.5] * 100
+    with pytest.raises(sm.Vorbedingung):
+        sm.orca_schliessen()
+    assert uhr[0] >= sm.ORCA_SCHLIESSEN_S
+
+
+def test_wiederaufnahme_am_ziel_ignoriert_befehlszeilen(umgebung):
+    welt = umgebung
+    r = Rechner(welt, neue_baeume=False)
+    r.orca_aus = ("repo", "add")
+    assert zieh(r, "ks-bau") == 1                       # umbenannt, der Orca-Schritt ist offen
+    heil(r, "ks-bau", "neu")
+    r.orca_aus = None
+
+    # Der Herzschlag-Dauerlauf laeuft inzwischen mit dem Skript aus der neuen Grundkopie.
+    skript = str(r.neu["ks-bau"] / "scripts" / "herzschlag_dauer.py")
+    r.prozesse[:] = [prozess(31, ["python.exe", "-B", skript, "schleife"], cwd=welt.ort)]
+    assert zieh(r, "ks-bau") == 0
+    assert journal(welt)["schritte"]["orca"] == "geprueft"
 
 
 @pytest.mark.parametrize("nach", ["neu", "alt"])
