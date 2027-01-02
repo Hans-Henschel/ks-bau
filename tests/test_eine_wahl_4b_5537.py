@@ -182,7 +182,8 @@ def test_bremse_rang_und_keine_rueckkehr_zeit(monkeypatch, welt, rolle):
     monkeypatch.setattr(pr, "sperren_auswerten", lambda *a, **kw: sperren)
     monkeypatch.setattr(mr, "alle_kandidaten", lambda: [dict(cli="pi", model="test-a")])
     wahl = es.waehle(rolle, gebremste_konten={"konto-pi"})
-    assert wahl.model is None and wahl.kontingent_bis == frueh
+    # #6084 W-MW-12c: Merker stellen nur hinten an, auch beim Bauen.
+    assert wahl.model == "test-a" and wahl.kontingent_bis is None
 
 
 def test_holdout_nimmt_leer_gemerktes_konto_zuletzt(monkeypatch, welt):
@@ -196,35 +197,30 @@ def test_holdout_nimmt_leer_gemerktes_konto_zuletzt(monkeypatch, welt):
     assert hp._erster_kandidat("bauer", ())["model"] == "test-b"
     welt.karte[welt.paare[1]]["freigabe"] = set()
     assert hp._erster_kandidat("bauer", ())["model"] == "test-a"
-    # Die ausdrueckliche Lockerung gilt nur dem Holdout, nicht normalem Bau.
-    assert es.waehle("bauer").model is None
-    # Guthaben ist auch fuer den Holdout kein letzter Ausweg (#6084).
-    sperren["konto-pi"]["grund"] = pr.GRUND_GUTHABEN
+    # #6084 W-MW-12c: derselbe Nachrang fuer Holdout und normalen Bau.
+    assert es.waehle("bauer").model == "test-a"
+    sperren["konto-pi"]["grund"] = "guthaben_leer"  # alter Bestand bleibt lesbar
     meldungen = []
-    wahl = es.waehle("bauer", leer_merker_letzter_ausweg=True,
+    wahl = es.waehle("bauer",
         zusaetzliche_freigabe={"recon"}, melder=meldungen.append)
-    assert wahl.model is None and wahl.kontingent_bis == bis
-    assert any("1 Konto/Route(n) stehen HINTEN" in t
-               and "1 Konto/Route(n) ausgeschlossen" in t
-               and "Guthaben leer" in t for t in meldungen)
-    with pytest.raises(RuntimeError, match=ks.bis_kurz(bis)):
-        hp._erster_kandidat("bauer", ())
+    assert wahl.model == "test-a" and wahl.kontingent_bis is None
+    assert any("stehen HINTEN" in t and "Kontingent-Sperre" in t for t in meldungen)
+    assert hp._erster_kandidat("bauer", ())["model"] == "test-a"
     # Runde 10: Zwei Zugaenge derselben Basis. Guthaben-Ausfall darf
     # den noch nutzbaren Leer-Merker-Zugang nicht beim Dedupe verdraengen.
     welt.karte[welt.paare[1]]["freigabe"] = {"bau", "recon"}
     welt.karte[welt.paare[1]]["basismodell"] = "test-a"
     sperren["konto-opencode"] = dict(bis=bis.timestamp(), grund="kontingent_erschoepft")
-    wahl = es.waehle("bauer", leer_merker_letzter_ausweg=True,
+    wahl = es.waehle("bauer",
         zusaetzliche_freigabe={"recon"})
-    assert (wahl.cli, wahl.model) == welt.paare[1]
+    assert (wahl.cli, wahl.model) == welt.paare[0]
     assert wahl.kontingent_bis is None
-    assert sum(c == "pi" and m == "test-a" and g == "Kontingent-Sperr-Merker"
-               for c, m, g in wahl.ausgeschlossen) == 1
-    assert hp._erster_kandidat("bauer", ())["model"] == "test-b"
+    assert sum(g == "Basismodell schon vertreten" for c, m, g in wahl.ausgeschlossen) == 1
+    assert hp._erster_kandidat("bauer", ())["model"] == "test-a"
 
 
 @pytest.mark.parametrize("rolle", ["go_nachpruefung", "go_sichtung"])
-@pytest.mark.parametrize("grund", ["kontingent_erschoepft", pr.GRUND_GUTHABEN])
+@pytest.mark.parametrize("grund", ["kontingent_erschoepft", "guthaben_leer"])
 def test_sperr_meldung_bleibt_laut(monkeypatch, welt, rolle, grund):
     bis = datetime(2099, 1, 1, tzinfo=timezone.utc)
     monkeypatch.setattr(pr, "sperren_auswerten", lambda *a, **kw: {
@@ -235,10 +231,10 @@ def test_sperr_meldung_bleibt_laut(monkeypatch, welt, rolle, grund):
     assert es.waehle(rolle, melder=meldungen.append).model == "test-a"
     text = "\n".join(meldungen)
     assert "gebremst" in text
-    assert ("Guthaben leer" if grund == pr.GRUND_GUTHABEN else "Kontingent-Sperre") in text
-    ausgeschlossen = grund == pr.GRUND_GUTHABEN
-    assert (f"{1 if ausgeschlossen else 2} Konto/Route(n) stehen HINTEN" in text)
-    assert (f"{1 if ausgeschlossen else 0} Konto/Route(n) ausgeschlossen" in text)
+    # #6084 W-MW-12c: auch Alt-Gruende sind nur Nachrang.
+    assert "Kontingent-Sperre" in text
+    assert "2 Konto/Route(n) stehen HINTEN" in text
+    assert "Konto/Route(n) ausgeschlossen" not in text
 
 
 # Runde 6, notwendigkeit: muss. Kartenfehler darf keinen ganzen Lauf
@@ -294,9 +290,8 @@ def test_rueckkehr_text_verspricht_kein_fruehestens(monkeypatch, welt, capsys, a
     import graph_prototype_w_graph2 as gp
     from datetime import timedelta
     jetzt = datetime(2099, 1, 1, tzinfo=timezone.utc)
-    # Der echte Merker-Vertrag deckelt auf 24h; Anbieterfenster dauert 5 Tage.
-    # Auch eine solche Merker-Zeit darf kein Frei-Versprechen werden.
-    merker_bis = jetzt + timedelta(seconds=pr.SPERRE_MAX_S)
+    # #6084 W-MW-12c: Merker-Zeit begruendet keine Rueckkehr.
+    merker_bis = jetzt + timedelta(days=1)
     bis = jetzt + timedelta(days=5)
     welt.karte[welt.paare[2]]["freigabe"] = set()
     if ausschluss is None:
@@ -323,7 +318,8 @@ def test_rueckkehr_text_verspricht_kein_fruehestens(monkeypatch, welt, capsys, a
                                         else welt.paare[0],)}
            if ausschluss in ("konto", "modell", "name") else {}))
     info, meldungen = {}, []
-    assert build._waehle_bau_modell(wahl_info=info, melder=meldungen.append, **kwargs) is None
+    ergebnis = build._waehle_bau_modell(wahl_info=info, melder=meldungen.append, **kwargs)
+    assert ergebnis is None
     assert info.get("kontingent_frueher_moeglich", False) is frueher
     rueckkehr = ks.bis_kurz(wahl.kontingent_bis)
     assert info["kontingent_bis"] == rueckkehr
@@ -333,7 +329,7 @@ def test_rueckkehr_text_verspricht_kein_fruehestens(monkeypatch, welt, capsys, a
         assert wahl.kontingent_bis == bis
         assert not wahl.kontingent_frueher_moeglich
     if ausschluss in ("versucht", "konto") and zustand == "merker_leer":
-        assert wahl.kontingent_bis == merker_bis < bis
+        assert wahl.kontingent_bis == bis
     # Echter Bericht-Leser: Zusatzinfo muss den Prozesswechsel ueberleben.
     pfad = welt.root / "wahl.json"
     pfad.write_text(json.dumps(dict(wahl="kein_modell_frei", **info)), encoding="utf-8")

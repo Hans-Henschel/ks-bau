@@ -2738,19 +2738,7 @@ def pruefen_node(state: GraphState) -> dict:
     vorgaben = state.get("aufrufer_vorgaben")
     ausdruecklich = {tuple(e) for e in vorgaben["pruefer_override"]} if vorgaben else set()
     freie_slots = set()
-    if pins:
-        import pruefer_rotation
-        sperren = pruefer_rotation.lies_sperren()
     for idx, cli, model in pins:
-        konto = gegencheck.konto(model, cli=cli)
-        if ((idx, cli, model) not in ausdruecklich
-                and sperren.get(konto, {}).get("grund") == pruefer_rotation.GRUND_GUTHABEN):
-            sys.stderr.write(
-                "[PRUEFEN] Konto %s: Guthaben leer (%s); "
-                "automatischer Pruefer-Platz %d wird frei gewaehlt.\n"
-                % (konto, pruefer_rotation.GRUND_GUTHABEN, int(idx)))
-            freie_slots.add(int(idx))
-            continue
         # #6468: Paar-/Denkstufen-Pins sind keine dauerhafte Ersatz-Wahl.
         # Nur ein belegter Eskalations-Wechsel bleibt fest, damit das gerade
         # ausgefallene Modell nicht sofort wieder nachrueckt.
@@ -6536,40 +6524,20 @@ def erstwahl(rolle, profil):
             sys.stderr.write("[ERSTWAHL] %s: Konto gebremst; kein freies Konto, "
                              "letzter Ausweg: %s\n"
                              % (rolle, ", ".join(sorted({k["konto"] for k in frei}))))
-    if statistik.get("kontingent_leer") and (
-            not kand or any(e not in statistik.get("guthaben_leer", ())
-                            for e in statistik["kontingent_leer"])):
-        # Sobald der Stand Konten entfernt hat, zaehlt wie bei der Bau-Wahl
-        # zuerst ein Kandidat ohne Merker-Sperre als frei. Kurze Bremsen
-        # bleiben als letzter Ausweg waehlbar.
-        if not frei:
+    if statistik.get("kontingent_leer"):
+        # #6084 W-MW-12c: Merker sind Nachrang, kein eigener Ausschluss.
+        if not kand:
             import kontingent_stand
-            # Der Stand gilt je Modell (Agy: nur Gemini), der Merker
-            # weiterhin fuer das ganze Konto. Erst je Paar kombinieren.
-            rueckkehr = {}
-            for cli, model, _familie, bis in statistik["kontingent_leer"]:
-                paar = (cli, model_registry.startname(model))
-                rueckkehr[paar] = kontingent_stand.zeit_wahl(
-                    [rueckkehr.get(paar), bis], spaeteste=True)
-            for k in kand:
-                rueckkehr.setdefault((k["cli"], model_registry.startname(k["model"])), None)
-            for (cli, model), bis in rueckkehr.items():
-                konto = model_registry.konto(model, cli)
-                if konto in gebremst:
-                    continue  # Bremse ist keine Kontingent-Rueckkehrzeit.
-                merker = sperren.get(konto, {}).get("bis")
-                rueckkehr[(cli, model)] = kontingent_stand.zeit_wahl(
-                    [bis, kontingent_stand.merker_zeit(merker)], spaeteste=True)
-            zeit = kontingent_stand.zeit_wahl(rueckkehr.values())
+            zeit = kontingent_stand.zeit_wahl(
+                e[3] for e in statistik["kontingent_leer"])
             bis = kontingent_stand.bis_kurz(zeit) or "unbekannt"
             raise ErstwahlKontingentLeer(
                 "Station %s haelt an: alle passenden Konten leer (Kontingent), "
                 "frueheste Rueckkehr %s; kein Rueckfall auf das durchgereichte Modell."
                 % (rolle, bis))
-        kand = frei
     if not kand:
         return None
-    best = kand[0]
+    best = (frei or kand)[0]
     return best["cli"], model_registry.startname(best["model"])
 
 

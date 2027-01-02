@@ -437,30 +437,11 @@ def _ausfall_text(leer, gestoert) -> str:
     return text
 
 
-def _guthaben_leer(befund) -> bool:
-    text = str(befund.get("strukturierter_fehler_text") or "").lower()
-    return (befund.get("strukturierter_fehler_art") == "provider"
-            and ("insufficient credits" in text or "balance is empty" in text)
-            and "while your other requests are still running" not in text)
-
-
 def _nicht_pruefbar_text(art, leer, gestoert, befunde=()) -> str:
     zeiten = [zeit for zeit in leer.values() if zeit]
     datiert = [zeit for zeit in zeiten if zeit[:4].isdigit()]
     zeit = min(datiert) if datiert else (zeiten[0] if zeiten else "")
     rat = f"ab {zeit}" if zeit else "Freigabezeit unbekannt"
-    if any(_guthaben_leer(f) for f in befunde):
-        guthaben = [f for f in befunde if _guthaben_leer(f)
-                    and "insufficient credits" in str(
-                        f.get("strukturierter_fehler_text") or "").lower()]
-        if guthaben:
-            wiederwahl = [str(f["guthaben_wiederwahl"]) for f in guthaben
-                          if f.get("guthaben_wiederwahl")]
-            if wiederwahl:
-                rat += ", automatische Wiederwahl ab " + min(wiederwahl)
-        else:
-            rat += ", Wiederwahl nach Anbieterzeit"
-        rat += " oder anderen freigegebenen Weg nutzen"
     return f"{art}{_ausfall_text(leer, gestoert)} · neuer Versuch: {rat}"
 
 

@@ -993,19 +993,19 @@ def test_sperre_wird_gesetzt_gelesen_und_laeuft_ab(tmp_path):
     ok, bis = pr.merke_sperre("kimi-for-coding", grund="kontingent_erschoepft",
                               beleg="level=ERROR error.error=...", pfad=pfad,
                               jetzt=1000.0)
-    assert ok and bis == 1000.0 + pr.SPERRE_STD_S
+    # #6084 W-MW-12c: ohne Anbieterzeit kein eigener Ablauf.
+    assert ok and bis is None
     jetzt_drin = pr.lies_sperren(pfad, jetzt=1000.0)
     assert set(jetzt_drin) == {"kimi-for-coding"}
     assert jetzt_drin["kimi-for-coding"]["grund"] == "kontingent_erschoepft"
-    # eine Sekunde nach Ablauf: nicht mehr da
-    assert pr.lies_sperren(pfad, jetzt=bis + 1) == {}
+    assert pr.lies_sperren(pfad, jetzt=1000 + 99 * 86400)["kimi-for-coding"]["bis"] is None
 
 
 def test_sperre_wird_auf_einen_tag_gedeckelt(tmp_path):
-    """Hans-Vorgabe: hoechstens 24 h, auch wenn der Anbieter mehr ansagt."""
+    """#6084 W-MW-12c: Anbieterzeit bleibt ungekappt."""
     pfad = str(tmp_path / "rot.json")
     ok, bis = pr.merke_sperre("openai", dauer_s=99 * 3600, pfad=pfad, jetzt=0.0)
-    assert ok and bis == pr.SPERRE_MAX_S
+    assert ok and bis == 99 * 3600
 
 
 def test_sperre_ueberlebt_den_reihum_nachtrag(tmp_path):
@@ -1033,12 +1033,13 @@ def test_sperre_kaputte_werte_sind_keine_ewige_sperre(tmp_path):
     pfad.write_text(json.dumps({
         "schema": pr.SCHEMA, "achse": pr.ACHSE_KONTO, "zuletzt": {},
         "gesperrt": {"a": {"bis": float("inf")}, "b": {"bis": "bald"},
-                     "c": {}, "d": {"bis": 9e18}},
+                     "c": {}, "d": {"bis": 9e18}, "e": {"bis": None}},
     }), encoding="utf-8")
     drin = pr.lies_sperren(str(pfad), jetzt=0.0)
     assert "a" not in drin and "b" not in drin and "c" not in drin
-    # ein absurd grosser, aber endlicher Wert wird beim LESEN gedeckelt
-    assert drin["d"]["bis"] == pr.SPERRE_MAX_S
+    # #6084 W-MW-12c: endliche Anbieterzeit ungekappt, None bewusst dauerlos.
+    assert drin["d"]["bis"] == 9e18
+    assert drin["e"]["bis"] is None
 
 
 def test_alt_achse_familiensperre_wird_beim_lesen_migriert(tmp_path):

@@ -466,15 +466,8 @@ def modell_aus_rotation(native_key, ausschluss_familie=None, nur_clis=None):
 
     def waehle_fn(zuletzt):
         geordnet = pruefer_rotation.reihum(kandidaten, zuletzt)
-        frei = [k for k in geordnet if k["rang_gesperrt"] == 0]
-        if not frei:
-            gebremst = pruefer_rotation.nur_gebremste_konten(pruefer_rotation.lies_sperren())
-            frei = [k for k in geordnet if k.get("konto") in gebremst]
-            if frei:
-                _rotation_melder("[rotation] Konto gebremst; kein freies Konto, "
-                                 "letzter Ausweg: %s"
-                                 % ", ".join(sorted({k["konto"] for k in frei})))
-        frei.sort(key=lambda k: bool(k.get("kontingent_hinten")))
+        frei = geordnet
+        frei.sort(key=lambda k: (k["rang_gesperrt"], bool(k.get("kontingent_hinten"))))
         if not frei:
             return None, []
         wahl = frei[0]
@@ -495,7 +488,7 @@ def sperre_konto_bei_kontingent(modell, meta):
 
     Nutzt `pruefer_rotation.merke_sperre` (dieselbe Liste wie die Gegenchecks);
     die Dauer kommt aus der Anbieter-Ansage (`adapter_puls.reset_dauer_s`) und
-    wird dort auf die bestehende Obergrenze gedeckelt. Eine getypte
+    bleibt dort ungekappt, ohne Anbieterzeit bleibt der Nachrang offen. Eine getypte
     Gleichzeitigkeits-Bremse nutzt stattdessen deren kurzen Merker mit eigenem
     Grund, keine Leer-Sperre. Rückgabe: Meldung oder None.
     Befund für den Router: der ADAPTER selbst setzt diese Sperre nicht — nur der
@@ -530,6 +523,8 @@ def sperre_konto_bei_kontingent(modell, meta):
             dauer_s=dauer, melder=_rotation_melder)
         if not ok:
             return None
+        if bis is None:
+            return "Konto %s ohne bekannte Rueckkehr zurueckgestellt" % konto
         if gebremst:
             return "Konto %s gleichzeitig gebremst; hinten bis %s" % (
                 konto, time.strftime("%Y-%m-%d %H:%M", time.localtime(bis)))
@@ -1065,6 +1060,11 @@ def adapter_lauf(modell, prompt, *, arbeit, name, workspace, pflicht_schluessel,
             huelle = _json_objekt(cp.stdout, "raw_output")
         roh = (huelle or {}).get("raw_output") or ""
         meta = (huelle or {}).get("meta") or {}
+        if cp.returncode == 0 and meta.get("returncode") == 0:
+            import gegencheck
+            gegencheck._merke_kontingent_sperren([
+                dict(meta, cli=modell["cli"], model=modell["model"],
+                     adapter_exit=cp.returncode, raw_output=roh)])
         (arbeit / ("%s_antwort_v%d.txt" % (name, versuch + 1))).write_text(
             roh, encoding="utf-8")
         ergebnis = {"versuch": versuch + 1, "exit": cp.returncode, "dauer_s": dauer,
