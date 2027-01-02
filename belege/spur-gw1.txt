@@ -594,3 +594,7 @@
 01:21:00 2860 > tests/test_verteiler.py::test_ps1_behaelt_crlf_in_der_kopie
 01:21:07 2860 < tests/test_verteiler.py::test_ps1_behaelt_crlf_in_der_kopie
 01:21:07 2860 > tests/test_verteiler.py::test_zwei_gleichzeitige_packvorgaenge
+01:21:14 2860 < tests/test_verteiler.py::test_zwei_gleichzeitige_packvorgaenge
+01:21:14 2860 > tests/test_verteiler.py::test_fehlender_pfad_bricht_vor_dem_schieben_ab
+01:21:16 2860 < tests/test_verteiler.py::test_fehlender_pfad_bricht_vor_dem_schieben_ab
+01:21:16 2860 > tests/test_verteiler.py::test_git_status_in_der_kopie_wie_im_ticket
