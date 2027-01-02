@@ -56,6 +56,7 @@ NEUE_SCHREIB_WERKZEUGE = ("write_to_file", "replace_file_content", "multi_replac
 def _ohne_still_marke(monkeypatch):
     """Laeuft die Suite selbst in einem Fremd-CLI-Kindlauf, schwiegen sonst die In-Prozess-Adapter."""
     monkeypatch.delenv("KS_SELBSTLAUF_STILL", raising=False)
+    monkeypatch.delenv("KS_AGY_PRUEFER", raising=False)
 
 
 def _lauf(skript, argv, eingabe, cwd, env_extra=None):
@@ -545,6 +546,20 @@ def test_agy_pruefer_lauf_geht_als_feld_an_den_kern(stop, tmp_path):
     assert stop.zug("BLOCKER: Der Shell-Befehl wurde gesperrt.") == {"decision": ""}
     assert stop.zug("Die Pruefung ist durch.") == {"decision": ""}
     assert len(stop.sendungen()) == 1
+
+
+def test_agy_pruefer_bekommt_keinen_stillen_hinweis(stop, tmp_path):
+    stop.env["APPDATA"] = str(tmp_path / "ohne_orca")              # unlesbare Datenbank: nur das Feld macht still
+
+    def hinweis():
+        daten = {"cwd": str(stop.ordner), "conversationId": "gespraech-1", "invocationNum": 1,
+                 "lastUserInput": "los"}
+        return _lauf(HOOKS / "agy_lifecycle_adapter.py", ["--event", "pre-invocation"], daten, stop.ordner,
+                     stop.env)[0]
+
+    assert "Marke zuerst." in _nachricht(hinweis())                # Gegenprobe ohne Pruefer-Marke
+    stop.env["KS_AGY_PRUEFER"] = "1"
+    assert "Marke zuerst." not in json.dumps(hinweis())
 
 
 def test_stop_zwischenstand_sendet_nichts(stop):

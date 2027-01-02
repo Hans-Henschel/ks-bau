@@ -5,6 +5,7 @@ Faengt nicht, ob ein Modell wirklich nur eine Zeile schreibt.
 """
 import hashlib
 import json
+import os
 
 from tests import test_melde_weg_2_4403 as melde
 from tests.test_melde_weg_2_4403 import SID, Welt
@@ -176,3 +177,92 @@ def test_zweiter_durchlauf_ohne_merker_wie_heute(tmp_path, monkeypatch, capsys):
     assert welt.sendungen() == []
     nachreichen(welt, capsys, "BLOCKER: siehe oben")
     assert koerper(welt) == "BLOCKER: siehe oben"
+
+
+def stoerung(monkeypatch, name, endungen):
+    """`os.<name>` scheitert fuer Ziele mit einer der `endungen`."""
+    echt = getattr(os, name)
+
+    def kaputt(*args):
+        if str(args[-1]).endswith(endungen):
+            raise PermissionError("synthetisch")
+        return echt(*args)
+
+    monkeypatch.setattr(os, name, kaputt)
+
+
+def test_merker_unlesbar_sendet_nie_nur_siehe_oben(tmp_path, monkeypatch, capsys):
+    for i, neu in enumerate(("BLOCKER: siehe oben", "siehe oben", "FERTIG: **siehe oben**.")):
+        welt = Welt(tmp_path / str(i), monkeypatch)
+        halt(welt, capsys, "Der Zugang fehlt.")
+        merker(welt).write_text("{kaputt", encoding="utf-8")
+        out, err = welt.hook(capsys, neu, aktiv=True)
+        meldung = json.loads(out)["systemMessage"]
+        assert "nicht lesbar" in meldung and "nichts gesendet" in meldung and "nicht lesbar" in err
+        assert welt.sendungen() == [] and welt.kommentare() == []
+        assert merker(welt).exists()
+
+    eigen = Welt(tmp_path / "eigen", monkeypatch)
+    halt(eigen, capsys, "Der Zugang fehlt.")
+    merker(eigen).write_text("{kaputt", encoding="utf-8")
+    out, err = eigen.hook(capsys, "BLOCKER: Der Zugang fehlt ganz.", aktiv=True)
+    assert "nicht lesbar" in json.loads(out)["systemMessage"], err
+    assert koerper(eigen) == "BLOCKER: Der Zugang fehlt ganz."
+
+
+def test_nicht_entfernbarer_alter_merker_gilt_nicht(tmp_path, monkeypatch, capsys):
+    beleg_halt = "FERTIG: x\nErgebnis: a\nBefunde: keine\nBelege: keine"
+    welt = Welt(tmp_path, monkeypatch)
+    halt(welt, capsys, "Alter Text.")
+    with monkeypatch.context() as m:                          # weder loeschen noch leeren
+        stoerung(m, "remove", (".oben.json",))
+        stoerung(m, "replace", (".oben.json",))
+        halt(welt, capsys, beleg_halt)
+        nachreichen(welt, capsys, "BLOCKER: Neuer Text.")
+    assert koerper(welt) == "BLOCKER: Neuer Text."
+    out, err = welt.hook(capsys, "Frischer Text.")         # ein neu abgelegter Text hebt die Sperre auf
+    assert "nur die Marke fehlt" in json.loads(out)["reason"], err
+    nachreichen(welt, capsys, "BLOCKER: siehe oben")
+    assert welt.sendungen()[1][welt.sendungen()[1].index("--body") + 1] == "BLOCKER:\nFrischer Text."
+
+    ganz = Welt(tmp_path / "ganz", monkeypatch)               # auch die Sperre scheitert: laut
+    halt(ganz, capsys, "Alter Text.")
+    with monkeypatch.context() as m:
+        stoerung(m, "remove", (".oben.json",))
+        stoerung(m, "replace", (".oben.json", ".sperre"))
+        assert "nicht gesperrt" in json.loads(ganz.hook(capsys, beleg_halt)[0])["systemMessage"]
+        out, err = ganz.hook(capsys, "BLOCKER: Neuer Text.", aktiv=True)
+    assert "nicht entwertbar" in json.loads(out)["systemMessage"], err
+    assert koerper(ganz) == "BLOCKER: Neuer Text."
+
+
+def test_nachgereichte_liste_bleibt_und_leeres_feld_verdeckt_nicht(tmp_path, monkeypatch, capsys):
+    kopf = "Ergebnis: alles grün\nBelege: %s\nBefunde: " % URL
+    faelle = (("FERTIG: siehe oben\nBefunde:\n- erster\n- zweiter", "erster; zweiter"),
+              ("FERTIG: siehe oben\nBefunde:\n\n- erster", "erster"),
+              ("FERTIG: siehe oben\nBefunde:", "keine"),
+              ("FERTIG: siehe oben\nErgebnis:\nBefunde:\n", "keine"),
+              ("FERTIG: siehe oben\nBefunde:\nSonst nichts.", "keine"))
+    for i, (neu, befunde) in enumerate(faelle):
+        welt = Welt(tmp_path / str(i), monkeypatch)
+        halt(welt, capsys, OBEN)
+        nachreichen(welt, capsys, neu)
+        assert koerper(welt) == kopf + befunde, neu
+        assert "Befunde: " + befunde in welt.auto_stand_pruefen()
+
+
+def test_siehe_oben_varianten_und_echter_inhalt(tmp_path, monkeypatch, capsys):
+    rein = ("BLOCKER: **siehe oben**", "BLOCKER: _siehe oben_.", "BLOCKER: `siehe oben`",
+            "BLOCKER: siehe oben (steht im Chat).", "BLOCKER. siehe oben", "BLOCKER \u2014 siehe oben",
+            "**BLOCKER** - siehe oben")
+    for i, neu in enumerate(rein):
+        welt = Welt(tmp_path / str(i), monkeypatch)
+        halt(welt, capsys, "Alt.")
+        nachreichen(welt, capsys, neu)
+        assert koerper(welt) == "BLOCKER:\nAlt.", neu
+
+    for i, satz in enumerate(("siehe oben genannte Datei fehlt", "siehe oben (Zeile 3) fehlt der Schlüssel")):
+        welt = Welt(tmp_path / ("satz%d" % i), monkeypatch)
+        halt(welt, capsys, "Alt.")
+        nachreichen(welt, capsys, "BLOCKER: " + satz)
+        assert koerper(welt) == "BLOCKER: " + satz + TRENNER + "Alt."

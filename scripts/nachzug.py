@@ -992,11 +992,16 @@ HALT_MARKE = ("Deine Antwort steht schon im Chat, nur die Marke fehlt. Schreibe 
               "`ZWISCHENSTAND:`.")
 HALT_MARKE_FEHLT = " Meldest Du FERTIG, h\u00e4nge nur an, was oben fehlt: %s."
 TRENNER = "\n\n---\n\n"
-# Was nach dem Marken-Wort noch zur Marke gehoert: Auszeichnung, Ticket-Zusatz oder Klammer, Doppelpunkt.
-_MARKEN_REST = re.compile(r"[*_]*[ \t]*(?:(?:#|ticket-)\d+|\([^\r\n)]*\))?[*_]*[ \t]*:?[*_]*")
-# Nur mit Satzzeichen oder Zeilenende dahinter: "siehe oben genannte Datei" bleibt stehen.
-_SIEHE_OBEN = re.compile(r"siehe[ \t]+oben(?:[ \t]*[.!,;:\u2013\u2014-]+|(?=[ \t]*(?:\r?\n|$)))", re.I)
+# Was nach dem Marken-Wort noch zur Marke gehoert: Auszeichnung, Ticket-Zusatz oder Klammer, Doppelpunkt, Punkt
+# oder ein Strich mit Leerraum dahinter.
+_MARKEN_REST = re.compile(
+    r"[*_]*[ \t]*(?:(?:#|ticket-)\d+|\([^\r\n)]*\))?[*_]*[ \t]*(?:[:.]|[\u2013\u2014-](?=[ \t]))?[*_]*")
+# Auch ausgezeichnet oder mit Klammerzusatz. Nur mit Satzzeichen oder Zeilenende dahinter: "siehe oben genannte
+# Datei" bleibt stehen.
+_SIEHE_OBEN = re.compile(r"[*_`]*siehe[ \t]+oben[*_`]*(?:[ \t]*\([^\r\n)]*\)[*_`]*)?"
+                         r"(?:[ \t]*[.!,;:\u2013\u2014-]+[*_`]*|(?=[ \t]*(?:\r?\n|$)))", re.I)
 _FELD_ZEILE = re.compile(r"(?:Ergebnis|Befunde|Belege):")
+_FELD_LEER = re.compile(r"(?:Ergebnis|Befunde|Belege):[ \t]*$")
 _LISTEN_ZEILE = re.compile(r"[ \t]*[-*+][ \t]+\S")
 
 
@@ -1004,33 +1009,86 @@ def _oben_pfad(session):
     return _merk_pfad(merk_ordner(), session)[:-len(".json")] + ".oben.json"
 
 
+# Wert 0,1 s; Quelle: keine Messung (BAUCH, eine voruebergehende Dateisperre soll vorbei sein). Folge: ein nicht
+# lesbarer Merker kostet einmal 0,1 s der Hook-Frist, danach gilt er als nicht lesbar.
+OBEN_LESE_PAUSE = 0.1
+
+
+def _oben_sperre(pfad):
+    """Sperr-Datei neben dem Merker: solange sie da ist, gilt sein Inhalt nicht."""
+    return pfad + ".sperre"
+
+
 def _oben_merken(daten, text):
-    """Legt den Text ab, der ohne Marke schon im Chat steht. False ohne Sitzungs-Kennung oder bei Schreibfehler:
-    dann verlangt der Halt die volle Neufassung."""
+    """Legt den Text ab, der ohne Marke schon im Chat steht. False ohne Sitzungs-Kennung, bei Schreibfehler oder
+    stehender Sperre: dann verlangt der Halt die volle Neufassung."""
     sid = _sitzung(daten)
-    return bool(sid) and _merk_schreiben(merk_ordner(), _oben_pfad(sid), text)
+    if not sid:
+        return False
+    pfad = _oben_pfad(sid)
+    if not _merk_schreiben(merk_ordner(), pfad, text):
+        return False
+    try:
+        os.remove(_oben_sperre(pfad))                      # erst der neue Text hebt die Sperre auf
+    except (FileNotFoundError, NotADirectoryError):
+        pass
+    except OSError:
+        return False
+    return True
 
 
 def _oben_verwerfen(daten):
+    """True, wenn kein alter Text mehr gelten kann: geloescht, geleert oder gesperrt."""
     sid = _sitzung(daten)
     if not sid:
-        return
+        return True
     pfad = _oben_pfad(sid)
+    if os.path.isdir(pfad):                                # kein Merker, dort wurde nie ein Text abgelegt
+        return True
     try:
         os.remove(pfad)
     except (FileNotFoundError, NotADirectoryError):
-        return
-    except OSError as exc:                       # nicht loeschbar: leeren, ein leerer Merker zaehlt nicht
-        if not _merk_schreiben(merk_ordner(), pfad, ""):
-            _protokoll_zeile("Merker der vorigen Antwort nicht verworfen (%s)" % type(exc).__name__)
+        return True
+    except OSError:
+        return (_merk_schreiben(merk_ordner(), pfad, "")
+                or _merk_schreiben(merk_ordner(), _oben_sperre(pfad), "gesperrt"))
+    return True
+
+
+def _oben_lesen(pfad):
+    """(Text oder None, Fehlerart oder None). "Kein Merker" (auch gesperrt oder geleert) ist (None, None); ein
+    vorhandener, nicht lesbarer Merker wird einmal erneut gelesen."""
+    if os.path.exists(_oben_sperre(pfad)) or os.path.isdir(pfad):
+        return None, None
+    for versuch in (1, 2):
+        try:
+            with open(pfad, encoding="utf-8") as fh:
+                daten = json.load(fh)
+            stand = daten.get("stand") if isinstance(daten, dict) else None
+            if not isinstance(stand, str):
+                raise ValueError("kein Text")
+            return stand or None, None
+        except (FileNotFoundError, NotADirectoryError):
+            return None, None
+        except (OSError, ValueError) as exc:
+            fehler = type(exc).__name__
+            if versuch == 1:
+                time.sleep(OBEN_LESE_PAUSE)
+    return None, fehler
 
 
 def _oben_holen(daten):
-    """Der gemerkte Text oder None; er gilt genau einmal."""
+    """(Text oder None, Warnung oder None); der Text gilt genau einmal. Nicht lesbar: der Merker bleibt liegen.
+    Nicht entwertbar: er wird nicht benutzt, sonst koennte er spaeter noch einmal gelten."""
     sid = _sitzung(daten)
-    text = _merk_lesen(_oben_pfad(sid)) if sid else None
-    _oben_verwerfen(daten)
-    return text
+    if not sid:
+        return None, None
+    text, fehler = _oben_lesen(_oben_pfad(sid))
+    if fehler:
+        return None, "Merker der vorigen Antwort nicht lesbar (%s), nicht angehaengt." % fehler
+    if not _oben_verwerfen(daten) and text is not None:
+        return None, "Merker der vorigen Antwort nicht entwertbar, nicht angehaengt."
+    return text, None
 
 
 def _ohne_marke(text):
@@ -1039,6 +1097,15 @@ def _ohne_marke(text):
     if not m:
         return None, text.strip()
     return m.group("marke"), text[_MARKEN_REST.match(text, m.end()).end():].strip()
+
+
+def _nur_verweis(neu):
+    """Die Antwort traegt ausser Marke und "siehe oben" nichts."""
+    marke, rest = _ohne_marke(neu)
+    siehe = _SIEHE_OBEN.match(rest)
+    if siehe:
+        rest = rest[siehe.end():].strip()
+    return not rest and (marke is not None or siehe is not None)
 
 
 def _zusammensetzen(oben, neu):
@@ -1061,9 +1128,16 @@ def _zusammensetzen(oben, neu):
     kopf = marke + ":"
     if not rest:
         return kopf + "\n" + oberer
-    if _FELD_ZEILE.match(rest) and all(_FELD_ZEILE.match(z) or _LISTEN_ZEILE.match(z)
-                                       for z in rest.splitlines() if z.strip()):
-        return kopf + "\n" + rest + "\n\n" + oberer              # das nachgereichte Feld steht vorn und gewinnt
+    zeilen = [z for z in rest.splitlines() if z.strip()]
+    # Feld ohne Wert und ohne Liste darunter: es darf den oberen Wert nicht verdecken.
+    leer = [bool(_FELD_LEER.match(z)) and not (i + 1 < len(zeilen) and _LISTEN_ZEILE.match(zeilen[i + 1]))
+            for i, z in enumerate(zeilen)]
+    if _FELD_ZEILE.match(rest) and all(_FELD_ZEILE.match(z) or _LISTEN_ZEILE.match(z) for z in zeilen):
+        # Das nachgereichte Feld steht vorn und gewinnt; Leerzeilen wuerden seine Liste abschneiden.
+        felder = "\n".join(z for z, ohne in zip(zeilen, leer) if not ohne)
+        return kopf + "\n" + (felder + "\n\n" if felder else "") + oberer
+    if any(leer):
+        return kopf + "\n" + oberer + TRENNER + rest
     return (kopf + "\n" + rest if siehe else neu.strip()) + TRENNER + oberer
 
 
@@ -1099,13 +1173,19 @@ def _bericht(daten, *, start=None):
              werkzeug="codex" if os.environ.get(HAKEN_WERKZEUG_ENV) == "codex" else "")
     if herkunft.helfer:
         return
-    oben = None
+    oben = warnung = None
     if daten.get("stop_hook_active") is True:
-        oben = _oben_holen(daten)
+        oben, warnung = _oben_holen(daten)
+        if warnung:
+            _bericht_warnen(warnung)
     else:
         _sperre_loesen(daten, cwd)
-        _oben_verwerfen(daten)                                 # neue Kette: ein alter Merker gilt nie
+        if not _oben_verwerfen(daten):                         # neue Kette: ein alter Merker gilt nie
+            _bericht_warnen("Merker der vorigen Antwort nicht verworfen und nicht gesperrt.")
     text = daten.get("last_assistant_message")
+    if warnung and isinstance(text, str) and _nur_verweis(text):
+        _bericht_warnen("Die Antwort verweist nur nach oben: nichts gesendet.")
+        return
     if oben is not None:
         text = _zusammensetzen(oben, text if isinstance(text, str) else "")
     if not isinstance(text, str) or not text.strip():          # kein Text: nichts zu pruefen
@@ -1304,12 +1384,23 @@ def _geklaert_hinweise(text):
 
 
 _BERICHT_JSON_GESCHRIEBEN = False
+_BERICHT_WARNUNGEN = []
+
+
+def _bericht_warnen(text):
+    """Laute Warnung, die den Lauf nicht beendet: sofort ins Protokoll, als `systemMessage` mit dem JSON."""
+    _BERICHT_WARNUNGEN.append(text)
+    _protokoll_zeile(text)
 
 
 def _bericht_json(daten):
     """Genau ein JSON pro --bericht-Lauf, auch bei Fehler nach bereits erfolgter Ausgabe."""
     global _BERICHT_JSON_GESCHRIEBEN
     _BERICHT_JSON_GESCHRIEBEN = True
+    if _BERICHT_WARNUNGEN:                                     # reisen mit dem einen JSON des Laufs
+        teile = _BERICHT_WARNUNGEN + [daten.get("systemMessage")]
+        daten = {**daten, "systemMessage": " ".join(t for t in teile if t)}
+        _BERICHT_WARNUNGEN.clear()
     sys.stdout.write(json.dumps(daten, ensure_ascii=True) + "\n")
     sys.stdout.flush()
 
@@ -1588,7 +1679,7 @@ def _bericht_feld(text, name):
     else:
         raise ValueError("FERTIG: Pflichtzeile %s: fehlt" % name)
     teile = [m.group(1).strip()] if m.group(1).strip() else []
-    for folge in (zeilen[i + 1:] if name == "Belege" else []):           # Liste in Folgezeilen; Ende: Leerzeile, Nicht-Listenzeile, naechstes Feld
+    for folge in zeilen[i + 1:]:       # Liste in Folgezeilen; Ende: Leerzeile, Nicht-Listenzeile, naechstes Feld
         punkt = re.match(r"\s*[-*+][ \t]+(\S.*?)\s*$", folge)
         if punkt is None:
             break
@@ -2608,6 +2699,7 @@ def _fuellstand(daten, argv=(), start=None):
 def main(argv=None):
     global _BERICHT_JSON_GESCHRIEBEN
     _BERICHT_JSON_GESCHRIEBEN = False
+    _BERICHT_WARNUNGEN.clear()
     argv = sys.argv[1:] if argv is None else argv
     try:
         start = _monotonic()  # bestehende Hook-Frist, keine zusaetzliche Zeitgrenze
@@ -2642,6 +2734,11 @@ def main(argv=None):
                                  nur_stderr=_BERICHT_JSON_GESCHRIEBEN)
             except Exception:
                 pass
+    if _BERICHT_WARNUNGEN:                                     # sonst gab der Lauf kein JSON aus
+        try:
+            _bericht_json({})
+        except Exception:
+            pass
     return 0
 
 
