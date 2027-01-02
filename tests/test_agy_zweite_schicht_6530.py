@@ -295,7 +295,7 @@ def test_r2_alle_command_sperren_treffen_die_ganze_zeile(monkeypatch, tmp_path):
         (schluessel_ort,) = [pfad for eintrag in json.load(fh)["resources"]
                              if eintrag["category"] == "secret-location"
                              for pfad in eintrag["opencode_read_deny"]
-                             if not pfad.startswith("~/")]
+                             if not pfad.startswith("~/")]  # benutzerpfad-ok: synthetische Befehlszeilen ohne Dateizugriff
     for befehl in (
         "git stash", "echo x && git stash && echo y", "echo x\ngit stash\necho y",
         "cd %s && git checkout -- a.py" % vorn, "cd %s\ndel a.py" % vorn,
