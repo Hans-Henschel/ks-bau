@@ -210,3 +210,7 @@
 02:31:49 10044 > tests/test_verteiler.py::test_abgeliefertes_ergebnis_trotz_statusfehler
 02:31:53 10044 < tests/test_verteiler.py::test_abgeliefertes_ergebnis_trotz_statusfehler
 02:31:53 10044 > tests/test_verteiler.py::test_worker_orte_gelangen_nicht_zum_modell
+02:31:58 10044 < tests/test_verteiler.py::test_worker_orte_gelangen_nicht_zum_modell
+02:31:58 10044 > tests/test_verteiler.py::test_fremder_ergebnis_ref_endet_statt_endlos
+02:32:02 10044 < tests/test_verteiler.py::test_fremder_ergebnis_ref_endet_statt_endlos
+02:32:02 10044 > tests/test_verteiler.py::test_commit_pruefung_mit_vielen_refs
