@@ -281,7 +281,7 @@
         }
       ],
       "melder": [],
-      "luecke": "in Claude Lese-Werkzeug und einfache Shell-Befehle wie `cat`, nicht Programm-Code, der die Datei selbst öffnet; in OpenCode und Antigravity nur das Lese-Werkzeug, nicht die Shell; in der Pi-Shell nur ausgeschriebene Pfade (auch mit `~`), nicht Variablen wie `$HOME` oder `$env:APPDATA`, nicht Platzhalter, nicht ein vorheriges `cd` in den Ordner, nicht Befehle in Backticks und nicht Pfade mit maskiertem Leerzeichen oder nur teilweise in Anführungszeichen; Codex ohne Schutz (Haken auf dem Bau-Rechner geparkt, Auslöser: erste Codex-Ticket-Sitzung dort, Review 2027-02-01); SSH, AWS, Azure, `opencode.db` und Anmeldungen weiterer Programme bewusst nicht gesperrt (Entscheid 2027-01-01); Ausgeben, Weitergeben und Konto anlegen erkennt nichts; ob die Haken der anderen Werkzeuge auf jedem Rechner eingehängt sind, ist ungeprüft (Codex liest sie aus der Benutzer-Datei)",
+      "luecke": "in Claude Lese-Werkzeug und einfache Shell-Befehle wie `cat`, nicht Programm-Code, der die Datei selbst öffnet; in OpenCode nur das Lese-Werkzeug, nicht die Shell; in Antigravity das Lese-Werkzeug und bei Läufen über `scripts/cli_adapter.py` Shell-Befehle mit ausgeschriebenem Pfad, nicht mit Variablen wie `$APPDATA`, maskiertem Leerzeichen oder teilweisen Anführungszeichen (Durchsetzung durch agy nicht live geprüft); in der Pi-Shell nur ausgeschriebene Pfade (auch mit `~`), nicht Variablen wie `$HOME` oder `$env:APPDATA`, nicht Platzhalter, nicht ein vorheriges `cd` in den Ordner, nicht Befehle in Backticks und nicht Pfade mit maskiertem Leerzeichen oder nur teilweise in Anführungszeichen; Codex ohne Schutz (Haken auf dem Bau-Rechner geparkt, Auslöser: erste Codex-Ticket-Sitzung dort, Review 2027-02-01); SSH, AWS, Azure, `opencode.db` und Anmeldungen weiterer Programme bewusst nicht gesperrt (Entscheid 2027-01-01); Ausgeben, Weitergeben und Konto anlegen erkennt nichts; ob die Haken der anderen Werkzeuge auf jedem Rechner eingehängt sind, ist ungeprüft (Codex liest sie aus der Benutzer-Datei)",
       "tests": [
         "tests/test_mainfolder.py",
         "tests/test_vortest_hook.py",
@@ -2217,6 +2217,6 @@
     "Sperren-Go: 2027-01-01 sha:4a337dc47148 „1“ https://github.com/Hans-Henschel/kalter-stern/issues/6038#issuecomment-8307847019",
     "Sperren-Go: 2027-01-01 sha:1304c9f8659e „1“ https://github.com/Hans-Henschel/kalter-stern/issues/6038#issuecomment-8307847019",
     "Sperren-Go: 2027-01-01 sha:290815bacd21 „1“ https://github.com/Hans-Henschel/kalter-stern/issues/6038#issuecomment-8307847019",
-    "Sperren-Go: 2027-01-01 sha:76627e3ebe04 „1“ https://github.com/Hans-Henschel/kalter-stern/issues/6038#issuecomment-8307847019"
+    "Sperren-Go: 2027-01-01 sha:cd04379bec4d „1“ https://github.com/Hans-Henschel/kalter-stern/issues/6038#issuecomment-8308425333"
   ]
 }

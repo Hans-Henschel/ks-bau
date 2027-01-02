@@ -2107,7 +2107,9 @@ def _agy_geheimnis_sperren(*ordner):
                            .replace(r"\*", r"[^\\/]*")) for p in feste]
     orte = [os.path.normpath(str(echtes_home()) + p[1:] if p.startswith("~/") else p)
             for p in feste]
-    orte = [fund for ort in orte for fund in (glob.glob(ort) if "*" in ort else [ort])]
+    orte = [fund for ort in orte
+            for fund in (glob.glob(glob.escape(ort.split("*", 1)[0]) + "*" + ort.split("*", 1)[1],
+                                   include_hidden=True) if "*" in ort else [ort])]
     funde = []
     for wurzel in (str(o) for o in ordner if o):
         funde += [os.path.normpath(os.path.join(wurzel, name)) for name in _agy_dateinamen(wurzel)

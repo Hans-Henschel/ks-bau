@@ -93,13 +93,13 @@ def test_schluessel_ort_mit_platzhalter(monkeypatch, tmp_path):
     ohne = _bau_satz(ws)
     assert not any(str(profile) in p for p in _regeln(ohne, "deny", "read_file"))
 
-    dateien = [profile / name / "home" / ".credentials.json" for name in ("abc", "xyz")]
+    dateien = [profile / name / "home" / ".credentials.json" for name in ("abc", "xyz", ".test")]
     for datei in dateien:
         datei.parent.mkdir(parents=True)
         datei.write_text("", encoding="utf-8")
     satz = _bau_satz(ws)
     for regeln in (ohne, satz):  # Shell-Sperre gilt auch vor dem Entstehen eines Profils.
-        for name in ("abc", "xyz"):
+        for name in ("abc", "xyz", ".test"):
             pfad = "~/%s/%s/home/.credentials.json" % (relativ, name)
             assert _gesperrt(regeln, "cat " + pfad)
             assert _gesperrt(regeln, "cat " + pfad.replace("/", "\\"))
