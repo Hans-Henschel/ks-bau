@@ -172,3 +172,5 @@
 01:01:25 4248 > tests/test_verteiler.py::test_abbruch_waehrend_des_wartens_oder_packens_haelt[beim_packen]
 01:01:35 4248 < tests/test_verteiler.py::test_abbruch_waehrend_des_wartens_oder_packens_haelt[beim_packen]
 01:01:35 4248 > tests/test_verteiler.py::test_abbruch_waehrend_des_wartens_oder_packens_haelt[beim_warten]
+01:01:46 4248 < tests/test_verteiler.py::test_abbruch_waehrend_des_wartens_oder_packens_haelt[beim_warten]
+01:01:46 4248 > tests/test_verteiler.py::test_abbruch_laesst_nicht_zuordenbare_auftraege_laufen
