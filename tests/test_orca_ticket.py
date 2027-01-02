@@ -4389,6 +4389,29 @@ def test_auf_laufende_sitzung_startet_nicht_nochmal(auf_welt, capsys):
     assert len(orca_calls(w, "worktree", "create")) == 1
 
 
+def test_auf_prueft_sitzung_nach_abgleich_erneut(auf_welt, capsys):
+    """RED: Eine waehrend des Treue-Abgleichs entstandene Sitzung fuehrt zu einem zweiten Start."""
+    w = auf_welt
+
+    def abgleich(nr, body):
+        w.laufende = [{"orcaSessionId": "zwischen-1", "state": "working"}]
+        return [], ""
+
+    w.treue_abgleich = abgleich
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    out = capsys.readouterr().out
+    assert "Sitzung zwischen-1 ist erreichbar (working); nichts gestartet" in out
+    assert "orca orchestration send" in out
+    assert orca_calls(w, "agent", "launch") == []
+    # Fern-Anlage: derselbe Fund muss als Beleg samt Rolle beim Koordinator ankommen.
+    w.laufende = []
+    assert ot.main(["auf", "2700", "--rolle", "planer", "--ohne-start",
+                    "--starter", "orca_session_id:probe"], naht=w) == 1
+    zeile = [z for z in capsys.readouterr().out.splitlines() if z.startswith("KS_AUF_ERREICHBAR ")]
+    beleg = json.loads(zeile[0].split(" ", 1)[1])
+    assert "zwischen-1" in beleg["sitzungen"] and beleg["rolle"] == "planer"
+
+
 def test_auf_done_mit_offenem_chat_ist_erreichbar(auf_welt, capsys):
     """Einwand 1: `done` heisst nicht "nie wieder" - eine fertige Sitzung mit offenem Chat nimmt
     Nachrichten an (M14) und darf deshalb nicht zu einem zweiten Start fuehren."""

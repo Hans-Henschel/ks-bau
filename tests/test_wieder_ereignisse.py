@@ -323,6 +323,16 @@ def abgleichtext(nummer, gegenstand, urteil):
                       "Gegenstand: %s" % gegenstand, *ergebnis, "Zustand: offen"])
 
 
+def test_wieder_verwirft_entlastung_wie_stand(welt):
+    """RED: `wieder` zeigt „treu“, obwohl ein spaeter bearbeiteter Kommentar ohne Erstfassung es entwertet."""
+    welt.vorfahren = [seite(100, [komm(1, ereignistext(1)),
+                                  komm(20, abgleichtext(1, "Lesart", "treu")),
+                                  komm(21, abgleichtext(1, "Kind #201", "umgedeutet")),
+                                  komm(30, "nachtraeglich bearbeitet", geaendert="2026-12-28T11:00:00Z")])]
+    zeile = [z for z in welt.lauf().splitlines() if z.startswith("- E1")]
+    assert [z.split(" · ")[-1] for z in zeile] == ["Abgleich: Kind #201 umgedeutet, Lesart ungeprüft"]
+
+
 def test_wieder_zeigt_urteil_statt_vorhanden(welt):
     """RED: `wieder` meldet nur „vorhanden“ und zaehlt fremde Kinder oder Unlesbares als Abgleich."""
     laeufe = [(1, "Lesart", "treu"), (1, "Kind #201", "treu"), (1, "Kind #201", "umgedeutet"),

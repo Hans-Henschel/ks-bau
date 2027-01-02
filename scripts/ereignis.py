@@ -1053,13 +1053,16 @@ def _stand_ereigniskandidat(text):
             and re.search(r'(?:\n| · )Fingerabdruck: sha:[^\s]+\s*\Z', sichtbar) is not None)
 
 
-def stand_ableiten(nr, kommentare, ereignisse, kinder, erstfassungen=None, *, laeufe=None, ausfaelle=None):
+def stand_ableiten(nr, kommentare, ereignisse, kinder, erstfassungen=None, *, laeufe=None, ausfaelle=None,
+                   entwertet=None, trotz_formfehler=False):
     """Reine Ableitung: kein Netz, keine Ausgabe, kein exit; Formfehler atomar melden.
 
     Eingabe: vollstaendige Kommentare und Ergebnis des bestehenden Ereignis-Lesers,
     dazu validierte direkte Kinder aus demselben Repository. Keine Eingabe mutieren.
     laeufe/ausfaelle (KO-4b): optionale dicts, erhalten je (Nummer, Gegenstand) den zaehlenden
     Abgleich (Kommentar, Felder) und den juengsten Ausfallgrund danach; am Stand aendert das nichts.
+    entwertet: optionales set der (Nummer, Gegenstand), deren juengstes "treu" nicht zaehlt.
+    trotz_formfehler (`wieder`): die drei auch bei Formfehlern fuellen; der Stand selbst bleibt leer.
     """
     listen = ('ereignisse', 'offen', 'abgenommen', 'ungeprueft', 'nicht_beruehrt', 'kinder_ungeprueft',
               'nicht_pruefbar', 'ungueltig', 'formfehler')
@@ -1131,13 +1134,10 @@ def stand_ableiten(nr, kommentare, ereignisse, kinder, erstfassungen=None, *, la
             quellen.append((cid, quelle))
 
     bekannte = {q['nummer']: cid for cid, q in quellen}
-    if fehler:
-        return {'vorhaben': nr, **{key: None for key in listen if key != 'formfehler'},
-                'formfehler': [{'kommentar': cid, 'maengel': ms} for cid, ms in fehler.items()]}
-
-    ersetzt, letzte, gruende = {}, {}, {}
+    ersetzt, letzte, gruende, verworfen = {}, {}, {}, set()
     for cid, quelle in quellen:
-        if 'Ersetzt' in quelle['felder']:
+        # Die Form ist nur bei fehlerfreiem Bestand belegt; hier laeuft auch der mit Formfehlern durch.
+        if re.fullmatch(r'E[1-9]\d*', quelle['felder'].get('Ersetzt', '')):
             ersetzt.setdefault(int(quelle['felder']['Ersetzt'][1:]), 'E' + str(quelle['nummer']))
     ersetzte_ids = {f'E{n}' for n in ersetzt}
     stand['ungueltig'] = [f for f in stand['ungueltig'] if f['id'] not in ersetzte_ids]
@@ -1159,15 +1159,23 @@ def stand_ableiten(nr, kommentare, ereignisse, kinder, erstfassungen=None, *, la
             # Vor der Grenze darf treu auch eine aeltere Abweichung nicht verdraengen.
             if fields['Urteil'] == 'treu' and positionen[cid] < grenze:
                 gruende[key] = grund_ungeklaert
+                verworfen.add(key)
                 continue
             letzte[key] = (cid, fields)
             gruende.pop(key, None)
         else:
             gruende[key] = fields['Abgleich nicht gelaufen']
-    if laeufe is not None:
-        laeufe.update(letzte)
-    if ausfaelle is not None:
-        ausfaelle.update(gruende)
+        verworfen.discard(key)
+    if trotz_formfehler or not fehler:
+        if laeufe is not None:
+            laeufe.update(letzte)
+        if ausfaelle is not None:
+            ausfaelle.update(gruende)
+        if entwertet is not None:
+            entwertet.update(verworfen)
+    if fehler:
+        return {'vorhaben': nr, **{key: None for key in listen if key != 'formfehler'},
+                'formfehler': [{'kommentar': cid, 'maengel': ms} for cid, ms in fehler.items()]}
     for cid, quelle in quellen:
         fields, nummer = quelle['felder'], quelle['nummer']
         rolle, gilt, offene_lesart = None, None, None
@@ -1540,6 +1548,8 @@ def _treue_abgleich(a):
         gegenstand, deutung = 'Lesart', _abgleich_lesart(quelle)
         if quelle['gewicht'] == 'Kleinigkeit' or deutung == 'keine Deutung':
             raise FormFehler([f'E{nummer}: Kleinigkeit oder „keine Deutung“ wird nicht gegen das Zitat abgeglichen'])
+        if _ist_abnahme(felder):
+            raise FormFehler([f'E{nummer}: eine Abnahme-Lesart wird nicht gegen das Zitat abgeglichen'])
     else:
         gegenstand, deutung = f'Kind #{a.kind}', _kind_ziel(a.kind)
     lauf = _abgleich_lauf(nummer, felder['Hans (wörtlich)'], deutung, gegenstand)
@@ -1624,13 +1634,26 @@ def treue_abgleich_kind_start(nr, body, *, zeitlimit=None):
     Wirft nicht fuer Modell- oder GitHub-Ausfaelle; jeder steht in den Warnungen.
     """
     kind, warnungen, uebersprungen, ungeprueft, abbruch = int(nr), [], 0, [], None
+    lesefehler, ungelesen = False, []
     beginn = monotonic()
     token = _API_ZEIT.set(zeitlimit)
     try:
         from ticket_sitzung import _ziel_text
         ziel = _ziel_text(body or '')
         for ticket in vorfahren_lesen(kind):
-            for nummer, zitat, bisher, ausfall in _abgleich_kind_paare(ticket, kind, warnungen):
+            # Lesen kostet kein Modell und laeuft auch nach dem Budget (Paare benennen); erst wenn
+            # dann auch GitHub schon ausfiel, wird kein weiterer haengender Abruf mehr begonnen.
+            if lesefehler and monotonic() - beginn >= ABGLEICH_BUDGET_SEKUNDEN:
+                ungelesen.append(f'#{ticket}')
+                continue
+            try:
+                paare = _abgleich_kind_paare(ticket, kind, warnungen)
+            except UmgebungFehler as exc:
+                lesefehler = True
+                warnungen.append(f'Treue-Abgleich: Vorfahr #{ticket} nicht gelesen: '
+                                 + ' '.join(str(exc).splitlines()))
+                continue
+            for nummer, zitat, bisher, ausfall in paare:
                 name, alt = f'#{ticket} E{nummer}', ''
                 if bisher is not None:
                     urteil = bisher['Urteil']
@@ -1649,7 +1672,11 @@ def treue_abgleich_kind_start(nr, body, *, zeitlimit=None):
                 if abbruch is not None:
                     ungeprueft.append(name + alt)
                     continue
-                lauf = _abgleich_lauf(nummer, zitat, ziel, f'Kind #{kind}')
+                try:
+                    lauf = _abgleich_lauf(nummer, zitat, ziel, f'Kind #{kind}')
+                except UmgebungFehler as exc:  # Ruecklesen: nur dieses Paar faellt aus.
+                    warnungen.append(f'Treue-Abgleich {name} gegen Kind #{kind} nicht gelaufen: {exc}{alt}')
+                    continue
                 if lauf['alle']:
                     abbruch = 'nach Ausfall: ' + lauf['grund']
                 if lauf['grund'] is not None:
@@ -1668,6 +1695,9 @@ def treue_abgleich_kind_start(nr, body, *, zeitlimit=None):
         warnungen.append('Treue-Abgleich nicht vollständig gelaufen: ' + ' '.join(str(exc).splitlines()))
     finally:
         _API_ZEIT.reset(token)
+    if ungelesen:
+        warnungen.append(f'Treue-Abgleich beendet (nach {ABGLEICH_BUDGET_SEKUNDEN} s und GitHub-Ausfall): '
+                         'Vorfahren nicht gelesen: ' + ', '.join(ungelesen))
     if ungeprueft:
         warnungen.append(f'Treue-Abgleich beendet ({abbruch}): {len(ungeprueft)} Paare nicht geprüft: '
                          + ', '.join(ungeprueft))
@@ -1855,7 +1885,7 @@ def _anhaengen(a):
     print(f'E{nummer} angehängt, Kommentar {antwort["id"]}')
     etikett_melden()
     abnahme = re.fullmatch('Lesart ' + re.escape(a.rolle) + r' gilt \(E[1-9]\d*\)', a.lesart)
-    if gewicht != 'Kleinigkeit' and abnahme is None:
+    if gewicht != 'Kleinigkeit' and abnahme is None and a.lesart != 'keine Deutung':
         _abgleich_beim_anhaengen(a.nr, nummer, a.zitat, a.lesart)
     return 0
 

@@ -10223,12 +10223,7 @@ def sitzung_vorbereiten(naht, *, sitzung, nr, titel, ordner, zweig, issue, proje
         if not worker and vor_launch is None:
             laufend, beendet = sitzungen_teilen(naht, ordner, ignorieren)                   # (4)
         if laufend:
-            gefunden = ", ".join(
-                (f"Sitzung {a.get('orcaSessionId')} ist erreichbar ({a.get('state')})" if a.get("orcaSessionId")
-                 else f"Sitzung ohne Id ist erreichbar ({a.get('state')}; Chat-Zustand nicht prüfbar)")
-                for a in laufend)
-            return ((f"#{nr}: Ordner {ordner} · {stand} · {gefunden}; nichts gestartet — "
-                     f"Nachricht per `orca orchestration send` oder Hans öffnet sie"), warnungen, False)
+            return nichts_gestartet_text(nr, ordner, stand, laufend), warnungen, False
         if eltern_nachsetzen and not worker and not angelegt:
             # Orca-Grenze: fehlende Eltern nur beim echten Wiederholungs-Start ergaenzen.
             # Ein vorhandener Verweis (auch crossStoreLineage) wird niemals ueberschrieben.
@@ -10453,6 +10448,44 @@ def sitzung_launchen(naht, *, nr, titel, ordner, zweig, rolle, werkzeug, stand, 
     return text, warnungen
 
 
+def sitzungen_text(laufend):
+    return ", ".join(
+        (f"Sitzung {a.get('orcaSessionId')} ist erreichbar ({a.get('state')})" if a.get("orcaSessionId")
+         else f"Sitzung ohne Id ist erreichbar ({a.get('state')}; Chat-Zustand nicht prüfbar)")
+        for a in laufend)
+
+
+def nichts_gestartet_text(nr, ordner, stand, laufend):
+    return (f"#{nr}: Ordner {ordner} · {stand} · {sitzungen_text(laufend)}; nichts gestartet — "
+            f"Nachricht per `orca orchestration send` oder Hans öffnet sie")
+
+
+def sitzung_erneut_pruefen(naht, stand, warnungen, parameter):
+    """Nach der Vorbereitung: Meldung, falls inzwischen eine Sitzung laeuft, sonst None.
+
+    Worker-Anlage: wie bei der ersten Pruefung Beleg fuer den Koordinator und Abbruch.
+    """
+    nr, ordner = parameter["nr"], parameter["ordner"]
+    try:
+        laufend, _beendet = sitzungen_teilen(naht, ordner, parameter.get("ignorieren", ()))
+    except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
+        hinweis = "\nWARNUNG: " + "; ".join(warnungen) if warnungen else ""
+        raise Abbruch(f"{exc}\nZwischenstand: {stand}, Sitzung nicht gestartet. "
+                      f"{parameter['wiederholung']}{hinweis}") from exc
+    if not laufend:
+        return None
+    if not parameter.get("worker"):
+        return nichts_gestartet_text(nr, ordner, stand, laufend)
+    gefunden = sitzungen_text(laufend)
+    beleg = {"ordner": str(ordner), "sitzungen": gefunden}
+    if parameter.get("rolle_angegeben"):
+        # Die Vorbereitung hat die Rolle schon geschrieben; ohne Feld meldet der Koordinator "veralteter Klon".
+        beleg["rolle"] = parameter["rolle"]
+    print("KS_AUF_ERREICHBAR " + json.dumps(beleg))
+    hinweis = "\nWARNUNG: " + "; ".join(warnungen) if warnungen else ""
+    raise Abbruch(f"#{nr}: Ordner {ordner} · {gefunden}; nichts gestartet{hinweis}")
+
+
 def sitzung_starten(naht, *, modell=None, vor_launch=None, **parameter):
     """auf bereitet vor und startet nur bei freiem Ordner; Worker-Anlage startet keinen Agenten.
 
@@ -10460,6 +10493,12 @@ def sitzung_starten(naht, *, modell=None, vor_launch=None, **parameter):
     aber vor jeder Schreibung; eine bereits erreichbare Sitzung bleibt erreichbar.
     """
     stand, warnungen, bereit = sitzung_vorbereiten(naht, vor_launch=vor_launch, **parameter)
+    # KO-4b: der Treue-Abgleich dauert; in der Zeit kann eine Sitzung entstanden sein. Nur `auf`
+    # laeuft hier durch, `neustart` prueft selbst (`neustart_frisch()`).
+    if bereit and getattr(naht, "treue_abgleich", None) is not None:
+        belegt = sitzung_erneut_pruefen(naht, stand, warnungen, parameter)
+        if belegt is not None:
+            return belegt, warnungen
     if parameter.get("worker"):
         if not bereit:
             raise Abbruch(stand)

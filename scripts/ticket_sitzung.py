@@ -7584,34 +7584,33 @@ def _wieder_nachlesen(nr, erg):
     return befehle
 
 
-def _wieder_abgleiche(komm, nr):
-    """[((Anlage, ID), Nummer, Felder)] der lesbaren Abgleiche fuer die Lesart und dieses Kind."""
+def _wieder_abgleiche(vorfahr, komm, events):
+    """(zaehlende Abgleiche, Ausfallgruende, nicht zaehlende "treu") aus derselben Ableitung wie `stand`."""
     import ereignis
-    abgleiche = []
-    for k in komm:
-        # Bearbeitet: wie `stand` gilt nur die belegte Erstfassung.
-        text = k["body"] if k["updated_at"] == k["created_at"] else ereignis.graphql_erstfassung(k)
-        if text is None or not re.match(r"\s*## Abgleich zu E\d", text):
-            continue
-        nummer, felder, maengel = ereignis._stand_abgleich_parsen(text.lstrip())
-        if not maengel and felder["Gegenstand"] in ("Lesart", "Kind #%s" % nr):
-            abgleiche.append(((k["created_at"], k["id"]), nummer, felder))
-    return abgleiche
+    erstfassungen = {k["id"]: ereignis.graphql_erstfassung(k) for k in komm if k["updated_at"] != k["created_at"]}
+    laeufe, ausfaelle, entwertet = {}, {}, set()
+    # Ein Formfehler nimmt nur den betroffenen Kommentar aus, nie den ganzen Block.
+    ereignis.stand_ableiten(vorfahr, komm, events, [], erstfassungen, laeufe=laeufe, ausfaelle=ausfaelle,
+                            entwertet=entwertet, trotz_formfehler=True)
+    return laeufe, ausfaelle, entwertet
 
 
-def _wieder_abgleich_teil(abgleiche, nummer, ereignis_stelle):
-    """Je Gegenstand das juengste Urteil; ein spaeter ausgefallener Lauf steht dabei."""
-    je_gegenstand = {}
-    for stelle, n, felder in abgleiche:
-        if n == nummer and stelle > ereignis_stelle:
-            je_gegenstand.setdefault(felder["Gegenstand"], []).append(felder.get("Urteil"))
+def _wieder_abgleich_teil(abgleiche, nummer, nr):
+    """Je Gegenstand das zaehlende Urteil; ein spaeter ausgefallener Lauf steht dabei."""
+    laeufe, ausfaelle, entwertet = abgleiche
     teile = []
-    for gegenstand in sorted(je_gegenstand):                    # "Kind #n" vor "Lesart"
-        laeufe = je_gegenstand[gegenstand]
-        urteile = [u for u in laeufe if u is not None]
-        wert = urteile[-1] if urteile else "nicht gelaufen"
-        if urteile and laeufe[-1] is None:
-            wert += " (neuer Lauf nicht gelaufen)"
+    for gegenstand in ("Kind #%s" % nr, "Lesart"):
+        key = (nummer, gegenstand)
+        if key in laeufe:
+            wert = laeufe[key][1]["Urteil"]
+            if key in ausfaelle and key not in entwertet:
+                wert += " (neuer Lauf nicht gelaufen)"
+        elif key in entwertet:
+            wert = "ungeprüft"
+        elif key in ausfaelle:
+            wert = "nicht gelaufen"
+        else:
+            continue
         teile.append("%s %s" % (gegenstand, wert))
     return "Abgleich: " + (", ".join(teile) or "keiner")
 
@@ -7629,10 +7628,11 @@ def _wieder_ereignis_zeilen(nr, erg, start):
             continue
         komm = sorted(ebene["komm"], key=lambda k: (k["created_at"], k["id"]))
         je_id = {k["id"]: k for k in komm}
-        abgleiche = _wieder_abgleiche(komm, nr)
+        events = ereignis.ereignisse_lesen(vorfahr, komm, erstfassung=ereignis.graphql_erstfassung)
+        abgleiche = _wieder_abgleiche(vorfahr, komm, events)
         befehl = "python scripts/ereignis.py lesen %s" % vorfahr
         neu, alt, kaputt, altform, warnungen = [], 0, 0, 0, 0
-        for ev in ereignis.ereignisse_lesen(vorfahr, komm, erstfassung=ereignis.graphql_erstfassung):
+        for ev in events:
             kaputt += not ev["gueltig"]
             # Warnungen zaehlen zuerst als verdeckt; eine gezeigte Zeile traegt ihre eigenen selbst.
             warnungen += len(ev["warnungen"])
@@ -7657,7 +7657,7 @@ def _wieder_ereignis_zeilen(nr, erg, start):
                 teile.append("bearbeitet, gezeigt ist die Erstfassung")
             if ev["ersetzt_durch"]:
                 teile.append("ersetzt durch E%d" % ev["ersetzt_durch"])
-            teile.append(_wieder_abgleich_teil(abgleiche, ev["nummer"], (k["created_at"], k["id"])))
+            teile.append(_wieder_abgleich_teil(abgleiche, ev["nummer"], nr))
             for warnung in ev["warnungen"]:
                 # Bei ungelesenen Seiten ist "nicht auffindbar" kein Beleg fuer eine Loeschung.
                 if ebene["cursor"] is not None:

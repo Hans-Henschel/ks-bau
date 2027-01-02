@@ -1096,3 +1096,60 @@ def test_altform_nutzt_entschieden(monkeypatch, modell):
     modell.antwort = {'urteil': 'umgedeutet', 'beleg_wortlaut': 'vollen', 'beleg_deutung': 'ohne'}
     assert e.main(['treue-abgleich', '7', '--ereignis', 'E1']) == 0
     assert '<deutung>\nBot ohne Rechte\n</deutung>' in modell.aufrufe[0]['eingabe']
+
+
+# --- KO-4b Nachbesserung (Runde 3). ---
+
+@pytest.mark.parametrize('gewicht', ['Auftrag mit Deutung', 'Idee'])
+def test_anhaengen_ohne_deutung_ruft_kein_modell(welt, modell, monkeypatch, gewicht):
+    """RED: „keine Deutung“ geht bei hoeherem Gewicht beim Anhaengen ans Modell."""
+    monkeypatch.setattr(e, '_abgleich_beim_anhaengen', ECHTER_ANHAENGE_ABGLEICH, raising=False)
+    a = argv()
+    a[a.index('--gewicht') + 1] = gewicht
+    a[a.index('--lesart') + 1] = 'keine Deutung'
+    if gewicht == 'Idee':
+        a += ['--aussenblick', 'Probe', '--rueckspiegelung', 'Probe']
+    assert e.main(a) == 0
+    assert not modell.aufrufe and welt.schreibungen == 1
+
+
+def test_kind_start_nennt_rest_nach_github_ausfall(kind_gh, modell, monkeypatch):
+    """RED: Ein Lese-, Ruecklese- oder Versandfehler beendet die uebrigen Paare und Vorfahren."""
+    kind_gh.eltern[7] = {'number': 3}
+    for nummer in (1, 2, 3):
+        _ereignis(kind_gh, nummer, f'Bot {nummer}', ticket=3)
+    versand = []
+
+    def grenze(args, zeit=None, eingabe=None):
+        if args[0] == 'api' and '/issues/7' in args[1]:
+            return None, 'Probe-Lesefehler'
+        if '--method' in args:
+            versand.append(args)
+            if len(versand) == 1:
+                return None, 'Probe-Versandfehler'
+        return kind_gh(args, zeit, eingabe)
+    monkeypatch.setattr(e, '_gh', grenze)
+    parsen = e._stand_abgleich_parsen
+    # V4: Ruecklese-Abweichung hat keine Systemgrenze; gezielte interne Fehler-Injektion nur fuer E2.
+    monkeypatch.setattr(e, '_stand_abgleich_parsen', lambda text:
+                        (2, {}, ['Probe']) if text.startswith('## Abgleich zu E2 ') else parsen(text))
+    modell.antwort = {'urteil': 'treu', 'beleg_wortlaut': 'Bot', 'beleg_deutung': 'Bot'}
+    warnungen, _ = e.treue_abgleich_kind_start(2700, ZIEL)
+    assert len(modell.aufrufe) == 3
+    assert len(warnungen) == 3 and 'Vorfahr #7 nicht gelesen' in warnungen[0]
+    assert 'E1' in warnungen[1] and 'Wirkung unbekannt' in warnungen[1]
+    assert '#3 E2' in warnungen[2] and 'nicht gelaufen' in warnungen[2]
+    assert [n for n, _, _ in _abgleiche(kind_gh)] == [3]
+
+
+def test_befehl_weist_abnahme_ab(monkeypatch, modell, capsys):
+    """RED: Eine Abnahme-Lesart geht als Deutung gegen das Zitat ans Modell."""
+    gh = form.Github()
+    monkeypatch.setattr(e, '_gh', gh)
+    _ereignis(gh, 1, 'Bot eins')
+    gh.kommentare.append(kommentar(e.ereignis_bauen(2, '2026-12-25', 'Auftrag mit Deutung', {
+        'Hans (wörtlich)': 'Bot passt so', 'Fundstelle': 'orca:probe#item', 'Chat-Auszug': 'Bot passt so',
+        'Lesart Planer': 'Lesart Planer gilt (E1)', 'Gilt für': '#2700'}), 2))
+    assert e.main(['treue-abgleich', '7', '--ereignis', 'E2']) == 2
+    assert not modell.aufrufe and gh.schreibungen == 0
+    assert 'Abnahme' in capsys.readouterr().err
