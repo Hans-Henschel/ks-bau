@@ -166,3 +166,5 @@
 02:30:22 10224 > tests/test_verteiler.py::test_gewoehnliches_wort_ist_kein_ziel
 02:30:25 10224 < tests/test_verteiler.py::test_gewoehnliches_wort_ist_kein_ziel
 02:30:25 10224 > tests/test_verteiler.py::test_langes_wort_im_auftrag_stoert_packen_nicht
+02:30:40 10224 < tests/test_verteiler.py::test_langes_wort_im_auftrag_stoert_packen_nicht
+02:30:40 10224 > tests/test_verteiler.py::test_transport_server_getrennt_von_origin
