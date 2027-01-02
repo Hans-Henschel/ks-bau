@@ -45,3 +45,11 @@
    weg (10196, 792, 'python.exe', 'running', 4, 0, 3)
    weg (2928, 9084, 'python.exe', 'running', 4, 0, 3)
    weg (6344, 8148, 'python.exe', 'running', 4, 0, 3)
+02:31:11 cpu=99.1 frei_mb=12749 swap%=0.0 n=171 runner={'Runner.Worker.exe': (1768, 'running', 3), 'Runner.Listener.exe': (2664, 'running', 1)}
+   weg (7652, 3872, 'DefenderSessionHelper.exe', 'running', 6, 0, 1)
+   weg (6736, 5984, 'python.exe', 'running', 14, 0, 4)
+   weg (5984, 8148, 'python.exe', 'running', 4, 0, 3)
+   weg (3872, 944, 'MsMpEng.exe', 'running', 83, 9, 14)
+   weg (5920, 6736, 'python.exe', 'running', 4, 0, 3)
+   weg (7780, 5920, 'python.exe', 'running', 31, 0, 6)
+   weg (9608, 796, 'dllhost.exe', 'running', 10, 0, 9)

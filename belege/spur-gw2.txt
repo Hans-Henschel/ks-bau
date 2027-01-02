@@ -178,3 +178,7 @@
 02:30:57 10224 > tests/test_verteiler.py::test_unverwandter_server_holt_keine_fremde_historie
 02:31:00 10224 < tests/test_verteiler.py::test_unverwandter_server_holt_keine_fremde_historie
 02:31:00 10224 > tests/test_verteiler.py::test_gleichzeitige_auftraege_holen_origin_ohne_stoerung
+02:31:04 10224 < tests/test_verteiler.py::test_gleichzeitige_auftraege_holen_origin_ohne_stoerung
+02:31:04 10224 > tests/test_verteiler.py::test_gleichzeitiges_packen_schreibt_nacheinander
+02:31:09 10224 < tests/test_verteiler.py::test_gleichzeitiges_packen_schreibt_nacheinander
+02:31:09 10224 > tests/test_verteiler.py::test_genannter_ignorierter_ordner_wird_gemeldet[absolut]
