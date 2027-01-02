@@ -84,7 +84,16 @@ def _jetzt():
 
 
 def _melde(text):
-    sys.stderr.write(text.encode("ascii", "backslashreplace").decode("ascii") + "\n")
+    # Ausgabe ist eine Systemgrenze: UTF-8 erhaelt die gemeinsame Textform
+    # auch bei ASCII-Konsolen. Ein defekter Empfaenger aendert kein Urteil.
+    try:
+        strom = sys.stderr
+        if hasattr(strom, "reconfigure"):
+            strom.reconfigure(encoding="utf-8", errors="strict")
+        strom.write(text + "\n")
+        strom.flush()
+    except Exception:  # Fremder Ausgabestrom, auch geschlossen/ohne Konsole.
+        pass
 
 
 def _werfen(text):

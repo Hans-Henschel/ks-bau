@@ -2748,12 +2748,16 @@ def starte(args) -> int:
         return _fail("Das Schreib-Modell steht erst nach der Wahl fest und wird "
                      "dann von selbst als Plan-Autor eingetragen; "
                      "--plan-modell weglassen oder das Bau-Paar angeben.")
+    bau_neuwahl = False
     if args.fortsetzen is not None:
         stand = _gp().faden_steuere_stand(args.checkpoint_db, args.welle_id)
         if stand.get("fehler") or not stand.get("vorhanden"):
             return _fail("Fortsetzen: Faden nicht lesbar oder nicht vorhanden; "
                          "keine neue Wahl. " + str(stand.get("fehler") or "Kein gespeicherter Zustand."))
         werte = stand["werte"]
+        # Dieselbe Wahrheitspruefung wie build_node(): ein nichtleerer
+        # Ausschluss startet --modellwahl bauer, niemals das alte Paar.
+        bau_neuwahl = bool(werte.get("bau_wechsel_ausschluss"))
         faden_paar = (werte.get("build_cli"), werte.get("build_model"))
         wirksame_cli, wirksames_modell, wirksamer_grund = _gp().wirksames_bau_paar(werte)
         wirksames_paar = (wirksame_cli, wirksames_modell)
@@ -2767,7 +2771,10 @@ def starte(args) -> int:
         args.build_cli, args.build_model = faden_paar
         args.wahl_grund = werte.get("wahl_grund") if all(faden_paar) else None
         if all(faden_paar):
-            if wirksames_paar != faden_paar:
+            if bau_neuwahl:
+                print("[graph-starter] Fortsetzen: Graph waehlt neu; "
+                      "das bisherige Bau-Paar wird nicht gestartet.")
+            elif wirksames_paar != faden_paar:
                 print("[graph-starter] Fortsetzen: baut weiter mit %s/%s, gestartet mit %s/%s%s" % (
                     *wirksames_paar, *faden_paar,
                     ": " + wirksamer_grund if wirksamer_grund is not None else ""))
@@ -2826,7 +2833,9 @@ def starte(args) -> int:
                      f"ladbar ({type(exc).__name__}: {exc}) — ohne sie ist die "
                      f"Schreibfaehigkeit nicht pruefbar, fail-closed.")
     pruef_cli, pruef_modell = args.build_cli, args.build_model
-    if args.fortsetzen is not None:
+    if bau_neuwahl:
+        pruef_cli, pruef_modell = None, None
+    elif args.fortsetzen is not None:
         import model_registry
         pruef_cli, pruef_modell = wirksame_cli, model_registry.startname(wirksames_modell)
         if pruef_modell != wirksames_modell:

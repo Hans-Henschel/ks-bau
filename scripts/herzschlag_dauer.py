@@ -73,6 +73,7 @@ PROBE_WIEDERHOLEN_S = 300
 SPAET_GELADEN = ("pruefer_rotation", "clean_child_env", "job_objekt", "job_messung",
                  "sitzung_rolle", "nachzug",  # Planer-Zusatzweg #5448
                  "weck_weiche", "weck_warten",  # #6007
+                 "modellkarte", "modellkarte_tabellen", "model_registry",  # Weck-Weiche
                  "ereignis")  # Kind-Weg #5615
 ERLEDIGT = frozenset({"gesendet", "eigen", "gefiltert", "keine_sitzung", "abgelegt"})
 OFFEN = frozenset({"queued", "in_progress", "waiting", "requested", "pending"})

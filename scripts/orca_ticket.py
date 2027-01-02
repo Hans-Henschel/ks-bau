@@ -3640,7 +3640,7 @@ def werkzeug_installiert(naht, werkzeug):
                       f"installiert: {', '.join(installiert)}; nichts geaendert")
 
 
-def modell_aufloesen(werkzeug, modell):
+def modell_aufloesen(werkzeug, modell, *, melde_grund=True):
     """Start-Modell fuer `auf` und `neustart` bestimmen, vor jeder Aenderung (#2982).
     Gemeinsam genutzt, nicht kopiert.
 
@@ -3656,9 +3656,10 @@ def modell_aufloesen(werkzeug, modell):
     if modell is None:
         if werkzeug != "opencode":
             import modellkarte
-            print(modellkarte.wahl_grund("hauptsitzung", werkzeug, "Vorgabe", "Vorgabe", None,
-                                        freigabe="Vorgabe des Kontos", platz=1, gesamt=1,
-                                        ausgeschlossen=()), file=sys.stderr)
+            if melde_grund:
+                print(modellkarte.wahl_grund("hauptsitzung", werkzeug, "Vorgabe", "Vorgabe", None,
+                                            freigabe="Vorgabe des Kontos", platz=1, gesamt=1,
+                                            ausgeschlossen=()), file=sys.stderr)
             return None
         modell = OPENCODE_VORGABE_MODELL
     hier = str(Path(__file__).resolve().parent)
@@ -3702,9 +3703,10 @@ def modell_aufloesen(werkzeug, modell):
             zweck = next(e["zweck"] for e in modellkarte.einzweck_modelle()
                          if e["fundstelle"] == "scripts/orca_ticket.py:OPENCODE_VORGABE_MODELL")
         import model_registry
-        print(modellkarte.wahl_grund("hauptsitzung", werkzeug, ziel,
-                                    model_registry.konto(pruef_name, cli=karten_cli), None,
-                                    freigabe=zweck, platz=1, gesamt=1, ausgeschlossen=()), file=sys.stderr)
+        if melde_grund:
+            print(modellkarte.wahl_grund("hauptsitzung", werkzeug, ziel,
+                                        model_registry.konto(pruef_name, cli=karten_cli), None,
+                                        freigabe=zweck, platz=1, gesamt=1, ausgeschlossen=()), file=sys.stderr)
     except (modellkarte_tabellen.ModellkarteError, OSError, UnicodeError) as exc:
         raise Abbruch(f"Modellkarte nicht lesbar ({exc}); nichts geaendert") from exc
     return ziel
@@ -3765,7 +3767,8 @@ def neustart_werkzeug(naht, plan, alle, agent, model):
         plan["wahl"]["werkzeug"] = None
         raise Abbruch(f"{exc} · Handgriff: {NEUSTART_AGENT_HANDGRIFF}") from exc
     plan["wahl"] = {"werkzeug": werkzeug, "modell": None}
-    modell = modell_aufloesen(werkzeug, model)
+    # Fern-Vorbereitung startet kein Modell; der Aufrufer meldet beim Launch.
+    modell = modell_aufloesen(werkzeug, model, melde_grund=not plan.get("fremder_starter"))
     plan["wahl"]["modell"] = modell
     quelle = ("--agent" if agent is not None
               else f"alter Chat {', '.join(sid for sid, _ in paare)}")
@@ -12680,7 +12683,8 @@ def starten(naht, args):
                           f"(kein Weckruf des Starters bei FERTIG): {grund}\n{ersatz}")
             raise Abbruch(f"{exc}; nichts geaendert\n{ersatz}") from exc
         raise
-    modell = modell_aufloesen(werkzeug, args.model)
+    # Fern-Starts melden am gemeinsamen Launch-Punkt (auch neustart).
+    modell = modell_aufloesen(werkzeug, args.model) if not args.rechner else None
     rolle = args.rolle or "ticket"
     if args.rolle == "planer":
         pruef_nr = args.eltern_ticket if args.titel else args.nr

@@ -4088,7 +4088,9 @@ def test_3473_main_erkennt_ausdrueckliche_vorgabe_und_abkuerzung(monkeypatch, sc
 @pytest.mark.parametrize("startart", ["frisch", "teil", "pruefung", "fortsetzen", "fortsetzen_wechsel",
                                         "fortsetzen_wechsel_audit_go", "fortsetzen_umbenannt",
                                         "fortsetzen_wechsel_umbenannt", "fortsetzen_wechsel_unfrei",
-                                        "fortsetzen_wechsel_lesend"])
+                                        "fortsetzen_wechsel_lesend", "fortsetzen_neuwahl_unfrei",
+                                        "fortsetzen_neuwahl_lesend", "fortsetzen_neuwahl_name",
+                                        "fortsetzen_leerer_wechsel_unfrei"])
 @pytest.mark.parametrize("quittung_art", ["voll", "halb_cli", "halb_modell", "leer"])
 @pytest.mark.parametrize("angabe", ["keine", "paar", "halb_cli", "halb_modell"])
 def test_3473_konsument_start_fortsetzen_neustart_mit_echten_quittungen(
@@ -4116,6 +4118,17 @@ def test_3473_konsument_start_fortsetzen_neustart_mit_echten_quittungen(
                          letzte_quelle="pruefung", welle_id="TEST-5537")
             faden.update(gs._gp().eskalation_node(faden))
     import model_registry
+    if startart.startswith("fortsetzen_neuwahl") or startart == "fortsetzen_leerer_wechsel_unfrei":
+        faden.update(bau_cli_override="claude", bau_modell_override="altes-modell",
+                     bau_grund_override="Altgrund", bau_wechsel_ausschluss=(
+                         {} if "leerer" in startart else dict(art="modell", cli="claude", model="altes-modell")))
+        if startart.endswith("lesend"):
+            faden["bau_cli_override"] = "nur-lesen"
+        if startart.endswith("name"):
+            echt_pruefen = model_registry.pruefe_modellname
+            monkeypatch.setattr(model_registry, "pruefe_modellname", lambda cli, modell:
+                                (False, "altes Modell unbekannt") if modell == "altes-modell"
+                                else echt_pruefen(cli, modell))
     if startart == "fortsetzen_wechsel_lesend":
         faden["bau_cli_override"] = "nur-lesen"
     if startart in {"fortsetzen_umbenannt", "fortsetzen_wechsel_umbenannt"}:
@@ -4125,7 +4138,8 @@ def test_3473_konsument_start_fortsetzen_neustart_mit_echten_quittungen(
         monkeypatch.setattr(model_registry, "startname", lambda m, *a, **kw:
                             neu_name if m == alt else echt_startname(m, *a, **kw))
     if startart in {"fortsetzen_wechsel", "fortsetzen_wechsel_umbenannt", "fortsetzen_umbenannt",
-                    "fortsetzen_wechsel_unfrei"}:
+                    "fortsetzen_wechsel_unfrei", "fortsetzen_neuwahl_unfrei",
+                    "fortsetzen_leerer_wechsel_unfrei"}:
         wirksam = gs._gp().wirksames_bau_paar(faden)
         erwartet_name = model_registry.startname(wirksam[1])
         echte_karte = gs._modellkarte()
@@ -4175,7 +4189,8 @@ def test_3473_konsument_start_fortsetzen_neustart_mit_echten_quittungen(
         original_write(pfad, wert)
     monkeypatch.setattr(gs, "_schreibe_json_atomar", schreibe)
     rc, rec = _run(monkeypatch, argv)
-    abweisung = startart in {"fortsetzen_wechsel_unfrei", "fortsetzen_wechsel_lesend"} or (angabe.startswith("halb_") if startart != "pruefung" else
+    abweisung = startart in {"fortsetzen_wechsel_unfrei", "fortsetzen_wechsel_lesend",
+                            "fortsetzen_leerer_wechsel_unfrei"} or (angabe.startswith("halb_") if startart != "pruefung" else
                  angabe == "halb_cli" or (angabe == "keine"
                      and quittung_art not in {"voll", "halb_modell"}))
     assert rc == (2 if abweisung else 0)
@@ -4206,6 +4221,9 @@ def test_3473_konsument_start_fortsetzen_neustart_mit_echten_quittungen(
     ausgabe = capsys.readouterr().out
     if startart == "pruefung":
         assert "einmalige Bau-Wahl" not in ausgabe
+    if startart.startswith("fortsetzen_neuwahl"):
+        assert "Graph waehlt neu" in ausgabe
+        assert "baut weiter mit" not in ausgabe
     if startart == "fortsetzen_wechsel_audit_go":
         assert f"{paar[0]}/{paar[1]}: Fadengrund" in ausgabe
         assert "Wechselgrund" not in ausgabe

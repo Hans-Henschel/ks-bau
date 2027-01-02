@@ -447,7 +447,6 @@ def claude_lauf(prompt, soul, schema):
     # Kein Timeout: ein Lauf mit Lebenszeichen endet über die Hänger-Erkennung des Tors, nicht über eine
     # Stoppuhr (Kern „Keine stillen Limits“, Bauplan E3; ein belegter Schaden für ein festes Limit fehlt).
     kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
-    print(WAHL_GRUND)
     p = subprocess.run([exe, "-p", "--model", REVIEW_MODELL, "--tools", "", "--system-prompt", rolle, "--output-format", "json",
                         "--json-schema", schema, "--no-session-persistence"],
                        check=False, input=prompt.encode("utf-8"), capture_output=True, cwd=str(soul.parent), **kw)
@@ -522,6 +521,7 @@ def modell_urteil(w, prompt):
         konto_wechseln(w, "best")
 
     def fragen():
+        tor_log(w, "Modell-Aufruf", WAHL_GRUND)
         return urteil_pruefen(modell_antwort_parsen(claude_lauf(prompt, w / "bot" / SOUL_NAME, MODELL_SCHEMA)))
     try:
         return fragen()
@@ -1039,6 +1039,7 @@ def arbeiter(w, *, jetzt=None):
 
 def probe(w):
     """Erstprobe: festes Probe-Antrag-Format aus bot\\probe_antrag.json, ohne Tor, ohne gh, auch bei Schalter aus."""
+    print(WAHL_GRUND)
     start = _jetzt()
     try:
         p = json.loads((w / "bot" / "probe_antrag.json").read_text(encoding="utf-8"))

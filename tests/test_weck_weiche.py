@@ -237,25 +237,49 @@ def test_fertig_weckt_ohne_modell(welt):
     assert welt.modell_aufrufe() == []
 
 
-def test_anhang_geht_nicht_ans_modell(welt, capsys):
+@pytest.mark.parametrize("meldung", ["utf8", "ascii", "defekt"])
+@pytest.mark.parametrize("entscheid", ["wecken", "ablegen"])
+def test_anhang_geht_nicht_ans_modell(welt, capsys, meldung, entscheid):
     kopf = "Übergabe von ticket-9 (rechner) an ticket-3119: Stand — kurz\n\nStand ticket-9"
     rest = "\n\nErgebnis: gebaut"
     text = kopf + ANHANG + rest
-    welt.modell("wecken")
+    import io
+    import modellkarte
+    import weck_weiche
+    roh = io.BytesIO()
+    if meldung == "ascii":
+        strom = io.TextIOWrapper(roh, encoding="ascii")
+        welt.mp.setattr(weck_weiche.sys, "stderr", strom)
+    elif meldung == "defekt":
+        class Defekt:
+            def write(self, text):
+                raise OSError("Ausgabe defekt")
+        welt.mp.setattr(weck_weiche.sys, "stderr", Defekt())
+    welt.modell(entscheid)
     welt.fremd(text)
-    geweckt(welt, welt.ereignis(), "modell_wecken")
+    if entscheid == "wecken":
+        geweckt(welt, welt.ereignis(), "modell_wecken")
+    else:
+        abgelegt(welt, welt.ereignis(), "modell")
     [aufruf] = welt.modell_aufrufe()
     assert aufruf["stdin"] == "<kommentar>\n%s\n</kommentar>\n" % (kopf + rest)
     assert aufruf["still"] == "1"
     assert aufruf["cwd_inhalt"] == []
     argv = aufruf["argv"]
     assert argv[:5] == ["-p", "--model", "claude-haiku-5-5", "--tools", ""]
-    assert "Wahl klassifikator: claude/claude-haiku-5-5" in capsys.readouterr().err
+    grund = modellkarte.wahl_grund("klassifikator", "claude", weck_weiche.MODELL,
+        "claude:anthropic", None, freigabe="Weck-Weiche", platz=1, gesamt=1, ausgeschlossen=())
+    if meldung == "ascii":
+        strom.flush()
+        assert roh.getvalue().decode("utf-8").splitlines() == [grund]
+    elif meldung == "utf8":
+        assert capsys.readouterr().err.splitlines() == [grund]
     assert argv[5:11] == ["--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands",
                           "--no-session-persistence", "--system-prompt"]
     assert argv[11].startswith("Du sortierst einen neuen Kommentar")
     assert argv[12:] == ["--output-format", "json"]
-    welt.marker.unlink()
+    if welt.marker.exists():
+        welt.marker.unlink()
     welt.modell("ablegen")
     welt.fremd(text, kennung="112")
     zeile = welt.ereignis()
