@@ -170,3 +170,7 @@
 01:19:28 8504 > tests/test_verteiler.py::test_transport_server_getrennt_von_origin
 01:19:41 8504 < tests/test_verteiler.py::test_transport_server_getrennt_von_origin
 01:19:41 8504 > tests/test_verteiler.py::test_geheimnis_in_commit_nachricht_sperrt[nachricht]
+01:19:45 8504 < tests/test_verteiler.py::test_geheimnis_in_commit_nachricht_sperrt[nachricht]
+01:19:45 8504 > tests/test_verteiler.py::test_geheimnis_in_commit_nachricht_sperrt[author]
+01:19:49 8504 < tests/test_verteiler.py::test_geheimnis_in_commit_nachricht_sperrt[author]
+01:19:49 8504 > tests/test_verteiler.py::test_geheimnis_in_commit_nachricht_sperrt[committer]
