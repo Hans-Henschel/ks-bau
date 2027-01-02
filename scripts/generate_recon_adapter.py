@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Erzeugt Claude-Spaeher aus OpenCode-Specs; Default prueft nur, --write erzeugt."""
+"""Synchronisiert Recon-task-Deny und Claude-Adapter; Default prueft nur, --write erzeugt."""
 from __future__ import annotations
 
 import argparse
 import os
-from pathlib import Path
 import re
 import sys
 import tempfile
+from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 QUELLE_DIR = REPO_ROOT / ".opencode/agent"
@@ -79,6 +79,30 @@ def render(path: Path) -> bytes:
     return text.encode("utf-8")
 
 
+def source_with_task_denied(path: Path) -> bytes:
+    """Keep OpenCode recon sources closed to helpers that do not inherit rights."""
+    text = path.read_text(encoding="utf-8")
+    start, header, body = text.split("---", 2)
+    if start or "permission:\n" not in header:
+        raise ValueError(f"{path}: permission-Block fehlt")
+    if re.search(r"(?m)^[ \t]*[\"']task[\"'][ \t]*:", header):
+        raise ValueError(f"{path}: zitierter task-Eintrag im Kopf")
+    if re.search(r"(?m)^  task:[^\n]*\n(?:[ \t]*\n|[ \t]*#.*\n)*[ \t]{3,}\S", header):
+        raise ValueError(f"{path}: task-Eintrag mit eingerueckten Unterzeilen")
+    if len(re.findall(r"(?m)^[ \t]*task:", header)) > 1:
+        raise ValueError(f"{path}: doppelter task-Eintrag im Kopf")
+    block = re.search(r"(?m)^permission:\n(?:[ \t]*\n|[ \t]*#.*\n|  .*\n)*", header)
+    if block is None:
+        raise ValueError(f"{path}: permission-Block unlesbar")
+    permission = block.group()
+    if re.search(r"(?m)^  task:", permission):
+        permission = re.sub(r"(?m)^  task:.*$", "  task: deny", permission)
+    else:
+        permission = permission.replace("permission:\n", "permission:\n  task: deny\n", 1)
+    header = header[:block.start()] + permission + header[block.end():]
+    return ("---" + header + "---" + body).encode("utf-8")
+
+
 def check(expected: dict[Path, bytes]) -> list[str]:
     problems = []
     for path, content in expected.items():
@@ -125,6 +149,7 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError(f"{args.quelle_dir}: keine ks-recon-*.md Quellen")
         # Alle Quellen validieren, bevor die erste Datei geschrieben wird.
         expected = {args.ziel_dir / p.name: render(p) for p in sources}
+        expected.update({p: source_with_task_denied(p) for p in sources})
         if args.write:
             for path, content in expected.items():
                 write(path, content)
@@ -136,7 +161,7 @@ def main(argv: list[str] | None = None) -> int:
         for problem in problems:
             print(problem, file=sys.stderr)
         return 1
-    print(f"OK -- {len(expected)} Recon-Adapter synchron.")
+    print(f"OK -- {len(sources)} Recon-Adapter synchron.")
     return 0
 
 

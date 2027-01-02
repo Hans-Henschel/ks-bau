@@ -3,6 +3,7 @@ description: KS-Maschinen-Lauf (W-NEUTRAL-M6-2) — rollenloser Dispatch über d
 mode: all
 permission:
   websearch: deny
+  task: deny
 ---
 
 KS-Maschinen-Lauf (kein Nutzgespräch): Der vollständige Auftrag steht in der Prompt-Datei; beantworte ihn, sonst nichts.

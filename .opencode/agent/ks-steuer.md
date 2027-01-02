@@ -3,6 +3,7 @@ description: Delegator-Rolle — führt Tickets: reicht Aufträge an den Planer 
 mode: all
 temperature: 0
 permission:
+  task: deny
   edit: deny
   webfetch: deny
 tools:

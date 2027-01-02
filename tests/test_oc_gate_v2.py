@@ -40,10 +40,16 @@ def clean_root(tmp_path_factory):
     # V2 schema: workdir is independent of command (apply-patch-v2.json).
     ("shell", {"command": "echo fixture > relative.txt", "workdir": "G:/00_AI_Projekte/01_Bau_System/Bau_System"}, True),
     ("shell", {"command": "echo fixture > relative.txt", "workdir": "G:/00_AI_Projekte/01_Bau_System/Bau_System/sub"}, True),
-    ("shell", {"command": "pwd", "workdir": "missing-workdir"}, True),
-    ("shell", {"command": "pwd", "workdir": ""}, True),
-    ("shell", {"command": "pwd", "workdir": None}, True),
-    ("shell", {"command": "pwd", "workdir": 42}, True),
+    # W13-C3a/V7: uncheckable workdir is an outage, not a harmless-command denial.
+    # Each changed expectation retains a destructive counterprobe below.
+    ("shell", {"command": "pwd", "workdir": "missing-workdir"}, False),
+    ("shell", {"command": "rm fixture", "workdir": "missing-workdir"}, True),
+    ("shell", {"command": "pwd", "workdir": ""}, False),
+    ("shell", {"command": "rm fixture", "workdir": ""}, True),
+    ("shell", {"command": "pwd", "workdir": None}, False),
+    ("shell", {"command": "rm fixture", "workdir": None}, True),
+    ("shell", {"command": "pwd", "workdir": 42}, False),
+    ("shell", {"command": "rm fixture", "workdir": 42}, True),
     ("shell", {"command": "pwd", "workdir": "."}, False),
     ("execute", {"code": "return await tools.write({path:'relative.txt',content:'x'})"}, True),
 ])
@@ -64,7 +70,7 @@ catch(e) { console.log(JSON.stringify({denied:true, reason:e.message})); }
         [NODE, "--input-type=module", "-e", script,
          (clean_root / ".opencode/plugins/ks_gate_hook/index.js").as_uri(), str(tmp_path),
          json.dumps({"tool": tool, "input": args})],
-        stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", timeout=30,
+        check=False, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", timeout=30,
         cwd=ROOT, **verborgen_kwargs(),
     )
     assert result.returncode == 0, result.stderr
