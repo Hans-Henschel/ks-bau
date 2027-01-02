@@ -118,3 +118,14 @@
 01:21:55 cpu=97.6 frei_mb=13335 swap%=19.0 n=177 runner={'Runner.Listener.exe': (3220, 'running', 2), 'Runner.Worker.exe': (4940, 'running', 6)}
    weg (8112, 4048, 'DefenderSessionHelper.exe', 'running', 6, 0, 1)
    weg (4048, 960, 'MsMpEng.exe', 'running', 92, 13, 12)
+01:22:03 cpu=98.6 frei_mb=12735 swap%=18.9 n=160 runner={'Runner.Listener.exe': (3220, 'running', 2), 'Runner.Worker.exe': (4940, 'running', 6)}
+   weg (7084, 7276, 'python.exe', 'running', 4, 0, 3)
+   weg (3768, 2252, 'git-receive-pack.exe', 'running', 10, 0, 4)
+   weg (3672, 960, 'MsMpEng.exe', 'running', 23, 2, 10)
+   weg (7276, 8692, 'python.exe', 'running', 14, 0, 3)
+   weg (7264, 3672, 'wevtutil.exe', 'running', 10, 1, 4)
+   weg (3752, 960, 'MpDefenderCoreService.exe', 'running', 33, 1, 13)
+   weg (2252, 1164, 'sh.exe', 'running', 11, 0, 7)
+   weg (5356, 3752, 'DefenderAiPlatformHost.exe', 'running', 7, 0, 2)
+   weg (9204, 7084, 'python.exe', 'running', 31, 0, 5)
+   weg (8692, 968, 'python.exe', 'running', 4, 0, 3)
