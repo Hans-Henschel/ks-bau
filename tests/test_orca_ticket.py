@@ -3403,7 +3403,7 @@ def test_fern_start_agent_launch(fern_3202, monkeypatch, capsys, modus, state):
         ["terminal", "read"], ["terminal", "close"], ["worktree", "show"], ["worktree", "set"],
         ["worktree", "show"], ["agent", "launch"], ["chat", "rename"], ["agent", "list"]]
     anlage = next(i for i, c in enumerate(alle) if c[:2] == ["terminal", "create"])
-    assert ["worktree", "list", "--environment", "razer", "--json"] in alle[:anlage]
+    assert ["worktree", "list", "--environment", "razer", "--limit", str(ot.ORCA_LISTEN_GRENZE), "--json"] in alle[:anlage]
     calls = alle[anlage:]
     create = calls[0]
     assert create[create.index("--environment") + 1] == "razer"
