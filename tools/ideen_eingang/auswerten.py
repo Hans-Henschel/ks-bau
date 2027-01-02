@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -91,11 +92,19 @@ def ohne_profil_namen(namen: list, inhalt: str, wofuer: str, themen: list) -> li
     Das Modell uebernahm sie aus der Anweisung, und ueber gemeinsame Namen verknuepft die Seite
     Beitraege. Grenze, bewusst: ein Profil-Name, der nur im Bild steht, faellt mit weg.
     """
-    def glatt(text: str) -> str:  # "Claude Code" und "#claudecode" sind derselbe Name
-        return re.sub(r"[\W_]+", "", text.casefold())
+    def woerter(text) -> list:  # str(): profil.json wird von Hand gepflegt
+        return re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", str(text)).casefold())
 
-    text, profil = glatt(inhalt), [glatt(t) for t in (wofuer, *themen)]
-    return [n for n in namen if glatt(n) in text or not any(glatt(n) in p for p in profil)]
+    def glatt(text: str) -> str:  # "Claude Code" und "#claudecode" sind derselbe Name
+        return "".join(woerter(text))
+
+    # Beleg ist nur der fremde Text: unser Kopf (z. B. der Link) und die Zeitmarken zaehlen nicht
+    ab = re.search(r"^## Beschreibung", inhalt, re.MULTILINE)
+    text = glatt(re.sub(r"^\[\d+:\d\d\]", "", inhalt[ab.start() if ab else 0:], flags=re.MULTILINE))
+    # jede Folge ganzer Profil-Woerter, zusammengezogen: "Flow" ist nicht Teil von "Workflows"
+    profil = {"".join(w[a:e]) for w in map(woerter, (wofuer, *themen))
+              for a in range(len(w)) for e in range(a + 1, len(w) + 1)}
+    return [n for n in namen if glatt(n) in text or glatt(n) not in profil]
 
 
 def lege_auswertung_ab(ordner: Path, felder: dict, *, neu: bool = False) -> bool:

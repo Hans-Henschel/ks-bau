@@ -399,6 +399,21 @@ def test_profil_name_ohne_beleg_faellt_weg(welt):
     assert lies(mit)["namen"] == ["Claude Code", "Blender", "..."]
 
 
+@pytest.mark.parametrize("name, inhalt, wofuer, themen, bleibt", [
+    pytest.param("Flow", "", "Ideen", ["Workflows"], True, id="a-teil-eines-worts"),
+    pytest.param("Claude Code", "## Beschreibung\n\U0001d5d6\U0001d5f9\U0001d5ee\U0001d602\U0001d5f1\U0001d5f2 "
+                 "\U0001d5d6\U0001d5fc\U0001d5f1\U0001d5f2", "Claude Code", [], True, id="b-fettbuchstaben"),
+    pytest.param("Instagram", "Link: https://www.instagram.com/p/x/\n\n## Beschreibung\nnichts",
+                 "Instagram", [], False, id="c-nur-kopfzeile"),
+    pytest.param("Claude Code", "## Beschreibung\nnichts\n\n## Ton als Text\n[00:03] Heute zeige ich Claude\n"
+                 "[00:05] Code im Terminal", "Claude Code", [], True, id="d-zeitmarke"),
+    pytest.param("Claude Code", "", "Claude Code", [["Liste"], 2027], False, id="e-themen-kein-text"),
+    pytest.param("Claude Code", "", ["Claude Code", "Videos"], [], False, id="e-zweck-liste"),
+])
+def test_profil_abgleich_trifft_nur_ganze_namen(aw, name, inhalt, wofuer, themen, bleibt):
+    assert aw.ohne_profil_namen([name], inhalt, wofuer, themen) == ([name] if bleibt else [])
+
+
 def test_hinweis_bleibt_in_der_grenze(welt):
     ordner = welt.beitrag(A, fotos=25)
     welt.antworten[A] = huelle(antwort(bild="medium_01.jpg", unsicher="Wort " * 200))
