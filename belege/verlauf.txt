@@ -113,3 +113,9 @@
    weg (9420, 9844, 'python.exe', 'running', 14, 0, 3)
    weg (8172, 3840, 'DefenderSessionHelper.exe', 'running', 6, 0, 1)
    weg (9608, 9420, 'python.exe', 'running', 4, 0, 3)
+01:20:54 cpu=100.0 frei_mb=12518 swap%=8.8 n=170 runner={'Runner.Listener.exe': (1488, 'running', 2), 'Runner.Worker.exe': (2312, 'running', 6)}
+   weg (1440, 716, 'TiWorker.exe', 'running', 22, 6, 11)
+   weg (792, 10120, 'MpCmdRun.exe', 'running', 11, 0, 5)
+   weg (4304, 988, 'TrustedInstaller.exe', 'running', 10, 0, 7)
+   weg (3772, 988, 'MpDefenderCoreService.exe', 'running', 33, 1, 11)
+   weg (5172, 3772, 'DefenderAiPlatformHost.exe', 'running', 7, 0, 2)
