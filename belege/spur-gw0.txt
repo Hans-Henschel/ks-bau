@@ -54,3 +54,7 @@
 00:59:56 9412 > tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[netz-False]
 01:00:01 9412 < tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[netz-False]
 01:00:01 9412 > tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[netz-True]
+01:00:07 9412 < tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[netz-True]
+01:00:07 9412 > tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[http403-False]
+01:00:12 9412 < tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[http403-False]
+01:00:12 9412 > tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[http403-True]
