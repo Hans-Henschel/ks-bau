@@ -22,3 +22,6 @@
 01:18:17 cpu=98.1 frei_mb=12707 swap%=0.0 n=157 runner={'Runner.Worker.exe': (1412, 'running', 6), 'Runner.Listener.exe': (2020, 'running', 1)}
    weg (2932, 6056, 'powershell.exe', 'running', 116, 1, 19)
 01:18:24 cpu=99.3 frei_mb=12694 swap%=0.0 n=160 runner={'Runner.Worker.exe': (1412, 'running', 6), 'Runner.Listener.exe': (2020, 'running', 1)}
+01:18:31 cpu=99.1 frei_mb=12637 swap%=0.0 n=170 runner={'Runner.Worker.exe': (1412, 'running', 6), 'Runner.Listener.exe': (2020, 'running', 1)}
+   weg (1304, 952, 'svchost.exe', 'running', 10, 1, 4)
+   weg (1428, 5496, 'python.exe', 'running', 4, 0, 3)
