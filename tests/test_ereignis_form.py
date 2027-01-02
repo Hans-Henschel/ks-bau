@@ -56,6 +56,8 @@ def welt(monkeypatch, tmp_path):
     monkeypatch.setattr(e, 'journal_pfad', lambda: path)
     gh = Github()
     monkeypatch.setattr(e, '_gh', gh)
+    # KO-4b: Modell-Grenze hier aus; den Abgleich selbst prueft test_ereignis_abgleich.py.
+    monkeypatch.setattr(e, '_abgleich_beim_anhaengen', lambda *a: None, raising=False)
     return gh
 
 
