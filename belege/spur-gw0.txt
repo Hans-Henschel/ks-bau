@@ -112,3 +112,4 @@
 01:04:08 2808 > tests/test_verteiler.py::test_packen_laesst_ticket_unberuehrt
 01:04:12 2808 < tests/test_verteiler.py::test_packen_laesst_ticket_unberuehrt
 01:04:12 2808 > tests/test_verteiler.py::test_programmstarts_ohne_sichtbares_fenster
+01:04:21 2808 < tests/test_verteiler.py::test_programmstarts_ohne_sichtbares_fenster
