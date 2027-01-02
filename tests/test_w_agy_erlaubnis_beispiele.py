@@ -75,13 +75,14 @@ def test_beispiel1_argv_hat_genau_ein_settings_json_ohne_skip_permissions(monkey
 
 
 def test_beispiel1_inline_profil_lese_gibt_read_file_und_command(monkeypatch, tmp_path):
-    """Router-Entscheid E1a: Profil `lese` gibt `read_file(*)` und `command(*)`;
-    der Schutz liegt allein im Haken."""
+    """Profil `lese` gibt `read_file(*)` und eine command-Regex (#6530); der Satz sperrt
+    auch ohne Haken."""
     satz = ca._agy_inline_settings("lese")
     assert isinstance(satz, dict)
     erlaubt = satz["permissions"]["allow"]
     assert "read_file(*)" in erlaubt
-    assert "command(*)" in erlaubt
+    assert "command(*)" not in erlaubt
+    assert any(e.startswith("command(regex:") for e in erlaubt)
     # keine Schreib-Erlaubnis im Pruefer-Profil
     assert not any(e.startswith(("write_file(", "edit_file(")) for e in erlaubt)
     # das Profil muss als JSON in argv passen

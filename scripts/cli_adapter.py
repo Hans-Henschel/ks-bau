@@ -1894,25 +1894,170 @@ def _claude_argv(exe, model, effort=None, rolle=None, prompt_text=None,
     return argv
 
 
-def _agy_inline_settings(profil):
-    """Inline-Erlaubnis fuer `agy --settings` (Ticket #3126 E1b).
+def _agy_haken_module():
+    """Waechter und Pruef-Kerne unter scripts/hooks: ihre Listen sind die einzige Quelle."""
+    ordner = str(Path(__file__).resolve().parent / "hooks")
+    if ordner not in sys.path:
+        sys.path.append(ordner)
+    import agy_gate_adapter
+    from checks import git_stash, mainfolder, secret
+    return agy_gate_adapter, git_stash, mainfolder, secret
 
-    Profil `lese` (Pruefer, Recon, Routing): `read_file(*)` + `command(*)`.
-    `command(<text>)` erlaubt nur die exakt gleiche Zeile (E1a, agy 1.5.23),
-    deshalb `command(*)`; der Schutz liegt allein im Haken im Pruefer-Modus
-    (`KS_AGY_PRUEFER=1`).
+
+def _agy_lese_regex():
+    """Positivliste des Pruefer-Modus als eine Go-RE2-Regex (kein Lookahead/Lookbehind)."""
+    gate = _agy_haken_module()[0]
+    alt = lambda werte: "|".join(map(re.escape, werte))
+    zeichen = r"[A-Za-z0-9_./\\-]"
+    wort = r"[A-Za-z0-9_.]" + zeichen + "*"
+    git = alt(gate.GIT_SCHALTER) + "|-[0-9]+"
+    rg = "(?:%s)" % alt(gate.RG_SCHALTER)
+    findstr = "(?i:%s)" % alt(gate.FINDSTR_SCHALTER)
+    # rg/findstr: Suchmuster (erstes freies Wort), danach mindestens eine Datei. Das
+    # Muster darf bei rg mit / oder \ beginnen; bei findstr ist / ein Schalter.
+    formen = (
+        "(?i:git) +(?:%s)(?: +(?:%s|%s))*" % (alt(gate.GIT_UNTERBEFEHLE), git, wort),
+        r"(?i:rg)(?: +%s)* +[A-Za-z0-9_./\\]%s*(?: +%s)* +%s(?: +(?:%s|%s))*"
+        % (rg, zeichen, rg, wort, rg, wort),
+        r"(?i:findstr)(?: +%s)* +[A-Za-z0-9_.\\]%s*(?: +%s)* +%s(?: +(?:%s|%s))*"
+        % (findstr, zeichen, findstr, wort, findstr, wort),
+        "(?i:dir)(?: +(?:(?i:%s)|%s))*" % (alt(gate.DIR_SCHALTER), wort),
+        "(?i:type)(?: +%s)+" % wort)
+    return "^ *(?:%s) *$" % "|".join(formen)
+
+
+def _agy_inline_settings(profil):
+    """Feste Regeln fuer `agy --settings` (Tickets #3126 E1b, #6530).
+
+    Zweite Sperr-Schicht: diese Regeln wendet `agy` selbst an, auch wenn der Haken
+    ausfaellt oder haengt. Orts-abhaengige Sperren haengt `_agy_ort_sperren` an.
+
+    Profil `lese` (Pruefer, Recon, Routing): `agentMode: ""` macht `allow` zur echten
+    Positivliste; Shell nur in den Formen des Waechter-Pruefer-Modus. Schreiben, URL,
+    MCP, `..` als Pfadteil und Geheimnis-Namen sind gesperrt.
 
     Profil `bau`: `read_file(*)` + `write_file(*)` + `command(*)` - Bau auf pi-Stufe
-    (Hans-Wort 2026-12-07; pi baut mit read,bash,edit,write ohne Waechter). Schutz
-    gegen Versehen, nicht gegen Absicht. Ein Haken im Arbeitsordner ist optional; wenn
-    er da ist, sperrt er zusaetzlich den Hauptordner (E1a Probe 8). Jedes andere
-    Profil -> ValueError.
+    (Hans-Wort 2026-12-07). Schutz gegen Versehen, nicht gegen Absicht.
+
+    Rest bei ausgefallenem Haken: Web-Suche (`search_web` laesst sich nicht sperren),
+    Schluessel-Dateien ausserhalb des Arbeitsordners, die nicht in `deny_policy.json`
+    stehen, erst im Lauf entstehende Schluessel-Dateien; im Bau verschleierte
+    Shell-Befehle (Skriptdatei, zusammengesetzter Pfad) sowie `git reset --hard` und
+    `git clean` im eigenen Ordner. Jedes andere Profil -> ValueError.
     """
     if profil == "lese":
-        return {"permissions": {"allow": ["read_file(*)", "command(*)"]}}
+        return {"agentMode": "", "permissions": {
+            "allow": ["read_file(*)", "command(regex:%s)" % _agy_lese_regex()],
+            "deny": ["write_file(*)", "read_url(*)", "mcp(*)",
+                     r"command(regex:(?:^|[ /\\])\.\.(?:[ /\\]|$))",
+                     r"command(regex:(?i)(?:^|[ /\\])(?:\.env[^ /\\]*|[^ /\\]*\.(?:key|pem)\.*)"
+                     r"(?:[ /\\]|$))"]}}
     if profil == "bau":
-        return {"permissions": {"allow": ["read_file(*)", "write_file(*)", "command(*)"]}}
+        return {"permissions": {"allow": ["read_file(*)", "write_file(*)", "command(*)"],
+                                "deny": []}}
     raise ValueError("cli=agy: Erlaubnis-Profil %r ist nicht gebaut (nur 'lese', 'bau')" % profil)
+
+
+def _agy_bau_sperren(orte):
+    """Bau-Sperren: vorhandene Hauptordner, schreibendes `git stash`, Geheimnis-Lesen."""
+    _, git_stash, mainfolder, _ = _agy_haken_module()
+    namen = [(n,) for n in mainfolder.MAIN_SEGMENTE] + list(mainfolder.GRUNDKOPIE_PAARE)
+    haupt = set()
+    for eltern in (e for ort in orte for e in Path(ort).resolve().parents):
+        for teile in namen:
+            kandidat = eltern.joinpath(*teile)
+            if kandidat.is_dir() and mainfolder.is_main_path(str(kandidat)):
+                haupt.add(os.path.realpath(kandidat))
+    regeln = ["write_file(%s)" % ordner for ordner in sorted(haupt)]
+    regeln.append(
+        r"""command(regex:(?is)\bgit(?:\.exe)?(?: +-[^ ;&|]+(?: +(?:"[^"]*"|'[^']*'|"""
+        r"""[^ ;&|"'-][^ ;&|]*))?)* +stash(?:\s*(?:$|[;&|)"'<>\r\n])|\s+(?:-|\d?[<>]|"""
+        r"""(?:%s)\b)))""" % "|".join(sorted(git_stash.STASH_WRITE_SUBCOMMANDS)))
+    if haupt:
+        pfade = []
+        for ordner in sorted(haupt):
+            kopf, *rest = ordner.replace("\\", "/").split("/")
+            if kopf.endswith(":"):  # Git-Bash schreibt C: auch als /c
+                kopf = "(?:%s|/%s)" % (kopf, kopf[0])
+            pfade.append(kopf + "".join(r"[\\/]+" + re.escape(t) for t in rest))
+        pfad = r"""(?:%s)(?:[\\/\s"';&|)<>]|$)""" % "|".join(pfade)
+        befehl = (r"\b(?:rm|rmdir|rd|del|erase|mv|move|move-item|ren|rename|rename-item|cp|copy|"
+                  r"copy-item|xcopy|robocopy|tee|tee-object|touch|truncate|ln|mkdir|new-item|"
+                  r"remove-item|set-content|add-content|clear-content|out-file|dd|patch|rsync)"
+                  r"(?:\.exe)?(?:\s|$)|\bsed\s+-[a-z]*i")
+        regeln.append(
+            r"""command(regex:(?is)(?:(?:%s).*?%s|>{1,2}\s*["']?%s|%s.*?(?:%s|>{1,2}[^&>])))"""
+            % (befehl, pfad, pfad, pfad, befehl))
+    regeln.append(
+        r"""command(regex:(?is)(?:^|[\s;&|("'{])(?:type|cat|gc|get-content|cp|copy|copy-item|more|"""
+        r"""less|head|tail)(?:\.exe)?(?:\s|\s.*?[\s/\\"'=<])(?:\.env(?:\.[^\s/\\"']*)?|"""
+        r"""[^\s/\\"']*\.(?:key|pem))(?:$|[\s"';&|)<>]))""")
+    return regeln
+
+
+def _agy_geheimnis_sperren(arbeitsordner):
+    """`read_file`-Sperren: feste Schluessel-Orte der `deny_policy.json` und vorhandene
+    Geheimnis-Dateien im Arbeitsordner. agy kennt dafuer keine Muster, nur feste Pfade.
+    Gelesen werden nur Namen, nie Inhalte."""
+    secret = _agy_haken_module()[3]
+    policy = json.loads(secret._POLICY_PATH.read_text(encoding="utf-8"))
+    orte = [os.path.normpath(str(echtes_home()) + p[1:] if p.startswith("~/") else p)
+            for res in policy["resources"] if res.get("category") == "secret-location"
+            for p in res.get("opencode_read_deny", [])]
+    ordner = str(arbeitsordner)
+    try:
+        try:
+            # Ohne --exclude-standard: ignorierte Dateien (.env) gehoeren dazu.
+            res = subprocess.run(
+                ["git", "-C", ordner, "ls-files", "-co", "-z"], capture_output=True, text=True,
+                encoding="utf-8", errors="replace", timeout=30, check=False,
+                env=clean_child_env(extra=_agy_git_haertung_env()), **verborgen_kwargs())
+        except FileNotFoundError:
+            res = None
+        if res is not None and res.returncode == 0:
+            namen = res.stdout.split("\0")
+        elif res is None or "not a git repository" in (res.stderr or ""):
+            namen = os.listdir(ordner)
+        else:
+            raise OSError("git ls-files rc %s" % res.returncode)
+        for name in namen:
+            if name and secret._is_secret(name, cwd=ordner):
+                datei = os.path.normpath(os.path.join(ordner, name))
+                if os.path.isfile(datei):
+                    orte.append(datei)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        sys.stderr.write("WARNUNG: agy-Geheimnissuche in %s gescheitert (%s: %s) - gesperrt sind "
+                         "nur die festen Schluessel-Orte.\n" % (ordner, type(exc).__name__, exc))
+    return ["read_file(%s)" % ort for ort in orte]
+
+
+def _agy_ort_sperren(profil, arbeitsordner, steuerbaum):
+    bau = _agy_bau_sperren((arbeitsordner, steuerbaum)) if profil == "bau" else []
+    return bau + _agy_geheimnis_sperren(arbeitsordner)
+
+
+def _agy_befehl_erlaubt(argv):
+    """True, wenn der `--settings`-Satz im argv eine `command`-Erlaubnis traegt."""
+    if "--settings" not in argv:
+        return False
+    satz = json.loads(argv[argv.index("--settings") + 1])
+    return any(r.startswith("command(") for r in satz["permissions"]["allow"])
+
+
+def _agy_waechter_protokoll(protokoll):
+    """(Ausfall-Zeilen, Ladebeleg) aus der Protokolldatei eines Laufs (Wortlaut: agy 1.6.7)."""
+    ausfaelle, geladen = [], False
+    try:
+        with open(protokoll, encoding="utf-8", errors="replace") as fh:
+            for zeile in fh:
+                if 'pre-tool hook "jsonhook__' in zeile and "failed" in zeile:
+                    ausfaelle.append(zeile.strip())
+                treffer = re.search(r"loaded (\d+) named hooks", zeile)
+                geladen = geladen or bool(treffer and int(treffer.group(1)) >= 1)
+    except OSError as exc:
+        sys.stderr.write("WARNUNG: agy-Protokoll %s nicht lesbar (%s).\n"
+                         % (protokoll, type(exc).__name__))
+    return ausfaelle, geladen
 
 
 AGY_HAKEN_SKRIPT = Path(__file__).resolve().parent / "hooks" / "agy_gate_adapter.py"
@@ -2049,11 +2194,12 @@ def _agy_argv(exe, model, effort=None, rolle=None, prompt_text=None,
     Belegt an den Mess-Fixturen `plan/_runtime/cli_struct_20260901_agy_stream_*`.
 
     `bau_modus` (W-KONT-4-INTEG): NUR hier verhaltenswirksam. Ohne bau_modus
-    (Text-/Pruefpfad, Pruefer-Amt) bleibt der Aufruf unveraendert — kein
+    (Text-/Pruefpfad, Pruefer-Amt) gilt inline das Profil `lese` — kein
     Permission-Flag (kein gemessener Schreib-Schalter, K3). MIT bau_modus traegt der
     Lauf die Erlaubnis inline (`--settings`, Profil `bau`: read_file(*), write_file(*),
     command(*) - pi-Stufe, Hans-Wort 2026-12-07; Schutz gegen Versehen, nicht gegen
-    Absicht); die Home-Datei wird nicht gelesen, ein Haken ist keine Pflicht. Der
+    Absicht, dazu die `deny`-Regeln aus `_agy_ort_sperren`); die Home-Datei wird nicht
+    gelesen, ein Haken ist keine Pflicht. Der
     Satz wird fail-closed geprueft (`_agy_bau_erlaubnis`). Der
     Auto-Update-Riegel reist als Prozess-ENV (`AGY_CLI_DISABLE_AUTO_UPDATE`)
     und wird vom Dispatcher am Kind gesetzt, nicht hier im argv.
@@ -2074,10 +2220,9 @@ def _agy_argv(exe, model, effort=None, rolle=None, prompt_text=None,
         raise ValueError("cli=agy braucht den Auftrag als prompt_text fuer -p (B1)")
 
     # #3126 E1b: Pruefer-Lauf traegt die Erlaubnis inline (`--settings`), der Bau-Lauf
-    # ebenfalls (Profil `bau`, immer mit command(*)). Im Pruefer-Lauf gilt `command(*)`
-    # nur, wenn im agy-Arbeitsordner der Haken liegt (der Dispatcher setzt dazu
-    # KS_AGY_PRUEFER=1 an der Kindumgebung); sonst laut ohne Befehle.
-    satz = None
+    # ebenfalls (Profil `bau`, immer mit command(*)). Im Pruefer-Lauf gilt die
+    # command-Regex nur, wenn im agy-Arbeitsordner der Haken liegt (der Dispatcher setzt
+    # dazu KS_AGY_PRUEFER=1 an der Kindumgebung); sonst laut ohne Befehle.
     if bau_modus:
         satz = _agy_inline_settings("bau")
         ok, grund = _agy_bau_erlaubnis(satz)
@@ -2091,10 +2236,15 @@ def _agy_argv(exe, model, effort=None, rolle=None, prompt_text=None,
         if ok:
             ok, grund = _agy_git_lokal_sauber(workspace_root or os.getcwd())
         if not ok:
-            satz["permissions"]["allow"].remove("command(*)")
+            satz["permissions"]["allow"] = [
+                r for r in satz["permissions"]["allow"] if not r.startswith("command(")]
+            satz["permissions"]["deny"].append("command(*)")
             sys.stderr.write("WARNUNG: %s - agy-Pruefer-Lauf OHNE command-Erlaubnis.\n" % grund)
-    erlaubt = satz["permissions"]["allow"] if satz is not None else []
-    befehle = "command(*)" in erlaubt
+    satz["permissions"]["deny"] += _agy_ort_sperren(
+        "bau" if bau_modus else "lese", workspace_root or os.getcwd(),
+        control_root or _REPO_ROOT)
+    erlaubt = satz["permissions"]["allow"]
+    befehle = any(r.startswith("command(") for r in erlaubt)
 
     auftrag = prompt_text
     if len(prompt_text) > AGY_ARGV_MAX_ZEICHEN:
@@ -2130,8 +2280,7 @@ def _agy_argv(exe, model, effort=None, rolle=None, prompt_text=None,
             % (model_name, effort))
     elif effort:
         argv += ["--effort", effort]
-    if satz is not None:
-        argv += ["--settings", json.dumps(satz)]
+    argv += ["--settings", json.dumps(satz)]
     # Zeitgrenze IMMER ausdruecklich: `%ss` bei gesetzter Adapter-Uhr, `0s` sonst.
     # `0s` = agy wartet bis zum Lauf-Ende (`agy --help` 1.4.6: „0 waits until the
     # turn completes (default 0s)") — keine CLI-Eigenfrist, kein stiller Standard.
@@ -6739,6 +6888,12 @@ def cmd_run(args):
             and (out_dir is None or not Path(out_dir).resolve().is_relative_to(lese_ordner))):
         spawn_kwargs["extra_env"] = {**spawn_kwargs.get("extra_env", {}),
                                      "KS_NUR_LESEN_ORDNER": str(lese_ordner)}
+    # #6530: eigenes agy-Protokoll je Lauf, damit ein Haken-Ausfall sichtbar wird.
+    agy_protokoll = None
+    if args.cli == "agy" and not fake_cli:
+        AGY_PROMPT_DIR.mkdir(parents=True, exist_ok=True)
+        agy_protokoll = str((AGY_PROMPT_DIR / ("protokoll_%s.log" % uuid.uuid4().hex)).resolve())
+        argv = argv[:1] + ["--log-file", agy_protokoll] + argv[1:]
     t0 = time.time()
     notbremse = False
     aufruf_fehler = False
@@ -6986,6 +7141,31 @@ def cmd_run(args):
     else:
         abbruch_grund, abbruch_beleg = None, ""
 
+    # #6530: Ausfall der ersten Sperr-Schicht. Ein schon gesetzter Grund behaelt Vorrang;
+    # der Bau-Lauf bleibt gueltig, beim Pruefer mit Befehlen zaehlt das Urteil nicht.
+    agy_waechter = waechter_grund = None
+    if agy_protokoll:
+        ausfaelle, geladen = _agy_waechter_protokoll(agy_protokoll)
+        if ausfaelle:
+            sys.stderr.write("WAECHTER-AUSFALL: agy-Haken %d-mal ausgefallen - diese Aufrufe "
+                             "liefen nur mit den --settings-Regeln (%s).\n"
+                             % (len(ausfaelle), agy_protokoll))
+            # Als Adapter-Datei belegen, sonst meldet build.py eine fremde Datei.
+            st = os.stat(agy_protokoll)
+            angelegte_dateien[agy_protokoll] = [st.st_mtime_ns, st.st_ctime_ns,
+                                                st.st_size, st.st_mode, st.st_ino]
+        else:
+            Path(agy_protokoll).unlink(missing_ok=True)
+        agy_waechter = {"ausfaelle": len(ausfaelle), "geladen": geladen,
+                        "protokoll": agy_protokoll if ausfaelle else None}
+        if (abbruch_grund is None and (ausfaelle or not geladen)
+                and not getattr(args, "erlaube_datei_schreiben", False)
+                and _agy_befehl_erlaubt(argv)):
+            waechter_grund = abbruch_grund = (
+                "agy_waechter_ausfall" if ausfaelle else "agy_waechter_nicht_messbar")
+            abbruch_beleg = ausfaelle[0] if ausfaelle else "kein Ladebeleg im agy-Protokoll"
+            sys.stderr.write("AUSFALL: agy-Pruefer-Lauf zaehlt nicht (%s).\n" % waechter_grund)
+
     # SYS-HERKUNFT-01 E3 Teil 2: KEIN agy-Sonderpfad mehr. agy laeuft jetzt ueber
     # den strukturierten Stream-Zweig (`_strukturiert_stdout`), genau wie opencode
     # und claude — `raw_output` ist bereits aus den `agent_response`-`text_delta`
@@ -7005,7 +7185,7 @@ def cmd_run(args):
     #     Unveraendert aus stdout/stderr (kein Ausgabe-Riegel mehr, E1b-B).
     #   * run_status: grobe, quelle-nahe Einordnung des LAUFS aus returncode+Leere.
     stderr_tail = ausfall_beleg.stderr_auszug(stderr, STDERR_TAIL_MAX)
-    if werkzeug_abweichung is not None:
+    if werkzeug_abweichung is not None or waechter_grund is not None:
         run_status = "run_error"
     elif (strukturierter_fehler or unauswertbar or pi_unvollstaendig or fakten_fehler) and treffer is None and not notbremse and not pi_aborted:
         # E2 fail-closed: ein GETYPTES Fehlerereignis (strukturierter_fehler) ODER
@@ -7123,6 +7303,7 @@ def cmd_run(args):
             _verbrauch_in_spur("opencode", args.model, _zahlen)
     if args.cli == "agy":
         envelope["meta"]["agy_verbrauch"] = puls.agy_verbrauch.ergebnis()
+        envelope["meta"]["agy_waechter"] = agy_waechter
         _verbrauch_in_spur("agy", args.model, puls.agy_verbrauch.zahlen())
     if args.cli == "pi":
         envelope["meta"].update({"thinking_verlangt": args.effort,

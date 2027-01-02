@@ -71,6 +71,7 @@ den Diff selbst aufschlägt" trägt an 1.1.22 **nicht mehr**.
 3. **Stand #3126 (2026-12-07):** `agy` baut mit Inline-Satz `read_file(*)`/`write_file(*)`/
    `command(*)` auf pi-Stufe (Schutz gegen Versehen, nicht gegen Absicht); der Haken
    (E1a: feuert ab 1.5.x) sperrt zusätzlich den Hauptordner, wenn er im Arbeitsordner liegt.
+   Seit #6530 gelten dazu `deny`-Regeln, die auch ohne Haken greifen (§5).
    Der folgende Text ist der **Vorstand** (Stand agy 1.1.22) und gilt so nicht mehr:
 
    **`agy` baut nicht.** Die vier KS-Wächter (Persona-Schutz, Hauptordner-Sperre,
@@ -87,7 +88,28 @@ den Diff selbst aufschlägt" trägt an 1.1.22 **nicht mehr**.
 
 ## 5. Das Rechte-Profil
 
-**Stand #3126 (2026-12-07):** `agy` baut mit Inline-Satz `read_file(*)`/`write_file(*)`/
+**Stand #6530 (2027-01-02, Regelformen an `agy` 1.6.7 gemessen):** Der Adapter legt mit
+`--settings` eine **zweite Sperr-Schicht**, die `agy` selbst anwendet, auch wenn der Haken
+ausfällt oder hängt. Seit 1.5.25 lässt `agy` einen Aufruf bei Haken-Ausfall durch.
+
+- **Prüfer (`lese`):** `agentMode: ""`; Shell nur über eine Regex aus den Positivlisten des
+  Wächters (`scripts/hooks/agy_gate_adapter.py`); gesperrt sind Schreiben, URL, MCP, `..` als
+  Pfadteil und Geheimnis-Namen. Ohne Haken `deny command(*)`.
+- **Bauer (`bau`):** `command(*)` bleibt; gesperrt sind Schreiben in die vorhandenen
+  Hauptordner, schreibendes `git stash`, Schreibbefehle mit Hauptordner-Pfad und Lesebefehle
+  auf Geheimnis-Namen.
+- **Beide:** `deny read_file` für die Schlüssel-Orte der `deny_policy.json` und für vorhandene
+  Geheimnis-Dateien im Arbeitsordner (nur feste Pfade, `agy` kennt dafür keine Muster).
+- **Ausfall sichtbar:** jeder Lauf schreibt sein eigenes Protokoll (`--log-file`),
+  `meta.agy_waechter` trägt `ausfaelle`, `geladen`, `protokoll`. Ein Prüfer-Lauf mit Befehlen
+  endet bei Ausfall als `run_error` (`agy_waechter_ausfall`), ohne Ladebeleg als `run_error`
+  (`agy_waechter_nicht_messbar`). Der Bau-Lauf bleibt gültig und meldet den Ausfall laut.
+- **Bleibender Rest bei ausgefallenem Haken:** Web-Suche · Lesen von Schlüssel-Dateien
+  außerhalb des Arbeitsordners, die nicht in `deny_policy.json` stehen · Schlüssel-Dateien,
+  die erst im Lauf entstehen · beim Bauer verschleierte Shell-Befehle (Skriptdatei,
+  zusammengesetzter Pfad) und `git reset --hard`, `git clean` im eigenen Ordner.
+
+**Vorstand #3126 (2026-12-07; der Haken ist seit #6530 nicht mehr die einzige Sperre):** `agy` baut mit Inline-Satz `read_file(*)`/`write_file(*)`/
 `command(*)` auf pi-Stufe; Haken (E1a: feuert ab 1.5.x) sperrt zusätzlich den Hauptordner,
 wenn er im Arbeitsordner liegt. Die Home-Datei wird dafür nicht gelesen. Der Rest dieses
 Abschnitts ist der **Vorstand** (Stand agy 1.1.22).
