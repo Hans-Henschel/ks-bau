@@ -10,3 +10,7 @@
    weg (7140, 8740, 'wsl.exe', 'running', 8, 0, 3)
    weg (2192, 7140, 'wsl.exe', 'running', 13, 0, 7)
    weg (4088, 944, 'svchost.exe', 'running', 12, 0, 2)
+02:30:07 cpu=99.5 frei_mb=12712 swap%=0.0 n=156 runner={'Runner.Listener.exe': (4592, 'running', 1), 'Runner.Worker.exe': (9212, 'running', 4)}
+   weg (2120, 3244, 'python.exe', 'running', 4, 0, 3)
+   weg (1580, 1140, 'sh.exe', 'running', 11, 0, 2)
+   weg (3244, 1276, 'node.exe', 'running', 39, 0, 12)
