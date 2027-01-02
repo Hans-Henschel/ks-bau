@@ -27,3 +27,5 @@
    weg (8096, 4440, 'crashhelper.exe', 'running', 10, 0, 5)
    weg (3580, 5428, 'python.exe', 'running', 4, 0, 3)
    weg (212, 2568, 'default-browser-agent.exe', 'running', 7, 0, 4)
+01:08:10 cpu=96.3 frei_mb=12534 swap%=0.0 n=168 runner={'Runner.Listener.exe': (5656, 'running', 1), 'Runner.Worker.exe': (9080, 'running', 4)}
+   weg (1412, 5428, 'powershell.exe', 'running', 71, 0, 18)
