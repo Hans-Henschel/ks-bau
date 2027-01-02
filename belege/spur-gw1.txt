@@ -768,3 +768,5 @@
 01:10:28 8652 > tests/test_verteiler.py::test_unveraenderte_eingabe_kommt_nicht_zurueck[True]
 01:10:37 8652 < tests/test_verteiler.py::test_unveraenderte_eingabe_kommt_nicht_zurueck[True]
 01:10:37 8652 > tests/test_verteiler.py::test_verschwundener_auftrag_endet_benannt[unbekannt]
+01:10:44 8652 < tests/test_verteiler.py::test_verschwundener_auftrag_endet_benannt[unbekannt]
+01:10:44 8652 > tests/test_verteiler.py::test_verschwundener_auftrag_endet_benannt[wrapper_langer_lauf]
