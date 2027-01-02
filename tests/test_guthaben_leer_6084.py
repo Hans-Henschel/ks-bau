@@ -1,22 +1,26 @@
-"""#6084 W-MW-12b: leeres Guthaben faellt 24 Stunden aus der Wahl.
+"""#6084 W-MW-12c: die Messung entscheidet, nicht die Uhr.
 
-Echter Merker und echte Wahlwege (`gegencheck.kandidaten_pruefer`,
-`eskalation.kandidaten`); kein Netz, kein Unterprozess, Dateien nur in tmp_path,
-die Uhr ist ein gesetztes `time.time`.
+Echter Merker und echte Wahl-Wege (`gegencheck.kandidaten_pruefer`,
+`eskalation.kandidaten`, `eskalation.waehle("bauer")`); kein Netz, kein
+Unterprozess, Dateien nur in tmp_path, die Uhr ist ein gesetztes `time.time`
+(der Kontingent-Stand liest dieselbe Uhr).
 
-Beispiel 1 -> test_leer_auch_ohne_zweites_haus
-    Faengt: das leere Konto steht nur hinten und wird gezogen, wenn sonst
-    niemand passt; ein Wahl-Weg schliesst still aus (keine Meldung mit Konto,
-    "Guthaben" und Rueckkehr). Faengt nicht: ob der Anbieter wirklich so
-    antwortet; `eskalation.waehle`.
-Beispiel 2 -> test_ablauf_und_neue_absage
-    Faengt: Ausschluss kuerzer als 24 Stunden, ewiger Ausschluss, neue Absage
-    setzt keine neuen 24 Stunden. Faengt nicht: wann der Anbieter auffuellt.
-Beispiel 3 -> test_andere_limits_und_bremse_bleiben_weich
-    Faengt: ein anderes Limit oder die Bremse wird hart ausgeschlossen oder
-    haelt kuerzer oder laenger als bisher (3 Stunden, Anbieterzeit, 30 Minuten;
-    je 60 s um die Grenze). Faengt nicht: andere Anbieter und Zeit-Wortlaute.
-    Absicherung: darf schon vor dem Bau gruen sein.
+Beispiel 1 -> test_messung_mit_rest_schlaegt_absage
+    Faengt: eine alte Absage sperrt oder verschiebt ein Konto, obwohl eine
+    juengere Messung Rest zeigt; eine aeltere Messung hebt die Absage auf oder
+    schliesst aus. Faengt nicht: ob der Anbieter richtig misst.
+Beispiel 2 -> test_messung_leer_bestimmt_rueckkehr
+    Faengt: ein Merker verlaengert die gemessene Rueckkehr oder haelt ein Konto
+    nach neuer Messung mit Rest draussen; Anbieterzeit wird gekappt. Faengt
+    nicht: den Zeit-Wortlaut anderer Anbieter.
+Beispiel 3 -> test_ohne_messwert_nur_hinten
+    Faengt: ohne Messwert wird ausgeschlossen oder nach fester Frist wieder
+    vorn gezogen; eine Bremse ersetzt den Merker ohne Ende. Faengt nicht: wann
+    der Anbieter wirklich auffuellt.
+Beispiel 4 -> test_gelungener_lauf_loescht_merker
+    Faengt: ein gelungener Lauf laesst den Merker stehen, loescht fremde Konten
+    oder die Meldefelder, oder schlaegt eine Absage unter den Endbefunden.
+    Faengt nicht: ob der echte Lauf seinen Befund so liefert.
 """
 from datetime import datetime, timezone
 from pathlib import Path
@@ -33,10 +37,12 @@ import eskalation as es  # noqa: E402
 import gegencheck as gc  # noqa: E402
 import kontingent_stand as ks  # noqa: E402
 import model_registry as mr  # noqa: E402
+import modellkarte as mk  # noqa: E402
 import pruefer_rotation as pr  # noqa: E402
 
 START: int = 2_000_000_000
-STUNDE: int = 3600
+MINUTE: int = 60
+STUNDE: int = 60 * MINUTE
 TAG: int = 24 * STUNDE
 KONTO: str = "commandcode"
 
@@ -47,7 +53,6 @@ BREMSE: str = ("You have insufficient credits to make this request while your ot
                "requests are still running. Please wait for them to finish or purchase "
                "more credits to continue using the service.")
 GO_LIMIT: str = "402: Your OpenCode Go limit is used up"
-GO_LIMIT_MIT_ZEIT: str = GO_LIMIT + ". Resets in 5hr 30min"
 
 A: tuple[str, str] = ("opencode", "commandcode/deepseek/x")
 A_PI: tuple[str, str] = ("pi", "commandcode/qwen/y")
@@ -58,156 +63,262 @@ F: tuple[str, str] = ("opencode", "zai-coding-plan/glm-frei")
 FAMILIEN: dict[str, str] = {A[1]: "deepseek", A_PI[1]: "alibaba", B[1]: "openai",
                             G[1]: "deepseek", F[1]: "zhipu"}
 
-STAENDE: tuple[str, str] = ("lesbar", "unlesbar")
-
 
 @pytest.fixture
 def welt(monkeypatch, tmp_path):
     uhr: dict[str, float] = {"t": float(START)}
-    stand: dict[str, str] = {"art": "lesbar"}
+    stand: dict = {"lesbar": True, "zeilen": []}
     pfad: str = str(tmp_path / "rotation.json")
 
-    def lesen(**kwargs):
-        if stand["art"] == "unlesbar":
-            raise OSError("Orca-Stand nicht erreichbar")
-        return dict(lesbar=True, hinweis="", konten=[], anbieter=[], kurze_fenster=[])
+    class Uhr(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls.fromtimestamp(uhr["t"], tz)
 
-    karte = {p: dict(freigabe={"bau", "pruefung"}, basismodell=p[1])
-             for p in (A, A_PI, B, G, F)}
+    def lesen(**kwargs):
+        if not stand["lesbar"]:
+            raise OSError("Orca-Stand nicht erreichbar")
+        return dict(lesbar=True, hinweis="", konten=[],
+                    anbieter=list(stand["zeilen"]), kurze_fenster=[])
+
+    karte: dict = {p: dict(freigabe={"bau", "pruefung"}, basismodell=p[1])
+                   for p in (A, A_PI, B, G, F)}
     monkeypatch.setattr(time, "time", lambda: uhr["t"])
+    monkeypatch.setattr(ks, "datetime", Uhr)
     monkeypatch.setenv(pr.SPEICHER_ENV, pfad)
     monkeypatch.delenv("KS_KONTINGENT_LESEN", raising=False)
     monkeypatch.setattr(ks, "lesen", lesen)
     monkeypatch.setattr(mr, "hersteller", lambda m: (FAMILIEN.get(str(m)), "test"))
+    monkeypatch.setattr(mr, "pruefe_modellname", lambda *a: (True, ""))
     monkeypatch.setattr(gc, "_gesperrt_grund", lambda cli: None)
     monkeypatch.setattr(gc, "_pruef_beleg", lambda *a: (True, ""))
     monkeypatch.setattr(gc, "_pruefkarte", lambda *a, **kw: karte)
+    # Merker pruefen, nicht den temporaeren Familiennachrang (#6468).
+    monkeypatch.setattr(gc, "PRUEFER_NUR_ERSATZ", frozenset())
+    monkeypatch.setattr(mk, "kategorie_quelle", lambda: karte)
     monkeypatch.setattr(es, "_bau_freigabe_quelle",
                         lambda: {p: set(v["freigabe"]) for p, v in karte.items()})
     monkeypatch.setattr(pr, "_kategorie_quelle", lambda: {})
-    return dict(uhr=uhr, stand=stand, pfad=pfad)
+    return dict(uhr=uhr, stand=stand, pfad=pfad, ordner=tmp_path)
 
 
-def merke(welt, paar, text):
-    """Echte Anbieter-Absage ueber den echten Schreibweg merken."""
+def zeile(anbieter, prozent, stand_t, reset_t):
+    """Eine Messzeile wie vom Leser: Zahl, Messzeit und Reset (Unix-Zeit)."""
+    return dict(anbieter=anbieter, fenster="Woche", prozent=prozent,
+                stand=datetime.fromtimestamp(stand_t, timezone.utc).isoformat(),
+                reset=datetime.fromtimestamp(reset_t, timezone.utc).isoformat())
+
+
+def absage(paar, text):
     cli, model = paar
-    finding = dict(
+    return dict(
         cli=cli, model=model, adapter_exit=1, returncode=1, verdict=None,
         raw_output="", note="", stderr_tail="", abbruch_beleg="",
         abbruch_grund=("pi_assistant_error" if cli == "pi"
                        else "opencode_strukturierter_fehler"),
         strukturierter_fehler_art="provider", strukturierter_fehler_text=text)
+
+
+def erfolg(paar, verdict="GO"):
+    cli, model = paar
+    return dict(cli=cli, model=model, adapter_exit=0, returncode=0, verdict=verdict,
+                raw_output="fertig", note="", stderr_tail="", abbruch_beleg="",
+                abbruch_grund="")
+
+
+def melde(welt, findings, verworfen=None):
+    """Befunde ueber den echten Schreibweg melden."""
     meldungen: list[str] = []
-    gc._merke_kontingent_sperren([finding], pfad=welt["pfad"], melder=meldungen.append,
-                                 jetzt=welt["uhr"]["t"])
+    gc._merke_kontingent_sperren(findings, verworfen, pfad=welt["pfad"],
+                                 melder=meldungen.append, jetzt=welt["uhr"]["t"])
     return meldungen
 
 
-def wahlen(welt, pool, ausschliessen=False):
-    """{weg: (geordnete Paare, statistik, meldungen)} ueber die echten Wahl-Wege.
+def merke(welt, paar, text):
+    return melde(welt, [absage(paar, text)])
 
-    `ausschliessen` nimmt B (andere Familie) auf jedem Weg aus der Wahl.
-    """
+
+def wahlen(welt, pool):
+    """{weg: (geordnete Paare, statistik)} ueber die beiden Listen-Wege."""
     def quelle():
         return [dict(cli=c, model=m) for c, m in pool]
 
-    ergebnis = {}
+    ergebnis: dict = {}
     statistik: dict = {}
     meldungen: list[str] = []
     liste = gc.kandidaten_pruefer(
         "claude", kandidaten_fn=quelle, rotation_pfad=welt["pfad"],
-        bau_modell=B[1] if ausschliessen else None,
         statistik=statistik, melder=meldungen.append)
-    ergebnis["pruefer-wahl"] = ([(k["cli"], k["model"]) for k in liste],
-                                statistik, meldungen)
+    ergebnis["pruefer-wahl"] = ([(k["cli"], k["model"]) for k in liste], statistik)
     for rolle in ("pruefer", "bauer"):
         statistik = {}
-        meldungen = []
         liste = es.kandidaten(
-            rolle, ("openai",) if ausschliessen else (), kandidaten_fn=quelle,
-            rotation_pfad=welt["pfad"], freigabe_fn=lambda *a: (True, ""),
-            statistik=statistik, melder=meldungen.append)
+            rolle, (), kandidaten_fn=quelle, rotation_pfad=welt["pfad"],
+            freigabe_fn=lambda *a: (True, ""), statistik=statistik,
+            melder=meldungen.append)
         ergebnis["eskalation-" + rolle] = ([(k["cli"], k["model"]) for k in liste],
-                                           statistik, meldungen)
+                                           statistik)
     return ergebnis
 
 
-def test_leer_auch_ohne_zweites_haus(welt):
-    """Beispiel 1: auch ohne zweites freies Haus wird das leere Konto nicht gezogen."""
+def bauwahl(welt, pool):
+    """`waehle("bauer")` mit demselben Stand, den die Listen-Wege lesen."""
+    stand: dict = dict(lesbar=welt["stand"]["lesbar"],
+                       hinweis="" if welt["stand"]["lesbar"] else "nicht erreichbar",
+                       konten=[], anbieter=list(welt["stand"]["zeilen"]),
+                       kurze_fenster=[])
+    meldungen: list[str] = []
+    return es.waehle(
+        "bauer", kandidaten_fn=lambda: [dict(cli=c, model=m) for c, m in pool],
+        kontingent=stand, rotation_pfad=welt["pfad"], melder=meldungen.append)
+
+
+def pruefe_reihe(welt, pool, erwartet, lage):
+    """Jeder Weg liefert genau diese Reihe; `waehle` zieht ihren ersten Platz."""
+    for weg, (paare, statistik) in wahlen(welt, pool).items():
+        assert paare == erwartet, (lage, weg)
+        assert not statistik.get("kontingent_leer"), (lage, weg)
+    wahl = bauwahl(welt, pool)
+    assert (wahl.cli, wahl.model) == erwartet[0], (lage, "waehle-bauer")
+
+
+def test_messung_mit_rest_schlaegt_absage(welt):
+    """Beispiel 1: juengere Messung mit Rest -> ohne Wartezeit an alter Stelle."""
+    faelle = ((A, LEER, "Command Code"), (G, GO_LIMIT, "opencode-go"))
+    for nummer, (paar, text, anbieter) in enumerate(faelle):
+        welt["pfad"] = str(welt["ordner"] / ("rest-%d.json" % nummer))
+        welt["uhr"]["t"] = START
+        pool: list[tuple[str, str]] = [paar, F]
+        welt["stand"]["zeilen"] = [zeile(anbieter, 40, START + 30, START + 5 * TAG)]
+        # Gegenprobe: ohne Merker steht das Paar vorn.
+        welt["uhr"]["t"] = START + MINUTE
+        pruefe_reihe(welt, pool, [paar, F], (anbieter, "ohne Merker"))
+
+        welt["uhr"]["t"] = START
+        merke(welt, paar, text)
+        welt["uhr"]["t"] = START + MINUTE
+        pruefe_reihe(welt, pool, [paar, F], (anbieter, "Messung nach Absage"))
+        pruefe_reihe(welt, [paar], [paar], (anbieter, "nur dieses Konto"))
+
+        # Gegenfall: die Messung ist aelter als die Absage.
+        welt["stand"]["zeilen"] = [
+            zeile(anbieter, 40, START - 30 * MINUTE, START + 5 * TAG)]
+        pruefe_reihe(welt, pool, [F, paar], (anbieter, "Messung vor Absage"))
+        pruefe_reihe(welt, [paar], [paar], (anbieter, "alt, sonst niemand"))
+
+
+def test_messung_leer_bestimmt_rueckkehr(welt):
+    """Beispiel 2: gemessen leer -> bis genau zum gemessenen Reset draussen."""
     pool: list[tuple[str, str]] = [A, A_PI, B]
-    # Gegenprobe: ohne Absage sind beide Zugaenge des Kontos auf jedem Weg waehlbar.
-    for weg, (paare, _, _) in wahlen(welt, pool).items():
-        assert {A, A_PI} <= set(paare), weg
+    reset: int = START + 5 * TAG
+    ohne_merker: list[tuple[str, str]] = wahlen(welt, pool)["pruefer-wahl"][0]
+    assert set(ohne_merker) == set(pool)
+    merke(welt, A, LEER + " Resets in 9 days")
+    welt["uhr"]["t"] = START + MINUTE
+    welt["stand"]["zeilen"] = [zeile("Command Code", 100, START + 30, reset)]
 
+    for weg, (paare, statistik) in wahlen(welt, pool).items():
+        assert paare == [B], weg
+        leer = statistik.get("kontingent_leer", [])
+        assert {(e[0], e[1]) for e in leer} == {A, A_PI}, weg
+        for eintrag in leer:
+            assert ks.zeitpunkt(eintrag[3]).timestamp() == reset, (weg, eintrag)
+    wahl = bauwahl(welt, pool)
+    assert (wahl.cli, wahl.model) == B
+    wahl = bauwahl(welt, [A, A_PI])
+    assert wahl.model is None
+    assert wahl.kontingent_bis.timestamp() == reset
+    # Die Vorbedingung ist echt: der Merker traegt die laengere Anbieterzeit.
+    assert pr.lies_sperren(welt["pfad"])[KONTO]["bis"] == START + 9 * TAG
+
+    welt["uhr"]["t"] = START + STUNDE
+    welt["stand"]["zeilen"] = [
+        zeile("Command Code", 40, START + STUNDE - MINUTE, reset)]
+    pruefe_reihe(welt, pool, ohne_merker, "naechste Messung zeigt Rest")
+
+
+def test_ohne_messwert_nur_hinten(welt):
+    """Beispiel 3: ohne Messwert und Rueckkehrzeit hinten, nie draussen."""
+    for lage in ("unlesbar", "ohne-zahl"):
+        welt["pfad"] = str(welt["ordner"] / (lage + ".json"))
+        welt["uhr"]["t"] = START
+        welt["stand"].update(lesbar=True, zeilen=[])
+        pruefe_ohne_messwert(welt, lage)
+
+
+def pruefe_ohne_messwert(welt, lage):
+    """Ein Durchgang fuer Stand unlesbar oder ohne Zahl."""
+    pool: list[tuple[str, str]] = [A, F]
+
+    def messen():
+        if lage == "unlesbar":
+            welt["stand"]["lesbar"] = False
+        else:
+            jetzt: float = welt["uhr"]["t"]
+            welt["stand"]["zeilen"] = [
+                zeile("Command Code", None, jetzt, jetzt + 5 * TAG)]
+
+    messen()
+    pruefe_reihe(welt, pool, [A, F], "ohne Merker")
     merke(welt, A, LEER)
-    zurueck: str = ks.bis_kurz(datetime.fromtimestamp(START + TAG, timezone.utc))
+    for abstand in (MINUTE, 4 * STUNDE, 3 * TAG):
+        welt["uhr"]["t"] = START + abstand
+        messen()
+        pruefe_reihe(welt, pool, [F, A], abstand)
+        pruefe_reihe(welt, [A], [A], (abstand, "sonst niemand"))
+        eintrag = pr.lies_sperren(welt["pfad"]).get(KONTO)
+        assert eintrag is not None, abstand
+        assert eintrag["bis"] is None, abstand
+        assert eintrag["seit"] == START, abstand
 
-    for stunden in (1, 4, 23):
-        welt["uhr"]["t"] = START + stunden * STUNDE
-        for art in STAENDE:
-            welt["stand"]["art"] = art
-            for ausschliessen in (False, True):
-                erwartet: set = set() if ausschliessen else {B}
-                for weg, (paare, statistik, meldungen) in wahlen(
-                        welt, pool, ausschliessen).items():
-                    lage = (stunden, art, ausschliessen, weg)
-                    assert set(paare) == erwartet, lage
-                    assert any(KONTO in m and "guthaben" in m.lower() and zurueck in m
-                               for m in meldungen), (lage, meldungen)
-                    leer = [e for e in statistik.get("kontingent_leer", ())
-                            if gc.konto(e[1], cli=e[0]) == KONTO]
-                    assert {(e[0], e[1]) for e in leer} == {A, A_PI}, lage
-                    for eintrag in leer:
-                        assert eintrag[3] is not None, lage
-                        rueckkehr = ks.zeitpunkt(eintrag[3]).timestamp()
-                        assert abs(rueckkehr - (START + TAG)) < 60, lage
+    # Eine spaetere Bremse ersetzt den Merker ohne Ende nicht.
+    merke(welt, A, BREMSE)
+    welt["uhr"]["t"] += STUNDE
+    messen()
+    pruefe_reihe(welt, pool, [F, A], "nach der Bremse")
+
+    # Mit Anbieterzeit: bis dahin hinten, danach frei.
+    welt["pfad"] = str(welt["ordner"] / (lage + "-anbieterzeit.json"))
+    welt["uhr"]["t"] = START
+    merke(welt, A, LEER + " Resets in 5 days")
+    assert pr.lies_sperren(welt["pfad"])[KONTO]["bis"] == START + 5 * TAG
+    for abstand in (MINUTE, 3 * TAG, 5 * TAG - MINUTE):
+        welt["uhr"]["t"] = START + abstand
+        messen()
+        pruefe_reihe(welt, pool, [F, A], ("Anbieterzeit", abstand))
+        pruefe_reihe(welt, [A], [A], ("Anbieterzeit", abstand, "sonst niemand"))
+    welt["uhr"]["t"] = START + 5 * TAG + MINUTE
+    messen()
+    pruefe_reihe(welt, pool, [A, F], "Anbieterzeit vorbei")
 
 
-def test_ablauf_und_neue_absage(welt):
-    """Beispiel 2: nach 24 Stunden ohne Eingriff waehlbar; neue Absage sperrt neu."""
-    pool: list[tuple[str, str]] = [A, A_PI]
-    beginn: int = START
-    for runde in ("erste Absage", "neue Absage"):
-        welt["uhr"]["t"] = beginn
+def test_gelungener_lauf_loescht_merker(welt):
+    """Beispiel 4: Erfolg auf dem Konto -> Merker weg, alte Stelle."""
+    pool: list[tuple[str, str]] = [A, F]
+    welt["stand"]["lesbar"] = False
+    faelle = (
+        ("Pruef-Erfolg", [erfolg(A)], None),
+        ("Bau-Erfolg ohne Verdikt", [erfolg(A, None)], None),
+        ("anderer Zugang desselben Kontos", [erfolg(A_PI)], None),
+        ("Erfolg nach verworfener Absage", [erfolg(A)], [absage(A, LEER)]),
+    )
+    for nummer, (lage, findings, verworfen) in enumerate(faelle):
+        welt["pfad"] = str(welt["ordner"] / ("erfolg-%d.json" % nummer))
+        welt["uhr"]["t"] = START
         merke(welt, A, LEER)
+        welt["uhr"]["t"] = START + MINUTE
+        gemeldet = pr.lies_sperren(welt["pfad"])[KONTO]["gemeldet"]
 
-        welt["uhr"]["t"] = beginn + TAG - 60
-        for weg, (paare, _, _) in wahlen(welt, pool).items():
-            assert paare == [], (runde, weg, "eine Minute vor Ablauf")
+        melde(welt, [erfolg(F)])
+        assert KONTO in pr.lies_sperren(welt["pfad"]), (lage, "fremdes Konto")
+        pruefe_reihe(welt, pool, [F, A], (lage, "Erfolg auf anderem Konto"))
 
-        welt["uhr"]["t"] = beginn + TAG + 60
-        for weg, (paare, statistik, _) in wahlen(welt, pool).items():
-            assert set(paare) == {A, A_PI}, (runde, weg, "eine Minute nach Ablauf")
-            assert not statistik.get("kontingent_leer"), (runde, weg)
-        beginn += TAG + 60
+        melde(welt, findings, verworfen)
+        assert KONTO not in pr.lies_sperren(welt["pfad"]), lage
+        alles = pr.lies_sperren(welt["pfad"], auch_abgelaufene=True)
+        assert alles[KONTO]["gemeldet"] == gemeldet, (lage, "Meldefeld")
+        pruefe_reihe(welt, pool, [A, F], (lage, "wieder an alter Stelle"))
 
-
-@pytest.mark.parametrize("paar,text,nachbar,hinten_s,frei_s", [
-    (G, GO_LIMIT, F, 3 * STUNDE - 60, 3 * STUNDE + 60),
-    (G, GO_LIMIT_MIT_ZEIT, F, 5 * STUNDE + 29 * 60, 5 * STUNDE + 31 * 60),
-    (A, BREMSE, F, 29 * 60, 31 * 60),
-], ids=["opencode-go-limit", "opencode-go-anbieterzeit", "commandcode-bremse"])
-def test_andere_limits_und_bremse_bleiben_weich(welt, monkeypatch, paar, text, nachbar,
-                                                hinten_s, frei_s):
-    """Beispiel 3: hinten, aber waehlbar, danach frei. Heute schon gruen (Absicherung)."""
-    # Limit-/Brems-Merker pruefen, nicht den temporaeren Familiennachrang (#6468).
-    monkeypatch.setattr(gc, "PRUEFER_NUR_ERSATZ", frozenset())
-    pool: list[tuple[str, str]] = [paar, nachbar]
-    # Gegenprobe: ohne Merker steht das Paar vorn, "hinten" ist also messbar.
-    for weg, (paare, _, _) in wahlen(welt, pool).items():
-        assert paare == [paar, nachbar], weg
-
-    merke(welt, paar, text)
-    konto: str = gc.konto(paar[1], cli=paar[0])
-    assert konto in pr.lies_sperren(welt["pfad"])
-
-    welt["uhr"]["t"] = START + hinten_s
-    for weg, (paare, _, _) in wahlen(welt, pool).items():
-        assert paare == [nachbar, paar], (weg, "hinten")
-    for weg, (paare, _, _) in wahlen(welt, [paar]).items():
-        assert paare == [paar], (weg, "sonst passt niemand")
-
-    welt["uhr"]["t"] = START + frei_s
-    assert konto not in pr.lies_sperren(welt["pfad"])
-    for weg, (paare, _, _) in wahlen(welt, pool).items():
-        assert paare == [paar, nachbar], (weg, "frei")
+    welt["pfad"] = str(welt["ordner"] / "absage-gilt.json")
+    melde(welt, [erfolg(A), absage(A_PI, LEER)])
+    assert KONTO in pr.lies_sperren(welt["pfad"]), "Absage unter den Endbefunden gilt"
