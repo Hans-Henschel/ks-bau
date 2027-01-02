@@ -175,3 +175,4 @@
    weg (7416, 6264, 'wuaucltcore.exe', 'running', 14, 0, 8)
    weg (4044, 1556, 'python.exe', 'running', 4, 0, 3)
    weg (1964, 2564, 'provtool.exe', 'running', 22, 1, 6)
+01:04:37 cpu=8.4 frei_mb=13799 swap%=6.1 n=146 runner={'Runner.Worker.exe': (2636, 'running', 5), 'Runner.Listener.exe': (8952, 'running', 2)}
