@@ -2067,7 +2067,7 @@
       "ereignis": "UserPromptSubmit",
       "matcher": "",
       "gruppe": {},
-      "haken": {"type": "command", "command": "f=\"$KS_SYSTEM_ORT/Bau_System.fremd/ks-bau/_haupt/scripts/hooks/disziplin_melder.sh\"; [ -f \"$f\" ] || f=\"$CLAUDE_PROJECT_DIR/scripts/hooks/disziplin_melder.sh\"; [ ! -f \"$f\" ] || bash \"$f\"", "timeout": 5}
+      "haken": {"type": "command", "command": "f=\"$KS_SYSTEM_ORT/ks-bau/_haupt/scripts/hooks/disziplin_melder.sh\"; [ -f \"$f\" ] || f=\"$KS_SYSTEM_ORT/Bau_System.fremd/ks-bau/_haupt/scripts/hooks/disziplin_melder.sh\"; [ -f \"$f\" ] || f=\"$CLAUDE_PROJECT_DIR/scripts/hooks/disziplin_melder.sh\"; [ ! -f \"$f\" ] || bash \"$f\"", "timeout": 5}
     },
     {
       "ereignis": "Stop",

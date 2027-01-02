@@ -40,8 +40,9 @@ PROJEKT_DATEI = PROJEKT / ".claude" / "settings.json"
 
 
 _SKRIPT_PFAD = r"(?:[^\s;|&]*/)?" + re.escape(SKRIPT_MARKE)
-# Die Projekt-Zeile ohne Anfuehrungszeichen und mit einfachen Leerzeichen (abweichende eigene Fassungen).
-_BEKANNTE_ZEILE = re.compile(r"f=%s ?; ?\[ -f \$f \] ?\|\| ?f=%s ?; ?\[ ! -f \$f \] ?\|\| ?bash \$f"
+# Die Projekt-Zeile (heutige mit zwei Klon-Orten, vorige mit einem) ohne Anfuehrungszeichen und mit einfachen
+# Leerzeichen (auch abweichende eigene Fassungen).
+_BEKANNTE_ZEILE = re.compile(r"f=%s ?; ?(?:\[ -f \$f \] ?\|\| ?f=%s ?; ?){1,2}\[ ! -f \$f \] ?\|\| ?bash \$f"
                              % (_SKRIPT_PFAD, _SKRIPT_PFAD))
 _WORT = re.compile(r"""(?:"[^"]*"|'[^']*'|[^\s"'])+""")
 

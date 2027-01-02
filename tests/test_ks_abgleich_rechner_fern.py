@@ -812,7 +812,8 @@ def test_fern_befehl_unter_grenze_je_rechner():
     assert fehler == []
     for rechner in soll["rechner"]:
         fragen, _ = kar.fragen_aus_soll(soll, rechner)
-        assert [f["id"] for f in fragen["haken"]] == ["haken:codex", "haken:claude-papier", "haken:claude-code"]
+        assert [f["id"] for f in fragen["haken"]] == [
+            "haken:codex", "haken:claude-papier", "haken:claude-code", "haken:claude-persoenlich"]
         befehl = kar._fern_befehl(r"C:\ks\Bau_System", fragen)
         assert len(befehl) < 32766, (rechner, len(befehl))
 

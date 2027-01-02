@@ -44,10 +44,10 @@ def test_soll_datei_form():
 
 def test_echte_soll_datei_haken_zeilen_und_gueltig():
     # Faengt: eine Haken-Zeile ohne Projekt-Eintrag bricht den ganzen Abgleich mit Datenfehler; erlaubt sind genau
-    # die drei Zeilen (Codex und die zwei Claude-Zeilen), keine davon schon vorab entschieden.
+    # die vier Zeilen (Codex und die drei Claude-Zeilen), keine davon schon vorab entschieden.
     assert kar.pruefe(SOLL, ABW, RECHNER) == []
     soll = _soll()
-    erwartet = ["haken:codex", "haken:claude-papier", "haken:claude-code"]
+    erwartet = ["haken:codex", "haken:claude-papier", "haken:claude-code", "haken:claude-persoenlich"]
     for name in soll["rechner"]:
         assert [z["id"] for z in kar.soll_zeilen(soll, name) if z["id"].startswith("haken:")] == erwartet
         fragen, vorab = kar.fragen_aus_soll(soll, name, RECHNER)

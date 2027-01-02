@@ -15,6 +15,9 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 PROFIL = "kennung-GEHEIM"
+VORIGE_ZEILE = (
+    'f="$KS_SYSTEM_ORT/Bau_System.fremd/ks-bau/_haupt/scripts/hooks/disziplin_melder.sh"; '
+    '[ -f "$f" ] || f="$CLAUDE_PROJECT_DIR/scripts/hooks/disziplin_melder.sh"; [ ! -f "$f" ] || bash "$f"')
 
 
 @pytest.fixture(autouse=True)
@@ -155,7 +158,9 @@ def test_claude_einrichter_fremder_befehl_mit_aehnlichem_pfad_bleibt(tmp_path):
         eintrag["command"].replace('"', ""),
         eintrag["command"].replace(" || ", "  ||  "),
         'bash "C:\\Mein Ordner\\x\\scripts\\hooks\\disziplin_melder.sh"',
-        'bash "$CLAUDE_PROJECT_DIR/%s" || exit 0' % skript)]
+        'bash "$CLAUDE_PROJECT_DIR/%s" || exit 0' % skript,
+        # die vorige Projekt-Zeile (nur alter Klon-Ort), mit und ohne Anfuehrungszeichen
+        VORIGE_ZEILE, VORIGE_ZEILE.replace('"', ""))]
     datei = _benutzer(tmp_path)
     datei.parent.mkdir()
     datei.write_text(json.dumps({"hooks": {"UserPromptSubmit": [{"hooks": fremd + eigen}]}}), encoding="utf-8")
