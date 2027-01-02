@@ -10,7 +10,7 @@ import re
 import subprocess
 
 import pytest
-from _gh_kommentar_seiten import rest_antwort  # #5423: rohe API-Attrappen auf Einzelseiten aufteilen.
+from _gh_kommentar_seiten import kein_eltern, rest_antwort  # #5423: rohe API-Attrappen auf Einzelseiten aufteilen.
 
 SKRIPTE = Path(__file__).resolve().parents[1] / "scripts"
 TAFEL = "9000"
@@ -74,9 +74,9 @@ class Welt:
             return self._liste(args), None
         if args[0] == "api":
             nr = args[1].split("/issues/")[1].split("/")[0]
+            if args[1].endswith("/parent"):
+                return None, kein_eltern()  # #6418: diese Tickets haben keine Eltern
             daten = rest_antwort(args, [self.tickets[nr]["comments"]], kommentar_api=True)  # #5423
-            if "/comments?" not in args[1]:
-                daten.setdefault("parent_issue_url", None)  # #6418: GitHub liefert das Feld immer
             return json.dumps(daten), None
         self.schreibend.append((list(args), eingabe))
         if args[:2] == ["issue", "comment"]:
