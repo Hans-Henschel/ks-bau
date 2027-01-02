@@ -538,7 +538,7 @@ def _bereich(slug):
 
 
 def _alle_slugs():
-    return [p['slug'] for p in bestand.config_lesen()['pages'][2:]]
+    return [p['slug'] for p in bestand.config_lesen()['pages'] if p['slug'].endswith('-detail')]
 
 
 def _modell(zeilen, modus):
@@ -8614,7 +8614,7 @@ W14_AUSFALL = tuple(s for s in W14_MIT_E10 if s != E10_MH)
 def _w14_quellen():
     """Je umgestellter Seite (Quelle, Listenfelder), gelesen aus den Optionen der Seite (`reihe`)."""
     seiten = {}
-    for p in bestand.config_lesen()['pages'][2:]:
+    for p in bestand.config_lesen()['pages']:
         if p['slug'] in W14_UMGEBAUT:
             w = p['columns'][0]['widgets'][0]
             reihe = w['options'].get('reihe') or ''
@@ -8901,7 +8901,7 @@ def test_w14_hinweis_saetze_bleiben_auf_allen_seiten(tmp_path):
                 capture_output=True, check=True, timeout=60, stdin=subprocess.DEVNULL, **verborgen_kwargs()).stdout
             (alt / pfad).write_bytes(inhalt)
         cfg = yaml.safe_load((alt / 'glance.yml').read_text(encoding='utf-8').replace('@@PORT@@', '8081'))
-        for p in cfg['pages'][2:]:
+        for p in cfg['pages']:
             if p['slug'] in slugs:
                 fest[p['slug']] = _w14_feste_saetze(p['columns'][0]['widgets'][0])
         with _vorlage(alt), bestand.glance_starten(tmp_path / f'alt{nummer}', True) as (url, ziel):

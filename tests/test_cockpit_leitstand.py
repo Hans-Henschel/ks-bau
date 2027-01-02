@@ -72,6 +72,9 @@ class Gh:
             return self._nach_nummer(args, [int(n) for n in re.findall(r"t(\d+): issue\(", query)])
         if "pullRequests(" in query:
             liste = sorted(self.prs[repo], key=lambda p: p["updatedAt"], reverse=True)
+            # GitHub filtert selbst: ohne das Argument kämen auch PRs mit anderem Ziel-Zweig.
+            if 'baseRefName: "main"' in query:
+                liste = [p for p in liste if p.get("base", "main") == "main"]
             return self._antwort({"repository": {"pullRequests": self._seite(liste, werte)}})
         liste = self.offen if "states:OPEN" in query else self.zu
         return self._antwort({"repository": {"issues": self._seite(liste, werte)}})
@@ -204,6 +207,12 @@ def test_gearbeitet_je_tag_berlin():
     assert i["wochen9"][0]["von"] == "2026-09-28"
     assert sum(w["n"] for w in i["wochen9"]) == 3  # 13 in seiner früheren Woche
     assert d["ohne_nummer"] == {"tage7": 1, "wochen9": 1}
+
+
+def test_nur_prs_mit_ziel_main_zaehlen():
+    seitenzweig = dict(pr(2, "ticket/12-b", "2026-11-29T08:00:00Z"), base="sammelzweig")
+    d = lesen(familie(prs=[pr(1, "ticket/11-a", "2026-11-29T08:00:00Z"), seitenzweig]))
+    assert nach_nr(d)[10]["tage7"][-1] == {"d": HEUTE, "n": 1, "nrs": [11]}
 
 
 def test_ueber_tausend_prs_vollstaendig():
