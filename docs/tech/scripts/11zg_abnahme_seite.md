@@ -8,7 +8,7 @@
 |---|---|
 | `text <seite> [--bereich "<Name>"] --text "<Sätze>"` | setzt Kopf oder Bereichs-Beschreibung; legt Seite und Übersichts-Zeile an |
 | `eintragen <nr> --seite <seite> --bereich "<Name>" --satz "<Satz>" --ziel "ja\|teils · <Grund>\|nicht geprüft"` | Zustand `neu`, Zeit jetzt, Bilanz wörtlich; ohne Bilanz Exit 1, nichts geschrieben. Eine `abgenommen`-Zeile mit derselben Bilanz bleibt samt Hans' Wort unverändert (Exit 0); nur eine neuere Bilanz setzt auf `neu` und meldet, dass die alte Abnahme nicht mehr gilt. Der Abschluss-Stand wird bei jedem Schreibversuch nach der Seite neu gelesen; zeigt die Seite schon einen neueren Kommentar, Exit 1, nichts geschrieben |
-| `eintragen <nr> --seite <seite> --zustand offen\|geparkt` | Zeile ohne Bilanz; `--bereich`, `--satz` sind nur für eine neue Zeile Pflicht, `--ziel` ist ohne Angabe `—` |
+| `eintragen <nr> --seite <seite> --zustand offen\|geparkt` | Zeile ohne Bilanz; `--bereich`, `--satz` sind nur für eine neue Zeile Pflicht, `--ziel` ist ohne Angabe `–` |
 | `abnehmen <nr> [<nr> …] --hans-wort "<Zitat>"` | sucht die Nummern auf allen Seiten; nur `neu` wird `abgenommen`; leeres Zitat Exit 2. Ändert sich die Bilanz zwischen Lesen und Schreiben, wird diese Seite nicht geschrieben (Exit 1); bei mehreren Seiten bleiben schon gemeldete Abnahmen bestehen |
 | `pruefen <seite>` | liest nur: fehlende Einträge, falsche Zustände, abweichende Bilanzen, Größe. Zustände und Bilanzen prüft es auch auf den Initiativ-Seiten darunter; die Meldung nennt die Seite. Vor „steht auf keiner Seite“ liest es die übrigen Seiten |
 

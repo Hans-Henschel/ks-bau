@@ -16129,6 +16129,58 @@ def test_ab3_andere_wege_unveraendert(tmp_path, monkeypatch, capsys, weg):
     assert tafel_lesungen, ausgabe.err                  # der Weg ist bis zur Stellung gekommen
     assert not planer_lesungen and "Planer" not in ausgabe.err + ausgabe.out
     assert not any("contents" in " ".join(a) for a in welt.github.aufrufe)
+    if weg == "geschlossen":
+        # Ohne Hans' Wort gilt beim Fortsetzen die Planer-Stufe: ist sie unlesbar, wird nichts geraeumt.
+        welt.effects.clear()
+        welt.target.mkdir(exist_ok=True)
+        welt.entry = welt.branch = True
+        assert ot.main(["ende", "--ticket", str(nr)], naht=welt) == 1
+        assert planer_lesungen and welt.effects == [] and welt.target.is_dir()
+        assert "Nächster Schritt" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("ordner", [True, False], ids=["mit_ordner", "ohne_ordner"])
+@pytest.mark.parametrize("fall", ["planer_semi_tafel_aus", "planer_aus_tafel_an", "kette_unlesbar"])
+def test_ab3_zweiter_lauf_haelt_die_stellung_des_planers(tmp_path, monkeypatch, capsys, fall, ordner):
+    """Fortsetzen eines geschlossenen Tickets ohne Hans' Wort: dieselbe Stellung wie beim Schliessen, nie die Tafel."""
+    b, welt = _ab3_welt(tmp_path, monkeypatch)
+    # Raeum-Gates offen, damit nur die Stellung das Loeschen verhindern kann.
+    monkeypatch.setattr(ot, "kern_raeum_orte_eingebaut", lambda pfad=None: True)
+    monkeypatch.setattr(ot, "o1_raeumen_freigegeben", lambda pfad=None: True)
+    tafel, planer = {"planer_semi_tafel_aus": ("aus", "semi"), "planer_aus_tafel_an": ("an", "aus"),
+                     "kette_unlesbar": ("aus", "aus")}[fall]
+    for nr, wert in ((b.TAFEL, tafel), (b.PLANER, planer)):
+        welt.kommentar(nr, "Halte-Tafel: abschluss=%s\nWortlaut Hans: „x“\nFundort: Chat" % wert)
+    welt.github.tickets[b.FERTIG].update(state="CLOSED", closedAt="2027-01-01T12:00:00Z")
+    welt.zweig = "ticket/%d-test" % b.FERTIG
+    welt.ziele = [(welt.target, welt.zweig)]
+    if not ordner:
+        _ab3_ohne_ordner(welt)
+        welt.branch = True                          # ein Rest-Zweig, den der Lauf entfernen koennte
+    if fall == "kette_unlesbar":
+        echt = welt.gh_prozess
+
+        def kaputt(args, eingabe=None):
+            if args[0] == "api" and re.search(r"/issues/%d(/|$)" % b.PLANER, args[1]):
+                return 1, "", "Netz weg"
+            return echt(args, eingabe)
+
+        monkeypatch.setattr(welt, "gh_prozess", kaputt)
+    capsys.readouterr()
+
+    code = welt.ende(b.FERTIG) if ordner else _ab3_ende_ohne_ordner(welt, b.FERTIG)
+
+    ausgabe = capsys.readouterr()
+    if fall == "planer_aus_tafel_an":
+        assert code == 0 and not welt.branch, (code, welt.effects, ausgabe.err)
+        return
+    # Protokoll-Zeile und Nachzug loeschen nichts.
+    geraeumt = [e for e in welt.effects if e[0] not in ("protokoll", "marke", "board")]
+    assert geraeumt == [] and welt.branch and welt.target.is_dir() == ordner, (welt.effects, ausgabe.err)
+    if fall == "kette_unlesbar":
+        assert code == 1 and "Nächster Schritt" in ausgabe.err
+    else:
+        assert code == 0 and "semi: Loeschen braucht --hans-wort" in ausgabe.out + ausgabe.err
 
 
 def test_ab3_an_beim_anderen_planer(tmp_path, monkeypatch, capsys):
