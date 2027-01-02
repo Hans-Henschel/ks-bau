@@ -75,6 +75,10 @@ def routing():
 def ohne_echte_werkzeug_kopie(monkeypatch):
     """Diese Tests pruefen die Lage ohne zweites Repo; eine Kopie auf dem Rechner darf sie nicht umlenken."""
     monkeypatch.setattr(wau, "_klon_ort", lambda: None)
+    import model_registry
+    kandidaten = model_registry.alle_kandidaten()
+    kandidaten.append(dict(cli=HAIKU[0], model=HAIKU[1], hersteller="anthropic", quelle="test"))
+    monkeypatch.setattr(model_registry, "alle_kandidaten", lambda: kandidaten)
 
 
 @pytest.fixture
@@ -140,6 +144,8 @@ CHAT_VERTRAG = ("A run in a chat continues on that chat's agent, so --agent, --m
 
 def chef_soll(plan, runs_in="chat"):
     r = dict(next(w for w in plan["wachen"] if w["wache"] == "chef-wache"), runs_in=runs_in)
+    if runs_in == "new":
+        r["modell"] = HAIKU[1]  # Neues Verhalten: explizite Wache braucht routing-Freigabe.
     return wau.soll_wecker(plan, r, *HAIKU, main_root="X")
 
 
@@ -1401,10 +1407,10 @@ def test_chat_wecker_nennt_modell_als_nicht_geprueft(tmp_path):
     del im_chat["chat_name"], neu["chat_name"]
     plan = fest_plan(tmp_path, [fest_routine()], [fest_wache(), im_chat, neu])
     zeilen = lauf(wau.zeigen, plan, BOT, orca=ChatOrca(), routing=routing)[1].splitlines()
-    ungeprueft = "Modell nicht geprüft: es gilt das Modell des Chats"
+    ungeprueft = "Modell nicht geprüft: es gilt das Modell des Bots"
     assert f"newsfeed · {ungeprueft}" in zeilen
     for name in ("preise", "heim"):
-        assert f"{name} · {ungeprueft} (Zeitplan nennt {HAIKU[1]})" in zeilen
+        assert f"{name} · {ungeprueft}" in zeilen
         assert f"{name} · Modell laut Zeitplan: {HAIKU[1]}" not in zeilen
     assert f"neu · Modell laut Zeitplan: {HAIKU[1]}" in zeilen
     assert not any(z.startswith(f"neu · {ungeprueft}") for z in zeilen)

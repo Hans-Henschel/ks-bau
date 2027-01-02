@@ -41,7 +41,7 @@ def welt(monkeypatch, tmp_path):
     monkeypatch.setattr(eu, "ernte_von_gegencheck", lambda *a, **kw: None)
 
 
-def lauf(monkeypatch, tmp_path, override=None, ersatz=False):
+def lauf(monkeypatch, tmp_path, override=None, ersatz=False, pruef_art="plan"):
     """(exit, [(cli, model, wahl_grund)]) eines Plan-Laufs."""
     prompt = tmp_path / "prompt.md"
     prompt.write_text("Pruefe.\n", encoding="utf-8")
@@ -61,7 +61,7 @@ def lauf(monkeypatch, tmp_path, override=None, ersatz=False):
     monkeypatch.setattr(gc, "run_adapter", adapter)
     args = SimpleNamespace(
         native="claude", prompt_file=str(prompt), effort=None, timeout=0,
-        pruef_art="plan", pruefer_override=override, _karte_fn=karte, _drift_namen=[],
+        pruef_art=pruef_art, pruefer_override=override, _karte_fn=karte, _drift_namen=[],
         _kandidaten_fn=lambda: roh(*PAARE), _rotation_pfad=str(tmp_path / "rot.json"))
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         code = gc.cmd_check(args)
@@ -108,7 +108,8 @@ def test_override_ohne_pruef_freigabe_startet_nicht(monkeypatch, tmp_path):
     assert gefragt == [("pruefer-plan", *SOL)]
 
 
-def test_pruefer_traegt_wahl_grund_in_die_spur(monkeypatch, tmp_path):
+@pytest.mark.parametrize("pruef_art", ["plan", "smoke"])
+def test_pruefer_traegt_wahl_grund_in_die_spur(monkeypatch, tmp_path, pruef_art):
     # Zwei Karten-Zeilen unter demselben Startnamen (wie die Neon-Stufen): an
     # den Start geht der Grund der ersten der geordneten Reihe.
     zweit = ("opencode", SOL[1] + "-zweit")
@@ -134,9 +135,11 @@ def test_pruefer_traegt_wahl_grund_in_die_spur(monkeypatch, tmp_path):
 
     # Gesetzter Pruefer: fester Wunsch in derselben Form; der Ersatz des
     # ausgefallenen zweiten Platzes nennt seinen eigenen Grund.
-    code, starts = lauf(monkeypatch, tmp_path, override=["0=%s:%s" % SOL], ersatz=True)
+    code, starts = lauf(monkeypatch, tmp_path, override=["0=%s:%s" % SOL], ersatz=True,
+                        pruef_art=pruef_art)
     gruende = {(cli, model): grund for cli, model, grund in starts}
     assert code == gc.EX_GO and len(gruende) == 3, json.dumps(starts)
     assert "fester Wunsch" in gruende[SOL]
     for (cli, model), grund in gruende.items():
-        assert grund.startswith("Wahl pruefer-plan: %s/%s ·" % (cli, model))
+        rolle = "smoke" if pruef_art == "smoke" else "pruefer-plan"
+        assert grund.startswith("Wahl %s: %s/%s ·" % (rolle, cli, model))
