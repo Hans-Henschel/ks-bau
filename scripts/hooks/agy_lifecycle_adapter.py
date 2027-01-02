@@ -43,6 +43,8 @@ NACHZUG_SKRIPT = REPO_ROOT / "scripts" / "nachzug.py"
 TITEL_DATEI = REPO_ROOT / "regeln" / "disziplin_kern_titel.txt"
 # Marke eines Fremd-CLI-Kindlaufs (Setzer: scripts/cli_adapter.py SELBSTLAUF_STILL_VAR).
 STILL_ENV = "KS_SELBSTLAUF_STILL"
+# Marke eines Antigravity-Pruefer-Laufs.
+PRUEFER_ENV = "KS_AGY_PRUEFER"
 
 # Wert 12 s; Quelle: Brief E7.12d (unter der Hook-Grenze 15 s, 3 s Reserve fuer den Python-Start).
 # Konsequenz: laeuft `wieder --kurz` laenger, fehlt nur die Wieder-Zeile (stderr nennt es).
@@ -130,6 +132,8 @@ def pre_invocation(payload):
         return ""
     daten = {"cwd": _agent_cwd(payload), "prompt": payload.get("lastUserInput", ""),
              "session_id": payload.get("conversationId")}
+    if os.environ.get(PRUEFER_ENV):                       # wie agy_stop_adapter.py (#5594)
+        daten["agy_pruefer"] = True
     aus = _lauf(NACHZUG_SKRIPT, [], daten, NACHZUG_SEKUNDEN)
     if not aus:
         return ""
@@ -144,7 +148,7 @@ def pre_invocation(payload):
 def _orte_abholen(payload):
     """Abholen UND Leeren in derselben Bestandsschloss-Transaktion, einmal je Text."""
     try:
-        if os.environ.get("KS_AGY_PRUEFER") or not payload.get("conversationId"):
+        if os.environ.get(PRUEFER_ENV) or not payload.get("conversationId"):
             return ""
         import ablage_zustand
         from agy_gate_adapter import ORTE_ABLAGE, ORTE_ALTER_S

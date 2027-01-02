@@ -644,6 +644,14 @@ def _weck_liste(cwd):
     return block, lambda: weck_weiche.gelesen_markieren(nr, ids)
 
 
+# #5594 L2: Hinweis zu Zugbeginn einer Ticket-Sitzung, gemessener Wortlaut (ohne den Quittungs-Fall, den
+# `herzschlag.py` mit einer festen Zeile verlangt).
+STILLER_HINWEIS = (
+    "Marke zuerst. Weckt Dich nur ein Helfer-R\u00fccklauf und \u00e4ndert sich f\u00fcr Hans nichts, ist die richtige "
+    "Antwort eine leere Antwort: beende den Zug sofort, ohne ein einziges Zeichen Text. Auch kein `ZWISCHENSTAND:`, "
+    "kein `noch kein Ergebnis`, kein `Du musst nichts tun`.")
+
+
 def _lesen_und_melden(daten):
     if "agent_id" in daten:
         return
@@ -674,6 +682,10 @@ def _lesen_und_melden(daten):
     if os.environ.get(STILL_ENV) != "1":
         block, weck_gelesen = _weck_liste(cwd)
         teile.append(block)
+    # OpenCode ruft diesen Weg nicht auf (seine Anschluesse kennen nur `--bericht`/`--fuellstand`).
+    # Ohne lesbare Hook-Eingabe (`daten` leer) gibt es keinen Zugbeginn; kaputtes JSON bleibt stumm.
+    if daten and _rolle(cwd) == "ticket" and not _helferlauf(daten, protokoll=False).helfer:
+        teile.append(STILLER_HINWEIS)
     text = "\n".join(t for t in teile if t)
     if text:
         _ausgabe_hook(text)
@@ -974,6 +986,134 @@ def _herkunft_auswerten():
     print("Codex-Zeilen: transcript_feld ja %d, leer %d, nein %d" % (feld["ja"], feld["leer"], feld["nein"]))
 
 
+# --- #5594 L3: Marke nachreichen ----------------------------------------------------------------------------------
+HALT_MARKE = ("Deine Antwort steht schon im Chat, nur die Marke fehlt. Schreibe sie nicht neu. Antworte mit genau "
+              "einer Zeile, die mit der Marke beginnt: FERTIG: siehe oben, ebenso BLOCKER:, ENTSCHEIDUNG: oder "
+              "ZWISCHENSTAND:.")
+HALT_MARKE_FEHLT = " Meldest Du FERTIG, h\u00e4nge nur an, was oben fehlt: %s."
+TRENNER = "\n\n---\n\n"
+# Was nach dem Marken-Wort noch zur Marke gehoert: Auszeichnung, Ticket-Zusatz oder Klammer vor dem Doppelpunkt,
+# Doppelpunkt oder Punkt.
+_MARKEN_REST = re.compile(r"[*_]*(?:[ \t]*(?:(?:#|ticket-)\d+|\([^\r\n)]*\))(?=[*_]*[ \t]*:))?[*_]*"
+                          r"(?:[ \t]*[:.](?:[*_]+(?=\s|$))?)?")
+# Trennraum hinter der Marke samt ganz leeren Zeilen; die Einrueckung der ersten Inhaltszeile bleibt.
+_VORLAUF = re.compile(r"\A(?:\s*\Z|\s*\n|[ \t]+)")
+_NUR_OBEN = re.compile(r"[*_]*siehe[ \t]+oben[*_]*\.?[*_]*", re.I)
+
+
+def _oben_pfad(session):
+    return _merk_pfad(merk_ordner(), session)[:-len(".json")] + ".oben.json"
+
+
+# Wert 0,1 s; Quelle: keine Messung (BAUCH, eine voruebergehende Dateisperre soll vorbei sein). Folge: ein nicht
+# lesbarer Merker kostet einmal 0,1 s der Hook-Frist, danach gilt er als nicht lesbar.
+OBEN_LESE_PAUSE = 0.1
+
+
+def _oben_sperre(pfad):
+    """Sperr-Datei neben dem Merker: solange sie da ist, gilt sein Inhalt nicht."""
+    return pfad + ".sperre"
+
+
+def _oben_merken(daten, text):
+    """Legt den Text ab, der ohne Marke schon im Chat steht. False ohne Sitzungs-Kennung, bei Schreibfehler oder
+    stehender Sperre: dann verlangt der Halt die volle Neufassung."""
+    sid = _sitzung(daten)
+    if not sid:
+        return False
+    pfad = _oben_pfad(sid)
+    if not _merk_schreiben(merk_ordner(), pfad, text):
+        return False
+    try:
+        os.remove(_oben_sperre(pfad))                      # erst der neue Text hebt die Sperre auf
+    except (FileNotFoundError, NotADirectoryError):
+        pass
+    except OSError:
+        return False
+    return True
+
+
+def _oben_verwerfen(daten):
+    """True, wenn kein alter Text mehr gelten kann: geloescht, geleert oder gesperrt."""
+    sid = _sitzung(daten)
+    if not sid:
+        return True
+    pfad = _oben_pfad(sid)
+    if os.path.isdir(pfad):                                # kein Merker, dort wurde nie ein Text abgelegt
+        return True
+    try:
+        os.remove(pfad)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return (_merk_schreiben(merk_ordner(), pfad, "")
+                or _merk_schreiben(merk_ordner(), _oben_sperre(pfad), "gesperrt"))
+    return True
+
+
+def _oben_lesen(pfad):
+    """(Text oder None, Fehlerart oder None). "Kein Merker" (auch gesperrt oder geleert) ist (None, None); ein
+    vorhandener, nicht lesbarer Merker wird einmal erneut gelesen."""
+    if os.path.exists(_oben_sperre(pfad)) or os.path.isdir(pfad):
+        return None, None
+    for versuch in (1, 2):
+        try:
+            with open(pfad, encoding="utf-8") as fh:
+                daten = json.load(fh)
+            stand = daten.get("stand") if isinstance(daten, dict) else None
+            if not isinstance(stand, str):
+                raise ValueError("kein Text")
+            return stand or None, None
+        except (FileNotFoundError, NotADirectoryError):
+            return None, None
+        except (OSError, ValueError) as exc:
+            fehler = type(exc).__name__
+            if versuch == 1:
+                time.sleep(OBEN_LESE_PAUSE)
+    return None, fehler
+
+
+def _oben_holen(daten):
+    """(Text oder None, Warnung oder None); der Text gilt genau einmal. Nicht lesbar: der Merker bleibt liegen.
+    Nicht entwertbar: er wird nicht benutzt, sonst koennte er spaeter noch einmal gelten."""
+    sid = _sitzung(daten)
+    if not sid:
+        return None, None
+    text, fehler = _oben_lesen(_oben_pfad(sid))
+    if fehler:
+        return None, "Merker der vorigen Antwort nicht lesbar (%s), nicht angehaengt." % fehler
+    if not _oben_verwerfen(daten) and text is not None:
+        return None, "Merker der vorigen Antwort nicht entwertbar, nicht angehaengt."
+    return text, None
+
+
+def _ohne_marke(text):
+    """(Marke oder None, Text hinter der fuehrenden Marke)."""
+    m = ruhe.ANFANG.match(text)
+    if m:
+        text = text[_MARKEN_REST.match(text, m.end()).end():]
+    return m and m.group("marke"), _VORLAUF.sub("", text)
+
+
+def _nur_verweis(neu):
+    """Die Antwort traegt ausser Marke und "siehe oben" nichts."""
+    marke, rest = _ohne_marke(neu)
+    rest = rest.strip()
+    return bool(_NUR_OBEN.fullmatch(rest)) or (marke is not None and not rest)
+
+
+def _zusammensetzen(oben, neu):
+    """Der Bericht aus dem gemerkten Text `oben` (ohne Marke) und der nachgereichten Antwort `neu`, die die Marke
+    liefert. `oben` steht zuerst, darum gewinnen in `_bericht_feld()` seine Felder."""
+    marke, rest = _ohne_marke(neu)
+    if marke is None:                                          # keiner traegt eine Marke: nichts geht hinaus
+        return oben
+    bericht = marke + ":\n" + oben
+    if _nur_verweis(neu) or rest.strip() == oben.strip():      # nichts Neues: nur die Marke davor
+        return bericht
+    return bericht + TRENNER + rest
+
+
 @_hook_frist
 def _bericht(daten, *, start=None):
     """SYS-RUHE-01 E4: Zug-Ende einer Ticket-Sitzung. Der Bericht muss mit einer Marke beginnen; sonst einmal
@@ -984,6 +1124,8 @@ def _bericht(daten, *, start=None):
     Sichere Versandfehler blocken einmal; nur ungewisse Zielversuche werden nichtblockend gemerkt.
     Eigene Fehler ausserhalb des Versandwegs werden durch main() laut durchgelassen.
     #5594 L1a: Helfer (`_helferlauf`) bekommen weder Versand noch Rueckweisung.
+    #5594 L3: fehlt nur die Marke, merkt der erste Durchlauf den Text, und der zweite setzt ihn mit der
+    nachgereichten Zeile zusammen; alle Pruefungen und der Versand sehen beide.
     E4-0: das Stop-Hook-Eingabefeld trennt Hans' getippte Zuege nicht von selbst ausgeloesten (nicht bestaetigt),
     darum traegt jeder Zug einer Ticket-Sitzung eine Marke.
 
@@ -1004,17 +1146,35 @@ def _bericht(daten, *, start=None):
              werkzeug="codex" if os.environ.get(HAKEN_WERKZEUG_ENV) == "codex" else "")
     if herkunft.helfer:
         return
-    if daten.get("stop_hook_active") is not True:
+    oben = warnung = None
+    if daten.get("stop_hook_active") is True:
+        oben, warnung = _oben_holen(daten)
+        if warnung:
+            _bericht_warnen(warnung)
+    else:
         _sperre_loesen(daten, cwd)
+        if not _oben_verwerfen(daten):                         # neue Kette: ein alter Merker gilt nie
+            _bericht_warnen("Merker der vorigen Antwort nicht verworfen und nicht gesperrt.")
     text = daten.get("last_assistant_message")
+    if warnung and isinstance(text, str) and _nur_verweis(text):
+        _bericht_warnen("Die Antwort verweist nur nach oben: nichts gesendet.")
+        return
+    if oben is not None:
+        text = _zusammensetzen(oben, text if isinstance(text, str) else "")
     if not isinstance(text, str) or not text.strip():          # kein Text: nichts zu pruefen
         return
     if text.lstrip().startswith("Wieder:"):                    # Wiedereinstieg (ticket_sitzung wieder)
         return
     m = ruhe.marke_von(text)
     if m is None:
-        _bericht_formfehler(daten, cwd, m, text,
-                            "Der Bericht beginnt nicht mit FERTIG:, BLOCKER:, ENTSCHEIDUNG: oder ZWISCHENSTAND:.")
+        grund = "Der Bericht beginnt nicht mit FERTIG:, BLOCKER:, ENTSCHEIDUNG: oder ZWISCHENSTAND:."
+        if oben is not None:
+            _bericht_hinweis("Bericht ohne Marke auch nach der Nachfrage, nichts gesendet.")
+        elif daten.get("stop_hook_active") is not True and _oben_merken(daten, text):
+            fehlt = [z + ":" for z in ("Ergebnis", "Befunde", "Belege") if not re.search(r"^%s:" % z, text, re.M)]
+            _bericht_block(daten, HALT_MARKE + (HALT_MARKE_FEHLT % ", ".join(fehlt) if fehlt else ""), auftrag="")
+        else:
+            _bericht_formfehler(daten, cwd, m, text, grund)
         return
     ticket = None
     if m == "FERTIG":                                          # W17-1: vor allen weiteren FERTIG-Ausstiegen
@@ -1197,12 +1357,23 @@ def _geklaert_hinweise(text):
 
 
 _BERICHT_JSON_GESCHRIEBEN = False
+_BERICHT_WARNUNGEN = []
+
+
+def _bericht_warnen(text):
+    """Laute Warnung, die den Lauf nicht beendet: sofort ins Protokoll, als `systemMessage` mit dem JSON."""
+    _BERICHT_WARNUNGEN.append(text)
+    _protokoll_zeile(text)
 
 
 def _bericht_json(daten):
     """Genau ein JSON pro --bericht-Lauf, auch bei Fehler nach bereits erfolgter Ausgabe."""
     global _BERICHT_JSON_GESCHRIEBEN
     _BERICHT_JSON_GESCHRIEBEN = True
+    if _BERICHT_WARNUNGEN:                                     # reisen mit dem einen JSON des Laufs
+        teile = _BERICHT_WARNUNGEN + [daten.get("systemMessage")]
+        daten = {**daten, "systemMessage": " ".join(t for t in teile if t)}
+        _BERICHT_WARNUNGEN.clear()
     sys.stdout.write(json.dumps(daten, ensure_ascii=True) + "\n")
     sys.stdout.flush()
 
@@ -1220,9 +1391,9 @@ def _bericht_hinweis(text, *, nur_stderr=False):
         pass
 
 
-def _bericht_block(daten, grund):
-    """Block mit Neuschreib-Auftrag; nur im ersten Durchlauf gerufen (Schleifen-Schutz in _bericht_formfehler)."""
-    _bericht_json({"decision": "block", "reason": grund + " Schreibe die Antwort neu, die Marke zuerst."})
+def _bericht_block(daten, grund, *, auftrag=" Schreibe die Antwort neu, die Marke zuerst."):
+    """Block, Vorgabe mit Neuschreib-Auftrag; nur im ersten Durchlauf gerufen (Schleifen-Schutz)."""
+    _bericht_json({"decision": "block", "reason": grund + auftrag})
 
 
 def _bericht_formfehler(daten, cwd, marke, text, grund):
@@ -2501,6 +2672,7 @@ def _fuellstand(daten, argv=(), start=None):
 def main(argv=None):
     global _BERICHT_JSON_GESCHRIEBEN
     _BERICHT_JSON_GESCHRIEBEN = False
+    _BERICHT_WARNUNGEN.clear()
     argv = sys.argv[1:] if argv is None else argv
     try:
         start = _monotonic()  # bestehende Hook-Frist, keine zusaetzliche Zeitgrenze
@@ -2535,6 +2707,11 @@ def main(argv=None):
                                  nur_stderr=_BERICHT_JSON_GESCHRIEBEN)
             except Exception:
                 pass
+    if _BERICHT_WARNUNGEN:                                     # sonst gab der Lauf kein JSON aus
+        try:
+            _bericht_json({})
+        except Exception:
+            pass
     return 0
 
 

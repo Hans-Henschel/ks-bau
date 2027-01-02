@@ -2,8 +2,8 @@
 """Stop-Hook: erinnert einmal bei Selbstanklage oder unbelegtem Nachreden (#5409).
 
 Bauplan SYS-FEHLER-STRUKTUR-01, archiviert (Ticket #1802, Etappe W2).
-Liest die Hook-Eingabe von stdin, prueft den Antworttext (last_assistant_message,
-Rueckfall: letzte Assistenten-Nachricht aus transcript_path) auf die Muster
+Liest die Hook-Eingabe von stdin, prueft den Antworttext (last_assistant_message;
+fehlt er oder ist er leer, endet der Waechter still, #5594) auf die Muster
 unten und meldet hoechstens einmal je Antwort-Kette mit {"systemMessage":...}.
 W13-B2: Treffer und eigene Fehler als Hinweis-JSON und stderr-Zeile, immer Exit 0.
 Grenze (Plan "Risiken"): ein Erinnerer, kein Garant (anthropics/claude-code #107915).
@@ -167,35 +167,6 @@ def nachreden(text):
     return not BELEG.search(KOPF.sub("", roh).split("\n\n")[0])
 
 
-def _text_aus_transkript(pfad):
-    """Text der letzten Assistenten-Nachricht aus einer jsonl-Transkriptdatei."""
-    letzter = ""
-    with open(pfad, encoding="utf-8") as datei:
-        for zeile in datei:
-            try:
-                eintrag = json.loads(zeile)
-            except ValueError:
-                continue
-            if not isinstance(eintrag, dict):
-                continue
-            nachricht = eintrag.get("message")
-            if eintrag.get("type") != "assistant" or not isinstance(nachricht, dict):
-                continue
-            inhalt = nachricht.get("content")
-            if isinstance(inhalt, str):
-                text = inhalt
-            elif isinstance(inhalt, list):
-                text = "\n".join(
-                    b.get("text", "") for b in inhalt
-                    if isinstance(b, dict) and b.get("type") == "text"
-                )
-            else:
-                continue
-            if text.strip():
-                letzter = text
-    return letzter
-
-
 def _log_pfad():
     eigen = os.environ.get("KS_SELBSTANKLAGE_LOG")
     if eigen:
@@ -229,23 +200,15 @@ def main():
             return 0  # kein zweiter Hinweis (Plan W2, Schleifenschutz)
         text = daten.get("last_assistant_message")
         if not isinstance(text, str) or not text.strip():
-            pfad = daten.get("transcript_path")
-            if not isinstance(pfad, str) or not pfad:
-                _ausfall("kein Text und kein Transkript")
-                return 0
-            text = _text_aus_transkript(pfad)
-            if not text.strip():
-                _ausfall("kein Antworttext im Transkript")
-                return 0
+            return 0  # leerer Zug: das Transkript haengt nach, eine alte Nachricht zaehlt nicht
         art = None
-        if text:
-            if trifft(text):
-                art = "selbstanklage"
-            # Bericht-Texte und stille Laeufe bleiben wie bisher von Nachreden ausgenommen.
-            elif (os.environ.get("KS_SELBSTLAUF_STILL") != "1"
-                  and not re.match(r"^[\s*_#>–—·-]*(?:FERTIG|BLOCKER|ENTSCHEIDUNG)\b", text)
-                  and nachreden(text)):
-                art = "nachreden"
+        if trifft(text):
+            art = "selbstanklage"
+        # Bericht-Texte und stille Laeufe bleiben wie bisher von Nachreden ausgenommen.
+        elif (os.environ.get("KS_SELBSTLAUF_STILL") != "1"
+              and not re.match(r"^[\s*_#>–—·-]*(?:FERTIG|BLOCKER|ENTSCHEIDUNG)\b", text)
+              and nachreden(text)):
+            art = "nachreden"
         if art:
             _log_block(daten.get("session_id"), art)
             grund = BEGRUENDUNG if art == "selbstanklage" else NACHREDEN_BEGRUENDUNG
