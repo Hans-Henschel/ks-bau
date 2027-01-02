@@ -291,6 +291,7 @@ def test_beispiel10_zwei_zwischenfassungen_ein_nachfolger(welt, monkeypatch, cap
     text, ziffer = _block(ordner, abnahme)
     _plan_schreiben(ordner, text, "Fassung 3")
     _gh_setzen(welt, monkeypatch, [_protokoll(ziffer)])
+    _l5.kontra_vermerk(welt, text)     # #5625: neuer Bauplan braucht Kontra
     rc, out, err, gh = _landen_ts(welt, monkeypatch, capsys, "--nur-pruefen")
     assert out.count("· HEAD: Block mit Ziffer") == 2, out
     assert rc == (0 if gilt else 2), out + err

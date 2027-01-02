@@ -1201,13 +1201,20 @@
           "marke": "Graph",
           "datei": "scripts/graph_prototype_w_graph2.py",
           "symbol": "antwort_halt_node()"
+        },
+        {
+          "marke": "Skript",
+          "datei": "scripts/ticket_sitzung.py",
+          "symbol": "_station_maengel()",
+          "zusatz": "beim Landen: neuer Bauplan oder neues muss-Bauteil braucht einen passenden Kontra-Kommentar"
         }
       ],
       "melder": [],
-      "luecke": "Hand-Weg und Teil-Start ab `bau` erzwingen den Lauf nicht; ein Angriff selbst ist kein NO-GO",
+      "luecke": "vor dem Landen erzwingen Hand-Weg und Teil-Start ab `bau` den Lauf nicht; Landen an `landen` vorbei prüft nicht; ein Angriff selbst ist kein NO-GO",
       "tests": [
         "tests/test_graph_prototype_w_graph2.py",
-        "tests/test_kontra.py"
+        "tests/test_kontra.py",
+        "tests/test_w5_pruef_kommentar_wege.py"
       ],
       "saetze": [
         "0e9be373a58b",
@@ -2179,6 +2186,7 @@
     "Sperren-Go: 2026-12-31 sha:5eccae402362 „1 ja, 2ja, 3 ja, 4 nein“ https://github.com/Hans-Henschel/kalter-stern/issues/6052#issuecomment-8261210637",
     "Sperren-Go: 2026-12-31 sha:d58e7f0de57b „1 ja, 2ja, 3 ja, 4 nein“ https://github.com/Hans-Henschel/kalter-stern/issues/6052#issuecomment-8261210637",
     "Sperren-Go: 2026-12-31 sha:dce10eedd5a4 „1 ja, 2ja, 3 ja, 4 nein“ https://github.com/Hans-Henschel/kalter-stern/issues/6052#issuecomment-8261210637",
-    "Sperren-Go: 2026-12-31 sha:134da024dc4e „1 ja, 2ja, 3 ja, 4 nein“ https://github.com/Hans-Henschel/kalter-stern/issues/6052#issuecomment-8261210637"
+    "Sperren-Go: 2026-12-31 sha:134da024dc4e „1 ja, 2ja, 3 ja, 4 nein“ https://github.com/Hans-Henschel/kalter-stern/issues/6052#issuecomment-8261210637",
+    "Sperren-Go: 2027-01-01 sha:40f05a682908 „ja“ https://github.com/Hans-Henschel/kalter-stern/issues/5625#issuecomment-8292216820"
   ]
 }
