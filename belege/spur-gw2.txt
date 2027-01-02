@@ -244,3 +244,5 @@
 02:34:01 812 > tests/test_verteiler.py::test_aenderung_in_derselben_sekunde_reist_mit[worker]
 02:34:09 812 < tests/test_verteiler.py::test_aenderung_in_derselben_sekunde_reist_mit[worker]
 02:34:09 812 > tests/test_verteiler.py::test_unveraenderte_dateien_werden_nicht_gelesen
+02:34:17 812 < tests/test_verteiler.py::test_unveraenderte_dateien_werden_nicht_gelesen
+02:34:17 812 > tests/test_verteiler.py::test_vorhandene_ignorierte_datei_ist_kein_konflikt
