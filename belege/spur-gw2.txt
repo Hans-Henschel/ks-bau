@@ -2,3 +2,5 @@
 00:58:19 8308 > tests/test_verteiler.py::test_wiederfinden_bei_neuen_papierpfaden
 00:58:27 8308 < tests/test_verteiler.py::test_wiederfinden_bei_neuen_papierpfaden
 00:58:27 8308 > tests/test_verteiler.py::test_abgelehnter_lauf_raeumt_seine_kopie[False]
+00:58:36 8308 < tests/test_verteiler.py::test_abgelehnter_lauf_raeumt_seine_kopie[False]
+00:58:36 8308 > tests/test_verteiler.py::test_abgelehnter_lauf_raeumt_seine_kopie[True]
