@@ -108,3 +108,5 @@
 01:04:05 5548 > tests/test_verteiler.py::test_unveraenderte_dateien_werden_nicht_gelesen
 01:04:14 5548 < tests/test_verteiler.py::test_unveraenderte_dateien_werden_nicht_gelesen
 01:04:14 5548 > tests/test_verteiler.py::test_aenderung_am_unveraenderten_bestand_ist_konflikt
+01:04:23 5548 < tests/test_verteiler.py::test_aenderung_am_unveraenderten_bestand_ist_konflikt
+01:04:23 5548 > tests/test_verteiler.py::test_packen_laesst_ticket_unberuehrt
