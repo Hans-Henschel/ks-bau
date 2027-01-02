@@ -72,3 +72,5 @@
 01:00:47 9412 > tests/test_verteiler.py::test_abgeliefertes_ergebnis_trotz_statusfehler
 01:00:52 9412 < tests/test_verteiler.py::test_abgeliefertes_ergebnis_trotz_statusfehler
 01:00:52 9412 > tests/test_verteiler.py::test_worker_orte_gelangen_nicht_zum_modell
+01:00:58 9412 < tests/test_verteiler.py::test_worker_orte_gelangen_nicht_zum_modell
+01:00:58 9412 > tests/test_verteiler.py::test_fremder_ergebnis_ref_endet_statt_endlos
