@@ -6,3 +6,7 @@
 00:46:56 7032 > tests/test_verteiler.py::test_zugangsdaten_der_server_adresse_reisen_nicht[http]
 00:47:10 7032 < tests/test_verteiler.py::test_zugangsdaten_der_server_adresse_reisen_nicht[http]
 00:47:10 7032 > tests/test_verteiler.py::test_zugangsdaten_der_server_adresse_reisen_nicht[https]
+00:47:24 7032 < tests/test_verteiler.py::test_zugangsdaten_der_server_adresse_reisen_nicht[https]
+00:47:24 7032 > tests/test_verteiler.py::test_veralteter_tracking_zweig_ist_kein_nachweis
+00:47:30 7032 < tests/test_verteiler.py::test_veralteter_tracking_zweig_ist_kein_nachweis
+00:47:30 7032 > tests/test_verteiler.py::test_geloeschte_datei_ist_nicht_sauber[False]

@@ -482,3 +482,7 @@
 00:47:20 6236 > tests/test_verteiler.py::test_stiller_git_abruf_endet_und_wird_wiederholt
 00:47:20 6236 < tests/test_verteiler.py::test_stiller_git_abruf_endet_und_wird_wiederholt
 00:47:20 6236 > tests/test_verteiler.py::test_fehler_beim_warten_bricht_den_fern_auftrag_ab[schreibfehler]
+00:47:28 6236 < tests/test_verteiler.py::test_fehler_beim_warten_bricht_den_fern_auftrag_ab[schreibfehler]
+00:47:28 6236 > tests/test_verteiler.py::test_fehler_beim_warten_bricht_den_fern_auftrag_ab[http_fehler]
+00:47:36 6236 < tests/test_verteiler.py::test_fehler_beim_warten_bricht_den_fern_auftrag_ab[http_fehler]
+00:47:36 6236 > tests/test_verteiler.py::test_fehler_beim_warten_bricht_den_fern_auftrag_ab[abbruch_offen]
