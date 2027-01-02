@@ -98,3 +98,5 @@
 01:23:24 8896 > tests/test_verteiler.py::test_abbrechen_ticket_weist_falsche_nummer_ab[##5547-None]
 01:23:24 8896 < tests/test_verteiler.py::test_abbrechen_ticket_weist_falsche_nummer_ab[##5547-None]
 01:23:24 8896 > tests/test_verteiler.py::test_vorhandene_ignorierte_datei_ist_kein_konflikt
+01:23:32 8896 < tests/test_verteiler.py::test_vorhandene_ignorierte_datei_ist_kein_konflikt
+01:23:32 8896 > tests/test_verteiler.py::test_halbes_uebernehmen_mit_loeschung[False]

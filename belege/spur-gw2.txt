@@ -244,3 +244,5 @@
 01:23:13 8312 > tests/test_verteiler.py::test_aenderung_in_derselben_sekunde_reist_mit[worker]
 01:23:22 8312 < tests/test_verteiler.py::test_aenderung_in_derselben_sekunde_reist_mit[worker]
 01:23:22 8312 > tests/test_verteiler.py::test_unveraenderte_dateien_werden_nicht_gelesen
+01:23:30 8312 < tests/test_verteiler.py::test_unveraenderte_dateien_werden_nicht_gelesen
+01:23:30 8312 > tests/test_verteiler.py::test_abholen_laeuft_unter_ablage_sperre
