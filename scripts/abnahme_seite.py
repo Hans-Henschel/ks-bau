@@ -4,6 +4,8 @@
   python scripts/abnahme_seite.py text <seite> [--bereich "<Name>"] --text "<Saetze>"
   python scripts/abnahme_seite.py eintragen <nr> --seite <seite> --bereich "<Name>" --satz "<Satz>" --ziel "ja|teils · <Grund>|nicht geprüft"
   python scripts/abnahme_seite.py eintragen <nr> --seite <seite> --zustand offen|geparkt [--bereich ...] [--satz ...]
+  (steht <nr> schon auf einer anderen Seite: nur mit --umziehen)
+  python scripts/abnahme_seite.py entfernen <nr> --seite <seite> --grund "<Satz>"
   python scripts/abnahme_seite.py abnehmen <nr> [<nr> ...] --hans-wort "<Zitat>"
   python scripts/abnahme_seite.py pruefen <seite>
 
@@ -16,7 +18,7 @@ import json
 import re
 import subprocess
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -486,11 +488,13 @@ def einlesen_datei(nr, text):
         raise Fehler("%d.md: %s" % (nr, exc)) from exc
 
 
-def seiten_lesen():
-    """({nr: Seite}, [Meldung je unlesbarer Seite]) ueber alle Seiten des Zweigs: eine kaputte Seite sperrt nicht
-    die Eintraege der anderen."""
+def seiten_lesen(ohne=None):
+    """({nr: Seite}, [Meldung je unlesbarer Seite]) ueber alle Seiten des Zweigs ausser `ohne`: eine kaputte Seite
+    sperrt nicht die Eintraege der anderen."""
     seiten, unlesbar = {}, []
     for n in seiten_nummern():
+        if n == ohne:
+            continue
         try:
             seiten[n] = seite_lesen(n)
         except Fehler as exc:
@@ -631,7 +635,26 @@ def befehl_eintragen(a):
     if zustand == NEU and not (bereich and satz and ziel):
         raise Aufruffehler("Für „neu“ sind --bereich, --satz und --ziel Pflicht.")
     zeit = jetzt()
-    abnahme = []   # "bleibt" oder "entfaellt", je Schreibversuch neu
+    abnahme = []   # "bleibt", "nachgezogen" oder "entfaellt", je Schreibversuch neu
+    # Die anderen Seiten einmal je Lauf; die Zielseite liest erst der Schreibversuch.
+    seiten, unlesbar = seiten_lesen(ohne=a.seite)
+    for meldung in unlesbar:
+        print("WARNUNG Abnahme-Seite: %s" % meldung, file=sys.stderr)
+    anderswo = {n: (s.zeile(a.nr), s.bilanzen.get(a.nr), next(b.name for b in s.bereiche if s.zeile(a.nr) in b.zeilen))
+                for n, s in seiten.items() if s.zeile(a.nr)}
+
+    def abnahme_schuetzen(n, z, b):
+        if zustand != NEU and z.zustand == ABGENOMMEN:
+            raise Fehler("#%d ist auf Seite %d.md „abgenommen“: %s Nichts geschrieben. Nächster Schritt: die Abnahme "
+                         "bleibt stehen; nach neuer Arbeit die neue FERTIG-Meldung mit `eintragen %d --seite %d "
+                         "--bereich … --satz … --ziel …` eintragen (geänderte Bilanz: wieder „neu“)."
+                         % (a.nr, n, b.wort, a.nr, n))
+
+    for n, (z, b, _) in anderswo.items():
+        abnahme_schuetzen(n, z, b)
+    if anderswo and not a.umziehen:
+        raise Fehler("#%d steht schon auf %s. Nichts geschrieben. Nächster Schritt: dort eintragen oder mit "
+                     "`--umziehen` nach %d.md holen." % (a.nr, ", ".join("%d.md" % n for n in anderswo), a.seite))
 
     def aenderung(seite):
         if seite is None:
@@ -642,19 +665,35 @@ def befehl_eintragen(a):
         ticket = ticket_lesen(a.nr)
         bilanz = bilanz_lesen(a.nr, ticket) if zustand == NEU else None
         bisher = seite.bilanzen.get(a.nr)
-        if bilanz is not None and bisher is not None and kommentar_nr(bisher.url) > kommentar_nr(bilanz.url):
-            raise Fehler("#%d: Seite %d.md zeigt schon einen neueren Kommentar als der gelesene Abschluss-Stand. "
-                         "Nichts geschrieben. Nächster Schritt: denselben Befehl noch einmal." % (a.nr, a.seite))
-        if bilanz is not None and alt is not None and alt.zustand == ABGENOMMEN:
-            if bisher.text == bilanz.text:
-                # Wortgleich, auch unter neuem Kommentar: die Abnahme gilt weiter, Link und Zeit ziehen nach.
-                abnahme.append("bleibt" if bisher.url == bilanz.url else "nachgezogen")
-                bisher.url, bisher.zeit = bilanz.url, bilanz.zeit
-                return seite
+        vorhanden = [(a.seite, alt, bisher)] if alt else []
+        vorhanden += [(n, z, b) for n, (z, b, _) in anderswo.items()]
+        if bilanz is not None and any(b is not None and kommentar_nr(b.url) > kommentar_nr(bilanz.url)
+                                      for _, _, b in vorhanden):
+            raise Fehler("#%d: Eine Seite zeigt schon einen neueren Kommentar als der gelesene Abschluss-Stand. "
+                         "Nichts geschrieben. Nächster Schritt: denselben Befehl noch einmal." % a.nr)
+        for n, z, b in vorhanden:
+            abnahme_schuetzen(n, z, b)
+        abgenommen = [(n, z, b) for n, z, b in vorhanden if z.zustand == ABGENOMMEN]
+        gleich = next(((n, z, b) for n, z, b in abgenommen if bilanz is not None and b.text == bilanz.text), None)
+        if gleich:
+            # Wortgleich, auch unter neuem Kommentar: die Abnahme gilt weiter, Link und Zeit ziehen nach.
+            n, z, b = gleich
+            abnahme.append("bleibt" if b.url == bilanz.url else "nachgezogen")
+            if n == a.seite:
+                b.url, b.zeit = bilanz.url, bilanz.zeit
+            else:
+                seite.entfernen(a.nr)
+                seite.bereich(bereich).zeilen.append(replace(z))
+                seite.bilanzen[a.nr] = replace(bilanz, wort=b.wort)
+            return seite
+        if abgenommen:
             abnahme.append("entfaellt")
-        alt_bereich = next((b.name for b in seite.bereiche if alt in b.zeilen), None)
+        if alt is not None:
+            vorlage, alt_bereich = alt, next(b.name for b in seite.bereiche if alt in b.zeilen)
+        else:
+            vorlage, _, alt_bereich = next(iter(anderswo.values()), (None, None, None))
         wohin = bereich or alt_bereich
-        was = satz if satz is not None else (alt.satz if alt else None)
+        was = satz if satz is not None else (vorlage.satz if vorlage else None)
         if not wohin or not was:
             raise Aufruffehler("#%d steht noch nicht auf der Seite: --bereich und --satz angeben." % a.nr)
         seite.entfernen(a.nr)
@@ -665,6 +704,15 @@ def befehl_eintragen(a):
         return seite
 
     _seite_und_uebersicht(a.seite, aenderung, "Abnahme-Seite %d: #%d %s" % (a.seite, a.nr, zustand))
+    # Erst jetzt die alten Zeilen: ein Abbruch dazwischen laesst hoechstens doppelt stehen.
+    for n, (z, b, _) in anderswo.items():
+        try:
+            _seite_und_uebersicht(n, _alte_zeile_raus(n, a.nr, z, b),
+                                  "Abnahme-Seite %d: #%d umgezogen nach %d" % (n, a.nr, a.seite))
+        except Fehler as exc:
+            raise Fehler("#%d steht auf %d.md; der Umzug von %d.md ist nicht fertig: %s"
+                         % (a.nr, a.seite, n, exc)) from exc
+        print("#%d von Seite %d.md umgezogen." % (a.nr, n))
     if abnahme in (["bleibt"], ["nachgezogen"]):
         print("#%d ist auf Seite %d.md schon „abgenommen“ mit derselben Bilanz: Zeile und Hans’ Wort bleiben "
               "unverändert.%s" % (a.nr, a.seite,
@@ -673,6 +721,52 @@ def befehl_eintragen(a):
     print("#%d als „%s“ auf Seite %d.md." % (a.nr, zustand, a.seite))
     if abnahme == ["entfaellt"]:
         print("Neuere Bilanz: die alte Abnahme gilt nicht mehr.")
+    return 0
+
+
+def _alte_zeile_raus(n, nr, zeile, bilanz):
+    """Aenderung fuer die Seite, von der `nr` wegzieht: nur, wenn dort noch genau das Gelesene steht."""
+    def aenderung(seite):
+        if seite is None:
+            raise Fehler("Seite %d.md fehlt." % n)
+        if seite.zeile(nr) is None:
+            return seite
+        if (seite.zeile(nr), seite.bilanzen.get(nr)) != (zeile, bilanz):
+            raise Fehler("Die Zeile auf %d.md wurde inzwischen geändert und bleibt stehen. Nächster Schritt: "
+                         "denselben Befehl noch einmal." % n)
+        seite.entfernen(nr)
+        return seite
+    return aenderung
+
+
+def befehl_entfernen(a):
+    grund = einzeilig(a.grund)
+    if not grund:
+        raise Aufruffehler("--grund ist leer.")
+    entfernt = []
+
+    def aenderung(seite):
+        if seite is None:
+            raise Fehler("Seite %d.md fehlt. Nichts geschrieben." % a.seite)
+        entfernt.clear()
+        z = seite.zeile(a.nr)
+        if z is not None and z.zustand in MIT_BILANZ:
+            raise Fehler("#%d steht auf Seite %d.md als „%s“; `entfernen` gilt nur für „offen“ und „geparkt“. Nichts "
+                         "geschrieben." % (a.nr, a.seite, z.zustand))
+        ticket = ticket_lesen(a.nr)
+        lage = ("offen" if ticket["state"] != "CLOSED"
+                else "mit Abschluss-Stand geschlossen" if juengster_stand(ticket["comments"]) else None)
+        if lage:
+            raise Fehler("#%d ist %s; `entfernen` gilt nur für ein ohne Abschluss-Stand geschlossenes Ticket. Nichts "
+                         "geschrieben. Nächster Schritt: `eintragen %d --seite %d …`." % (a.nr, lage, a.nr, a.seite))
+        if z is not None:   # Wiederholung nach halbem Lauf: dann wird nur die Uebersicht nachgezogen
+            seite.entfernen(a.nr)
+            entfernt.append(True)
+        return seite
+
+    _seite_und_uebersicht(a.seite, aenderung, "Abnahme-Seite %d: #%d ausgetragen: %s" % (a.seite, a.nr, grund))
+    print("#%d von Seite %d.md ausgetragen." % (a.nr, a.seite) if entfernt
+          else "#%d steht nicht auf Seite %d.md; nichts ausgetragen." % (a.nr, a.seite))
     return 0
 
 
@@ -692,6 +786,10 @@ def befehl_abnehmen(a):
     seiten, unlesbar = seiten_lesen()
     je_seite, gelesen = {}, {}
     for nr in dict.fromkeys(a.nrn):
+        stehen = [n for n, s in seiten.items() if s.zeile(nr)]
+        if len(stehen) > 1:
+            raise Fehler("#%d steht doppelt: %s. Nichts geschrieben. Nächster Schritt: `eintragen %d --seite <richtige "
+                         "Seite> … --umziehen`." % (nr, " und ".join("%d.md" % n for n in stehen), nr))
         treffer = [n for n, s in seiten.items() if abnehmbar(s, nr)]
         if not treffer and unlesbar:
             raise Fehler("#%d steht auf keiner lesbaren Seite als „neu“. Nichts geschrieben. %s"
@@ -756,8 +854,12 @@ def luecken(nr):
         for z in sorted((z for b in seite.bereiche for z in b.zeilen), key=lambda z: z.nr):
             zustand = baum.get(z.nr) or ticket(z.nr)["state"]
             if (zustand == "OPEN") == (z.zustand in MIT_BILANZ):
-                funde.append("Falscher Zustand: #%d (%d.md) ist auf GitHub %s, auf der Seite „%s“." % (
-                    z.nr, k, "offen" if zustand == "OPEN" else "geschlossen", z.zustand))
+                fund = "Falscher Zustand: #%d (%d.md) ist auf GitHub %s, auf der Seite „%s“." % (
+                    z.nr, k, "offen" if zustand == "OPEN" else "geschlossen", z.zustand)
+                if zustand != "OPEN" and juengster_stand(ticket(z.nr)["comments"]) is None:
+                    fund += (" Ohne Abschluss-Stand geschlossen: `entfernen %d --seite %d --grund \"<Satz>\"`."
+                             % (z.nr, k))
+                funde.append(fund)
             if z.zustand in MIT_BILANZ:
                 e = fertig_eintrag(z.nr, seiten={k: seite}, ticket=ticket(z.nr))
                 if not (e["herkunft_aktuell"] and e["bilanz_gleich"]):
@@ -797,7 +899,13 @@ def main(argv=None):
     p.add_argument("--satz")
     p.add_argument("--ziel")
     p.add_argument("--zustand", choices=(OFFEN, GEPARKT))
+    p.add_argument("--umziehen", action="store_true")
     p.set_defaults(lauf=befehl_eintragen)
+    p = sub.add_parser("entfernen")
+    p.add_argument("nr", type=int)
+    p.add_argument("--seite", type=int, required=True)
+    p.add_argument("--grund", required=True)
+    p.set_defaults(lauf=befehl_entfernen)
     p = sub.add_parser("abnehmen")
     p.add_argument("nrn", type=int, nargs="+", metavar="nr")
     p.add_argument("--hans-wort", required=True)

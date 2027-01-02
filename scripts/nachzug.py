@@ -1015,6 +1015,20 @@ def _oben_sperre(pfad):
     return pfad + ".sperre"
 
 
+def _oben_zurueck_pfad(pfad):
+    """Nur nach `_oben_zurueck`: die Nachreichung, mit der der Text auch im naechsten Zug noch gilt."""
+    return pfad + ".zurueck"
+
+
+def _oben_zurueck_loesen(pfad):
+    try:
+        os.remove(_oben_zurueck_pfad(pfad))
+    except (FileNotFoundError, NotADirectoryError):
+        pass
+    except OSError:
+        _merk_schreiben(merk_ordner(), _oben_zurueck_pfad(pfad), "")
+
+
 def _oben_merken(daten, text):
     """Legt den Text ab, der ohne Marke schon im Chat steht. False ohne Sitzungs-Kennung, bei Schreibfehler oder
     stehender Sperre: dann verlangt der Halt die volle Neufassung."""
@@ -1022,6 +1036,7 @@ def _oben_merken(daten, text):
     if not sid:
         return False
     pfad = _oben_pfad(sid)
+    _oben_zurueck_loesen(pfad)
     if not _merk_schreiben(merk_ordner(), pfad, text):
         return False
     try:
@@ -1039,6 +1054,7 @@ def _oben_verwerfen(daten):
     if not sid:
         return True
     pfad = _oben_pfad(sid)
+    _oben_zurueck_loesen(pfad)
     if os.path.isdir(pfad):                                # kein Merker, dort wurde nie ein Text abgelegt
         return True
     try:
@@ -1090,8 +1106,24 @@ def _oben_holen(daten):
 def _oben_zurueck(daten):
     """Nach sicher gescheiterter Zustellung oder sicher fehlendem Abschluss-Stand: den verbrauchten oberen Text
     wieder ablegen, sonst fehlt er beim Wiederholen. Nie nach Erfolg oder ungewissem Ergebnis (Doppelstand)."""
-    if "ks_oben" in daten and not _oben_merken(daten, daten["ks_oben"]):
+    if "ks_oben" not in daten:
+        return
+    if not _oben_merken(daten, daten["ks_oben"]):
         _bericht_warnen("Oberer Text nicht wieder abgelegt: die Antwort ganz neu schreiben.")
+        return
+    nachricht = daten.get("ks_nachgereicht")
+    if isinstance(nachricht, str) and not _merk_schreiben(
+            merk_ordner(), _oben_zurueck_pfad(_oben_pfad(_sitzung(daten))), nachricht):
+        _bericht_warnen("Oberer Text gilt nicht ueber das Zug-Ende hinaus: die Antwort ganz neu schreiben.")
+
+
+def _oben_gilt_noch(daten):
+    """True: ein zurueckgelegter Text, und die Antwort ist dieselbe Nachreichung wie beim gescheiterten Versuch."""
+    sid, text = _sitzung(daten), daten.get("last_assistant_message")
+    if not sid or not isinstance(text, str):
+        return False
+    nachricht = _merk_lesen(_oben_zurueck_pfad(_oben_pfad(sid)))
+    return nachricht is not None and nachricht.strip() == text.strip()
 
 
 def _ohne_marke(text):
@@ -1155,14 +1187,15 @@ def _bericht(daten, *, start=None):
     if herkunft.helfer:
         return
     oben = warnung = None
-    if daten.get("stop_hook_active") is True:
+    neue_kette = daten.get("stop_hook_active") is not True
+    if neue_kette:
+        _sperre_loesen(daten, cwd)
+    if not neue_kette or _oben_gilt_noch(daten):
         oben, warnung = _oben_holen(daten)
         if warnung:
             _bericht_warnen(warnung)
-    else:
-        _sperre_loesen(daten, cwd)
-        if not _oben_verwerfen(daten):                         # neue Kette: ein alter Merker gilt nie
-            _bericht_warnen("Merker der vorigen Antwort nicht verworfen und nicht gesperrt.")
+    elif not _oben_verwerfen(daten):                           # neue Kette: ein alter Merker gilt nie
+        _bericht_warnen("Merker der vorigen Antwort nicht verworfen und nicht gesperrt.")
     text = daten.get("last_assistant_message")
     if warnung and isinstance(text, str) and _nur_verweis(text):
         _bericht_warnen("Die Antwort verweist nur nach oben: nichts gesendet.")
@@ -1404,7 +1437,9 @@ def _bericht_hinweis(text, *, nur_stderr=False):
 
 
 def _bericht_block(daten, grund, *, auftrag=" Schreibe die Antwort neu, die Marke zuerst."):
-    """Block, Vorgabe mit Neuschreib-Auftrag; nur im ersten Durchlauf gerufen (Schleifen-Schutz)."""
+    """Block, Vorgabe mit Neuschreib-Auftrag; nur im ersten Durchlauf gerufen (Schleifen-Schutz).
+    Blockt er nach einem weitergeltenden oberen Text, bleibt dieser fuer die neue Antwort liegen."""
+    _oben_zurueck(daten)
     _bericht_json({"decision": "block", "reason": grund + auftrag})
 
 
