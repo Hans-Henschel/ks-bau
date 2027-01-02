@@ -222,3 +222,7 @@
 02:32:03 10044 > tests/test_verteiler.py::test_relative_pfade_und_ordnerziele_im_auftrag
 02:32:09 10044 < tests/test_verteiler.py::test_relative_pfade_und_ordnerziele_im_auftrag
 02:32:09 10044 > tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[Pfad]
+02:32:13 10044 < tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[Pfad]
+02:32:13 10044 > tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[JSON]
+02:32:16 10044 < tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[JSON]
+02:32:16 10044 > tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[Auftrag]
