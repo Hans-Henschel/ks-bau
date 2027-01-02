@@ -77,3 +77,7 @@
 01:10:32 cpu=100.0 frei_mb=12530 swap%=0.0 n=162 runner={'Runner.Worker.exe': (772, 'running', 5), 'Runner.Listener.exe': (8420, 'running', 2)}
 01:10:40 cpu=99.5 frei_mb=12415 swap%=0.0 n=183 runner={'Runner.Worker.exe': (772, 'running', 5), 'Runner.Listener.exe': (8420, 'running', 2)}
 01:10:48 cpu=100.0 frei_mb=12174 swap%=0.0 n=227 runner={'Runner.Worker.exe': (772, 'running', 5), 'Runner.Listener.exe': (8420, 'running', 2)}
+01:10:55 cpu=100.0 frei_mb=12199 swap%=0.0 n=222 runner={'Runner.Worker.exe': (772, 'running', 5), 'Runner.Listener.exe': (8420, 'running', 2)}
+   weg (7248, 1936, 'python.exe', 'running', 31, 0, 5)
+   weg (1404, 6708, 'sh.exe', 'running', 11, 0, 1)
+   weg (3308, 4480, 'git-upload-pack.exe', 'running', 10, 0, 1)
