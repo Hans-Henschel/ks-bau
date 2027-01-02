@@ -120,3 +120,5 @@
 02:32:53 5452 > tests/test_verteiler.py::test_offenes_ende_ueberlebt_wartenden_vertreter_und_neustart
 02:32:53 5452 < tests/test_verteiler.py::test_offenes_ende_ueberlebt_wartenden_vertreter_und_neustart
 02:32:53 5452 > tests/test_verteiler.py::test_ordner_wird_zur_datei_und_umgekehrt[keine-ordner_datei]
+02:32:58 5452 < tests/test_verteiler.py::test_ordner_wird_zur_datei_und_umgekehrt[keine-ordner_datei]
+02:32:58 5452 > tests/test_verteiler.py::test_ordner_wird_zur_datei_und_umgekehrt[keine-datei_ordner]
