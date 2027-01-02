@@ -50,7 +50,10 @@ class FakeGh:
         if args[:2] == ["issue", "comment"]:
             return URL + "\n"
         if args[:2] == ["issue", "list"]:
-            return json.dumps(self.issues)
+            return json.dumps([{**issue, "comments": issue["comments"][:100]} for issue in self.issues])
+        if args[:2] == ["issue", "view"]:
+            issue = next(issue for issue in self.issues if issue["number"] == int(args[2]))
+            return json.dumps({"comments": issue["comments"]})
         return ""
 
     def kommentare(self):
@@ -224,6 +227,31 @@ def test_offen_nur_ohne_bot_entscheid(tmp_path, monkeypatch, capsys):
     assert len(gh.aufrufe) == 1
     assert ra.main(["offen"]) == 0
     assert "7-b" in capsys.readouterr().out
+
+
+# R9: Ab 100 Kommentaren in der Sammel-Abfrage alle Kommentare einzeln nachlesen.
+def test_offen_liest_lange_tickets_vollstaendig(tmp_path, monkeypatch):
+    monkeypatch.setenv(ra.WURZEL_ENV, str(tmp_path / "w"))
+    antrag = "## Antrag an Review-Bot\nArt: zielkarte\nAntrag-Id: 7-spaet\nGegenstand: x\nKarte: " + URL
+    kommentare = [_kommentar("kein Antrag", nr) for nr in range(1, 118)]
+    kommentare.append(_kommentar(antrag, 118))
+    gh = FakeGh(issues=[{"number": 7, "comments": kommentare}])
+    monkeypatch.setattr(ra, "gh_lauf", gh)
+
+    offen = ra.offene_antraege()
+    assert [a["antrag_id"] for a in offen] == ["7-spaet"]
+    assert offen[0]["ticket"] == 7
+    assert offen[0]["kommentar_url"].endswith("issuecomment-118")
+    assert len(gh.aufrufe) == 2
+    assert gh.aufrufe[0][0][:2] == ["issue", "list"]
+    assert gh.aufrufe[1] == (["issue", "view", "7", "--repo", ra.REPO, "--json", "comments"], None)
+
+    # 99 Kommentare kosten keine zweite Abfrage; der sichtbare Antrag bleibt auffindbar.
+    gh.issues[0]["comments"] = kommentare[:98] + [kommentare[-1]]
+    gh.aufrufe.clear()
+    assert [a["antrag_id"] for a in ra.offene_antraege()] == ["7-spaet"]
+    assert len(gh.aufrufe) == 1
+    assert gh.aufrufe[0][0][:2] == ["issue", "list"]
 
 
 def test_offen_antrag_ohne_gueltige_id_bekommt_abgeleitete_id(tmp_path, monkeypatch):
