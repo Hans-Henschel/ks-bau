@@ -824,3 +824,4 @@
 01:23:57 7068 > tests/test_verteiler.py::test_git_ordner_in_den_ergebnissen[fremd-True]
 01:24:13 7068 < tests/test_verteiler.py::test_git_ordner_in_den_ergebnissen[fremd-True]
 01:24:13 7068 > tests/test_verteiler.py::test_ordner_wird_zur_datei_und_umgekehrt[fremd-datei_ordner]
+01:24:20 7068 < tests/test_verteiler.py::test_ordner_wird_zur_datei_und_umgekehrt[fremd-datei_ordner]
