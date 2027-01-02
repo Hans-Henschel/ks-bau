@@ -42,3 +42,5 @@
 01:01:01 8308 > tests/test_verteiler.py::test_veroeffentlichte_geschichte_wird_nicht_geprueft
 01:01:03 8308 < tests/test_verteiler.py::test_veroeffentlichte_geschichte_wird_nicht_geprueft
 01:01:03 8308 > tests/test_verteiler.py::test_ordner_wird_zur_datei_und_umgekehrt[keine-ordner_datei]
+01:01:13 8308 < tests/test_verteiler.py::test_ordner_wird_zur_datei_und_umgekehrt[keine-ordner_datei]
+01:01:13 8308 > tests/test_verteiler.py::test_ordner_wird_zur_datei_und_umgekehrt[keine-datei_ordner]
