@@ -540,7 +540,7 @@ def test_w16_ruecknahme_nach_handkorrektur(ablage):
 
 
 def test_w16_zuruecknehmen_gleiche_stelle_abgelehnt(ablage):
-    # Nachbar: test_w16_zurueck_nur_erwartete_eingabe; neu: gleicher Teil statt nur letzte Kennung.
+    # Nachbar: test_beispiel12_daten_aufladung_und_zurueck; neu: gleicher Teil statt nur letzte Kennung.
     d, _ = _w16_tu('abo', 'Claude', 'A', '10')
     zeit = d['journal'][-1]['zeit']
     _w16_tu('abo', 'Claude', 'A', '20')
@@ -561,7 +561,7 @@ def test_w16_zuruecknehmen_gleiche_stelle_abgelehnt(ablage):
 
 
 def test_w16_kennung_bei_gleicher_uhrzeit(monkeypatch):
-    # Nachbar: test_w16_zurueck_nur_erwartete_eingabe; neu: gleiche Uhr statt verschiedener Minuten.
+    # Nachbar: test_beispiel12_daten_aufladung_und_zurueck; neu: gleiche Uhr statt verschiedener Minuten.
     monkeypatch.setattr(rk, '_jetzt', lambda: '2026-12-22T10:00:00+00:00')
     _w16_tu('abo', 'Claude', 'A', '10')
     d, _ = _w16_tu('abo', 'Claude', 'B', '20')
@@ -572,7 +572,7 @@ def test_w16_kennung_bei_gleicher_uhrzeit(monkeypatch):
 
 
 def test_w16_vorpruefung_unter_dem_schloss(ablage, monkeypatch):
-    # Nachbar: test_w16_zurueck_nur_erwartete_eingabe; neu: Doppelzahlung nach Anzeige vor Schloss.
+    # Nachbar: test_beispiel12_daten_aufladung_und_zurueck; neu: Doppelzahlung nach Anzeige vor Schloss.
     _w16_tu('abo', 'Command Code', 'A', '7', 'aufladbar')
     original = az.aendere
     zahlung = ['aufladung', 'Command Code', '2026-12-22', '50']
@@ -635,26 +635,6 @@ def test_w16_main_ablage_meldungen_getrennt(ablage, monkeypatch, capsys):
     assert rk.ausfuehren(['abo', 'Claude', 'A', '110'], ablage_meldungen=meldungen)[0] == 0
     assert meldungen == ['Ablage-Hinweis']
     assert capsys.readouterr() == ('', '')
-
-
-def test_w16_zurueck_nur_erwartete_eingabe(ablage, monkeypatch):
-    # Nachbar: test_beispiel12_daten_aufladung_und_zurueck; neu: Pruefung im Schloss.
-    monkeypatch.setattr(rk, '_jetzt', lambda: '2026-12-22T10:00:00+00:00')
-    befehl('abo', 'Claude', 'A', '100')
-    gesehen = rk.lade_preisliste()['journal'][-1]['zeit']
-    original = az.aendere
-    def mit_fremder_eingabe(name, fn, melder):
-        monkeypatch.setattr(rk, '_jetzt', lambda: '2026-12-22T10:01:00+00:00')
-        assert original(name, lambda d: (rk._anwenden(d, ['abo', 'Claude', 'B', '100']), d)[1], melder)
-        return original(name, fn, melder)
-    monkeypatch.setattr(az, 'aendere', mit_fremder_eingabe)
-    code, _, fehler = rk.ausfuehren(['zurueck'], erwartete_zeit=gesehen)
-    assert code == 2 and 'letzte Eingabe' in '\n'.join(fehler)
-    assert [a['bezeichnung'] for a in rk.lade_preisliste()['abos']] == ['A', 'B']
-    monkeypatch.setattr(az, 'aendere', original)
-    zeit = rk.lade_preisliste()['journal'][-1]['zeit']
-    assert rk.ausfuehren(['zurueck'], erwartete_zeit=zeit)[0] == 0
-    assert [a['bezeichnung'] for a in rk.lade_preisliste()['abos']] == ['A']
 
 
 @pytest.mark.parametrize('folgetag, erwartet', [(100, []), (101, []), (99, [date(2026, 12, 1)]),

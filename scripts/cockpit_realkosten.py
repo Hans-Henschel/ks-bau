@@ -1046,13 +1046,13 @@ class NichtsGeschrieben(RuntimeError):
     """Programm- oder Datenfehler vor dem Schreiben: die Liste ist unveraendert."""
 
 
-def ausfuehren(argv: list[str], erwartete_zeit=None, *, ablage_meldungen=None, verworfene_abos=None, vorpruefung=None, zeitpunkt=None, bestaetigung=None, abweisung_details=None):
+def ausfuehren(argv: list[str], *, ablage_meldungen=None, verworfene_abos=None, vorpruefung=None, zeitpunkt=None, bestaetigung=None, abweisung_details=None):
     """Code, Ausgabezeilen, Fehlerzeilen; keine Ausgabe auf Prozess-Stroeme.
 
     Optionale Liste ablage_meldungen erhaelt Ablage-Hinweise getrennt, damit
-    das Fenster sie zeigt, ohne die bestehende CLI-Ausgabe zu veraendern.
+    ein Aufrufer sie zeigen kann, ohne die CLI-Ausgabe zu veraendern.
     verworfene_abos erhaelt nach erfolgreichem Schreiben die unter dem Schloss
-    entfernten Preis-Eintraege; so muss das Fenster keinen CLI-Text zerlegen.
+    entfernten Preis-Eintraege; so muss der Dienst keinen CLI-Text zerlegen.
 
     abweisung_details erhaelt bei Abweisung den strukturierten Journal-Bezug
     {zeit, eingabe, art} einer blockierenden Eingabe, ohne CLI-Text zu zerlegen.
@@ -1062,8 +1062,6 @@ def ausfuehren(argv: list[str], erwartete_zeit=None, *, ablage_meldungen=None, v
     der Dienst nutzt sie auch fuer seine Vorpruefung. Sonst unter dem Schloss.
     vorpruefung(daten) darf mit EingabeAbgewiesen abbrechen und laeuft unter
     dem Schloss auf dem frisch gelesenen Stand, bevor etwas geaendert wird.
-    erwartete_zeit schuetzt Ruecknahme vor fremder neuer Eingabe. Vergleich
-    erfolgt im Aenderungs-Callback, also unter dem Ablage-Schloss.
     """
     if argv == ["zeigen"]:
         try:
@@ -1085,9 +1083,6 @@ def ausfuehren(argv: list[str], erwartete_zeit=None, *, ablage_meldungen=None, v
         try:
             daten = _aus_ablage(roh, meldungen)
             vorher_abos = deepcopy(daten["abos"])
-            if argv == ['zurueck'] and erwartete_zeit is not None:
-                if not daten['journal'] or daten['journal'][-1]['zeit'] != erwartete_zeit:
-                    raise EingabeAbgewiesen('Die letzte Eingabe hat sich geaendert. Bitte zuerst die neue letzte Eingabe ansehen.')
             # Genau ein Zeitpunkt fuer Vorpruefung, Tagesrechnung und Journal.
             eingabezeit = _jetzt() if zeitpunkt is None else zeitpunkt
             if vorpruefung is not None:

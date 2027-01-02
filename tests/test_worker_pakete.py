@@ -42,7 +42,7 @@ _ARCHIV = _ort_wurzeln.ARCHIV_ORDNER
 
 FIX = Path(__file__).resolve().parent / "fixtures" / "worker_pakete"
 HEUTE = datetime.date(2026, 11, 14)
-CI, STACK, LOCK, ADAPTER, WORKER, EINGABE = wp.LISTEN
+CI, STACK, LOCK, ADAPTER, WORKER = wp.LISTEN
 AUFTRAG = "---\nroutine: pakete\nskript: scripts/worker_pakete.py\nmodell: ja\nworker_ticket: 1963\n{npm}---\nProsa.\n"
 
 
@@ -102,7 +102,7 @@ class Fake(wp.Aussen):
                  npm_out=None, sperre=None, auftrag_text=None, extra=None, paket_json=None, karte=None,
                  importe=None):
         super().__init__(_REPO)
-        self.extra = extra if extra is not None else {WORKER: "", EINGABE: ""}
+        self.extra = extra if extra is not None else {WORKER: ""}
         self.paket_json = paket_json if paket_json is not None else {"dependencies": {}}
         self.karte = karte if karte is not None else {}
         self.importe = importe if importe is not None else []
@@ -430,33 +430,15 @@ def test_b13_nur_pruefen_aendert_nichts_und_ist_sonst_gleich():
         assert _REPO not in pfad.parents
 
 
-def test_w16_eingabe_liste_audit_und_direktpin():
-    # Fund 13; Nachbar: test_worker_liste_steht_an_fuenfter_stelle (nur Worker-Liste).
-    name = 'requirements-eingabe.txt'
-    assert name in wp.LISTEN and name in wp.DIREKT_LISTEN
-    texte = {n: '' for n in wp.LISTEN}
-    texte[name] = 'beispielpaket==1.0\n'
-    audits = {n: audit() for n in wp.LISTEN}
-    audits[name] = audit(dep('beispielpaket', '1.0', 'TEST-1'))
-    fake = Fake(texte=texte, audits=audits, npm=False, extra={},
-                pypi={'beispielpaket': pypi_antwort('1.0')})
-    daten = daten_von(fake)
-    assert (name, 'beispielpaket==1.0\n') in fake.audit_aufrufe
-    fund = next(m for m in daten['melden'] if m['paket'] == 'beispielpaket')
-    assert fund['stufe'] == '1'
-    assert fund['belege']['direkt'] == [name]
-
-
 def test_worker_liste_steht_an_fuenfter_stelle():
-    # W16: Eingabe-Umgebung ist eine eigene sechste Audit-Liste; Worker bleibt fuenfte.
-    assert len(wp.LISTEN) == 6
+    assert len(wp.LISTEN) == 5
     assert wp.LISTEN[4] == "requirements-worker.txt"
     texte = {name: "" for name in wp.LISTEN}
     texte[WORKER] = "filelock==4.3.0\n"
     fake = Fake(texte=texte, npm=False, extra={})
     daten_von(fake)
     assert (WORKER, False) in fake.gelesen
-    assert len(fake.audit_aufrufe) == 6
+    assert len(fake.audit_aufrufe) == 5
     assert any(name == WORKER and "filelock==4.3.0" in text for name, text in fake.audit_aufrufe)
 
 
@@ -501,7 +483,7 @@ def test_listen_kommen_aus_dem_repo_des_skripts(monkeypatch, tmp_path):
     werkzeug, auftrags_ort = tmp_path / "werkzeug", tmp_path / "auftrag"
     skript = werkzeug / "scripts" / "worker_pakete.py"
     _wegwerf_repo(werkzeug, {"scripts/worker_pakete.py": Path(wp.__file__).read_text(encoding="utf-8"),
-                             EINGABE: "anyio==4.14.1\n", wp.AUFTRAG_REL: "Werkzeug\n"})
+                             WORKER: "anyio==4.14.1\n", wp.AUFTRAG_REL: "Werkzeug\n"})
     _wegwerf_repo(auftrags_ort, {wp.AUFTRAG_REL: "Auftrag\n", "nur-auftrag.txt": "x==1\n"})
     monkeypatch.setenv("KS_AUFTRAG_ORT", str(auftrags_ort))
     monkeypatch.setattr(sys, "path", list(sys.path))              # das Skript traegt seinen Ordner ein
@@ -511,7 +493,7 @@ def test_listen_kommen_aus_dem_repo_des_skripts(monkeypatch, tmp_path):
     spec.loader.exec_module(modul)
     aussen = modul.Aussen()
     for aus_baum in (False, True):
-        assert aussen.lesen(EINGABE, aus_baum) == "anyio==4.14.1\n"
+        assert aussen.lesen(WORKER, aus_baum) == "anyio==4.14.1\n"
         assert aussen.lesen(wp.AUFTRAG_REL, aus_baum) == "Auftrag\n"
         with pytest.raises(modul.Abbruch, match="nur-auftrag.txt"):     # kein Rueckfall auf den Auftrags-Ort
             aussen.lesen("nur-auftrag.txt", aus_baum)
@@ -627,7 +609,7 @@ def test_b15_hinzukommende_kennung_loest_die_marke_aus_nur_sie_ist_neu():
 # --------------------------------------------------------------------------- #
 def test_starter_naht_ganzer_lauf_erfuellt_den_vertrag():
     fake = Fake(audits={CI: fix("pip_audit_ci_ausschnitt.json"), STACK: audit(), LOCK: fix("pip_audit_lock.json"),
-                        ADAPTER: fix("pip_audit_leer.json"), WORKER: audit(), EINGABE: audit()},
+                        ADAPTER: fix("pip_audit_leer.json"), WORKER: audit()},
                 pypi={"pillow": fix("pypi_mit_link.json"), "anyio": fix("pypi_anyio.json"),
                       "certifi": fix("pypi_certifi.json")}, npm=False)
     daten = daten_von(fake)
@@ -640,8 +622,7 @@ def test_starter_naht_ganzer_lauf_erfuellt_den_vertrag():
     certifi = [u for u in daten["updates"] if u["name"] == "certifi"]
     assert {u["liste"] for u in certifi} == {CI, LOCK} and all(u["aenderungs_link"] is None for u in certifi)
     z = daten["zaehlung"]
-    # W16: sechs gepruefte Listen einschliesslich Eingabe-Umgebung.
-    assert z["listen"] == 6 and z["pins"] == sum(e["pins"] for e in z["je_liste"].values())
+    assert z["listen"] == 5 and z["pins"] == sum(e["pins"] for e in z["je_liste"].values())
 
 
 def test_text_ausgabe_ohne_json():
