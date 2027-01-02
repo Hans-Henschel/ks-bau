@@ -118,3 +118,7 @@
 01:01:18 2892 > tests/test_verteiler.py::test_langer_pfad_in_der_vorgabe_kopie
 01:01:24 2892 < tests/test_verteiler.py::test_langer_pfad_in_der_vorgabe_kopie
 01:01:24 2892 > tests/test_verteiler.py::test_beendeter_auftrag_blockiert_keinen_neuen[fertig]
+01:01:27 2892 < tests/test_verteiler.py::test_beendeter_auftrag_blockiert_keinen_neuen[fertig]
+01:01:27 2892 > tests/test_verteiler.py::test_beendeter_auftrag_blockiert_keinen_neuen[abgebrochen]
+01:01:30 2892 < tests/test_verteiler.py::test_beendeter_auftrag_blockiert_keinen_neuen[abgebrochen]
+01:01:30 2892 > tests/test_verteiler.py::test_statusfehler_nach_dem_schieben_beendet_den_lauf[status]

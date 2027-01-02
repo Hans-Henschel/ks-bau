@@ -90,3 +90,7 @@
 01:01:19 9412 > tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[Auftrag]
 01:01:23 9412 < tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[Auftrag]
 01:01:23 9412 > tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[Arbeitsort]
+01:01:26 9412 < tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[Arbeitsort]
+01:01:26 9412 > tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[Text]
+01:01:30 9412 < tests/test_verteiler.py::test_dauerhafter_fehler_vor_dem_lauf_endet[Text]
+01:01:30 9412 > tests/test_verteiler.py::test_holen_wird_bei_netzfehler_wiederholt
