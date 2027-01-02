@@ -65,3 +65,5 @@
    weg (4244, 6296, 'UpdatePlatform.amd64fre.exe', 'running', 10, 1, 6)
    weg (8108, 4244, 'MpSigStub.exe', 'running', 11, 0, 5)
    weg (6296, 6352, 'wuaucltcore.exe', 'running', 14, 0, 8)
+01:10:30 cpu=97.5 frei_mb=12576 swap%=0.0 n=158 runner={'Runner.Listener.exe': (4308, 'running', 1), 'Runner.Worker.exe': (5688, 'running', 4)}
+   weg (8336, 2656, 'provtool.exe', 'running', 19, 1, 5)
