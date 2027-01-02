@@ -4,6 +4,7 @@ Die Bauhelfer (Daten schreiben, Takt, Regler) kommen aus dem Beispiel-Test; hier
 Fängt: Verhalten und Darstellung. Fängt nicht: echte GitHub-Daten und das Urteil zum Aussehen (Praxis-Abnahme E3).
 """
 import html
+import json
 import shutil
 from datetime import datetime, timezone
 
@@ -115,7 +116,6 @@ def test_ausfall_und_datei_fehler_sichtbar(seite, blatt):
         blatt.reload()
         b._bereit(blatt)
 
-    import json
     huelle = json.loads(gut)
     ausfall('Erfundener Ausfall eins', huelle['erzeugt_um'], huelle['daten'])
     hinweis = blatt.locator('#ls-ausfall')
@@ -328,7 +328,7 @@ def test_ohne_kopfleiste_bleibt_eingabe(seite, blatt):
     blatt.add_init_script("""(() => {
       window.__bilder = 0;
       const echt = window.requestAnimationFrame.bind(window);
-      window.requestAnimationFrame = f => { if (f.name === 'fokusUndLage') window.__bilder++; return echt(f); };
+      window.requestAnimationFrame = f => { window.__bilder++; return echt(f); };
     })()""")
     offen, unter = b._familie({10: [11], 20: [21]})
     b._oeffnen(seite, blatt, b._stand(seite, offen, unter, b._datei(Alpha=(80, 10), Beta=(40, 20))))
@@ -366,13 +366,15 @@ def test_ohne_kopfleiste_bleibt_eingabe(seite, blatt):
 
 def test_kleines_gewicht_zahlt_ein(seite, blatt):
     offen, unter = b._familie({10: [11], 20: [21]})
-    datei = b._datei(Alpha=(1, 10))
-    datei['schwerpunkte'][0].update(direkt=[], rand=[10])
-    b._oeffnen(seite, blatt, b._stand(seite, offen, unter, datei, wartet={11: 'frage'}))
-    assert b._karten(blatt) == [10]
-    assert blatt.locator('#ls-rest [data-nr="10"]').count() == 0, 'steht unter „keinen Schwerpunkt“'
-    assert blatt.locator('#ls-lage').inner_text().startswith('1 von 2 ')
-    assert blatt.locator('#leitstand .gross b').inner_text() == '1', 'wartendes Ticket fehlt beim Schwerpunkt'
+    # Die Schwerpunkt-Datei erlaubt gebrochene Gewichte: 0,1 am Rand ergibt nur 0,04 Punkte.
+    for gewicht in (1, 0.1):
+        datei = b._datei(Alpha=(gewicht, 10))
+        datei['schwerpunkte'][0].update(direkt=[], rand=[10])
+        b._oeffnen(seite, blatt, b._stand(seite, offen, unter, datei, wartet={11: 'frage'}))
+        assert b._karten(blatt) == [10], gewicht
+        assert blatt.locator('#ls-rest [data-nr="10"]').count() == 0, f'{gewicht}: steht unter „keinen Schwerpunkt“'
+        assert blatt.locator('#ls-lage').inner_text().startswith('1 von 2 '), gewicht
+        assert blatt.locator('#leitstand .gross b').inner_text() == '1', f'{gewicht}: wartendes Ticket fehlt'
 
 
 def test_hinweise_bleiben_offen(seite, blatt):
@@ -398,3 +400,43 @@ def test_detail_ohne_abnahme_seite(seite, blatt):
     link = satz.locator('a')
     assert link.get_attribute('href').endswith('/issues/20')
     assert '#20' in link.inner_text()
+
+
+def test_aufbau_fehler_wird_gemeldet(seite, blatt):
+    offen, unter = b._familie({10: [11]})
+    b._oeffnen(seite, blatt, b._stand(seite, offen, unter, b._datei(Alpha=(80, 10))))
+    _ziehen(blatt, 'Alpha', '35')
+    basis = blatt.evaluate("JSON.parse(localStorage.getItem('leitstand-regler')).basis")
+
+    konsole = []
+    blatt.on('console', lambda m: konsole.append(m.text) if m.type == 'error' and 'Leitstand' in m.text else None)
+    stoerung = '**/assets/idiomorph.min.js*'
+    blatt.route(stoerung, lambda r: r.fulfill(
+        status=200, content_type='text/javascript',
+        body="window.Idiomorph = {morph() { throw new Error('erfundener Aufbau-Fehler'); }};"))
+    blatt.reload()
+    meldung = blatt.locator('#leitstand .ks-fehler')
+    meldung.wait_for()
+    # Weitere Änderungen an der Seite starten keinen zweiten Versuch.
+    blatt.evaluate("document.body.append(document.createElement('i'))")
+    assert meldung.count() == 1 and 'erfundener Aufbau-Fehler' in meldung.inner_text()
+    assert 'unbekannt' in meldung.inner_text()
+    assert len(konsole) == 1, konsole
+    assert blatt.locator('#leitstand').get_attribute('data-bereit') is None
+    blatt.unroute(stoerung)
+
+    # Merker in unerwarteter Form werden verworfen; der Aufbau läuft mit den Vorgaben durch.
+    regler = [{'basis': basis, 'w': None, 'frei': []}, {'basis': basis, 'w': {}, 'frei': 5},
+              {'basis': basis, 'w': {}, 'frei': [None]}, {'basis': basis, 'w': {}, 'frei': [{'name': '', 'val': 100}]}]
+    ansicht = [5, {'pfad': 5}, {'offen': 10}]
+    for art, schluessel, werte in (('localStorage', 'leitstand-regler', regler),
+                                   ('sessionStorage', 'leitstand-ansicht', ansicht)):
+        for wert in werte:
+            # Auf einer Adresse ohne Skripte setzen: beim Verlassen schriebe die Seite den Merker neu.
+            blatt.goto(seite.url + '/assets/daten/leitstand.json')
+            blatt.evaluate('([a, k, w]) => { localStorage.clear(); sessionStorage.clear(); window[a].setItem(k, w); }',
+                           [art, schluessel, json.dumps(wert)])
+            blatt.goto(seite.url + '/leitstand')
+            b._bereit(blatt)
+            assert b._regler(blatt, 'Alpha').input_value() == '80', wert
+            assert b._karten(blatt) == [10], wert

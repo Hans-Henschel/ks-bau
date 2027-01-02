@@ -64,6 +64,21 @@
     catch (e) { speicherFehler(e); }
   }
 
+  // Merker kommen aus dem Browser-Speicher (Systemgrenze): eine unerwartete Form wird verworfen.
+  const objekt = x => x !== null && typeof x === 'object';
+  const reglerForm = m => objekt(m) && objekt(m.w) && Array.isArray(m.frei) && m.frei.every(f =>
+    objekt(f) && typeof f.name === 'string' && f.name.trim() !== '' && Number.isFinite(f.val));
+  const ansichtForm = s => objekt(s) && typeof s.eingabe === 'string' && typeof s.fokus === 'string' &&
+    typeof s.rest === 'boolean' && typeof s.hinweise === 'boolean' && (s.offen === null || Number.isInteger(s.offen)) &&
+    Array.isArray(s.pfad) && Array.isArray(s.cursor) && Number.isFinite(s.scroll) && Number.isFinite(s.scrollVor);
+
+  function merkerLesen(art, key, form) {
+    const m = lesen(art, key);
+    if (m === null || form(m)) return m;
+    console.warn('Leitstand: Merker mit unerwarteter Form verworfen', key);
+    return null;
+  }
+
   // ------------------------------------------------------------ Regler und Reihenfolge
   const vorgabe = () => z.D.schwerpunkte.map(s => ({name: s.name, val: s.gewicht, frei: false}));
   // Vorgabe-Gewichte als Basis: ändert sich die Datei, gelten die neuen Vorgaben.
@@ -71,10 +86,10 @@
 
   function reglerLaden() {
     z.regler = vorgabe();
-    const m = lesen('localStorage', MERKER);
+    const m = merkerLesen('localStorage', MERKER, reglerForm);
     if (!m || m.basis !== basis()) return;
     for (const r of z.regler) if (typeof m.w[r.name] === 'number') r.val = m.w[r.name];
-    for (const f of m.frei) z.regler.push({name: String(f.name), val: Number(f.val), frei: true});
+    for (const f of m.frei) z.regler.push({name: f.name, val: f.val, frei: true});
   }
 
   function merken() {
@@ -96,10 +111,13 @@
   const bewegung = (a, b) => b.geschlossen7 - a.geschlossen7 || b.geaendert.localeCompare(a.geaendert) ||
     prio(a) - prio(b) || b.fertig - a.fertig || a.nr - b.nr;
 
+  // Ob eine Initiative einzahlt, sagt der Treffer, nie die Summe: gebrochene Gewichte ergeben beliebig kleine Werte.
+  const zahltEin = i => aktiv().some(r => treffer(i, r) > 0);
+
   function rechnen() {
     const a = aktiv();
-    // Alle Werte sind Vielfache von 0,1: eine Nachkommastelle hält Gleichstand trotz Gleitkomma.
-    z.sc = new Map(z.D.initiativen.map(i => [i.nr, Math.round(summe(a, r => r.val * treffer(i, r)) * 10) / 10]));
+    // Nur Gleitkomma-Rauschen glätten, damit Gleichstand Gleichstand bleibt.
+    z.sc = new Map(z.D.initiativen.map(i => [i.nr, Math.round(summe(a, r => r.val * treffer(i, r)) * 1e6) / 1e6]));
     z.ord = [...z.D.initiativen].sort((x, y) => z.sc.get(y.nr) - z.sc.get(x.nr) || bewegung(x, y));
   }
 
@@ -233,9 +251,9 @@
   }
 
   function links() {
-    const a = aktiv().length, hits = a ? z.ord.filter(i => z.sc.get(i.nr) > 0) : z.ord;
+    const a = aktiv().length, hits = a ? z.ord.filter(zahltEin) : z.ord;
     const vorn = hits.slice(0, KARTEN), auch = a ? hits.slice(KARTEN) : hits.slice(KARTEN, KARTEN + DAHINTER);
-    const rest = a ? z.ord.filter(i => !z.sc.get(i.nr)) : hits.slice(KARTEN + DAHINTER);
+    const rest = a ? z.ord.filter(i => !zahltEin(i)) : hits.slice(KARTEN + DAHINTER);
     return element('div', {class: 'spalte'},
       element('section', {class: 'ber', 'aria-label': 'Vorn'},
         element('div', {class: 'bk'}, element('h2', null, element('span', {class: 'nr'}, '2'), a ? 'Vorn · stärkstes Gewicht' : 'Vorn · meiste Bewegung'),
@@ -262,7 +280,7 @@
         element('div', {class: 'fuss'}, weiter));
     }
     const a = aktiv().length;
-    const vorn = a ? z.ord.filter(i => wartet(i) && z.sc.get(i.nr) > 0)
+    const vorn = a ? z.ord.filter(i => wartet(i) && zahltEin(i))
       .sort((x, y) => z.sc.get(y.nr) - z.sc.get(x.nr) || y.wf - x.wf || prio(x) - prio(y)) : [];
     const f = summe(vorn, i => i.wf), m = summe(vorn, i => i.wm);
     return element('section', {class: 'panel', 'aria-label': 'Wartet auf Hans'}, kopf,
@@ -315,7 +333,7 @@
       let f = 0, r = 0;
       for (const i of alle) {
         const n = i.unter.filter(u => u.zu && u.zu_am === tag).length;
-        if (a && z.sc.get(i.nr) > 0) f += n; else r += n;
+        if (zahltEin(i)) f += n; else r += n;
       }
       return {d: tag, f, r};
     });
@@ -407,7 +425,7 @@
   }
 
   function lage() {
-    const a = aktiv().length, n = z.D.initiativen.filter(i => z.sc.get(i.nr) > 0).length;
+    const a = aktiv().length, n = z.D.initiativen.filter(zahltEin).length;
     z.root.querySelector('#ls-lage').textContent = a ? n + ' von ' + z.D.initiativen.length + ' Initiativen ' + (n === 1 ? 'zahlt' : 'zahlen') + ' ein'
       : 'Reihenfolge nach Bewegung der letzten 7 Tage';
   }
@@ -629,9 +647,25 @@
         element('ul', null, hinweise.map(h => element('li', null, h)))) : null);
   }
 
+  let gescheitert = null;
+
+  // Der Aufbau ändert das DOM und weckt damit den Beobachter erneut: nach einem Fehler
+  // bleibt es bei der Meldung, ein neuer Versuch braucht eine neue Wurzel.
   function aufbauen() {
     const root = d.getElementById('leitstand');
-    if (!root || root.dataset.bereit) return;
+    if (!root || root.dataset.bereit || root === gescheitert) return;
+    try { bauen(root); }
+    catch (e) {
+      gescheitert = root;
+      z = null;
+      console.error('Leitstand: Aufbau fehlgeschlagen', e);
+      root.querySelector('#ls-app')?.replaceChildren();
+      root.prepend(element('p', {class: 'ks-fehler'},
+        'Die Seite ließ sich nicht aufbauen (' + e.message + '): Initiativen und Wartendes sind unbekannt.'));
+    }
+  }
+
+  function bauen(root) {
     d.querySelector('.ks-seite[href="/leitstand"]')?.setAttribute('aria-current', 'page');
     const app = root.querySelector('#ls-app');
     z = {root, D: null, regler: [], sc: new Map(), ord: [], offen: null, pfad: [], scrollVor: 0, restOffen: false, hinweiseOffen: false, gemerkt: null,
@@ -646,7 +680,7 @@
       return;
     }
     z.D = D;
-    const s = lesen('sessionStorage', ANSICHT);
+    const s = merkerLesen('sessionStorage', ANSICHT, ansichtForm);
     if (s) {
       // Nummern, die es nicht mehr gibt, fallen aus dem Weg.
       z.offen = s.offen; z.pfad = s.pfad.filter(nr => D.initiativen.some(i => i.nr === nr));
