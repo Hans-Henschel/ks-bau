@@ -73,24 +73,27 @@ def test_wecker_nie_groesser_als_sonnet(welt, monkeypatch):
         wa.erzeugen(plan, "probe-bot", ausgabe=zeilen.append)
 
 
-def test_review_bot_modell_gleich_der_wahl(monkeypatch, tmp_path, capsys):
+def test_review_bot_modell_gleich_der_wahl(monkeypatch, tmp_path):
     karte = mk.kategorie_quelle()
     wahl = es.waehle("pruefer", dauerhaft=True, erlaubte_programme=("claude",),
                      kandidaten_fn=lambda: [dict(cli=c, model=m) for c, m in karte])
     assert wahl.model is not None, wahl.grund
-    soul = tmp_path / "soul.md"
+    soul = tmp_path / "bot" / rl.SOUL_NAME
+    soul.parent.mkdir()
     soul.write_text("Rolle", encoding="utf-8")
+    monkeypatch.setattr(rl, "_konto_gewaehlt", True)
+    urteil = dict(urteil="freigegeben", grund=None, begruendung="Ja", rueckgaengig="Zurueck")
     aufrufe = []
     monkeypatch.setattr(rl.shutil, "which", lambda p: "claude-test")
     def lauf(argv, **kw):
         aufrufe.append(argv)
-        return SimpleNamespace(returncode=0, stdout=b"{}", stderr=b"")
+        return SimpleNamespace(returncode=0, stdout=json.dumps(dict(structured_output=urteil)).encode(), stderr=b"")
     monkeypatch.setattr(rl.subprocess, "run", lauf)
-    assert rl.claude_lauf("Prompt", soul, "{}") == "{}"
+    assert rl.modell_urteil(tmp_path, "Prompt") == urteil
     argv = aufrufe[0]
     assert "--model" in argv
     assert argv[argv.index("--model") + 1] == wahl.startname
-    assert "Wahl pruefer:" in capsys.readouterr().out
+    assert (tmp_path / "stempel" / "tor.log").read_text(encoding="utf-8").count(rl.WAHL_GRUND) == 1
     assert rl.WAHL_GRUND == mk.wahl_grund("pruefer", "claude", wahl.startname,
         "claude:anthropic", None, freigabe="Review-Bot", platz=1, gesamt=1, ausgeschlossen=())
 

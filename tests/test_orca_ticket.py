@@ -5645,8 +5645,8 @@ def ohne_kontogrund(text):
     grund = modellkarte.wahl_grund("hauptsitzung", "claude", "Vorgabe", "Vorgabe", None,
                                   freigabe="Vorgabe des Kontos", platz=1, gesamt=1,
                                   ausgeschlossen=())
-    assert grund in text
-    return text.replace(grund + "\n", "")
+    assert text.splitlines().count(grund) == 1
+    return text.replace(grund + "\n", "", 1)
 
 
 def nichts_geaendert(w):
@@ -7928,7 +7928,7 @@ def test_5329_t12_neustart_fern(fern_neustart_5329, capsys):
     assert caller.effects == []
     assert not [c for c in caller.calls if c[:2] == ("git", "fetch")]
     assert not orca_calls(target, "agent", "launch")
-    assert "fremde-host" not in capsys.readouterr().err
+    assert "fremde-host" not in ohne_kontogrund(capsys.readouterr().err)
     # V7: zweiter Terminal-Abschnitt schliesst erst nach bestaetigtem Launch die
     # Ziel-Reservierung ab (R2 Doppelstart-Luecke), nicht etwa ein zweiter Launch.
     assert [a[:2] for a in fern.calls].count(("terminal", "create")) == 2
