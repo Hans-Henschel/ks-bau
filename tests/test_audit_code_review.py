@@ -1186,6 +1186,14 @@ def test_fk2_graph_echter_auftrag_bis_gemeinsamem_audit_abschluss(werk, issue, m
     _gc_grenzen(monkeypatch, issue, "GO", "erfolgreich")
     from subprocess import run as echt_run
     auftraege = []
+    lauf_auftraege = []
+    echter_adapter = gc.run_adapter
+
+    def adapter(cli, model, prompt_file, *a, **kw):
+        lauf_auftraege.append(Path(prompt_file).read_text(encoding="utf-8"))
+        return echter_adapter(cli, model, prompt_file, *a, **kw)
+
+    monkeypatch.setattr(gc, "run_adapter", adapter)
 
     def run(argv, **kwargs):
         if len(argv) < 2 or Path(argv[1]).name != "gegencheck.py":
@@ -1206,6 +1214,10 @@ def test_fk2_graph_echter_auftrag_bis_gemeinsamem_audit_abschluss(werk, issue, m
     ergebnis = gp.pruefen_node(state)
     assert ergebnis["pruefen_returncode"] == 0, ergebnis
     assert "Basis: " in auftraege[0] and "+x = 2" in auftraege[0]
+    assert lauf_auftraege
+    for auftrag in lauf_auftraege:
+        assert str((repo / "plan.md").resolve()) in auftrag.splitlines()
+        assert "sie liegen absichtlich nicht im Code-Ordner" in auftrag
     report = ergebnis["pruefen_report"]
     assert report["code_review"]["status"] == "erfolgreich"
     assert report["audit_inventar"]["abgeschlossen"] and len(issue[0]) == 1
@@ -1949,7 +1961,8 @@ def _war8_lauf(repo, lauf_id, roh, *, monkeypatch, antwort, stufe="leicht",
 def _5971_handlauf(werk, issue, monkeypatch, capsys, *, abschnitt=False,
                   fehlt=False, schreibfehler=False, kollision=None, selbstpfad=False,
                   geheimnis=False, lesefehler=False, pfade=None, relativ=False,
-                  schluessel=False, laengere_pfade=False, weiteres_schluessel=False):
+                  schluessel=False, laengere_pfade=False, weiteres_schluessel=False,
+                  plan_angabe=None):
     """Echter Handweg bis zu den gemeinsamen, an Modelle gesendeten Papieren."""
     repo, _ = werk
     monkeypatch.chdir(repo)
@@ -2010,6 +2023,8 @@ def _5971_handlauf(werk, issue, monkeypatch, capsys, *, abschnitt=False,
     monkeypatch.setattr(gc, "run_adapter", adapter)
     args = _war8_args(repo)
     args.audit_lauf = "probe5971"
+    if plan_angabe is not None:
+        args.audit_plan_doc = [plan_angabe]
     if kollision == "plan":
         ziel.parent.mkdir(parents=True, exist_ok=True)
         ziel.write_bytes(b"Vorhandenes Plan-Papier\n")
@@ -2069,6 +2084,29 @@ def _5971_handlauf(werk, issue, monkeypatch, capsys, *, abschnitt=False,
     assert all(papiere[1] == zusatz.read_bytes() for _, papiere in gesendet)
     assert zusatz.read_bytes() == b"Weiteres Papier\n"
     return repo, vorher, gesendet[0], report, ausgabe.err
+
+
+@pytest.mark.parametrize("abschnitt", [False, True])
+@pytest.mark.parametrize("absolut", [False, True])
+def test_5971_plan_papier_steht_mit_vollem_pfad_im_lauf_auftrag(
+        werk, issue, monkeypatch, capsys, abschnitt, absolut):
+    repo, _ = werk
+    papier = repo / "papier"
+    papier.mkdir()
+    plan = papier / "bauplan.md"
+    inhalt = b"# Nur im Plan: unverwechselbarer Planinhalt\r\n"
+    plan.write_bytes(inhalt)
+    monkeypatch.setattr(gc.wurzeln, "papier_basis", lambda **kw: str(papier))
+    _, _, (prompt, _), _, _ = _5971_handlauf(
+        werk, issue, monkeypatch, capsys, abschnitt=abschnitt,
+        plan_angabe=str(plan) if absolut else "bauplan.md")
+    # Der Helfer prueft beide gesendeten Auftraege auf Byte-Gleichheit.
+    text = prompt.decode("utf-8")
+    assert str(plan.resolve()) in text.splitlines()
+    assert text.splitlines().count(str(plan.resolve())) == 1
+    assert "sie liegen absichtlich nicht im Code-Ordner" in text
+    assert "Nur im Plan: unverwechselbarer Planinhalt" not in text
+    assert plan.read_bytes() == inhalt
 
 
 def test_5971_auftrag_ohne_abschnitt_bekommt_berichte(werk, issue, monkeypatch, capsys):
@@ -2182,8 +2220,12 @@ def test_5971_eigener_pfad_im_auftrag_wird_dieses_papier(
     repo, _, (prompt, papiere), report, _ = _5971_handlauf(
         werk, issue, monkeypatch, capsys, selbstpfad=True, pfade=pfade, abschnitt=abschnitt)
     assert "prompt_file_ergaenzt" in report
-    assert str(repo / "plan.md").encode() not in prompt
-    assert (repo / "plan.md").as_posix().encode() not in prompt
+    # V7: Der neue Pflichtblock nennt den Plan absichtlich; Eigenverweise
+    # bleiben verboten, daher genau eine Nennung statt pauschal keiner.
+    assert prompt.splitlines().count(str(repo / "plan.md").encode()) == 1
+    assert prompt.count(str(repo / "plan.md").encode()) == 1
+    assert prompt.count((repo / "plan.md").as_posix().encode()) == (
+        1 if str(repo / "plan.md") == (repo / "plan.md").as_posix() else 0)
     assert str(pfade[0][0]).encode() in prompt
     assert b"BERICHT-5971" in papiere[0]
     assert str(repo / "plan.md").encode() not in papiere[0]
@@ -2202,8 +2244,11 @@ def test_5971_relativer_aufruf_verfaelscht_keine_dateinamen(
         assert b"docs/bauplan.md" in text.splitlines()
         assert ("Jeder Verweis auf die Auftragsdatei, gleich in welcher Schreibweise, "
                 "meint dieses Papier.").encode() in text
-        assert str(repo / "plan.md").encode() not in text
-        assert (repo / "plan.md").as_posix().encode() not in text
+        # V7: Nur der neue Plan-Pfad-Block darf den Originalpfad nennen;
+        # die festgehaltene Papierfassung darf weiterhin keinen enthalten.
+        assert text.count(str(repo / "plan.md").encode()) == (1 if text is prompt else 0)
+        assert text.count((repo / "plan.md").as_posix().encode()) == (
+            1 if text is prompt and str(repo / "plan.md") == (repo / "plan.md").as_posix() else 0)
     # Der Laufordner ist veränderlich; der Eigenverweis meint das Papier selbst.
     assert b"(dieses Papier)" in papiere[0] and b"(dieses Papier)" in prompt
     assert report["prompt_file_ergaenzt"].encode() not in papiere[0]

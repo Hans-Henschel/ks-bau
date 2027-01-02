@@ -5252,6 +5252,11 @@ def _audit_start(args, pruefung_id, pairing):
 
     lauf = audit_code_review.AuditLauf(
         repo, ticket, pruefung_id, docs, plan_wurzel=plan_wurzel)
+    from hooks.checks.secret import _is_secret
+    aufgeloest = [(plan_wurzel / doc).resolve() for doc in docs]
+    lauf.plan_pfade = list(dict.fromkeys(
+        str(pfad) for pfad in aufgeloest
+        if not _is_secret(str(pfad))))
     prompt_file = getattr(args, "prompt_file", None)
     if prompt_file is not None:
         prompt = Path(prompt_file)
@@ -5775,6 +5780,11 @@ def cmd_check(args, register=None):
                 for fassung in papier_fassungen:
                     roh += _umfang_zeile(Path(fassung["lauf_pfad"]))
             roh += "Bei Werkzeug-Kürzungen mit weiteren Read-Aufrufen vollständig weiterlesen.\n"
+            if audit_lauf is not None and audit_lauf.plan_pfade:
+                roh += ("Plan-Papiere dieses Audits, mit absolutem Pfad lesen "
+                        "(sie liegen absichtlich nicht im Code-Ordner; dass sie dort fehlen, "
+                        "ist kein fehlendes Prüfmaterial):\n"
+                        + "\n".join(audit_lauf.plan_pfade) + "\n")
             werk = getattr(args, "audit_workspace_root", None)
             if (getattr(args, "pruef_art", None) == "audit" and werk
                     and Path(werk).resolve() != _HERE.parent.resolve()):
