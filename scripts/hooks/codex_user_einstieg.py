@@ -28,6 +28,7 @@ ZIEL-TABELLE (kanonische Liste, Quelle .codex/hooks.json vor E7.12a-2):
   nachzug-stop    -> bash   scripts/hooks/nachzug_melder.sh --stop
   nachzug-bericht -> bash   scripts/hooks/nachzug_melder.sh --bericht
   selbstanklage   -> bash   scripts/hooks/selbstanklage_waechter.sh
+  disziplin       -> python scripts/hooks/disziplin_melder.py
 
 Das Ziel-Skript kommt IMMER aus dem Toplevel des Sitzungs-Ordners, damit ein Ticket-Zweig seine eigene
 Fassung nutzt. Fehlt Ziel-Skript oder bash: still Exit 0 und eine Zeile auf stderr (fail-open wie die
@@ -61,6 +62,7 @@ ZIELE = {
     "nachzug-stop": ("bash", "scripts/hooks/nachzug_melder.sh", ("--stop",)),
     "nachzug-bericht": ("bash", "scripts/hooks/nachzug_melder.sh", ("--bericht",)),
     "selbstanklage": ("bash", "scripts/hooks/selbstanklage_waechter.sh", ()),
+    "disziplin": ("python", "scripts/hooks/disziplin_melder.py", ()),
 }
 
 # Der eigene Bau-System-Ordner (Skript liegt in <ordner>/scripts/hooks/); sein gemeinsames

@@ -806,15 +806,10 @@ def test_fern_befehl_gepackt_laeuft(tmp_path):
 
 
 def test_fern_befehl_unter_grenze_je_rechner():
-    # Faengt, ueber test_fern_befehl_unter_windows_grenze hinaus: der Befehl reisst die Windows-Grenze, sobald die
-    # zwei Claude-Haken-Zeilen dazukommen (E4), also vor deren Eintrag in die echte Soll-Datei.
+    # Faengt, ueber test_fern_befehl_unter_windows_grenze hinaus: der Befehl reisst die Windows-Grenze mit den
+    # zwei Claude-Haken-Zeilen der echten Soll-Datei (je Rechner).
     soll, fehler = kar.lade_soll()
     assert fehler == []
-    for zid, ort in (("haken:claude-papier", ".claude/settings.json"),
-                     ("haken:claude-code", "werkzeug:.claude/settings.json")):
-        soll["schichten"]["verbund"]["haken"].append(
-            {"id": zid, "soll": "vorhanden", "ort": ort, "erwartet_aus": ".claude/settings.json:nachzug_melder.sh",
-             "quelle": "q"})
     for rechner in soll["rechner"]:
         fragen, _ = kar.fragen_aus_soll(soll, rechner)
         assert [f["id"] for f in fragen["haken"]] == ["haken:codex", "haken:claude-papier", "haken:claude-code"]
