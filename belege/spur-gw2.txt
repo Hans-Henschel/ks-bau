@@ -244,3 +244,7 @@
 02:32:40 10044 > tests/test_verteiler.py::test_aenderung_in_derselben_sekunde_reist_mit[worker]
 02:32:45 10044 < tests/test_verteiler.py::test_aenderung_in_derselben_sekunde_reist_mit[worker]
 02:32:45 10044 > tests/test_verteiler.py::test_unveraenderte_dateien_werden_nicht_gelesen
+02:32:49 10044 < tests/test_verteiler.py::test_unveraenderte_dateien_werden_nicht_gelesen
+02:32:49 10044 > tests/test_verteiler.py::test_aenderung_am_unveraenderten_bestand_ist_konflikt
+02:32:54 10044 < tests/test_verteiler.py::test_aenderung_am_unveraenderten_bestand_ist_konflikt
+02:32:54 10044 > tests/test_verteiler.py::test_halbes_uebernehmen_mit_loeschung[False]
