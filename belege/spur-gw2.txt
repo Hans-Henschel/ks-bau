@@ -202,3 +202,5 @@
 02:32:18 812 > tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[http503-True]
 02:32:25 812 < tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[http503-True]
 02:32:25 812 > tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[wert-False]
+02:32:31 812 < tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[wert-False]
+02:32:31 812 > tests/test_verteiler.py::test_lage_aussetzer_beendet_warten_nicht[wert-True]
