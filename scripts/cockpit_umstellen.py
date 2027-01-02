@@ -109,6 +109,30 @@ def _aus_kopie(text, kopie):
             and _norm(kopie / "scripts/cockpit_takt_start.py") in _norm(args))
 
 
+def _quell_orte(haupt, kopie):
+    """Alte und neue Orte von Hauptordner und Werkzeug-Kopie, ohne das Ziel `kopie`."""
+    orte = wurzeln.grundkopien()
+    return [o for o in dict.fromkeys((str(haupt), *orte.haupt_orte, *orte.kopie_orte)) if _norm(o) != _norm(kopie)]
+
+
+def _fehlt_fuer_rueckweg(text):
+    """Skript und Arbeitsordner einer gesicherten Aufgabe, die es nicht (mehr) gibt."""
+    root = ET.fromstring(text)  # noqa: S314 - XML der eigenen Sicherung
+    argumente = root.findtext("t:Actions/t:Exec/t:Arguments", default="", namespaces=NS)
+    ordner = os.path.expandvars(root.findtext("t:Actions/t:Exec/t:WorkingDirectory", default="", namespaces=NS))
+
+    def pfad(roh):
+        return Path(os.path.expandvars(roh.strip('"')).replace("\\", "/"))
+
+    skripte = [pfad(t) for t in shlex.split(argumente, posix=False) if t.strip('"').lower().endswith(".py")]
+    fehlt = [f"Skript {s}" for s in skripte[:1] if not (pfad(ordner) / s).is_file()]
+    if not skripte:
+        fehlt.append(f"ein Skript in den Argumenten: {argumente}")
+    if not ordner or not pfad(ordner).is_dir():
+        fehlt.append(f"Arbeitsordner {ordner}")
+    return fehlt
+
+
 def _schreiben(pfad, text):
     # Plan C: Aufgaben-Dateien ausschliesslich UTF-16 mit BOM, atomar.
     _xml_kern(text)
@@ -178,7 +202,7 @@ def _vorpruefung(kopie):
     ort = os.environ.get("KS_SYSTEM_ORT")
     if not ort or not Path(ort).is_dir():
         raise ValueError("KS_SYSTEM_ORT fehlt oder ist kein Ordner")
-    haupt = Path(wurzeln.systemorte().hauptordner)
+    haupt = Path(wurzeln.grundkopien().hauptordner)
     from cockpit_quellen import papier_ort
     papier = papier_ort()
     for p in (haupt, papier / "docs/vorhaben", papier / "docs/worker"):
@@ -399,6 +423,10 @@ def main(argv=None):
             rueck = {n: p.read_text(encoding="utf-16") for n, p in sicherungen.items()}
             for text in rueck.values():
                 _xml_kern(text)
+            # Vor dem Deaktivieren: ein Rueckweg auf verlassene Orte liefe bei jedem Takt ins Leere.
+            fehlt = [f"{n}: {was}" for n, text in rueck.items() for was in _fehlt_fuer_rueckweg(text)]
+            if fehlt:
+                raise ValueError("Rueckweg nicht moeglich, nichts geaendert; es fehlt: " + "; ".join(fehlt))
         else:
             for n, text in vorher.items():
                 if _aus_kopie(text, kopie) and not sicherungen[n].is_file():
@@ -454,7 +482,7 @@ def main(argv=None):
                         text = rueck[n]
                     else:
                         # Aktuell deaktivierte Definition: kein aktivierter Zwischentakt.
-                        text, _ = abgleich.ort_ersetzen(_lesen(n), [str(haupt)], str(kopie))
+                        text, _ = abgleich.ort_ersetzen(_lesen(n), _quell_orte(haupt, kopie), str(kopie))
                         if not _aus_kopie(text, kopie):
                             raise ValueError(f"{n}: alter Ort nicht ersetzbar")
                         # Alle anderen Felder (insbesondere Konto, Programm, Takt) unveraendert.

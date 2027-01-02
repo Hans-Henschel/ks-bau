@@ -13,6 +13,14 @@
       "zweck": "Derselbe System-Ort fuer Read/Edit-Rechte, Schreibweise //x/Ordner ohne abschliessenden Schraegstrich.",
       "vorgabe": null
     },
+    "BOT_HAUPT_ORDNER": {
+      "zweck": "Hauptordner unter dem System-Ort in den Bot-Texten und -Rechten; aus scripts/wurzeln.py berechnet, nie in der Rechner-Datei eintragen.",
+      "vorgabe": null
+    },
+    "BOT_KOPIE_ORDNER": {
+      "zweck": "Werkzeug-Kopie unter dem System-Ort in den Bot-Texten und -Rechten; aus scripts/wurzeln.py berechnet, nie in der Rechner-Datei eintragen.",
+      "vorgabe": null
+    },
     "BOT_SCHREIBSPERRE_ORT_RECHTE": {
       "zweck": "Uebergeordneter gesperrter Schreibbereich der Bots in //x/Ordner-Schreibweise.",
       "vorgabe": null

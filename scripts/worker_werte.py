@@ -27,6 +27,8 @@ from worker_tafel import werkstatt_pruefen, werkstatt_wurzel
 VORGABE = Path(__file__).resolve().parents[1] / 'config/worker_werte.json'
 RECHNER_DATEI = 'worker_werte_rechner.json'
 NAME = re.compile(r'[A-Z0-9_]+\Z')
+# Allein aus der Regel alt/neu in `wurzeln` berechnet, relativ zum System-Ort; ein Rechner-Eintrag bricht ab.
+GRUNDKOPIE_NAMEN = ('BOT_HAUPT_ORDNER', 'BOT_KOPIE_ORDNER')
 
 
 class WorkerTemplate(string.Template):
@@ -72,11 +74,30 @@ def _mit_rechnerwerten(namen, werte):
     return _werte_validieren(namen, eigene, datei), datei
 
 
+def _grundkopie_ordner(name):
+    """Pfad der Grundkopie unter dem System-Ort mit `/` (`wurzeln.grundkopien`); nicht bestimmbar: WorkerFehler."""
+    import wurzeln
+    try:
+        orte = wurzeln.grundkopien(klone=True)
+    except wurzeln.WurzelFehler as exc:
+        raise WorkerFehler('Wert %s nicht bestimmbar: %s' % (name, exc)) from exc
+    pfad = orte.hauptordner if name == 'BOT_HAUPT_ORDNER' else orte.werkzeug_kopie
+    return Path(pfad).relative_to(orte.system_ort).as_posix()
+
+
 def _einsetzen(text, herkunft, werte, datei):
     tpl = WorkerTemplate(text)
     if not tpl.is_valid():
         raise WorkerFehler('Ungueltiger Platzhalter in %s (erwartet @@{NAME})' % herkunft)
     namen = tpl.get_identifiers()
+    # Die zwei Grundkopie-Werte kommen allein aus der Regel. Jeder Eintrag dafuer, auch ein leerer oder gleicher,
+    # koennte Rechte auf einen anderen Ordner legen.
+    eingetragen = [n for n in GRUNDKOPIE_NAMEN if n in namen and werte.get(n) is not None]
+    if eingetragen:
+        raise WorkerFehler('Eintrag %s in %s ist nicht erlaubt, der Ordner kommt aus scripts/wurzeln.py; Eintrag '
+                           'entfernen (Quelle %s)' % (', '.join(eingetragen), datei, herkunft))
+    # Nur benutzte Namen berechnen.
+    werte = dict(werte, **{n: _grundkopie_ordner(n) for n in namen if n in GRUNDKOPIE_NAMEN and n in werte})
     fehlt = sorted(n for n in namen if not (werte.get(n) or '').strip())
     if fehlt:
         raise WorkerFehler('Fehlende oder leere Werte in %s: %s; eintragen in %s' %

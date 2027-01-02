@@ -830,10 +830,12 @@ def test_hauptordner_schreibsperre_laufwerksfrei_und_opencode_ohne_festlaufwerk(
     policy = json.loads((REPO / "scripts" / "hooks" / "deny_policy.json").read_text(encoding="utf-8"))
     [eintrag] = [e for e in policy["resources"] if e.get("id") == "mainfolder-write"]
     grundkopie = "Edit(//**/kalter-stern/_haupt/**)"  # B′8.1
-    assert eintrag["claude_deny"] == [sperre, grundkopie]
+    werkzeugkopie = "Edit(//**/ks-bau/_haupt/**)"  # P-B′8-5
+    assert eintrag["claude_deny"] == [sperre, grundkopie, werkzeugkopie]
     settings = json.loads((REPO / ".claude" / "settings.json").read_text(encoding="utf-8"))
     assert sperre in settings["permissions"]["deny"]
     assert grundkopie in settings["permissions"]["deny"]
+    assert werkzeugkopie in settings["permissions"]["deny"]
     assert not [z for z in settings["permissions"]["deny"]
                 if re.match(r"Edit\(//[a-z]/00_AI_Projekte/", z, re.IGNORECASE)]
     ext = json.loads((REPO / "opencode.json").read_text(encoding="utf-8"))["permission"]["external_directory"]
