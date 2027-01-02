@@ -222,7 +222,9 @@ def haelften_schreiben(auswahl: list[str], art: str, dauern: dict[str, float],
             summen = [round(dauern.get(VERTEILER_DATEI, 0) * 10)] + rest_summen
         else:
             haelften, summen = teile_nach_dauer(auswahl, dauern, teile)
-    ohne = sorted(set(auswahl) - set(dauern))
+    ohne = sorted(d for d in set(auswahl) - set(dauern)
+                  if not (d == VERTEILER_DATEI and not teile_schwer
+                          and teile >= VERTEILER_ALLEIN_AB_TEILE))
     if ohne:
         _log(f"Teile: {len(ohne)} Dateien ohne Dauer (zaehlen mit dem Mittelwert): " + ", ".join(ohne))
     pfade = []

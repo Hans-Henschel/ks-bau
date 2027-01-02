@@ -221,9 +221,24 @@ def test_main_haelften_der_leichten_stufe(umgebung, monkeypatch, capsys):
 # --- SYS-FIXDIENST-01 #6512 E1: Uebergang bis zur Ursachen-Reparatur ----------------------------
 
 
+@pytest.mark.parametrize("anzahl,teile_schwer", [(20, 0), (5, 0), (20, 3)])
+def test_6512_protokoll_nennt_verteiler_nicht_mit_mittelwert(umgebung, capsys, anzahl, teile_schwer):
+    verteiler = "tests/test_verteiler.py"
+    unbekannt = "tests/test_neu.py"
+    bekannt = [f"tests/test_{i:03d}.py" for i in range(39)]
+    dauern = {d: 70 if i < 3 else 10 for i, d in enumerate(bekannt)}
+    ci_teststufe.haelften_schreiben(
+        [*bekannt, verteiler, unbekannt], "probe", dauern, anzahl, teile_schwer)
+    meldungen = [z for z in capsys.readouterr().err.splitlines() if "Dateien ohne Dauer" in z]
+    erwartet = [unbekannt] if anzahl == 20 and not teile_schwer else sorted([unbekannt, verteiler])
+    assert meldungen == [
+        f"Teile: {len(erwartet)} Dateien ohne Dauer (zaehlen mit dem Mittelwert): " + ", ".join(erwartet)
+    ]
+
+
 @pytest.mark.parametrize("anzahl", [20, 21])
 @pytest.mark.parametrize("dauer_bekannt", [True, False])
-def test_6512_verteiler_laeuft_ab_zwanzig_teilen_allein(umgebung, capsys, anzahl, dauer_bekannt):
+def test_6512_verteiler_laeuft_ab_zwanzig_teilen_allein(umgebung, anzahl, dauer_bekannt):
     verteiler = "tests/test_verteiler.py"
     rest = [f"tests/test_{i:03d}.py" for i in range(39)]
     auswahl = [*rest, verteiler]
@@ -236,8 +251,7 @@ def test_6512_verteiler_laeuft_ab_zwanzig_teilen_allein(umgebung, capsys, anzahl
     flach = [d for teil in teile for d in teil]
     assert sorted(flach) == sorted(auswahl)
     assert len(flach) == len(set(flach))
-    erwartet = 10 if dauer_bekannt else 0
-    assert f"Teil 1: 1 Dateien, erwartet {erwartet} Worker-Sekunden" in capsys.readouterr().err
+    # Kein exakter Protokollwert: Abnahme verlangt Isolation, nicht geschaetzte Worker-Sekunden.
     for doppelt in (verteiler, rest[0]):
         with pytest.raises(ci_teststufe.StufenFehler, match="doppelte Testdateien"):
             ci_teststufe.haelften_schreiben([*auswahl, doppelt], "probe", dauern, anzahl)
