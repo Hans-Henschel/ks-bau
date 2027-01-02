@@ -23,3 +23,4 @@
    weg (4444, 2860, 'powershell.exe', 'running', 106, 1, 19)
 01:18:36 cpu=99.8 frei_mb=12706 swap%=0.0 n=151 runner={'Runner.Listener.exe': (3220, 'running', 1), 'Runner.Worker.exe': (4940, 'running', 6)}
    weg (5448, 960, 'svchost.exe', 'running', 12, 0, 2)
+01:18:43 cpu=99.6 frei_mb=12629 swap%=0.0 n=163 runner={'Runner.Listener.exe': (3220, 'running', 1), 'Runner.Worker.exe': (4940, 'running', 6)}
