@@ -132,3 +132,15 @@
 02:29:38 10224 > tests/test_sitzung_rolle_e1e_beispiele.py::test_beispiel_7_alte_wechsel_datei_endet_im_fehler
 02:29:38 10224 < tests/test_sitzung_rolle_e1e_beispiele.py::test_beispiel_7_alte_wechsel_datei_endet_im_fehler
 02:29:38 10224 > tests/test_sitzung_rolle_e1e_beispiele.py::test_beispiel_8_mini_pc_und_chef_bot_bleiben
+02:29:40 10224 < tests/test_sitzung_rolle_e1e_beispiele.py::test_beispiel_8_mini_pc_und_chef_bot_bleiben
+02:29:40 10224 > tests/test_sitzung_rolle_e1e_beispiele.py::test_beispiel_9_stop_hook_bleibt_stumm_bei_alter_zeile
+02:29:40 10224 < tests/test_sitzung_rolle_e1e_beispiele.py::test_beispiel_9_stop_hook_bleibt_stumm_bei_alter_zeile
+02:29:40 10224 > tests/test_sitzung_rolle_e1e_beispiele.py::test_beispiel_10_waechter_meldet_alte_zeile
+02:29:41 10224 < tests/test_sitzung_rolle_e1e_beispiele.py::test_beispiel_10_waechter_meldet_alte_zeile
+02:29:41 10224 > tests/test_verteiler.py::test_ohne_transport_server_wird_nichts_geschoben[None]
+02:29:42 10224 < tests/test_verteiler.py::test_ohne_transport_server_wird_nichts_geschoben[None]
+02:29:42 10224 > tests/test_verteiler.py::test_ohne_transport_server_wird_nichts_geschoben[]
+02:29:44 10224 < tests/test_verteiler.py::test_ohne_transport_server_wird_nichts_geschoben[]
+02:29:44 10224 > tests/test_verteiler.py::test_ohne_transport_server_wird_nichts_geschoben[  ]
+02:29:46 10224 < tests/test_verteiler.py::test_ohne_transport_server_wird_nichts_geschoben[  ]
+02:29:46 10224 > tests/test_verteiler.py::test_ohne_transport_server_wird_nichts_geschoben[7]
