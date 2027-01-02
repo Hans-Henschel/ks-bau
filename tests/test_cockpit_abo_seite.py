@@ -1032,7 +1032,7 @@ def test_w16_hinweis_dienst_aus_steht_oben(welt, breite):
     assert p.evaluate('document.documentElement.scrollWidth <= innerWidth')
 
 
-@pytest.mark.parametrize('fall', ['aufladung', 'ende', 'erstpreis', 'enter_gehalten'])
+@pytest.mark.parametrize('fall', ['aufladung', 'ende', 'erstpreis', 'enter_gehalten', 'keine'])
 def test_w16_doppelklick_speichert_einmal(welt, monkeypatch, fall):
     # Nachbar: test_w16_nachfrage_nein_bucht_nicht speichert zweimal nacheinander;
     # hier kommt die Antwort, waehrend der zweite Druck noch anliegt.
@@ -1048,6 +1048,8 @@ def test_w16_doppelklick_speichert_einmal(welt, monkeypatch, fall):
         aufgabe = p.locator('.ae-fehlt li').filter(has_text='Viertes Konto')
         aufgabe.locator('input').fill('90')
         b = aufgabe.get_by_role('button', name='Speichern', exact=True)
+    elif fall == 'keine':
+        b = p.get_by_role('button', name='Es gab keine', exact=True)
     else:
         p.get_by_role('button', name='Command Code aufgeladen', exact=True).click()
         p.get_by_label('Command Code aufgeladen mit', exact=True).fill('50')
@@ -1062,7 +1064,10 @@ def test_w16_doppelklick_speichert_einmal(welt, monkeypatch, fall):
         else:
             b.click()
         warte_bis(erreicht.is_set, DECKEL, 'Speichern hat Antwortgrenze nicht erreicht')
-        if fall != 'enter_gehalten':
+        if fall == 'keine':
+            # Die Aufgabe verschwindet mit der Antwort: Der zweite Klick faellt davor.
+            b.click()
+        elif fall != 'enter_gehalten':
             b.hover()
             p.mouse.down()
     finally:
@@ -1071,16 +1076,109 @@ def test_w16_doppelklick_speichert_einmal(welt, monkeypatch, fall):
     if fall == 'enter_gehalten':
         p.keyboard.down('Enter')  # Tastenwiederholung auf demselben Knopf.
         p.keyboard.up('Enter')
-    else:
+    elif fall != 'keine':
         p.mouse.up()
     expect(p.locator('.ae[aria-busy]')).to_have_count(0)
     assert len(posts) == 1, posts
+    expect(p.locator('#ae-meldung')).not_to_contain_text('zweite Eingabe')
     if fall == 'ende':
         assert [a['bis'] for a in welt.preise()['abos'] if a['bezeichnung'] == 'Claude C'] == ['2026-11-30']
     elif fall == 'erstpreis':
         expect(p.locator('.ae-fehlt li').filter(has_text='Viertes Konto')).to_have_count(0)
+    elif fall == 'keine':
+        assert welt.preise()['keine_aufladung'] == [dict(anbieter='Command Code', monat='2026-12')]
     else:
         assert [(a['betrag'], a['datum']) for a in welt.preise()['aufladungen']] == [(50, '2026-12-19')]
+
+
+def test_e8c9_hinweis_auf_der_seite(welt):
+    # Nachbar: test_w16_konto_ohne_preis_als_aufgabe; hier erklaert ein beendetes Abo die Kontenzahl.
+    def beendet(d):
+        d['abos'] = [a for a in d['abos'] if a['bezeichnung'] != 'Viertes Konto']
+        d['abos'].append(dict(anbieter='Claude', bezeichnung='Claude D', betrag=137, ab=None, bis='2026-11-30'))
+        return d
+    assert az.aendere(rk.ABLAGE_NAME, beendet, lambda t: pytest.fail(t))
+    pfad = welt.ziel / 'assets/daten/realkosten.json'
+    vorher = json.loads(pfad.read_text(encoding='utf-8'))
+    huelle = deepcopy(vorher)
+    huelle['daten']['konten_orca'] = 4
+    ce.json_schreiben(pfad, huelle)
+    try:
+        p = oeffne(welt)
+        stand = p.locator('.ae-a-oben .ae-stand')
+        expect(stand).to_contain_text('4 Claude-Konten in Orca, 3 Abos laufen. Nicht laufend: „Claude D“ '
+                                      '(beendet am 30. November). Ist doch ein Konto neu, trag es über „Neues Abo“ ein.')
+        expect(stand).not_to_contain_text('Alles eingetragen.')
+        expect(p.locator('.ae')).not_to_contain_text('Was kostet das fehlende')
+    finally:
+        ce.json_schreiben(pfad, vorher)  # Die Datei gilt fuer das ganze Modul.
+
+
+def test_e8c9_anderer_knopf_bleibt_gemeldet(welt, monkeypatch):
+    # Nachbar: test_w16_ungespeichertes_feld_ist_erkennbar; hier zwei Knoepfe ohne eigenes Feld.
+    # Absicherung: schon vor E8c-9 gruen, faengt ein Verschlucken jeder zweiten Eingabe.
+    p = oeffne(welt)
+    p.get_by_role('button', name='Claude C beenden', exact=True).click()
+    erreicht, frei_ = antwort_halten(monkeypatch)
+    try:
+        p.get_by_role('button', name='Es gab keine', exact=True).click()
+        warte_bis(erreicht.is_set, DECKEL, 'Speichern hat Antwortgrenze nicht erreicht')
+        p.get_by_role('button', name='Abo beenden', exact=True).click()
+        expect(p.locator('#ae-meldung')).to_contain_text('läuft noch')
+    finally:
+        frei_.set()
+    gespeichert(p)
+    expect(p.locator('#ae-meldung')).to_contain_text('Deine zweite Eingabe ist noch nicht gespeichert')
+
+
+def test_e8c9_gleicher_klick_laesst_vormerkung(welt, monkeypatch):
+    # Nachbar: test_w16_ungespeichertes_feld_ist_erkennbar drueckt den ersten Auftrag nicht nochmals.
+    p = oeffne(welt)
+    a = p.get_by_label('Claude A, Preis im Monat', exact=True)
+    b = p.get_by_label('Claude B, Preis im Monat', exact=True)
+    posts = []
+    p.on('request', lambda r: posts.append(r.url) if r.method == 'POST' else None)
+    erreicht, frei_ = antwort_halten(monkeypatch)
+    try:
+        a.fill('200')
+        a.press('Enter')
+        warte_bis(erreicht.is_set, DECKEL, 'Speichern hat Antwortgrenze nicht erreicht')
+        b.fill('195')
+        b.press('Enter')
+        expect(p.locator('#ae-meldung')).to_contain_text('läuft noch')
+        a.press('Enter')
+    finally:
+        frei_.set()
+    gespeichert(p)
+    expect(p.locator('#ae-meldung')).to_contain_text('Deine zweite Eingabe ist noch nicht gespeichert')
+    expect(b).to_have_value('195')
+    assert len(posts) == 1, posts
+
+
+def test_e8c9_doppelklick_mit_merkmal_wiederholung(welt, monkeypatch):
+    # Nachbar: test_w16_doppelklick_speichert_einmal; hier wird der erste Versuch abgewiesen und wiederholt.
+    p = oeffne(welt)
+    posts = []
+    p.on('request', lambda r: posts.append(r.url) if r.method == 'POST' else None)
+    erreicht, frei_ = antwort_halten(monkeypatch)
+    annehmen, neustart = ad.Anfrage.do_POST, []
+    def neu_gestartet(self):
+        if not neustart:  # Zwischen Lesen und Senden neu gestartet: anderes Merkmal.
+            neustart.append(True)
+            self.server.merkmal += 'neu'
+        return annehmen(self)
+    monkeypatch.setattr(ad.Anfrage, 'do_POST', neu_gestartet)
+    b = p.get_by_role('button', name='Es gab keine', exact=True)
+    try:
+        b.click()
+        warte_bis(erreicht.is_set, DECKEL, 'Speichern hat Antwortgrenze nicht erreicht')
+        b.click()
+    finally:
+        frei_.set()
+    gespeichert(p)
+    expect(p.locator('#ae-meldung')).not_to_contain_text('zweite Eingabe')
+    assert len(posts) == 2, posts  # Abgewiesener Versuch und genau eine Wiederholung.
+    assert welt.preise()['keine_aufladung'] == [dict(anbieter='Command Code', monat='2026-12')]
 
 
 @pytest.mark.parametrize('bedienung', ['maus', 'leertaste'])

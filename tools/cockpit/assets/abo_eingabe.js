@@ -6,6 +6,8 @@
   const d = document, wurzel = d.documentElement, FRIST_MS = 8000;
   let st = null, host = null, uhr = 0, altSumme = null, verlaufAuf = false, laeuft = false, folge = 0;
   let gebremst = null, letztesZiel = [];
+  // Der Auftrag, der gerade gespeichert wird: Derselbe noch einmal (Doppelklick) ist keine zweite Eingabe.
+  let unterwegs = null;
   // Gezeigter Monat JJJJ-MM, null = laufender. `gesucht` ist nur waehrend eines
   // Wechsels gesetzt: erst die Antwort entscheidet, was gezeigt wird.
   let gezeigt = null, gesucht, rueckfall = '';
@@ -194,7 +196,9 @@
     // Vergangen: Ein gezaehlter Abschnitt ohne Beginn ist fuer diesen Monat nur vermutet.
     const vermutet = st.lage === 'vergangen' ? sichtbar.flatMap(p => p.abos).filter(a => a.preis !== null && !a.ab).map(a => a.titel) : [];
     const ohneBeginn = vermutet.length ? `Ohne eingetragenen Beginn mitgezählt: ${esc(vermutet.join(', '))}.` : '';
-    const standsatz = st.lage === 'kommend' ? 'Nur Abos, noch ohne Aufladungen.' + (fehlt ? ' ' + mindestens : '') : ([fehlt ? mindestens : '', ohneBeginn].filter(Boolean).join(' ') || 'Alles eingetragen.') + ausblick;
+    // Mehr Konten als laufende Abos, aber durch nicht laufende erklaerbar: Satz statt Preis-Frage.
+    const konten = st.konten_hinweis ? esc(st.konten_hinweis) : '';
+    const standsatz = st.lage === 'kommend' ? 'Nur Abos, noch ohne Aufladungen.' + (fehlt ? ' ' + mindestens : '') : ([fehlt ? mindestens : '', ohneBeginn, konten].filter(Boolean).join(' ') || 'Alles eingetragen.') + ausblick;
     return `<div class="ae-a-oben${off ? '' : ' ae-voll'}"><div>${kopfzeile()}<div class="ae-summe"><b data-summe>${geld(st.summe)}</b><span data-delta></span></div><p class="ae-stand">${nachher ? `${esc(nachher.satz)}. Summe und übrige Zahlen sind noch der letzte Stand.` : standsatz}</p></div>${off ? `<section class="ae-tafel ae-fehlt" aria-label="Das fehlt noch"><ul>${aufg.join('')}</ul></section>` : ''}</div>
       <div class="ae-a-listenkopf"><h2>Anbieter und Abos</h2>${laufend ? auf(kn, 'Neues Abo', 'ae-knopf') : ''}</div>
       ${xn ? panel(kn, `<label class="ae-f">Anbieter<input class="ae-text${fehl(xn, 'name') ? ' ae-falsch' : ''}" ${f(kn, 'name')} ${fehl(xn, 'name') ? `aria-invalid="true" aria-describedby="${fid(kn)}"` : ''} maxlength="80" autocomplete="off" value="${esc(xn.name)}"></label>${bp ? `<label class="ae-f">Name des Kontos<input class="ae-text${fehl(xn, 'konto') ? ' ae-falsch' : ''}" ${f(kn, 'konto')} ${fehl(xn, 'konto') ? `aria-invalid="true" aria-describedby="${fid(kn)}"` : ''} maxlength="80" autocomplete="off" value="${esc(xn.konto ?? kontoname(bp))}"></label>` : ''}<label class="ae-f">Preis im Monat${geldfeld(kn, xn, 'Preis im Monat', xn.betrag)}</label>${auswahl(kn, xn, 'Seit wann?', wahlAb())}<label class="ae-haken"><input type="checkbox" ${f(kn, 'auflad')} ${xn.auflad ? 'checked' : ''}>Dort lade ich auch Guthaben auf</label>${tun(kn)}${fehlertext(kn, xn)}`) : ''}
@@ -421,6 +425,8 @@
     return !ohneStand;
   }
   async function senden(koerper, k, ziel = [], nochmal = true, ruecktext = null) {
+    const auftrag = JSON.stringify(koerper);
+    if (laeuft && auftrag === unterwegs) return;
     if (laeuft) { gebremst = k ?? ''; melde('Speichern läuft noch. Deine neue Eingabe bleibt stehen; bitte danach nochmals speichern.'); return; }
     if (ohneStand) { melde(SPERRSATZ); return; }
     if (gesucht !== undefined) { melde(WECHSELT); return; }
@@ -428,7 +434,7 @@
     const gesendet = k ? e.get(k) : null, vor = formstand(gesendet);
     const ort = [...ziel]; ort.von = kennung(d.activeElement);
     if (gesendet) { delete gesendet.doppel; delete gesendet.hoch; gesendet.err = null; }
-    laeuft = true; schutz(); folge++; host.setAttribute('aria-busy', 'true');
+    laeuft = true; unterwegs = auftrag; schutz(); folge++; host.setAttribute('aria-busy', 'true');
     if (gesendet) male();
     // Erst lesen: Kommt keine Verbindung zustande, ist sicher nichts gesendet. Das
     // liefert zugleich das Merkmal eines inzwischen neu gestarteten Dienstes.

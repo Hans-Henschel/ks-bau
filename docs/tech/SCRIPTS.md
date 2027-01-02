@@ -115,6 +115,13 @@ HTTP-Grenze; kein Test legt Aufgaben an oder startet den Dienst dauerhaft.
   die Seite liest dann neu. Anbieter-Schreibweisen
   werden im Dienst unter demselben Schloss gegen alle bekannten Anbieter abgeglichen.
   Ein vorhandenes Konto ohne Preis erzeugt nur die Erstpreis-, keine Neu-Aufgabe.
+  Kontenvergleich (`konten_vergleich()`, nur laufender Monat, bekannte Zahl):
+  Zählt Orca mehr Claude-Konten, als Abos laufen, aber höchstens so viele wie
+  laufende plus nicht laufende Bezeichnungen (beendet, pausiert, erst geplant;
+  je Bezeichnung einmal), kommt keine Preis-Frage, sondern `konten_hinweis`: Die
+  Seite nennt diese Abos und „Neues Abo“ statt „Alles eingetragen.“. Darüber
+  bleibt die Frage, mit der Zahl der fehlenden Konten. Kacheln und Rechenkern
+  vergleichen weiter nur Konten und Preise.
   Verlauf: `ruecknehmbar` und `zurueckgenommen` sind unabhängige Felder; nur sicher
   zurückgenommene Zeilen tragen diesen Text. `anzeigezeit` ist ISO mit Zone oder
   null („Zeit unbekannt“); `zeit` bleibt die unveränderte Kennung. Abhängige
@@ -148,7 +155,9 @@ HTTP-Grenze; kein Test legt Aufgaben an oder startet den Dienst dauerhaft.
   Anzeigefehler: „Gespeichert, aber die Anzeige ließ sich nicht erneuern“.
   Nur eine ausdrückliche Merkmal-Abweisung darf die spätere Seite einmal
   wiederholen; andere Fehler niemals still wiederholen. Kommt „gespeichert“ ohne
-  neuen Stand, liest die Seite nach wie bei „unklar“.
+  neuen Stand, liest die Seite nach wie bei „unklar“. Während des Speicherns
+  endet derselbe Auftrag noch einmal (Doppelklick) ohne Meldung; jeder andere
+  wird als noch nicht gespeicherte zweite Eingabe gemeldet.
   Trifft die Aktion `preis` einen Abschnitt ohne Preis, auf den ein schon
   begonnener mit eigenem Preis folgt, gilt der Preis ab dessen Beginn; der leere
   bleibt als Frage offen. Der Befehl `preis` und die Aktion `erstpreis` bleiben.
