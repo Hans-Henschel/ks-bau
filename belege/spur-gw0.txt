@@ -534,3 +534,5 @@
 02:31:35 7688 > tests/test_verteiler.py::test_jeder_zustandswechsel_haelt_ein_offenes_ende_fest_nur_eine_stelle
 02:31:35 7688 < tests/test_verteiler.py::test_jeder_zustandswechsel_haelt_ein_offenes_ende_fest_nur_eine_stelle
 02:31:35 7688 > tests/test_verteiler.py::test_jeder_zustandswechsel_haelt_ein_offenes_ende_fest[wiedereinstieg]
+02:31:47 7688 < tests/test_verteiler.py::test_jeder_zustandswechsel_haelt_ein_offenes_ende_fest[wiedereinstieg]
+02:31:47 7688 > tests/test_verteiler.py::test_jeder_zustandswechsel_haelt_ein_offenes_ende_fest[wiederholung_403]
