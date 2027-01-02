@@ -5,6 +5,7 @@
 # Jobs auf den Mini-Runnern (Gruppe ks-privat, allows_public_repositories false); leer: windows-latest (Z5).
 # Vor dem Oeffentlich-Schalten wird KS_RUNNER entfernt (Etappe 7.0b, Abnahme A4). Handlauf-Eingabe os geht vor.
 #
+# #6512: Unter 100 abgeschlossenen Laeufen nur diese Repo-Warteschlange: je Rot vor Gruen einen brauchbaren Gruenen zurueck; Ausfall warnt.
 # Jobs und Merge-Weg (Wert | Quelle | Folge):
 # - ks-gate, gitleaks: nur im Mergify-Pruefzweig mergify/merge-queue/* eines Antrags aus diesem Repo | Muster
 #   ks-gate-push.yml der Werkstatt, BAUPLAN W-KSBAU-6 (L2) | Merge-Bedingung (.mergify.yml merge_conditions); am
@@ -277,7 +278,7 @@ jobs:
           & $env:KS_GITLEAKS git --redact --verbose "--log-opts=$env:BEREICH" .
           exit $LASTEXITCODE
 
-  # Zeitwerte je Testdatei aus dem letzten gruenen Lauf (Ticket #5658). EINE Datei fuer alle Teile: jeder Teil rechnet
+  # Zeitwerte aus gruenem Warteschlangen-Lauf, je Rot einen zurueck, aeltester brauchbarer als Rueckfall (#6512). Jeder Teil rechnet
   # die Verteilung selbst, verschiedene Staende wuerden Testdateien doppelt oder gar nicht laufen lassen. Systemgrenze:
   # jeder Ausfall hier ist nur eine Warnung (frisch=nein), dann gilt in allen Teilen die eingecheckte Datei.
   ks-zeitwerte:
@@ -325,19 +326,25 @@ jobs:
           if (-not $py) { Ende 'kein Python (KS_TEST_PYTHON fehlt)' }
           if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { Ende 'gh fehlt' }
           $api = "repos/$env:GITHUB_REPOSITORY/actions"
-          $antwort = (& gh api "$api/workflows/ks-bau-pruefung.yml/runs?status=success&per_page=10" | Out-String)
+          $antwort = (& gh api "$api/workflows/ks-bau-pruefung.yml/runs?status=completed&per_page=100" | Out-String)
           if ($LASTEXITCODE -ne 0) { Ende 'Lauf-Liste nicht abrufbar' }
-          $nr = $null
-          foreach ($lauf in @(($antwort | ConvertFrom-Json).workflow_runs)) {
+          try { $laeufe = @(($antwort | ConvertFrom-Json -ErrorAction Stop).workflow_runs) } catch { Ende "Lauf-Liste nicht lesbar: $_" }
+          $rot = 0
+          $ueberspringen = $rot
+          $nr = $null; $gruen = $false
+          foreach ($lauf in $laeufe) {
             # Nur Laeufe aus diesem Repo: ein fremder Antrag (Fork) darf keine Zeitwerte liefern, wichtig, sobald
             # das Repo oeffentlich ist.
-            if ($lauf.head_repository.full_name -cne $env:GITHUB_REPOSITORY) { continue }
+            if ($lauf.head_repository.full_name -cne $env:GITHUB_REPOSITORY -or $lauf.head_branch -notlike 'mergify/merge-queue/*') { continue }
+            if ($lauf.conclusion -ne 'success') { if (-not $gruen -and $lauf.conclusion -in @('failure', 'cancelled', 'timed_out')) { $rot++; $ueberspringen++ }; continue }
+            $gruen = $true
             $liste = (& gh api "$api/runs/$($lauf.id)/artifacts?per_page=100" | Out-String)
             if ($LASTEXITCODE -ne 0) { Ende "Artefakt-Liste von Lauf $($lauf.id) nicht abrufbar" }
             $treffer = @(($liste | ConvertFrom-Json).artifacts | Where-Object { -not $_.expired -and $_.name -like 'junit-Windows-teil-*' })
-            if ($treffer.Count -gt 0) { $nr = "$($lauf.id)"; break }
+            if ($treffer.Count -gt 0) { $nr = "$($lauf.id)"; if ($ueberspringen-- -le 0) { break } }
           }
-          if (-not $nr) { Ende 'kein gruener Lauf mit junit-Windows-teil-* unter den letzten 10' }
+          Write-Host "Zeitwerte: Lauf $nr; rote Laeufe: $rot"
+          if (-not $nr) { Ende 'kein brauchbarer gruener Warteschlangen-Lauf unter den letzten 100 abgeschlossenen Laeufen' }
           $ordner = Join-Path $env:RUNNER_TEMP 'zeitwerte-junit'
           if (Test-Path -LiteralPath $ordner) { Remove-Item -LiteralPath $ordner -Recurse -Force }
           & gh run download $nr --repo $env:GITHUB_REPOSITORY --pattern 'junit-Windows-teil-*' --dir (Join-Path $ordner $nr)
