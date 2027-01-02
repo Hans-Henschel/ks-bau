@@ -158,3 +158,5 @@
 01:18:09 8312 > tests/test_verteiler.py::test_altes_origin_main_wird_geprueft
 01:18:14 8312 < tests/test_verteiler.py::test_altes_origin_main_wird_geprueft
 01:18:14 8312 > tests/test_verteiler.py::test_aussetzer_nach_fertig_verliert_ergebnis_nicht
+01:18:22 8312 < tests/test_verteiler.py::test_aussetzer_nach_fertig_verliert_ergebnis_nicht
+01:18:23 8312 > tests/test_verteiler.py::test_verlorene_einreich_antwort_erzeugt_keinen_zweiten_auftrag[True]
