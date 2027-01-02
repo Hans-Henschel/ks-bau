@@ -56,5 +56,9 @@
   "tests/test_worker_deadcode.py",
   "tests/test_worker_fixdienst.py",
   "tests/test_worker_schlange.py"
+ ],
+ "paar": [
+  "tests/test_verteiler.py::test_ordner_wird_zur_datei_und_umgekehrt[abbruch-ordner_datei]",
+  "tests/test_verteiler.py::test_kontra_wiederholung_nach_abgeholtem_lauf_startet_neu"
  ]
 }

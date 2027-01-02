@@ -13,7 +13,7 @@ concurrency:
   group: diag-6512-${{ github.run_id }}
 jobs:
   diag:
-    name: diag ${{ matrix.f.fall }} ${{ matrix.f.nr }}
+    name: diag ${{ matrix.f.fall }} ${{ matrix.f.fix || 'aus' }} ${{ matrix.f.nr }}
     runs-on: windows-latest
     timeout-minutes: 25
     permissions:
@@ -116,7 +116,7 @@ jobs:
       - name: Ablage aus dem Arbeitsbaum, Waechter losgeloest starten
         shell: powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ". '{0}'"
         env:
-          ZWEIG: diag/6512-log-${{ github.run_id }}-${{ matrix.f.fall }}-${{ matrix.f.nr }}
+          ZWEIG: diag/6512-log-${{ github.run_id }}-${{ matrix.f.fall }}-${{ matrix.f.fix || 'aus' }}-${{ matrix.f.nr }}
         run: |
           $ziel = 'D:\diag6512'
           New-Item -ItemType Directory -Force $ziel | Out-Null
@@ -134,9 +134,16 @@ jobs:
         shell: bash
         env:
           FALL: ${{ matrix.f.fall }}
+          FIX: ${{ matrix.f.fix || 'aus' }}
         run: |
           set -uo pipefail
           n=$(nproc)
+          if [ "$FALL" = paar ]; then n=1; fi
+          # An/Aus-Beweis: Attrappe laden, bevor ein Test `atomar` ersetzen kann.
+          if [ "$FIX" = an ]; then
+            sed -i "s|^    monkeypatch.setenv('KS_VERTEILER_ATTRAPPE_DIR', str(tmp_path / 'liste'))|&\n    v._liste()|" tests/test_verteiler.py
+            git diff --stat; git diff | grep '^[+-]'
+          fi
           "$KS_PY" -c "import json,os;print('\n'.join(json.load(open('D:/diag6512/listen.json'))[os.environ['FALL']]))" | tr -d '\r' > "$RUNNER_TEMP/auswahl.txt"
           echo "Fall $FALL, -n $n, $(wc -l < "$RUNNER_TEMP/auswahl.txt") Eintraege"
           PYTHONPATH='D:\diag6512' "$KS_PY" -X utf8 -m pytest "@$RUNNER_TEMP/auswahl.txt" -p diag_spur -p no:cacheprovider -n "$n" --dist=worksteal \
