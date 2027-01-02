@@ -32,3 +32,4 @@
 01:19:32 8896 > tests/test_verteiler.py::test_unlesbare_datei_gilt_nicht_als_geloescht[nicht_datei]
 01:19:40 8896 < tests/test_verteiler.py::test_unlesbare_datei_gilt_nicht_als_geloescht[nicht_datei]
 01:19:40 8896 > tests/test_verteiler.py::test_unlesbare_datei_gilt_nicht_als_geloescht[lesen]
+01:19:48 8896 < tests/test_verteiler.py::test_unlesbare_datei_gilt_nicht_als_geloescht[lesen]
