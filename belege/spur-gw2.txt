@@ -92,3 +92,4 @@
 01:02:08 6104 > tests/test_verteiler.py::test_zwei_gleichzeitige_packvorgaenge
 01:02:12 6104 < tests/test_verteiler.py::test_zwei_gleichzeitige_packvorgaenge
 01:02:12 6104 > tests/test_verteiler.py::test_packen_frischt_den_echten_index_nicht_auf[True]
+01:02:14 6104 < tests/test_verteiler.py::test_packen_frischt_den_echten_index_nicht_auf[True]
