@@ -49,6 +49,11 @@ Jeder Fehler und ein fehlendes/leeres CommandLine -> deny. Ohne den
 Schalter bleibt das Verhalten unveraendert. Grund (E1a, agy 1.5.23): der Pruefer-Lauf traegt
 `command(*)`, der Schutz liegt allein hier.
 
+Treue-Modus (Ticket #6477 E1): ist `KS_AGY_TREUE_PAPIERE` in der Umgebung vorhanden (auch
+leer), gilt zuerst und allein er: nur `read_file`/`view_file` auf genau die dort als
+JSON-Liste absoluter Pfade genannten Dateien. Jedes andere und jedes unbekannte Werkzeug,
+jeder fehlende Pfad, eine leere oder kaputte Liste und jeder Fehler -> deny.
+
 Zeitgrenze: 45 s in .agents/hooks.json (Quelle: laengster gemessener Rechner-Haenger 28,0 s
 unter 311.667 Haken-Aufrufen, 28.12. bis 02.01., #6530, dazu Reserve; Konsequenz: in einem
 Haenger Wartezeit statt Ausfall; bei Ueberschreitung laesst agy den Aufruf durch, dann gelten
@@ -310,6 +315,32 @@ def _pruefe_lesen(werkzeug, args, base):
                 % (werkzeug, type(exc).__name__, exc))
 
 
+TREUE_ENV = "KS_AGY_TREUE_PAPIERE"
+
+
+def _pruefe_treue(werkzeug, args, base):
+    """Treue-Modus: nur Lesen der genannten Papiere; jeder Fehler ist deny."""
+    try:
+        if werkzeug not in LESE_WERKZEUGE:
+            raise ValueError("Werkzeug '%s' nicht erlaubt" % werkzeug)
+        papiere = json.loads(os.environ[TREUE_ENV])
+        if not (isinstance(papiere, list) and papiere
+                and all(isinstance(p, str) and os.path.isabs(p) for p in papiere)):
+            raise ValueError("Papierliste leer oder nicht aus absoluten Pfaden")
+        # normcase: unter Windows ohne Gross-/Kleinschreibung.
+        erlaubt = {os.path.normcase(os.path.realpath(p)) for p in papiere}
+        ziele = [args[feld] for feld in PFAD_FELDER if feld in args]
+        if not ziele:
+            raise ValueError("kein Pfad-Feld")
+        for ziel in ziele:
+            if not (isinstance(ziel, str) and ziel.strip()) or os.path.normcase(
+                    os.path.realpath(os.path.join(base, ziel))) not in erlaubt:
+                raise ValueError("Pfad %r ist keines der Papiere" % (ziel,))
+        return None
+    except Exception as exc:  # noqa: BLE001 - Treue-Modus fail-closed
+        return "Treue-Modus (%s): %s: %s - blockiert." % (TREUE_ENV, type(exc).__name__, exc)
+
+
 def pruefe(payload):
     """Grund (str) fuer ein deny, sonst None."""
     aufruf = payload.get("toolCall")
@@ -320,6 +351,8 @@ def pruefe(payload):
     if not isinstance(args, dict):
         args = {}  # Systemgrenze: die Werkzeug-Zweige unten behandeln das fehlende Feld je Kanal
     base = _basis(payload)
+    if TREUE_ENV in os.environ:
+        return _pruefe_treue(werkzeug, args, base)
     if werkzeug == SHELL_WERKZEUG and os.environ.get(PRUEFER_ENV):
         return _pruefe_shell_pruefer(args, base)
     if werkzeug == SHELL_WERKZEUG:

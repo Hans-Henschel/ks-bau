@@ -288,6 +288,9 @@ def _erlaubte_lese_clis(pruef_art, cli_filter=None, wahl=False):
     verhalten = pruef_verhalten(pruef_art)
     if verhalten["begrenztes_lesen"]:
         if wahl:
+            # #6477: agy ist nur fuer die zwei Papiere gemessen.
+            if verhalten["lese_menge"] == "papiere_und_stand":
+                return tuple(c for c in TREUE_CLIS if c != "agy")
             return TREUE_CLIS
         return ("opencode", "pi") if verhalten["lese_menge"] == "papiere_und_stand" else TREUE_CLIS
     if cli_filter is treue_faehig:
@@ -297,6 +300,9 @@ def _erlaubte_lese_clis(pruef_art, cli_filter=None, wahl=False):
 
 def _lese_cli_grund(cli, pruef_art, wahl=False):
     verhalten = pruef_verhalten(pruef_art)
+    if verhalten["lese_menge"] == "papiere_und_stand" and cli == "agy":
+        return ("%s erlaubt agy nicht: der enge Waechter-Modus ist nur fuer die zwei "
+                "Papiere gemessen, nicht fuer einen ganzen Ordner" % pruef_art)
     if verhalten["lese_menge"] == "papiere_und_stand" and not (wahl and cli not in TREUE_CLIS):
         return "go_nachpruefung erlaubt nur opencode/pi, nicht %s" % cli
     return "Programm %s nicht zugelassen: kein Treue-Leseprofil" % cli
@@ -3507,7 +3513,8 @@ def _judge(res, rohtext_ungekuerzt=False):
     # bei Kuerzung reist die volle, bereits geheimnisgepruefte Antwort mit.
     if raw_trunc:
         finding["raw_output_voll"] = res["raw_output"]
-    for feld in ("lese_nachweis", "lese_kontrollantwort", "lese_grenze_warnung"):
+    for feld in ("lese_nachweis", "lese_kontrollantwort", "lese_grenze_warnung",
+                 "waechter_wiederholt"):
         if feld in res:
             finding[feld] = res[feld]
     # 80-t1365: auch vor dem fruehen Adapterfehler-Pfad Blockaden lesen.
@@ -4003,6 +4010,11 @@ def _ist_ersetzbar(finding):
     verhindert. Ein ECHTES leeres Konto (a) traegt KEIN "include access" und faellt
     darum nie in die (b)-Erkennung; die Reihenfolge kostet die Konto-Achse nichts.
     """
+    # #6477 E5: Waechter-Ausfall auch in der Wiederholung -> naechster Pruefer, ohne
+    # Konto-Sperre. Nur mit der Marke aus `_lauf` (also nur bei `treue`).
+    grund_w = str(finding.get("abbruch_grund") or "")
+    if finding.get("waechter_wiederholt") and grund_w.startswith("agy_waechter_"):
+        return True, "modell", "Waechter-Ausfall auch in der Wiederholung (%s)" % grund_w
     ja_b, grund_b = ist_modell_zugang_fehlt(finding)
     if ja_b:
         return True, "modell", grund_b
@@ -5894,11 +5906,27 @@ def cmd_check(args, register=None):
             if mit_rueckverfolgung:
                 # E23 T5: Keyword nur mit Schalter; ohne Schalter der Aufruf wie vor T5.
                 blind_kw["mit_rueckverfolgung"] = True
-            return run_adapter(cli, model, lauf_prompt, args.timeout, effort,
-                               vorlage_fassung=getattr(args, "vorlage_fassung", None),
-                               popen_fn=register.popen_fn_fuer(schluessel),
-                               pid_melder=register.pid_melder_fuer(schluessel),
-                               **kennung, **blind_kw)
+            def starten():
+                return run_adapter(cli, model, lauf_prompt, args.timeout, effort,
+                                   vorlage_fassung=getattr(args, "vorlage_fassung", None),
+                                   popen_fn=register.popen_fn_fuer(schluessel),
+                                   pid_melder=register.pid_melder_fuer(schluessel),
+                                   **kennung, **blind_kw)
+
+            result = starten()
+            grund = str(result.get("abbruch_grund") or "") if isinstance(result, dict) else ""
+            if (getattr(args, "pruef_art", None) == "treue"
+                    and grund.startswith("agy_waechter_")):
+                # #6477 E5: genau eine Wiederholung mit demselben Pruefer.
+                sys.stderr.write("[gegencheck] WAECHTER-AUSFALL %s/%s (%s): Urteil zaehlt "
+                                 "nicht, der Pruefer laeuft genau einmal erneut.\n"
+                                 % (cli, model, grund))
+                register.austragen(schluessel)
+                _papier_fassungen_pruefen(papier_fassungen)
+                result = starten()
+                if isinstance(result, dict):
+                    result["waechter_wiederholt"] = True
+            return result
         finally:
             register.austragen(schluessel)
 
