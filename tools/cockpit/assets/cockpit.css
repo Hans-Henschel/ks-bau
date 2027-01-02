@@ -376,7 +376,7 @@ html.js #store{display:none}
 /* W9 C / Runde 2: Tafel wie Entwurf Bereich 2 s12 ueber die ganze
    Sechsspalten-Zeile. Zwei innere Spalten bleiben; 55 % Wofuer darf nicht
    an der halben Kachelbreite scheitern. Keine neue Datenbegrenzung. */
-.grid>.ks-widget:has(.teil[data-id="ht_tafel"]){grid-column:span 6}
+.grid>.ks-widget:has(.teil[data-id="ht_tafel"],.teil[data-id="rb_bot"]){grid-column:span 6}
 /* W9 C: breite Tabellen ab span 4; schmale Kacheln sind Karten. */
 .grid>.ks-widget:has(.teil[data-id="wv_tab"],.teil[data-id="mo_matrix"],.teil[data-id="gl_tab"],.teil[data-id="sy_dienste"],.teil[data-id="le_dienste"],.teil[data-id="sy_top5"],.teil[data-id="sy_kenn"]){grid-column:span 4}
 /* Auch ein ausgeblendeter Karten-Tabellenkopf darf G1s >=6-Spalten-
@@ -537,7 +537,7 @@ body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12)>.grid>.ks-kpi-reihe{gri
 body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12)>.grid>.ks-kpi-reihe>.ks-widget{margin:0!important;grid-column:auto!important}
 body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12) .ks-widget .widget-content,body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12) .ks-widget .panel{height:100%;width:100%}
 body :is(#g2,#g3,#g4,#g5,#g6,#g7,#g8,#g9,#g10,#g11,#g12) .ks-widget .widget-content{display:flex}
-body #g2>.grid>.ks-widget:has(#p-ht_tafel),body #g3>.grid>.ks-widget:has(#p-ro_meld),body #g3>.grid>.ks-widget:has(#p-ro_alle),body #g4>.grid>.ks-widget:has(#p-mo_kenn),body #g4>.grid>.ks-widget:has(#p-mo_hinweis),body #g5>.grid>.ks-widget:has(#p-gl_tab){grid-column:span 12!important}
+body #g2>.grid>.ks-widget:has(#p-ht_tafel),body #g2>.grid>.ks-widget:has(#p-rb_bot),body #g3>.grid>.ks-widget:has(#p-ro_meld),body #g3>.grid>.ks-widget:has(#p-ro_alle),body #g4>.grid>.ks-widget:has(#p-mo_kenn),body #g4>.grid>.ks-widget:has(#p-mo_hinweis),body #g5>.grid>.ks-widget:has(#p-gl_tab){grid-column:span 12!important}
 body #g3>.grid>.ks-widget:has(#p-ro_tab),body #g4>.grid>.ks-widget:has(#p-mo_matrix){grid-column:span 8!important}
 body #g3>.grid>.ks-widget:has(#p-ro_herz),body #g3>.grid>.ks-widget:has(#p-ro_nachholen),body #g5>.grid>.ks-widget:has(#p-gl_aus){grid-column:span 6!important}
 body #g3>.grid>.ks-widget:has(#p-ro_faelle),body #g4>.grid>.ks-widget:has(#p-mo_kz){grid-column:span 4!important}
@@ -820,6 +820,17 @@ body :is(#g7,#dgrid) :is([data-id="ke_woche"],[data-id="ke_modelle"]) .ks-lf-wer
 .mdl-e11 .mdl-original,.mdl-e11 .mdl-kommentar{margin:8px 0}
 .mdl-e11 summary{cursor:pointer}
 .mdl-vorschau{display:inline-block;max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;vertical-align:bottom}
+/* SYS-REVIEWBOT-01 B6 E2: Teil-Köpfe und Liste der Kachel `rb_bot`. */
+.rb-koepfe{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:8px 16px;margin-bottom:8px}
+.rb-kopf{display:flex;flex-direction:column;gap:2px;font-size:12.5px}
+.rb-zahlen{display:flex;flex-wrap:wrap;gap:6px 16px;margin:6px 0;font-size:12.5px}
+.rb-liste{list-style:none;margin:6px 0 4px;padding:0}
+.rb-zeile{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 6px;padding:4px 0;border-bottom:1px solid var(--line-soft);font-size:12.5px}
+.rb-zeile:last-child{border-bottom:0}
+.rb-titel{flex:0 1 auto;min-width:0;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rb-trenner{color:var(--muted)}
+.rb-meta{flex:0 1 auto;min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+@media(min-width:701px){.dl-spalten.dl-e7-rb,.detail-liste.dl-e7-rb[data-ansicht] .dl-eintrag>summary{grid-template-columns:125px 76px minmax(180px,1fr) 230px}}
 /* E22: Bereich 1 nach dem abgenommenen Entwurf; Basis-Balken bleiben gleich. */
 #g1>summary .kz b{color:var(--text)}
 #g1>.grid{align-items:stretch}

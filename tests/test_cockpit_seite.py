@@ -61,7 +61,9 @@ HTTP_ZEIT = BUDGET
 NACH_ENTWURF = ("ro_herz", "te_mut", "ro_alle", "ro_nachholen", "mo_hinweis",
                 "ke_woche", "ke_modelle", "ke_nein", "ke_merge", "ke_runden",
                 # W13 E5j: neue W13-Kacheln existieren nicht im W1-Entwurf.
-                "rk_zahlt", "rk_voll", "rk_bringt")
+                "rk_zahlt", "rk_voll", "rk_bringt",
+                # SYS-REVIEWBOT-01 B6: Kachel Review-Bot nach dem W1-Entwurf.
+                "rb_bot")
 # Hans' Entwurf Bereich 1 vom 2026-12-17 ersetzt für diese Kacheln den W1-Entwurf.
 NEU_ENTWORFEN_E22 = frozenset({
     "w_kpi", "h_kpi", "wv_kpi", "hp_kpi", "w_tab", "hg_tab",
@@ -70,7 +72,7 @@ NEU_ENTWORFEN_E22 = frozenset({
 # W10: alte Kachel-IDs (to_*, lf2/lf4/lf5) durch ke_* ersetzt; Abmeldung im Commit-Trailer.
 IDS = (
     "w_kpi h_kpi wv_kpi hp_kpi w_tab hg_tab hz_halt hz_alter hz_prot wv_tab wv_art",
-    "ht_tafel", "ro_tab ro_faelle ro_meld ro_herz ro_alle ro_nachholen", "mo_kenn mo_matrix mo_prog mo_konto mo_kz mo_hinweis",
+    "ht_tafel rb_bot", "ro_tab ro_faelle ro_meld ro_herz ro_alle ro_nachholen", "mo_kenn mo_matrix mo_prog mo_konto mo_kz mo_hinweis",
     # W13 E5b: drei neue Kacheln vor der unveraenderten alten Reihe.
     "gl_tab gl_zahlen gl_aus", "te_quar te_ci te_mut", "rk_zahlt rk_voll rk_bringt ke_woche ke_modelle ke_nein ke_merge ke_runden",
     "sy_tacho sy_top5 sy_kenn sy_dienste", "ho_kenn ho_tab ho_ev sk_tab",
@@ -2480,6 +2482,7 @@ ERWARTETE_FELDER = {
     "wv_tab": "id review tage_ueber ausloeser quelle datei zeile daten.gesamt daten.parks_nach_quelle daten.quellen_gelesen",
     "wv_art": "daten.nach_quelle.bauplan daten.nach_quelle.ticket daten.nach_quelle.register daten.messweg_fehlt daten.nach_art daten.gesamt",
     "ht_tafel": "",
+    "rb_bot": "",
     "ro_tab": "routine status letzter_lauf eingeschraenkt art exit",
     "ro_faelle": "daten.faelle routine",
     "ro_meld": "daten.gesamt_ampel daten.handlungsbedarf daten.ausgeblieben daten.nachgeholt daten.verspaetet_offen daten.laeuft daten.faelle",
@@ -2943,7 +2946,7 @@ def test_z5_python_ohne_system_schreibaufrufe():
         r"\bgh[\s\"',]+api[^\n]*(?:-X|--method)[\s\"',]+(?:POST|PUT|PATCH|DELETE)\b",
         r"(?:urlopen|Request|requests\.(?:post|put|patch|delete))\([^\n]*(?:data\s*=|method\s*=\s*['\"](?:POST|PUT|PATCH|DELETE))",
     )
-    for name in ("cockpit_erzeuger.py", "cockpit_quellen.py", "cockpit_leitstand.py"):
+    for name in ("cockpit_erzeuger.py", "cockpit_quellen.py", "cockpit_leitstand.py", "cockpit_review_bot.py"):
         text = (ROOT / "scripts" / name).read_text(encoding="utf-8")
         for pattern in muster:
             assert not re.search(pattern, text, re.I), (name, pattern)
@@ -3442,7 +3445,7 @@ def test_e5c_lf1_hinweis(e5b_seite):
     assert 'Langfuse-Preis, Claude-Cache zu 5 Minuten gerechnet' in dom.select_one('#p-lf1').get_text()
     from tools.cockpit.pruefen_e15 import TEILZAHL as pruefer_teile, HINWEISFENSTER
     # W13 E6: acht Fenster sind Seiten, es bleiben lf0, lf1 und lf3.
-    assert pruefer_teile == TEILZAHL == 60 and HINWEISFENSTER == 3
+    assert pruefer_teile == TEILZAHL == 61 and HINWEISFENSTER == 3
     ausnahmen = json.loads((VORLAGE / 'vergleich_ausnahmen.json').read_text(encoding='utf-8'))
     assert set(RK_IDS) | {'ke_woche', 'ke_modelle', 'lf0'} <= {a['kachel'] for a in ausnahmen}
 
@@ -7003,7 +7006,7 @@ def test_echter_erststart_ohne_alle_json_dateien(tmp_path):
         # W9-A/V7: ht_tafel kommt als echte Quelle zu den bisherigen 45 hinzu;
         # keine geringere Pruefung, weiterhin alle Daten-Panels im DOM zaehlen.
         # E19: mo_hinweis ist Daten-Kachel, die drei Hinweise bleiben (#4052 W9-G).
-        assert hinweise == 2 and TEILZAHL - hinweise == 58
+        assert hinweise == 2 and TEILZAHL - hinweise == 59
         content = http(url + "/api/pages/uebersicht/content/")
         assert len(Seite(content).teile) == TEILZAHL, content
         assert 'data-sammler=' not in content
