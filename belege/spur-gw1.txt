@@ -778,3 +778,5 @@
 01:20:56 7068 > tests/test_verteiler.py::test_beendeter_auftrag_blockiert_keinen_neuen[fertig]
 01:21:01 7068 < tests/test_verteiler.py::test_beendeter_auftrag_blockiert_keinen_neuen[fertig]
 01:21:01 7068 > tests/test_verteiler.py::test_beendeter_auftrag_blockiert_keinen_neuen[abgebrochen]
+01:21:06 7068 < tests/test_verteiler.py::test_beendeter_auftrag_blockiert_keinen_neuen[abgebrochen]
+01:21:07 7068 > tests/test_verteiler.py::test_statusfehler_nach_dem_schieben_beendet_den_lauf[status]
