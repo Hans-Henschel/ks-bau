@@ -248,3 +248,5 @@
 01:24:08 8504 > tests/test_verteiler.py::test_vorhandene_ignorierte_datei_ist_kein_konflikt
 01:24:16 8504 < tests/test_verteiler.py::test_vorhandene_ignorierte_datei_ist_kein_konflikt
 01:24:16 8504 > tests/test_verteiler.py::test_halbes_uebernehmen_mit_loeschung[False]
+01:24:26 8504 < tests/test_verteiler.py::test_halbes_uebernehmen_mit_loeschung[False]
+01:24:26 8504 > tests/test_verteiler.py::test_halbes_uebernehmen_mit_loeschung[True]
