@@ -76,3 +76,7 @@
 00:49:39 6720 > tests/test_verteiler.py::test_ordner_am_loeschziel_ist_konflikt[False]
 00:49:46 6720 < tests/test_verteiler.py::test_ordner_am_loeschziel_ist_konflikt[False]
 00:49:46 6720 > tests/test_verteiler.py::test_ordner_am_loeschziel_ist_konflikt[True]
+00:49:55 6720 < tests/test_verteiler.py::test_ordner_am_loeschziel_ist_konflikt[True]
+00:49:55 6720 > tests/test_verteiler.py::test_repo_neben_der_ablage_wird_erkannt
+00:50:03 6720 < tests/test_verteiler.py::test_repo_neben_der_ablage_wird_erkannt
+00:50:03 6720 > tests/test_verteiler.py::test_unlesbare_datei_gilt_nicht_als_geloescht[nicht_datei]
