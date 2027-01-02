@@ -122,7 +122,7 @@ EINLASS_ROUTINE = re.compile(
 TEXT_MODELL_FEHLT = (
     "[KS-HELFERSTART-DISZIPLIN] Hinweis zum Helfer-Start: Parameter 'model' fehlt beim "
     "Helfer-Aufruf (sonst erbt der Helfer unbemerkt das große Router-Modell; Kern, Abschnitt Arbeitsmodus). "
-    "Bitte Modell setzen oder die Aufgabe über scripts/cli_adapter.py laufen lassen.")
+    "Bitte Modell setzen oder die Aufgabe über scripts/cli_adapter.py run --lauf-rolle <Rolle> laufen lassen.")
 TEXT_ZEILE_FEHLT = ("[KS-HELFERSTART-DISZIPLIN] Hinweis zum Helfer-Start: "
                     "Begründungszeile fehlt im Auftrag.")
 TEXT_AUFTRAG_FEHLT = (
