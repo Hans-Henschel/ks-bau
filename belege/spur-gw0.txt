@@ -624,3 +624,5 @@
 02:33:27 4328 > tests/test_verteiler.py::test_paket_enthaelt_nur_geaenderte_dateien[crlf]
 02:33:33 4328 < tests/test_verteiler.py::test_paket_enthaelt_nur_geaenderte_dateien[crlf]
 02:33:33 4328 > tests/test_verteiler.py::test_paket_enthaelt_nur_geaenderte_dateien[waehrend_packen]
+02:33:36 4328 < tests/test_verteiler.py::test_paket_enthaelt_nur_geaenderte_dateien[waehrend_packen]
+02:33:36 4328 > tests/test_verteiler.py::test_halbes_uebernehmen_wird_wiedergefunden[nutzdatei]
