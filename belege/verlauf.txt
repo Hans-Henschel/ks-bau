@@ -29,3 +29,16 @@
    weg (4380, 808, 'WmiPrvSE.exe', 'running', 15, 0, 7)
    weg (3796, 952, 'svchost.exe', 'running', 8, 0, 1)
 00:48:29 cpu=99.7 frei_mb=12980 swap%=0.0 n=178 runner={'Runner.Worker.exe': (1032, 'running', 4), 'Runner.Listener.exe': (4560, 'running', 1)}
+00:48:45 cpu=98.6 frei_mb=13013 swap%=0.0 n=163 runner={'Runner.Worker.exe': (1032, 'running', 4), 'Runner.Listener.exe': (4560, 'running', 1)}
+   weg (6992, 4044, 'DefenderSessionHelper.exe', 'running', 6, 0, 1)
+   weg (1628, 8344, 'python.exe', 'running', 4, 0, 3)
+   weg (4192, 1628, 'python.exe', 'running', 14, 0, 3)
+   weg (4044, 952, 'MsMpEng.exe', 'running', 87, 11, 17)
+   weg (7068, 4192, 'python.exe', 'running', 4, 0, 3)
+   weg (4020, 2908, 'python.exe', 'running', 14, 0, 3)
+   weg (8800, 6428, 'python.exe', 'running', 31, 0, 5)
+   weg (1340, 7068, 'python.exe', 'running', 30, 0, 5)
+   weg (2908, 1584, 'python.exe', 'running', 4, 0, 3)
+   weg (3820, 952, 'MpDefenderCoreService.exe', 'running', 33, 1, 13)
+   weg (5152, 3820, 'DefenderAiPlatformHost.exe', 'running', 7, 0, 2)
+   weg (6428, 4020, 'python.exe', 'running', 4, 0, 3)
