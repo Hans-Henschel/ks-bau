@@ -8,6 +8,7 @@ Ausgabe-Test startet ein eigenes kleines Programm.
 """
 import json
 import os
+import signal
 import sys
 import tempfile
 from pathlib import Path
@@ -28,7 +29,7 @@ LINK = uf.link.AUTOSTART_NAME
 
 @pytest.fixture
 def umgebung(welt, monkeypatch):
-    for name in ("KS_TICKET_WORKTREES", "KS_FREMD_ABLAGE"):
+    for name in ("KS_TICKET_WORKTREES", "KS_FREMD_ABLAGE", "KS_RUNNER_SPERRPFAD"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("LF_BASIC", "gesetzt")
     temp = welt.ort / "temp"
@@ -122,7 +123,8 @@ class Rechner:
         # Der Schalter haengt nicht am Ort der Grundkopie: ohne Vorgabe steht er immer auf "neu".
         self.schalter = {}              # Projekt -> Wort in Schritt 1
         self.schalter_danach = {}       # Projekt -> Wort von `pruefen`
-        self.strg_c = set()             # Skript, waehrend dessen Strg+C kam (es endet mit Exit 0)
+        self.strg_c = set()             # Skript oder Projekt, waehrend dessen Strg+C kam (zweimal)
+        self.ausgaben = {}              # Projekt -> Zeilen von `umbenennen`
         self.chats = {}                 # Orca-Kennung -> Eintrag aus `orca agent list`
 
     def cwd(self):
@@ -170,10 +172,13 @@ class Rechner:
         if name == "herzschlag_umstellen":          # die Schleife startet auch ohne Bestaetigung
             self.aussen.prozesse_da.append((HERZ_PID, 1, 'python.exe "%s" schleife'
                                             % skript.with_name("herzschlag_dauer.py")))
-        if name in self.strg_c:
-            raise KeyboardInterrupt(0)
+        if name in self.strg_c or projekt in self.strg_c:
+            signal.raise_signal(signal.SIGINT)
+            signal.raise_signal(signal.SIGINT)
+        text = "\n".join(self.ausgaben.get(projekt, [])) if args[:1] == ["umbenennen"] else ""
+        merke(text)
         if any(name == s and (w is None or w in args) for s, w in self.rot):
-            return 1, ""
+            return 1, text
         if name == "ks_struktur_migration" and args[0] == "umbenennen":
             alt, neu = orte(self.welt)[projekt]
             quelle, ziel = (alt, neu) if args[args.index("--nach") + 1] == "neu" else (neu, alt)
@@ -187,7 +192,7 @@ class Rechner:
             self.aussen.link_aktiv = True           # `einrichten` schaltet ein
         if name == "herzschlag_dauer":
             self.sperre = args[-1] == "an"
-        return 0, ""
+        return 0, text
 
     def gelaufen(self, name):
         return [(s, a) for s, a in self.kinder if s.stem == name]
@@ -302,6 +307,74 @@ def test_hindernisse_stehen_je_ticket_in_einer_zeile(umgebung, monkeypatch, caps
     monkeypatch.setattr(uf.sm, "messe_umzug", lambda naht, *a: (naht.orca("agent", "list") and [], [], {}))
     echt.messe(None, [], gesagt.append)
     assert echt.sitzungen()["s1"]["state"] == "working" and len(gesagt) == 1
+
+
+@pytest.mark.timeout(60)                        # haengt `kind`, endet der Lauf rot statt nie
+def test_gescheitertes_umbenennen_zeigt_grund_und_notfall_befehl(umgebung, monkeypatch, capsys):
+    """Gefangener Fehler: nach einem Abbruch mitten im Umbenennen fehlen am Schirm der Grund und der
+    Reparatur-Befehl, ohne den Weiter und Zurueck nicht starten."""
+    lege_an(umgebung)
+    r = Rechner(umgebung)
+    sm = uf.sm
+    notfall = 'git -C "%s" worktree repair baum' % orte(umgebung)["kalter-stern"][1]
+    weiter = sm.befehl_umbenennen("kalter-stern", "neu") + sm.befehl_bestaetigt(["weg.log"])
+    r.ausgaben = {"kalter-stern": [
+        "FEHLER kalter-stern beim Schritt verweise: Inventar weicht ab | gewollt: " + weiter,
+        "Notfall: " + notfall, *("danach-%d" % i for i in range(8))]}
+    r.rot = {("ks_struktur_migration", "kalter-stern")}
+    r.strg_c = {"kalter-stern"}                 # der Befehl scheitert trotzdem sichtbar
+
+    def nach_der_fehleranzeige():
+        aus = capsys.readouterr().out
+        anzeige, halt = aus.rsplit("umzug_fenster.log", 1)
+        return anzeige, halt
+
+    assert uf.main([], naht=r) == 1
+    anzeige, halt = nach_der_fehleranzeige()
+    assert "FEHLER kalter-stern beim Schritt" in anzeige
+    eigener = halt.index("ks_umzug_fenster.py")
+    assert halt.index(notfall) < eigener
+    skript = str(Path(r.skripte) / "ks_struktur_migration.py")
+    voll = weiter.replace(sm.AUFRUF, 'python "%s"' % skript)
+    assert halt.index(voll) < eigener
+
+    # Ist der Schritt "verweise" laut Journal fertig, ist nichts zu reparieren.
+    r.strg_c, r.antworten = set(), ["ja"]
+    f = uf.Fenster(r, False)
+    f.lauf(["x", "ks_struktur_migration.py", "umbenennen", "--projekt", "kalter-stern"])
+    capsys.readouterr()
+    f.halt_melden("x")
+    assert notfall in capsys.readouterr().out
+    with monkeypatch.context() as m:
+        m.setattr(sm, "lies_journal", lambda projekt: {"nach": "neu", "schritte": {"verweise": sm.FERTIG["neu"]}})
+        f.halt_melden("x")
+    assert notfall not in capsys.readouterr().out
+
+    # Gelungener Umzug, danach scheitert der Herzschlag: der naechste Start nennt in Schritt 10 noch, was offen ist.
+    sperr = "Aussen-Handgriff: Rechner-Variable KS_RUNNER_SPERRPFAD pruefen"
+    r.ausgaben = {"kalter-stern": [sperr, "Hinweis: Orca fuehrt den Eintrag EINTRAG-X nicht mehr; verloren: Nummer 77"]}
+    r.rot = {("herzschlag_umstellen", None)}
+    monkeypatch.setenv("KS_RUNNER_SPERRPFAD", "gesetzt")
+    assert uf.main([], naht=r) == 1
+    r.rot, r.antworten = set(), ["ja"]
+    capsys.readouterr()
+    assert uf.main([], naht=r) == 0
+    schluss = capsys.readouterr().out.split("Schritt 10", 1)[1]
+    assert all(w in schluss for w in ("EINTRAG-X", "77", "KS_RUNNER_SPERRPFAD", "umzug_fenster.log", "#4611"))
+
+    # Ohne die Variable auf diesem Rechner wird der Sperrpfad nicht genannt.
+    monkeypatch.delenv("KS_RUNNER_SPERRPFAD")
+    r.antworten = ["ja"]
+    assert uf.main(["--zurueck"], naht=r) == 0
+    assert "KS_RUNNER_SPERRPFAD" not in capsys.readouterr().out
+
+    # Das Kindprogramm puffert nicht: seine Zeilen stehen in der Reihenfolge, in der sie entstanden.
+    programm = umgebung.ort / "reihenfolge.py"
+    programm.write_text("import sys\nprint('eins')\nprint('zwei', file=sys.stderr)\nprint('drei')\n",
+                        encoding="utf-8")
+    monkeypatch.delenv("PYTHONUNBUFFERED", raising=False)
+    _, text = uf.Naht.kind(r, [sys.executable, str(programm)], lambda t: None, lambda t: None)
+    assert text.split() == ["eins", "zwei", "drei"]
 
 
 @pytest.mark.parametrize("antwort", ["nein", "", "j"])
@@ -557,16 +630,18 @@ def test_befehlsausgabe_steht_im_protokoll_und_nur_bei_fehlern_am_schirm(umgebun
     assert not any(z in aus for z in stumm)
     assert all(z in Path(f.protokoll.pfad).read_text(encoding="utf-8") for z in stumm)
 
-    # Strg+C: der Befehl laeuft zu Ende, der Abbruch nennt seinen Exit.
-    echt, einmal = uf.subprocess.Popen.wait, [True]
+    # Strg+C, auch mehrfach: der Befehl laeuft zu Ende, seine Fehleranzeige kommt, erst dann der Abbruch.
+    echt, offen = uf.subprocess.Popen.wait, [True, True]
 
     def wait(p, timeout=None):
-        if einmal:
-            einmal.pop()
-            raise KeyboardInterrupt
+        if offen:
+            offen.pop()
+            signal.raise_signal(signal.SIGINT)
         return echt(p, timeout)
 
     monkeypatch.setattr(uf.subprocess.Popen, "wait", wait)
-    with pytest.raises(KeyboardInterrupt) as ende:
-        f.n.kind([sys.executable, str(programm), "0"], lambda text: None, lambda text: None)
-    assert ende.value.args == (0,)
+    vorher = signal.getsignal(signal.SIGINT)
+    with pytest.raises(KeyboardInterrupt):
+        f.lauf([sys.executable, str(programm), "1"])
+    assert f.rc == 1 and not offen and signal.getsignal(signal.SIGINT) is vorher
+    assert am_schirm()[1] == alle[-15:]

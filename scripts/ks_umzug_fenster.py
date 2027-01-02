@@ -15,6 +15,7 @@ import datetime
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -58,6 +59,9 @@ _HALTER = re.compile(r"^(?:Prozess haelt |Befehlszeile nennt ).*\bPID (\d+)")
 _PID = re.compile(r"\bPID (\d+)")
 _SITZUNG = re.compile(r"^erreichbare Sitzung (\S+) in ")
 _ELTERN = re.compile(r"^Eltern-Prozess (\d+) steht in ")
+# Der Reparatur-Befehl von `umbenennen`, vor dem Umbenennen angekuendigt oder beim Fehler wiederholt.
+_NOTFALL = re.compile(r"^Notfall(?:-Befehl, falls .*?kaputt bleiben)?: (git .*)$")
+_VERLOREN = re.compile(r"Eintrag (.*) nicht mehr; verloren: (.*)$")
 # Alles, was an den Systemgrenzen scheitern kann.
 FEHLER = sm.MESSFEHLER + hu.FEHLER + (subprocess.SubprocessError, psutil.Error, EOFError)
 
@@ -68,6 +72,8 @@ class Halt(Exception):
 
 class Naht:
     """Alle Zugriffe nach aussen. Tests ersetzen die Methoden."""
+
+    abgebrochen = False         # Strg+C kam waehrend eines Befehls; gesetzt von `Fenster.lauf`
 
     def __init__(self):
         self.skripte, self.aussen = _SKRIPTE, hu.Aussen()
@@ -149,30 +155,28 @@ class Naht:
     def kind(self, argv, sag, merke):
         """(Exit, Ausgabe). Die Ausgabe geht in eine Datei statt auf den Schirm und danach an `merke`; kein
         aufgerufener Befehl liest eine Eingabe. Strg+C beendet das Programm nie (ein halb beendeter Umzug
-        liesse Orca zu): es laeuft zu Ende, erst dann kommt der Abbruch."""
-        env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8:backslashreplace"}
-        abgebrochen = False
+        liesse Orca zu): es setzt nur `abgebrochen`, und das Programm laeuft zu Ende. Ungepuffert, damit
+        Ausgabe und Fehlerkanal in der Reihenfolge stehen, in der sie entstanden."""
+        env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8:backslashreplace",
+               "PYTHONUNBUFFERED": "1"}
         with tempfile.TemporaryFile() as ausgabe:
             # Arbeitsordner ausserhalb beider Projektordner.
             with subprocess.Popen(argv, cwd=tempfile.gettempdir(), env=env, stdin=subprocess.DEVNULL,
                                   stdout=ausgabe, stderr=subprocess.STDOUT, **verborgen_kwargs()) as p:
-                gemeldet = time.monotonic()
+                gemeldet, gewarnt = time.monotonic(), False
                 while p.returncode is None:
                     try:
-                        try:
-                            p.wait(TAKT_S)
-                        except subprocess.TimeoutExpired:
-                            if time.monotonic() - gemeldet >= MELDE_S:
-                                gemeldet = time.monotonic()
-                                sag("  läuft noch ...")
-                    except KeyboardInterrupt:
-                        abgebrochen = True
+                        p.wait(TAKT_S)
+                    except subprocess.TimeoutExpired:
+                        if time.monotonic() - gemeldet >= MELDE_S:
+                            gemeldet = time.monotonic()
+                            sag("  läuft noch ...")
+                    if self.abgebrochen and not gewarnt:
+                        gewarnt = True
                         sag("Bitte warten: dieser Schritt läuft erst zu Ende, dann halte ich an.")
             ausgabe.seek(0)
             text = ausgabe.read().decode("utf-8", errors="replace")
         merke(text)
-        if abgebrochen:
-            raise KeyboardInterrupt(p.returncode)
         return p.returncode, text
 
 
@@ -267,6 +271,9 @@ class Fenster:
         self.vor = None
         self.herz = "unverändert"           # Ergebnis fuer die Schlussmeldung; "an" nur nach Exit 0
         self.codex_offen = None             # Warnung am Ende, wenn Schritt 7 gescheitert ist
+        self.rc = None                      # Exit des letzten Befehls, auch wenn danach Strg+C anhaelt
+        self.notfall = None                 # (Projekt, Reparatur-Befehl) eines gescheiterten `umbenennen`
+        self.abweichung = None              # dessen Befehl mit `--abweichung-bestaetigt`
 
     def sag(self, text):
         self.protokoll.zeile(text)
@@ -303,27 +310,66 @@ class Fenster:
 
     def lauf(self, argv):
         """(Exit, Ausgabe) eines Befehls. Die Ausgabe steht im Protokoll; nur wenn er scheitert, stehen
-        ihre letzten Zeilen (bei `umbenennen` die Gruende) auch auf dem Schirm."""
+        ihre letzten Zeilen (bei `umbenennen` Fehler und Gruende) auch auf dem Schirm. Strg+C setzt
+        solange nur einen Merker; angehalten wird erst nach dieser Auswertung."""
         def merke(text):
             for zeile in text.splitlines():
                 self.protokoll.zeile("    " + zeile)
 
-        rc, text = self.n.kind(argv, self.sag, merke)
-        if rc != 0:
-            self.sag("Ein Befehl ist gescheitert. Das steht dazu:")
+        def strg_c(*_):
+            self.n.abgebrochen = True
+
+        self.rc, self.n.abgebrochen = None, False
+        vorher = signal.signal(signal.SIGINT, strg_c)
+        try:
+            rc, text = self.n.kind(argv, self.sag, merke)
+            self.rc = rc
             zeilen = text.splitlines()
-            letzte = zeilen[-FEHLER_ZEILEN:]
             if "umbenennen" in argv:
-                gruende = [z.partition(": Grund: ")[2] for z in zeilen if ": Grund: " in z]
-                if gruende:
-                    arten, einzeln = _zusammenfassung(gruende, self.n.sitzungen())
-                    letzte = arten + einzeln
-                else:
-                    letzte = [z for z in zeilen if not z.startswith(UMZUG_STUMM)][-UMZUG_ZEILEN:]
-            for zeile in letzte:
-                sm.sag("    " + zeile)          # steht schon im Protokoll
-            self.sag("Alles steht im Protokoll: %s" % self.protokoll.pfad)
+                self.merke_wege(argv, rc, zeilen)
+            if rc != 0:
+                self.zeige_fehler(argv, zeilen)
+        finally:
+            signal.signal(signal.SIGINT, vorher)
+        if self.n.abgebrochen:
+            raise KeyboardInterrupt
         return rc, text
+
+    def zeige_fehler(self, argv, zeilen):
+        self.sag("Ein Befehl ist gescheitert. Das steht dazu:")
+        letzte = zeilen[-FEHLER_ZEILEN:]
+        if "umbenennen" in argv:
+            wichtig = {i for i, z in enumerate(zeilen) if z.startswith(("FEHLER", "ABBRUCH"))}
+            gruende = [z.partition(": Grund: ")[2] for z in zeilen if ": Grund: " in z]
+            if gruende:
+                arten, einzeln = _zusammenfassung(gruende, self.n.sitzungen())
+                letzte = [zeilen[i] for i in sorted(wichtig)] + arten + einzeln
+            else:
+                ende = [i for i, z in enumerate(zeilen) if not z.startswith(UMZUG_STUMM)][-UMZUG_ZEILEN:]
+                letzte = [zeilen[i] for i in sorted(wichtig.union(ende))]
+        for zeile in letzte:
+            sm.sag("    " + zeile)          # steht schon im Protokoll
+        self.sag("Alles steht im Protokoll: %s" % self.protokoll.pfad)
+
+    def merke_wege(self, argv, rc, zeilen):
+        """Was Hans nach einem gescheiterten `umbenennen` vor "Weiter" eingeben muss."""
+        if rc == 0:
+            self.notfall = self.abweichung = None
+            return
+        for zeile in zeilen:
+            treffer = _NOTFALL.match(zeile)
+            if treffer and "--projekt" in argv:
+                self.notfall = (argv[argv.index("--projekt") + 1], treffer[1])
+            if "--abweichung-bestaetigt" in zeile and sm.AUFRUF in zeile:
+                skript = 'python "%s"' % (Path(self.n.skripte) / "ks_struktur_migration.py")
+                self.abweichung = skript + zeile[zeile.index(sm.AUFRUF) + len(sm.AUFRUF):]
+
+    def verweise_fertig(self, projekt):
+        try:
+            journal = sm.lies_journal(projekt)
+            return journal["nach"] == self.nach and journal["schritte"]["verweise"] == sm.FERTIG[self.nach]
+        except Exception:  # noqa: BLE001 - ohne lesbares Journal gilt: nicht fertig
+            return False
 
     def muss(self, argv, was):
         if self.lauf(argv)[0] != 0:
@@ -489,6 +535,8 @@ class Fenster:
             stand = {"aufgabe": "keine" if xml is None else "an" if hu._aktiv(hu._baum(xml)) else "aus",
                      "gesperrt": self.n.gesperrt(), "laeuft": bool(werkzeug.herzschlag_prozesse()[0]),
                      "sammler": bool(self.sammler()), "linkdienst": self.linkdienst()}
+            # Ab hier liest Schritt 10, was `umbenennen` offen gelassen hat, auch ueber einen zweiten Start.
+            stand["protokoll_ab"] = os.path.getsize(self.protokoll.pfad) if os.path.exists(self.protokoll.pfad) else 0
             sm.schreib_json(str(self.vorzustand_datei), stand, "umzug_fenster")
         self.vor = self.vorzustand()
 
@@ -574,20 +622,18 @@ class Fenster:
                   "Die Sperre des Herzschlags ließ sich nicht zurückstellen. Nicht bestätigt.")
         if umstellen:
             self.schalte(hu.AUFGABE, True)
-            rc = None
+            self.rc, bestaetigt = None, False
             try:
-                rc = self.lauf(self.skript("herzschlag_umstellen.py"))[0]
-            except KeyboardInterrupt as exc:        # `kind` nennt den Exit des zu Ende gelaufenen Befehls
-                rc = exc.args[0] if exc.args else None
-                raise
-            finally:
-                if rc == 0:
+                self.lauf(self.skript("herzschlag_umstellen.py"))
+            finally:                                # auch bei Strg+C zaehlt der Exit des Befehls
+                bestaetigt = self.rc == 0
+                if bestaetigt:
                     self.herz = "an"
                 else:
                     self.herzschlag_aus("Der Herzschlag ist nicht bestätigt. Ich schalte ihn wieder aus.")
                     self.herz = ("AUS (Windows-Aufgabe ausgeschaltet, Sperre gesetzt; was die Zeilen darüber dazu "
                                  "sagen, ist überholt)")
-            if rc != 0:
+            if not bestaetigt:
                 raise Halt("Der Herzschlag ist nicht bestätigt.")
             return
         if aufgabe != "keine":
@@ -649,6 +695,7 @@ class Fenster:
         self.herzschlag_an()
         self.dienste()
         self.sag("Schritt 10: Fertig%s. Öffne als Erstes #4611." % (", bis auf Codex" if self.codex_offen else ""))
+        self.handarbeit()
         listen = sorted(self.sicherung.glob("offene_chats_*.txt"))
         if listen:
             self.sag("Welche Chats beim letzten Fund offen waren, steht in: %s (ältere Listen liegen daneben)."
@@ -657,6 +704,30 @@ class Fenster:
         self.vorzustand_datei.rename(self.vorzustand_datei.with_name(
             "umzug_fenster_%s.json" % datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")))
         return 1 if self.codex_offen else 0
+
+    def handarbeit(self):
+        """Was `umbenennen` seit Beginn dieses Umzugs an Handarbeit und Verlusten genannt hat."""
+        try:
+            with open(self.protokoll.pfad, "rb") as fh:
+                fh.seek(self.vor.get("protokoll_ab", 0))
+                zeilen = fh.read().decode("utf-8", errors="replace").splitlines()
+        except OSError as exc:
+            self.sag("Das Protokoll ließ sich nicht lesen (%s): %s" % (exc, self.protokoll.pfad))
+            return
+        kinder = [z.partition("     ")[2] for z in zeilen]          # Zeit, dann die eingerueckte Ausgabe
+        punkte = []
+        gesetzt = os.environ.get("KS_RUNNER_SPERRPFAD") or self.n.aussen.dauerhaft("KS_RUNNER_SPERRPFAD")
+        if gesetzt and any("KS_RUNNER_SPERRPFAD" in z for z in kinder):
+            punkte.append("Die Rechner-Einstellung KS_RUNNER_SPERRPFAD ist gesetzt. Zeigt sie noch auf den alten "
+                          "Ordner, muss sie samt Schreibsperre umgestellt werden.")
+        for treffer in filter(None, map(_VERLOREN.search, kinder)):
+            punkte.append("Orca hat den Eintrag %s vergessen. Verloren: %s" % (treffer[1], treffer[2]))
+        if not punkte:
+            return
+        self.sag("Das ist noch offen:")
+        for punkt in dict.fromkeys(punkte):
+            self.sag("  - " + punkt)
+        self.sag("Die Sitzung #4611 zieht das nach. Alles dazu steht im Protokoll: %s" % self.protokoll.pfad)
 
     def befehl(self, zurueck):
         return 'python "%s"%s' % (Path(self.n.skripte) / "ks_umzug_fenster.py", " --zurueck" if zurueck else "")
@@ -688,7 +759,14 @@ class Fenster:
             except Exception:  # noqa: BLE001 - die Schlussmeldung darf nicht scheitern
                 wo = "unklar"
             self.sag("Projektordner %s: %s." % (projekt, wo))
-        self.sag("Weiter:  %s" % self.befehl(self.zurueck))
+        if self.notfall and not self.verweise_fertig(self.notfall[0]):
+            self.sag("Die Git-Verweise können kaputt sein. Zuerst diesen Befehl eingeben, erst danach Weiter oder "
+                     "Zurück: %s" % self.notfall[1])
+        if self.abweichung:
+            self.sag("Weiter:  zuerst %s" % self.abweichung)
+            self.sag("         danach %s" % self.befehl(self.zurueck))
+        else:
+            self.sag("Weiter:  %s" % self.befehl(self.zurueck))
         self.sag("Zurück:  %s" % self.befehl(not self.zurueck))
 
 
