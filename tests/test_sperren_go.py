@@ -149,6 +149,32 @@ def test_go_mit_abdruck_ist_gruen_und_link_ungeprueft(welt, capsys):
     assert '::warning::Sperren-Go: Link ungeprueft (1)' in aus
 
 
+@pytest.mark.parametrize('ungueltiges_wort', [' ', ',', '\u200b'])
+def test_go_wortlaut_ein_zeichen(welt, capsys, ungueltiges_wort):
+    """Fehler: Hans' „1“ wird trotz passender Go-Zeile mit Exit 2 abgewiesen."""
+    daten, sha = aendern(welt)
+    daten['sperren_go'].append(go(sha, '1'))
+    schreiben(welt, daten)
+    code, aus = lauf(welt, capsys)
+    assert code == 0, aus
+
+    daten['sperren_go'][-1] = go(sha, '👍👍')
+    schreiben(welt, daten)
+    code, aus = lauf(welt, capsys)
+    assert code == 0, aus
+
+    daten['sperren_go'][-1] = go(sha, ungueltiges_wort)
+    schreiben(welt, daten)
+    code, aus = lauf(welt, capsys)
+    assert code == 2, aus
+    assert 'Wortlaut braucht' in aus
+
+    assert abgleich.wort_im_kommentar('1', 'Entscheid: „1“') is True
+    assert abgleich.wort_im_kommentar('1', 'Entscheid: 1') is False
+    assert abgleich.wort_im_kommentar('1', '„sha:1“') is False
+    assert abgleich.wort_im_kommentar('1', '„1 ja, 2 nein“') is False
+
+
 def test_gestrichene_zeile_ohne_go_ist_rot(welt, capsys):
     """Fehler: ersatzlos gestrichene Sperre wird ohne Go akzeptiert."""
     daten = lesen(welt)
@@ -361,8 +387,10 @@ def test_go_faelle(welt, capsys, fall):
         zeile = go(sha)
         if fall in {'form', 'datum', 'gross_hex', 'kurzes_wort', 'zitate', 'link_form', 'go_liste', 'go_text'}:
             erwartet = 2
+            # Hans' Wort 2027-01-02: auch ein Zeichen gilt; nur Leerraum bleibt ungueltig.
+            # https://github.com/Hans-Henschel/kalter-stern/issues/4823#issuecomment-8305658765
             zeile = {'form': zeile + ' muell', 'datum': zeile.replace('2026-12-28', '2026-02-30'),
-                     'gross_hex': go('ABCDEF012345'), 'kurzes_wort': go(sha, 'a'),
+                     'gross_hex': go('ABCDEF012345'), 'kurzes_wort': go(sha, ' '),
                      'zitate': zeile.replace('“', '"'), 'link_form': zeile.replace('https:', 'http:'),
                      'go_liste': zeile, 'go_text': 42}[fall]
         elif fall == 'alter_abdruck':
