@@ -7,3 +7,6 @@
 00:46:44 cpu=98.1 frei_mb=12675 swap%=0.0 n=164 runner={'Runner.Listener.exe': (6324, 'running', 1), 'Runner.Worker.exe': (8868, 'running', 4)}
    weg (1752, 612, 'python.exe', 'running', 4, 0, 3)
    weg (612, 3392, 'node.exe', 'running', 38, 0, 12)
+00:47:01 cpu=96.9 frei_mb=12654 swap%=0.0 n=166 runner={'Runner.Listener.exe': (6324, 'running', 1), 'Runner.Worker.exe': (8868, 'running', 4)}
+   weg (5236, 7472, 'powershell.exe', 'running', 86, 0, 19)
+   weg (2484, 5236, 'csc.exe', 'running', 10, 0, 3)
