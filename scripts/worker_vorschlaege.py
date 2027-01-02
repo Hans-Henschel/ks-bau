@@ -184,9 +184,15 @@ def _kuerzen(text, grenze):
     return text[:grenze] + "\n[gekürzt, %d Zeichen fehlen]" % (len(text) - grenze), True
 
 
+def _ohne_bilanz(c):
+    """Kommentartext ohne die Bilanz unter dem Abschluss-Stand (AB-1): Erzaehltes ist kein offener Halt."""
+    import wartet_marke
+    return wartet_marke.bilanz_abtrennen(c.get("body") or "")[0]
+
+
 def _kommentar_text(c):
     login = (c.get("author") or {}).get("login") or "?"
-    text, gek = _kuerzen(c.get("body") or "", KOM_EINZEL)
+    text, gek = _kuerzen(_ohne_bilanz(c), KOM_EINZEL)
     return "%s (%s):\n%s" % (c.get("createdAt", "?"), login, text), gek
 
 
@@ -261,7 +267,7 @@ def block_bauen(nr, art, ticket, prs_ticket, baum, zustand_von, heute):
     gekuerzt = weg > 0 or gek_kom or gek_text or gek_pr or gek_baum
 
     gezeigt_text = body + "\n" + "\n".join(
-        (c.get("body") or "") for c in alle[len(alle) - len(gezeigt):])
+        _ohne_bilanz(c) for c in alle[len(alle) - len(gezeigt):])
     h1, h2, h3 = hinweise(nr, gezeigt_text, heute_iso, zustand_von)
 
     marker_hinweis = ""

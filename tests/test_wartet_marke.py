@@ -1672,3 +1672,20 @@ def test_lauf_schreibt_nur_marken_der_veroeffentlichten_liste(frei, monkeypatch,
 
 # --- Workflow-Form ----------------------------------------------------------------------------------
 
+
+
+def test_ab1_trennzeile_nur_im_auto_stand():
+    """#6418: nur ein echter Auto-Stand wird getrennt, und nur seine Zitatzeilen fallen weg."""
+    wm = _modul_ab1()
+    hand = "## Stand 2026-12-19 (ticket-877)\n<!-- ks-bilanz ticket-877 -->\n> Wartet auf Hans: Nichts  "
+    assert wm.bilanz_abtrennen(hand) == (hand, None)
+    stand = "## Stand 2026-12-19 (ticket-877) — fertig gemeldet\nQuelle: FERTIG-Meldung (nachzug)"
+    text = wm.bilanz_anhaengen(stand, "877", "a\n\n> b\n")
+    assert text.endswith("<!-- ks-bilanz ticket-877 -->\n> a  \n>\n> > b  \n>")
+    assert wm.bilanz_abtrennen(text) == (stand, "a\n\n> b\n")
+    assert wm.bilanz_abtrennen(text + "\nOffen: Nachtrag") == (stand + "\nOffen: Nachtrag", "a\n\n> b\n")
+
+
+def _modul_ab1():
+    import wartet_marke
+    return wartet_marke

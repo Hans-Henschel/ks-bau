@@ -35,6 +35,7 @@ import git_lesen
 import pruefer_rotation
 import start_hilfe
 import ticket_sitzung
+import wartet_marke
 import welle_merge
 
 SCHEMA = "fixdienst-zaehlen/1"
@@ -176,6 +177,7 @@ def triage_lesen(kommentare: list) -> dict:
             kid_wert = None
         body = kommentar.get("body")
         body = "" if body is None else str(body)
+        body = wartet_marke.bilanz_abtrennen(body)[0]  # #6418: Erzaehltes der Bilanz zaehlt nicht
         for roh in body.splitlines():
             kandidat = _triage_kandidat(roh)
             if kandidat is None:

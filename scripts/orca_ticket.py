@@ -748,19 +748,31 @@ class Naht:
                 or bool(CACHE_KOMPONENTEN.intersection(teile))
                 or p.endswith(CACHE_ENDUNGEN))
 
-    def stellung(self, nr):
-        return self.halte_stellung(nr, "abschluss")
+    def stellung(self, nr, *, planer=False):
+        return self.halte_stellung(nr, "abschluss", planer=planer)
 
-    def halte_stellung(self, nr, schluessel):
+    def halte_stellung(self, nr, schluessel, *, planer=False):
         """Stellung einer Halte-Tafel-Zeile; `abschluss` fuer `ende`, `h7` fuer `neustart`
-        (E7.11h). Dieselbe Lesung und dieselben Meldungen wie bisher."""
+        (E7.11h). Dieselbe Lesung und dieselben Meldungen wie bisher. `planer=True` (#6418 AB-3) liest bei
+        `abschluss` auch die Zeile am Planer; ihre nicht sperrenden Warnungen stoppen den Lauf nicht."""
+        zusatz, warnungen = {}, []
+        if schluessel == "abschluss":
+            zusatz = {"planer": True, "warnungen": warnungen} if planer else {"planer": False}
         with self.gebunden():
-            st, herkunft, meldungen = self.tafel.stellung(str(nr), schluessel)
+            st, herkunft, meldungen = self.tafel.stellung(str(nr), schluessel, **zusatz)
+        # Erst nach `gebunden()`: darin ist jede stderr-Ausgabe ein Abbruch.
+        for warnung in warnungen:
+            print(warnung, file=sys.stderr)
         if meldungen:
             raise Abbruch("Halte-Tafel: " + "; ".join(meldungen))
         if st not in ("an", "semi", "aus"):
             raise Abbruch("Halte-Tafel: unbekannte Stellung " + str(st))
         return st, herkunft
+
+    def abnahme_eintrag(self, nr):
+        """Eintrag von Ticket `nr` auf den Abnahme-Seiten (nur lesend); None = steht nirgends."""
+        import abnahme_seite
+        return abnahme_seite.fertig_eintrag(int(nr))
 
     def protokoll(self, nr, stellung, herkunft):
         with self.gebunden():
@@ -3353,6 +3365,110 @@ def urteil_text(b):
     return f"{text} · {b.werkstueck_zweig}" if b.werkstueck_zweig else text
 
 
+def hauptplan_gelandet(naht, nr):
+    """Pfad eines Hauptplans im Vorhaben-Ordner `<bereich>/<nr>-…/` auf `origin/main` des Papier-Repos, sonst None.
+
+    Hauptplan: `BAUPLAN_*.md` ohne Kopf-Feld `Hauptplan:` und ohne "entfällt, Stufe klein" in der Ziel-Karte.
+    Gelesen nach frischem Abruf; Abruf, Liste oder Datei nicht lesbar: Abbruch."""
+    import gate_vorflug
+    from papier_pfade import VORHABEN_ROOT
+    from ticket_sitzung import PAPIER_PROJEKT
+    papier = Path(naht.grundkopie_pfad(PAPIER_PROJEKT))
+    naht.git("fetch", "origin", cwd=papier)
+    liste = naht.git("ls-tree", "-r", "-z", "--name-only", "origin/main", "--", VORHABEN_ROOT, cwd=papier)
+    warn = lesung_vollstaendig(liste, "ls-tree origin/main " + VORHABEN_ROOT)
+    pfade = [p for p in liste.stdout.split("\0") if p]
+    if warn or not pfade:
+        raise Abbruch(f"Plan-Ordner {VORHABEN_ROOT} auf origin/main nicht lesbar: {warn or 'keine Dateien'}")
+    muster = re.compile(re.escape(VORHABEN_ROOT) + r"/[^/]+/%d-[^/]*/(?:[^/]+/)*BAUPLAN_[^/]*\.md" % int(nr))
+    for pfad in pfade:
+        if not muster.fullmatch(pfad):
+            continue
+        datei = naht.git("show", "origin/main:" + pfad, cwd=papier)
+        warn = lesung_vollstaendig(datei, "show origin/main:" + pfad)
+        if warn or not datei.stdout.strip():
+            raise Abbruch(f"Bauplan {pfad} nicht lesbar: {warn or 'leer'}")
+        sauber = gate_vorflug._HTML_KOMMENTAR_RE.sub("", gate_vorflug._text_ohne_code_fences(datei.stdout))
+        kopf = sauber.split("\n## ", 1)[0]
+        if any("**Hauptplan:**" in z and not z.lstrip().startswith(">") for z in kopf.split("\n")):
+            continue
+        karte = gate_vorflug._ziel_karte_block(sauber)
+        if karte is not None and gate_vorflug._STUFE_KLEIN_RE.search(karte):
+            continue
+        return pfad
+    return None
+
+
+def initiative_grund(naht, nr):
+    """Warum Ticket `nr` eine Initiative ist (dann braucht Schliessen immer Hans' Wort), sonst None.
+    (a) traegt `rolle:planer`; direkt unter einem Planer: (b) hat Unter-Tickets, (c) Hauptplan ist gelandet."""
+    repo = naht.bau_repo().casefold()
+
+    def lesen(nummer):
+        daten = json.loads(naht.gh("issue", "view", str(nummer), "--json", "number,state,parent,labels,subIssues"))
+        if daten["number"] != nummer:
+            raise ValueError(f"Ticket #{nummer}: Antwort nennt eine andere Nummer")
+        return daten
+
+    ticket = lesen(int(nr))
+    if "rolle:planer" in _github_labels(ticket):
+        return "es ist ein Planer (Marke rolle:planer)"
+    if ticket["parent"] is None:
+        return None
+    eltern = _github_verweis(ticket["parent"], repo)
+    if "rolle:planer" not in _github_labels(lesen(eltern)):
+        return None
+    kinder = ticket["subIssues"]["totalCount"]
+    if type(kinder) is not int or kinder < 0:
+        raise ValueError(f"Ticket #{nr}: Zahl der Unter-Tickets unlesbar")
+    if kinder:
+        return f"direkt unter Planer #{eltern}, mit {kinder} Unter-Ticket(s)"
+    plan = hauptplan_gelandet(naht, nr)
+    return None if plan is None else f"direkt unter Planer #{eltern}, Hauptplan gelandet: {plan}"
+
+
+def ohne_wort_pruefen(naht, nr, herkunft):
+    """#6418 AB-3: darf ein offenes Ticket ohne Hans' Einzelwort geschlossen werden? Sonst Abbruch vor jeder Wirkung.
+
+    Aufruf NUR bei wirkendem Lauf, Ticket OPEN, ohne Hans-Wort, Stellung nicht `an`. Erst Initiative (gilt vor jeder
+    Stellung), dann - ausser bei einer Zeile am Ticket selbst - der Eintrag auf einer Abnahme-Seite."""
+    mit_wort = f'`ende --ticket {nr} --hans-wort "<Wortlaut>"`'
+    try:
+        grund = initiative_grund(naht, nr)
+        eintrag = None if grund is not None or herkunft == "Ticket" else naht.abnahme_eintrag(nr)
+    except Exception as exc:  # jeder Lesefehler haelt das Ticket offen, nie "keine Initiative"/"eingetragen"
+        raise Abbruch(f"#{nr}: Schließen ohne Hans' Wort nicht prüfbar ({exc}); nichts geschlossen oder geraeumt. "
+                      f"Nächster Schritt: Lesefehler beheben und wiederholen, oder mit Hans' Wort {mit_wort}") from exc
+    if grund is not None:
+        raise Abbruch(f"#{nr} ist eine Initiative: {grund}. Schließen braucht Hans' Wort; nichts geschlossen oder "
+                      f"geraeumt. Nächster Schritt: {mit_wort}")
+    if herkunft == "Ticket" or (eintrag is not None and eintrag["herkunft_aktuell"] and eintrag["bilanz_gleich"]):
+        return
+    seite = herkunft.removeprefix("Planer #") if herkunft.startswith("Planer #") else "<seite>"
+    lage = ("steht auf keiner Abnahme-Seite als „neu“ oder „abgenommen“" if eintrag is None else
+            f"steht auf Seite {eintrag['seite']}.md nicht mit dem jüngsten Abschluss-Stand")
+    raise Abbruch(f"#{nr} {lage}; ohne Hans' Wort wird nicht geschlossen oder geraeumt. Nächster Schritt: "
+                  f'`python scripts/abnahme_seite.py eintragen {nr} --seite {seite} --bereich "<Name>" '
+                  '--satz "<Satz>" --ziel "ja|teils · <Grund>|nicht geprüft"`, dann `ende` wiederholen')
+
+
+def abschluss_stellung(naht, nr, zustand):
+    """(stellung, herkunft) von `abschluss` MIT der Planer-Stufe (#6418 AB-3) fuer einen wirkenden Lauf ohne Hans' Wort,
+    offen wie geschlossen: Fortsetzen gilt dieselbe Stellung wie Schliessen. Alle anderen Wege (`naht.stellung`) lesen
+    wie zuvor Ticket und Tafel; ein Lesefehler der Eltern-Kette haelt sie nicht auf. Hier haelt er alles an.
+
+    Ein schon GESCHLOSSENES Ticket unter Planer `aus` kommt als `an` zurueck: Ohne Wort ist dann nur noch das Loeschen
+    offen, und dafuer gilt die O1-Schranke (`loeschfreigabe`). `aus` vom Ticket oder von der Tafel bleibt `aus`."""
+    try:
+        st, herkunft = naht.stellung(nr, planer=True)
+    except Abbruch as exc:
+        raise Abbruch(f"#{nr}: {exc}; nichts geschlossen oder geraeumt. Nächster Schritt: Lesefehler beheben und "
+                      f'wiederholen, oder mit Hans\' Wort `ende --ticket {nr} --hans-wort "<Wortlaut>"`') from exc
+    if zustand == "CLOSED" and st == "aus" and herkunft.startswith("Planer #"):
+        st = "an"
+    return st, herkunft
+
+
 def pruefen(naht, ziel, wort, lesend, *, sammel=False, repo_wurzeln=None):
     if repo_wurzeln is None:
         repo_wurzeln = orca_repo_wurzeln(naht)
@@ -3367,10 +3483,17 @@ def pruefen(naht, ziel, wort, lesend, *, sammel=False, repo_wurzeln=None):
     nr = ziel.nr
     if nr is None:
         return Befund(ziel, "kein Ticket-Zweig", "nicht zugeordnet", "an", "kein Ticket")
-    st, herkunft = naht.stellung(nr)
+    # Nur ein solcher Lauf kann ohne Hans' Wort schliessen oder fortsetzen (Sammel-Laeufe ueberspringen offene Tickets
+    # in `beenden`). Nur er liest die Planer-Stufe, nach dem Zustand; alle anderen Wege in der bisherigen Reihenfolge.
+    kann_ohne_wort = not lesend and not wort and not sammel
+    if not kann_ohne_wort:
+        st, herkunft = naht.stellung(nr)
     zustand = json.loads(naht.gh("issue", "view", nr, "--json", "state"))["state"]
     if zustand not in ("OPEN", "CLOSED"):
         raise Abbruch(f"Ticket #{nr}: ungueltiger Zustand {zustand}")
+    ohne_wort = kann_ohne_wort and zustand == "OPEN"
+    if kann_ohne_wort:
+        st, herkunft = abschluss_stellung(naht, nr, zustand)
     try:
         doppelt = zweiter_code_ordner(naht, nr)
     except PfadUnlesbar as exc:
@@ -3385,6 +3508,8 @@ def pruefen(naht, ziel, wort, lesend, *, sammel=False, repo_wurzeln=None):
     # Halt 8: nur ein OPEN-Ticket wird geschlossen; ein schon geschlossenes braucht kein Wort (B2).
     if not lesend and st == "an" and not wort and zustand == "OPEN":
         raise Abbruch("Schließen braucht Hans' Wort")
+    if ohne_wort and st != "an":
+        ohne_wort_pruefen(naht, nr, herkunft)
     if not lesend:
         naht.git("fetch", "origin", **steuer_cwd(ziel))
     ancestor = naht.git("merge-base", "--is-ancestor", ziel.zweig, "origin/main", erlaubt=(0, 1), **steuer_cwd(ziel))
@@ -8665,12 +8790,20 @@ def _ohne_ordner_beenden_markiert(naht, nr, wort, lesend, ort=None, verworfen=Fa
         raise Abbruch(f"Ticket #{nr}: Git-Worktree vorhanden; nichts geaendert")
     if naht.werkstuecke(nr):
         raise Abbruch(f"Ticket #{nr}: Werkstueck auf Platte, aber kein Steuer-Ordner; nichts geraeumt")
-    st, herkunft = naht.stellung(nr)
-    if not lesend and st == "an" and not wort:
-        raise Abbruch("Schliessen braucht Hans' Wort")
+    kann_ohne_wort = not lesend and not wort
+    if not kann_ohne_wort:
+        st, herkunft = naht.stellung(nr)
     zustand = json.loads(naht.gh("issue", "view", nr, "--json", "state"))["state"]
     if zustand not in ("OPEN", "CLOSED"):
         raise Abbruch(f"Ticket #{nr}: ungueltiger Zustand {zustand}")
+    ohne_wort = kann_ohne_wort and zustand == "OPEN"
+    if kann_ohne_wort:
+        st, herkunft = abschluss_stellung(naht, nr, zustand)
+        # Wie in `pruefen()`: nur ein offenes Ticket braucht bei `an` das Wort; ein geschlossenes wird fortgesetzt.
+        if st == "an" and zustand == "OPEN":
+            raise Abbruch("Schliessen braucht Hans' Wort")
+    if ohne_wort and st != "an":
+        ohne_wort_pruefen(naht, nr, herkunft)
     sperre = None
     if zustand == "CLOSED":
         sperre = praxis_raeum_vorpruefung(naht, nr, lesend=lesend, ohne_ordner=True,
@@ -8723,6 +8856,17 @@ def _ohne_ordner_beenden_markiert(naht, nr, wort, lesend, ort=None, verworfen=Fa
             handgriffe_wirken(naht, nr, plan, erzwingen=not semi_wartet and st in ("semi", "aus"))
         return "; ".join(filter(None, (f"#{nr}: Ticket zu, {sperre}", hinweis,
                                       abschluss_nachziehen(naht, nr))))
+    # Dieselbe Loeschfreigabe wie im Ordner-Weg (#6418): ohne sie bleiben Orca-Rest und lokale Zweige stehen.
+    bleibt = ""
+    if not lesend and (zweige or klon_zweige or eintrag is not None) and not loeschfreigabe(st, [], wort, False, zustand):
+        if st == "semi" and zustand == "OPEN":
+            grund = f"{herkunft} semi: Loeschen braucht --hans-wort"
+        else:
+            warte = KERN_WARTET if not kern_raeum_orte_eingebaut() else LISTE_BLOCKT
+            grund = f"{warte}; Loeschen erst danach oder mit --hans-wort"
+        bleibt = f"#{nr}: Ticket zu; {grund}; nichts geraeumt"
+    if bleibt and zustand == "CLOSED":
+        return "; ".join(filter(None, (bleibt, hinweis, abschluss_nachziehen(naht, nr))))
     tor = ""
     weg = None
     praxis = None
@@ -8807,6 +8951,8 @@ def _ohne_ordner_beenden_markiert(naht, nr, wort, lesend, ort=None, verworfen=Fa
             if praxis is not None and praxis.ausfall:
                 return "; ".join(filter(None, (f"#{nr}: Ticket zu, Räumen ausgesetzt: {praxis.ohne_hinweise}",
                                                abschluss_nachziehen(naht, nr))))
+            if bleibt:
+                return "; ".join(filter(None, (bleibt, hinweis, abschluss_nachziehen(naht, nr))))
         if eintrag is not None:
             # Nach dem Schliessen frisch lesen: ein inzwischen angelegter Pfad
             # oder eine wieder arbeitende Sitzung darf nicht mitgeraeumt werden.

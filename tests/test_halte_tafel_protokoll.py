@@ -74,7 +74,10 @@ class Welt:
             return self._liste(args), None
         if args[0] == "api":
             nr = args[1].split("/issues/")[1].split("/")[0]
-            return json.dumps(rest_antwort(args, [self.tickets[nr]["comments"]], kommentar_api=True)), None  # #5423
+            daten = rest_antwort(args, [self.tickets[nr]["comments"]], kommentar_api=True)  # #5423
+            if "/comments?" not in args[1]:
+                daten.setdefault("parent_issue_url", None)  # #6418: GitHub liefert das Feld immer
+            return json.dumps(daten), None
         self.schreibend.append((list(args), eingabe))
         if args[:2] == ["issue", "comment"]:
             self.kommentar(args[2], eingabe)

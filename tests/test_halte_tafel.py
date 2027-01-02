@@ -1166,3 +1166,149 @@ def test_handgriff_hinweis_berechtigungs_frage(welt, monkeypatch, capsys, grund,
     welt.schreib_fehler = "Probe-Schreibfehler"
     rc, out, err = welt.lauf(capsys, *argv)
     assert rc == 1 and "Probe-Schreibfehler" in err and "Hinweis:" not in out
+
+
+def test_ab1_halte_zaehlung_ignoriert_bilanz():
+    """#6418: zitierte Halte in der Bilanz des Auto-Stands zaehlen nicht; dieselben Zeilen sonst schon."""
+    ht = _modul()
+    kopf = "## Stand 2026-11-13 (ticket-1) — fertig gemeldet\nQuelle: FERTIG-Meldung (nachzug)\nWartet auf Hans: Nichts\n"
+    zitat = "<!-- ks-bilanz ticket-1 -->\n> Stopp (4) war gestern  \n> Wartet auf Hans: (5)  "
+    assert ht._halte_in([_k(kopf + zitat)], "2026-11-01") == []
+    assert len(ht._halte_in([_k("## Notiz\n" + zitat)], "2026-11-01")) == 1
+
+
+# --- #6418 AB-3: Stellung je Planer ----------------------------------------------------------------------
+
+AB3_API = "https://api.github.com/repos/Hans-Henschel/kalter-stern/issues/"
+
+
+class _Kette:
+    """REST-Attrappe mit Eltern-Kette: 878 (Planer) > 7003 > 7004; 7009 ohne Eltern."""
+
+    def __init__(self):
+        self.tickets, self.fehler, self.gelesen = {}, None, []
+        self.ticket(int(TAFEL))
+        self.ticket(878, marken=["rolle:planer"], zeilen=["abschluss=aus"])
+        self.ticket(7003, eltern=878)
+        self.ticket(7004, eltern=7003)
+        self.ticket(7009)
+
+    def ticket(self, nr, eltern=None, marken=(), zeilen=()):
+        self.tickets[nr] = {"eltern": eltern, "marken": list(marken), "zeilen": []}
+        for z in zeilen:
+            self.zeile(nr, z)
+
+    def zeile(self, nr, paar, zeit="2026-11-13T10:00:00Z"):
+        self.tickets[nr]["zeilen"].append(("Halte-Tafel: " + paar, zeit))
+
+    def gh(self, args, zeit, eingabe=None):
+        assert args[0] == "api", args
+        pfad = args[1]
+        self.gelesen.append(pfad)
+        if self.fehler == len(self.gelesen):
+            return None, "Netz weg"
+        nr = int(pfad.split("/issues/")[1].split("/")[0].split("?")[0])
+        t = self.tickets[nr]
+        if "/comments?" in pfad:
+            return json.dumps([{"id": i, "node_id": "n%d" % i, "body": text, "created_at": wann,
+                                "html_url": "https://example.test/%d" % i, "user": None}
+                               for i, (text, wann) in enumerate(t["zeilen"], 1)]), None
+        kopf = {"body": "", "comments": len(t["zeilen"]), "labels": [{"name": m} for m in t["marken"]],
+                "parent_issue_url": AB3_API + str(t["eltern"]) if t["eltern"] else None}
+        if t.get("ohne_eltern_feld"):
+            del kopf["parent_issue_url"]
+        return json.dumps(kopf), None
+
+
+@pytest.fixture
+def kette(monkeypatch):
+    ht = _modul()
+    k = _Kette()
+    k.ht = ht
+    monkeypatch.setenv(ht.TAFEL_ENV, TAFEL)
+    monkeypatch.setattr(ht, "_gh", k.gh)
+    return k
+
+
+def test_ab3_stellung_kind_enkel_ohne_planer(kette, capsys):
+    ht = kette.ht
+    for nr in (7003, 7004):
+        assert ht.stellung(nr, "abschluss") == ("aus", "Planer #878", [])
+    assert ht.stellung(7009, "abschluss") == ("an", "Grundstellung", [])
+    # Planer geht der Tafel vor, die Zeile am Ticket dem Planer.
+    kette.zeile(int(TAFEL), "abschluss=semi")
+    assert ht.stellung(7003, "abschluss")[:2] == ("aus", "Planer #878")
+    assert ht.stellung(7009, "abschluss")[:2] == ("semi", "Tafel")
+    kette.zeile(7004, "abschluss=an")
+    assert ht.stellung(7004, "abschluss")[:2] == ("an", "Ticket")
+    # Der naechste Planer zaehlt, nicht der oberste.
+    kette.ticket(7003, eltern=878, marken=["rolle:planer"])
+    kette.ticket(7004, eltern=7003)
+    assert ht.stellung(7004, "abschluss")[:2] == ("semi", "Tafel")
+    assert ht.main(["zeigen", "7003"]) == 0
+    assert "abschluss: aus (Planer #878)" in capsys.readouterr().out
+
+
+def test_ab3_andere_schalter_wirken_nicht_auf_kinder(kette):
+    for s in ("h4", "h5", "h7"):
+        kette.zeile(878, s + "=aus")
+        assert kette.ht.stellung(7003, s) == ("an", "Grundstellung", [])
+
+
+def test_ab3_lesefehler_der_kette_bleibt_offen(kette):
+    ht = kette.ht
+    assert ht.stellung(7004, "abschluss")[0] == "aus"
+    anzahl = len(kette.gelesen)
+    for n in range(1, anzahl + 1):      # jede Lesung faellt einmal aus
+        kette.gelesen, kette.fehler = [], n
+        st, _, meldungen = ht.stellung(7004, "abschluss")
+        assert st == "an" and meldungen, n
+    kette.fehler = None
+    kette.ticket(878, eltern=7004)                          # Kreis, kein Planer darin
+    st, _, meldungen = ht.stellung(7004, "abschluss")
+    assert st == "an" and "Kreis" in meldungen[0]
+    kette.ticket(878, marken=["rolle:planer"], zeilen=["abschluss=aus"])
+    kette.tickets[7003]["marken"] = [None]                  # Marken unlesbar
+    st, _, meldungen = ht.stellung(7004, "abschluss")
+    assert st == "an" and meldungen
+    # Fehlt das Feld, ist die Antwort unvollstaendig - nicht "kein Eltern-Ticket": sonst entscheidet die Tafel am
+    # Planer vorbei.
+    kette.zeile(int(TAFEL), "abschluss=aus")
+    kette.ticket(7003, eltern=878)
+    kette.tickets[7003]["ohne_eltern_feld"] = True
+    st, _, meldungen = ht.stellung(7004, "abschluss")
+    assert st == "an" and meldungen
+
+
+def test_ab3_fremde_ungueltige_zeile_am_planer_sperrt_nicht(kette, capsys):
+    ht = kette.ht
+    kette.zeile(878, "h4=auss", "2026-11-14T00:00:00Z")             # fremder Schalter, auch als juengste Zeile
+    assert ht.stellung(7003, "abschluss") == ("aus", "Planer #878", [])
+    assert "h4=auss" in capsys.readouterr().err                     # Warnung bleibt sichtbar
+    kette.zeile(878, "abschluss=auss", "2026-11-15T00:00:00Z")      # juengster abschluss-Eintrag ungueltig
+    st, _, meldungen = ht.stellung(7003, "abschluss")
+    assert st == "an" and meldungen
+    kette.zeile(878, "abschluss=semi", "2026-11-16T00:00:00Z")      # spaeter gueltig: der alte Fehler ist ueberholt
+    assert ht.stellung(7003, "abschluss") == ("semi", "Planer #878", [])
+
+
+def test_ab3_messen_kennt_planer_zeile(kette, monkeypatch, capsys):
+    ht = kette.ht
+    monkeypatch.setattr(ht, "_ticket_liste", lambda: ([{"number": 7003}], None))
+
+    def messen(*halte):
+        kette.tickets[7003]["zeilen"] = list(halte)
+        assert ht.main(["messen", "--seit", "2026-11-01"]) == 0
+        return [z for z in capsys.readouterr().out.splitlines() if z.startswith("Halt #")]
+
+    kette.zeile(int(TAFEL), "abschluss=an h4=an")
+    kette.tickets[878]["zeilen"] = []
+    kette.zeile(878, "abschluss=aus h4=aus", "2026-11-15T00:00:00Z")
+    vor, nach = messen(("Stopp (8): vorher", "2026-11-14T00:00:00Z"), ("Stopp (8): nachher", "2026-11-16T00:00:00Z"))
+    assert "abschluss=an (Tafel)" in vor and vor.endswith("zulässig")
+    assert "abschluss=aus (Planer #878)" in nach and nach.endswith("nicht erfüllt")
+    assert "h4=an (Tafel)" in messen(("Stopp (4): x", "2026-11-16T00:00:00Z"))[0]
+    zeile = messen(("Halte-Tafel: abschluss=an", "2026-11-13T00:00:00Z"), ("Stopp (8): x", "2026-11-16T00:00:00Z"))[0]
+    assert "abschluss=an (Ticket)" in zeile
+    kette.tickets[878]["marken"] = [None]
+    assert messen(("Stopp (8): x", "2026-11-16T00:00:00Z"))[0].endswith("Stellung unbekannt")

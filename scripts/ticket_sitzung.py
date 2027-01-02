@@ -6970,6 +6970,14 @@ def _erste_zeile(text):
     return (text or "").replace("\r\n", "\n").strip().split("\n")[0].strip()
 
 
+def _stand_ohne_bilanz(body):
+    """Text eines Stand-Kommentars fuer die Anzeige: statt der Bilanz eine Hinweis-Zeile (#6418 AB-1)."""
+    rest, bilanz = wartet_marke.bilanz_abtrennen((body or "").replace("\r\n", "\n"))
+    if bilanz is not None:
+        rest = rest.rstrip() + "\nVolle Bilanz: im Kommentar am Ticket."
+    return rest.strip()
+
+
 def _ticket_nr_aus_ordner(cwd):
     """Ticket-Nummer aus dem Ordnerpfad (eine Quelle: set_schalter.ticket_kennung_aus_cwd), sonst None."""
     import set_schalter
@@ -7752,7 +7760,7 @@ def _wieder_text(args, cwd):
         notiz = komm[stellen[-1]] if stellen else None
         if notiz is not None:
             stand = (len(zeilen), "Stand (#%s, %s, %s):\n" % (nr, _verfasser(notiz), str(notiz.get("createdAt") or "?")[:10]),
-                     (notiz.get("body") or "").replace("\r\n", "\n").strip())
+                     _stand_ohne_bilanz(notiz.get("body")))
             zeilen.append(stand[1] + stand[2])
         else:
             text_stand = _stand_aus_text(daten.get("body"))

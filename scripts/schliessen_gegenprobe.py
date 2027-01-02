@@ -48,7 +48,7 @@ import re
 import sys
 
 from absender_vormerkung import marke_abtrennen
-from wartet_marke import (ORT_ABSCHNITT, grund_kennungen, ist_auto_stand, offene_gruende,
+from wartet_marke import (ORT_ABSCHNITT, bilanz_abtrennen, grund_kennungen, ist_auto_stand, offene_gruende,
                           _neuer_freier_stand, wartet_zeile, widerspruch)
 
 URTEIL_DURCH, URTEIL_GESPERRT = "durch", "gesperrt"
@@ -235,6 +235,11 @@ def prueftermin_marker(traeger, nr):
     return "\n".join(z for z in traeger.splitlines() if z not in zeilen), "", True
 
 
+def _ohne_bilanz(body):
+    """Kommentartext mit `\n`, beim Auto-Stand ohne die Bilanz (AB-1: Erzaehltes sperrt nicht)."""
+    return bilanz_abtrennen(body.replace("\r\n", "\n"))[0]
+
+
 def _lesen(ticket):
     """Kommentartexte alt -> neu; ValueError bei unlesbarer Form (kein stilles durch)."""
     if not isinstance(ticket, dict):
@@ -246,7 +251,7 @@ def _lesen(ticket):
     for k in kommentare:
         if not isinstance(k, dict) or not isinstance(k.get("body"), str):
             raise ValueError("Kommentar ohne Text")
-        texte.append(k["body"].replace("\r\n", "\n"))
+        texte.append(_ohne_bilanz(k["body"]))
     return texte
 
 
@@ -478,7 +483,7 @@ def _gruende_mit_historie(ticket, texte, rueckwirkend=False):
     original = ticket.get("comments") or []
     for text in texte:
         fund = next((i for i in range(start, len(original))
-                     if original[i]["body"].replace("\r\n", "\n") == text), None)
+                     if _ohne_bilanz(original[i]["body"]) == text), None)
         if fund is None:
             kommentare.append({"body": text})
         else:
@@ -626,8 +631,9 @@ def _beleg_link(ticket, urteil, text=None, url=None):
         return urteil
     grund = re.match(r"Offener Grund \[([^]]+)\]", urteil[2])
     for k in reversed(ticket.get("comments", [])):
-        hans = urteil[2].startswith("Hans-Entscheid") and _ENTSCHEID_KOPF.match(k["body"].lstrip()) and _bleibt_offen(k["body"])
-        if (grund and grund.group(1) in grund_kennungen(k["body"])) or hans or (not grund and not urteil[2].startswith("Hans-Entscheid") and k["body"].replace("\r\n", "\n") == text):
+        body = _ohne_bilanz(k["body"])
+        hans = urteil[2].startswith("Hans-Entscheid") and _ENTSCHEID_KOPF.match(body.lstrip()) and _bleibt_offen(body)
+        if (grund and grund.group(1) in grund_kennungen(body)) or hans or (not grund and not urteil[2].startswith("Hans-Entscheid") and body == text):
             url = k.get("url") or url
             break
     return (urteil[0], urteil[1], urteil[2] + " " + url) if url and url not in urteil[2] else urteil
@@ -867,6 +873,7 @@ def stand_maengel(ticket, text, heute=None, historie=None) -> list[str]:
     _lesen(ticket)  # Eingabevertrag vor dem Kopieren pruefen.
     ticket = dict(ticket, comments=[*ticket["comments"],
                   {"body": text, "createdAt": _marker_jetzt().isoformat()}], wartet_historie=historie)
+    text = _ohne_bilanz(text)  # die Zeilen-Pruefungen unten lesen wie `_lesen` nur den Stand
     urteil = gegenprobe(ticket, heute, historie)
     if urteil[0] == URTEIL_DURCH:
         return []
