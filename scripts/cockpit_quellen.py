@@ -286,6 +286,9 @@ def wartende(*, jetzt=None):
         eintraege.append({"nr": e["nr"], "titel": e["titel"], "frage": e["frage"],
             "stand_notiz": e["stand_notiz"], "marken": [l["name"] for l in t["labels"]],
             "zuletzt_aktiv": zeit, "alter_tage": alter, "url": t["url"]})
+        # W18: additiv und nicht im Schema. Fehlt der Schlüssel, bleibt er weg (`leitstand`: unbekannt).
+        if "frage_echt" in e:
+            eintraege[-1]["frage_echt"] = e["frage_echt"]
     alter = [e["alter_tage"] for e in eintraege if e["alter_tage"] is not None]
     daten = {"anzahl": len(eintraege), "aelteste_tage": max(alter) if alter else None, "eintraege": eintraege}
     from cockpit_kurz import anreichern
@@ -616,8 +619,11 @@ def ci_parse(roh):
     return {"zaehlung": zaehlung, "laeufe": laeufe, "letzter_aussagekraeftiger": aussage[0] if aussage else None}
 
 
+BAU_REPO = "Hans-Henschel/ks-bau"
+
+
 def tests_ci_befehl():
-    return ["gh", "run", "list", "-R", "Hans-Henschel/ks-bau", "--workflow", "ks-bau-pruefung.yml",
+    return ["gh", "run", "list", "-R", BAU_REPO, "--workflow", "ks-bau-pruefung.yml",
             "--limit", str(TEST_ABRUF_LIMIT), "--json", "createdAt,conclusion,status,displayTitle,url"]
 
 
@@ -2773,13 +2779,20 @@ def realkosten():
     return lesen()
 
 
+def leitstand(*, jetzt=None, wartende_datei=None):
+    # W18 E1: ohne Wartende-Hülle desselben Laufs ist „wartet“ unbekannt; kein zweiter Abruf.
+    from cockpit_leitstand import lesen
+    from welle_merge import TICKET_REPO
+    return lesen(ticket_repo=TICKET_REPO, bau_repo=BAU_REPO, wartende_datei=wartende_datei, jetzt=jetzt)
+
+
 LESER = {"realkosten": realkosten, "limits": limits, "tafel": tafel_lesen, "wartende": wartende, "halte": halte, "handgriffe": halte,
          "wiedervorlagen": wiedervorlagen, "routinen": routinen,
          "tests_quarantaene": tests_quarantaene, "tests_ci": tests_ci,
          "system": system, "leistung": leistung, "graph": graph, "tickets": tickets,
          "vergessen": vergessen, "modelle": modelle, "hooks_skripte": hooks_skripte,
          "herzschlag": herzschlag, "mutation_trend": mutation_trend, "langfuse": langfuse,
-         "modell_hinweise": modell_hinweise}
+         "modell_hinweise": modell_hinweise, "leitstand": leitstand}
 
 
 # W9-C/D notwendigkeit: muss. Abhaengigkeiten vor Aenderung:
@@ -2864,6 +2877,8 @@ def main(argv=None):
     parser.add_argument("--zeit", help="E6/V13: gemeinsamer Prometheus-Abfragezeitpunkt (ISO mit Zone)")
     parser.add_argument("--wiedervorlagen-datei", type=Path,
                         help="V2: abgeschlossene Wiedervorlagen-Hülle desselben Sammler-Laufs")
+    parser.add_argument("--wartende-datei", type=Path,
+                        help="W18: abgeschlossene Wartende-Hülle desselben Sammler-Laufs (Quelle leitstand)")
     parser.add_argument("--tickets-vollprobe", action="store_true",
                          help="E8: Vollmessung nach Reißleine, frühestens 24 h nach letzter Probe (auch automatisch)")
     args = parser.parse_args(argv)
@@ -2886,6 +2901,8 @@ def main(argv=None):
             daten = tickets(vollprobe=True)
         elif args.quelle == "vergessen" and args.wiedervorlagen_datei is not None:
             daten = vergessen(wiedervorlagen_datei=args.wiedervorlagen_datei)
+        elif args.quelle == "leitstand" and args.wartende_datei is not None:
+            daten = leitstand(wartende_datei=args.wartende_datei)
         else:
             daten = LESER[args.quelle]()
         diagramm_anteile(args.quelle, daten)

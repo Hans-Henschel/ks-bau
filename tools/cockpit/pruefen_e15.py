@@ -1486,7 +1486,7 @@ def z5_funde(root):
                     funde['schaltflaechen'].append(row)
                     if not ok:
                         funde['schaltflaechen_mit_wirkung'].append(row)
-    for name in ('cockpit_erzeuger.py', 'cockpit_quellen.py'):
+    for name in ('cockpit_erzeuger.py', 'cockpit_quellen.py', 'cockpit_leitstand.py'):
         p = root / 'scripts' / name
         for n, z in enumerate(p.read_text(encoding='utf-8').splitlines(), 1):
             if python.search(z):
