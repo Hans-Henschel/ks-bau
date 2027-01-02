@@ -49,6 +49,18 @@ _git = os.path.join(_root, '.git')
 _treffer = []
 _prozesse = []
 _folge = threading.local()
+# Beim Laden gelesen: ein Test kann SystemRoot/ComSpec nicht nachtraeglich umlenken.
+_system_cmd = os.path.normcase(os.path.join(os.environ.get('SystemRoot', ''), 'System32', 'cmd.exe'))
+
+
+def _versionsabfrage(executable, befehl, cwd, env):
+    '''Genau der Ersatz von platform bei WMI-Ausfall: <System-cmd.exe> /c "ver".'''
+    if os.name != 'nt' or cwd is not None or env is not None or not isinstance(befehl, str):
+        return False
+    programm, _, rest = befehl.partition(' /c ')
+    return (os.path.isabs(_system_cmd) and rest == '"ver"' and executable is not None
+            and os.path.normcase(programm) == _system_cmd
+            and os.path.normcase(os.fsdecode(executable)) == _system_cmd)
 
 
 def _unter(pfad):
@@ -149,11 +161,17 @@ def _audit(ereignis, args):
                    and not any(_zeigt(w) for w in woerter) and not (cwd is not None and _zeigt(cwd))
                    and not _git_umgebung_zeigt(_env))
         _folge.git = erlaubt and executable is None
-        if not erlaubt:
+        # shell=True traegt hier den cmd.exe-Pfad als Programm, nicht None.
+        _folge.ver = executable if _versionsabfrage(executable, befehl, cwd, _env) else None
+        if not erlaubt and _folge.ver is None:
             _prozesse.append(ereignis)
     elif ereignis == '_winapi.CreateProcess':
-        erlaubt = getattr(_folge, 'git', False) and args[0] is None
-        _folge.git = False
+        # Die Befehlszeile dieses Ereignisses ist unbrauchbar (CPython meldet Zeichensalat):
+        # geprueft wird sie oben, hier zaehlt nur dasselbe Programm, genau einmal.
+        ver = getattr(_folge, 'ver', None)
+        erlaubt = ((getattr(_folge, 'git', False) and args[0] is None)
+                   or (ver is not None and args[0] == ver))
+        _folge.git, _folge.ver = False, None
         if not erlaubt:
             _prozesse.append(ereignis)
     elif (ereignis in ('os.system', 'os.exec', 'os.posix_spawn', 'os.spawn',

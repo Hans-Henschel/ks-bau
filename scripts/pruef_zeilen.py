@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import re
+from collections import Counter
 
 from absender_vormerkung import sitzungsmarke
 
@@ -371,6 +372,13 @@ def _lies_plan(pfad) -> str:
         raise PruefZeilenFehler("%s nicht lesbar: %s" % (pfad, exc))
 
 
+def inhalt_hash(text) -> str:
+    """sha256 EINES Plan-Texts mit normierten Zeilenenden: der Wert je `Plan-Pfad:`-Zeile."""
+    import plan_fingerprint  # noqa: E402
+    return hashlib.sha256(
+        plan_fingerprint._ZEILENENDE_RE.sub("\n", text).encode("utf-8")).hexdigest()
+
+
 def _paare_aus_texten(wurzel, docs, texte) -> tuple:
     """(paare, grund): je Papier [kanonischer Pfad, sha256 des Texts, Anzeige-Pfad].
     Der kanonische Pfad ist unter Windows kleingeschrieben und dient nur dem
@@ -385,9 +393,7 @@ def _paare_aus_texten(wurzel, docs, texte) -> tuple:
             return None, ("Plan-Doc %r doppelt beansprucht (normalisiert %r) — "
                           "mehrdeutige Plan-Fassung" % (roh, schluessel))
         gesehen[schluessel] = roh
-        paare.append([schluessel, hashlib.sha256(
-            plan_fingerprint._ZEILENENDE_RE.sub("\n", text).encode("utf-8")
-        ).hexdigest(), _rel(str(roh), wurzel)])
+        paare.append([schluessel, inhalt_hash(text), _rel(str(roh), wurzel)])
     paare.sort(key=lambda pz: pz[0])
     return paare, ""
 
@@ -412,6 +418,13 @@ def pruefwert_aus_texten(wurzel, docs, texte) -> tuple:
 
 def plan_stand(wurzel, docs) -> tuple:
     """(fp, [(repo-relativer Pfad, sha256)]) aus EINMAL gelesenen Texten aller Papiere."""
+    fp, paare, _bauteile = plan_stand_mit_bauteilen(wurzel, docs)
+    return fp, paare
+
+
+def plan_stand_mit_bauteilen(wurzel, docs) -> tuple:
+    """(fp, paare, {repo-relativer Pfad: [Bauteil-Schluessel]}) aus denselben EINMAL
+    gelesenen Texten (#5625): Fingerabdruck und Bauteil-Liste laufen nicht auseinander."""
     docs = list(docs or [])
     if not docs:
         raise PruefZeilenFehler("keine Plan-Dokumente angegeben")
@@ -420,7 +433,167 @@ def plan_stand(wurzel, docs) -> tuple:
     paare, grund = _paare_aus_texten(wurzel, docs, texte)
     if paare is None:
         raise PruefZeilenFehler("Fingerabdruck nicht berechenbar: %s" % grund)
-    return _wert_aus_paaren(paare), [(anzeige, wert) for _k, wert, anzeige in paare]
+    bauteile = {_rel(str(d), wurzel): [
+                    s for s, _k in bauteile_aus_text(text, os.path.basename(str(d)))]
+                for d, text in zip(docs, texte)}
+    return (_wert_aus_paaren(paare), [(anzeige, wert) for _k, wert, anzeige in paare],
+            bauteile)
+
+
+# --------------------------------------------------------------------------- #
+# Pflicht-Bauteile eines Bauplans (#5625 W12-C1)
+# --------------------------------------------------------------------------- #
+
+BAUTEIL_MARKE = "KS-BAUTEILE"
+_BAUTEIL_RE = re.compile(
+    r"^" + re.escape(ZITAT) + BAUTEIL_MARKE + r" (?P<pfad>[^·]+?) ·(?: (?P<liste>.*))?$")
+# Kennung: Grossbuchstabe und Ziffer (E1, W12-E4, B′7.5a). Ohne verschachtelte
+# Wiederholung, damit lange Grossbuchstaben-Woerter nicht zuruecksetzen.
+_KENNUNG = r"[A-ZÄÖÜ][A-ZÄÖÜ′’'\-]*\d[0-9A-Za-z.′’'\-]*"
+_KENNUNG_KLAMMER_RE = re.compile(r"\(\s*(%s)\s*\)" % _KENNUNG)
+_KENNUNG_ANFANG_RE = re.compile(r"\W*(%s)(?![0-9A-Za-zÄÖÜäöüß])" % _KENNUNG)
+_PLAN_DATEI_RE = re.compile(r"^BAUPLAN_[^/]*\.md$")
+# Wert der Spalte `notwendigkeit`: `muss`, auch `✅ muss`, `_muss_`, `notwendigkeit: muss`.
+_MUSS_RE = re.compile(r"[\W_]*(?:notwendigkeit\s*:[\W_]*)?muss(?![^\W_]|-)")
+_LINK_ZIEL_RE = re.compile(r"\]\(\s*<?([^)\s>#]*)")
+
+
+# Backtick-Zaun nur ohne weitere Backticks in der Zeile (sonst ist es Code im Satz).
+_ZAUN_AUF_RE = re.compile(r"(`{3,})[^`]*$|(~{3,})")
+# Code im Satz bleibt stehen (ein `<!--` darin oeffnet nichts), geschlossene Kommentare fallen weg.
+_KOMMENTAR_RE = re.compile(r"(`+)(?:(?!\1).)*\1|<!--.*?-->")
+_NOTWENDIGKEIT_RE = re.compile(r"notwendigkeit(?![\wäöüß])")
+_OHNE_NAMEN = "(Zeile ohne Namen)"
+_NUMMER_RE = re.compile(r"[\d.#]+")                  # Nummernspalte, nie der Name
+_ZITAT_ZEICHEN_RE = re.compile(r"(?:>\s*)*")
+_LISTEN_ZEICHEN_RE = re.compile(r"(?:(?:[-*+]|\d{1,9}[.)])\s+)*")
+
+
+def _sichtbare_zeilen(text) -> list:
+    """Die Zeilen ohne Code-Zaeune (je eine Leerzeile), ohne HTML-Kommentare und ohne
+    Zitat-Zeichen `>`. Ein Zaun im Zitat endet spaetestens mit dem Zitat. Eine reine
+    Kommentarzeile faellt weg und beendet so keine Tabelle. Ueber mehrere Zeilen geht ein
+    Kommentar nur, wenn `<!--` am Zeilenanfang steht (so zeigt es auch GitHub)."""
+    sichtbar, zaun, tiefe, kommentar = [], None, 0, False
+    for roh in str(text).lstrip("\ufeff").splitlines():
+        roh = roh.strip()
+        zitat = _ZITAT_ZEICHEN_RE.match(roh).group(0)
+        if zaun and zitat.count(">") < tiefe:
+            zaun = None
+        if zaun:
+            # Nur die Zitat-Zeichen des Anfangs zaehlen: `> ```` schliesst keinen Zaun ohne Zitat.
+            rest = re.sub(r"^(?:>\s*){%d}" % tiefe, "", roh)
+            if re.fullmatch("%s{%d,}" % (zaun[0], len(zaun)), rest):
+                zaun = None
+            sichtbar.append("")
+            continue
+        zeile = roh = roh[len(zitat):]
+        if kommentar:
+            _davor, ende, zeile = zeile.partition("-->")
+            if not ende:
+                continue
+            kommentar, zeile = False, zeile.strip()
+        auf = _ZAUN_AUF_RE.match(zeile, _LISTEN_ZEICHEN_RE.match(zeile).end())
+        if auf:
+            zaun, tiefe = auf.group(1) or auf.group(2), zitat.count(">")
+            sichtbar.append("")
+            continue
+        zeile = _KOMMENTAR_RE.sub(lambda t: t.group(0) if t.group(1) else "", zeile).strip()
+        if zeile.startswith("<!--"):
+            kommentar = True
+        elif zeile or not roh:
+            sichtbar.append(zeile)
+    return sichtbar
+
+
+def _tabellen_zellen(zeile) -> list:
+    """Zellen einer Tabellenzeile, mit oder ohne aeussere Striche."""
+    teile = [t.strip() for t in re.split(r"(?<!\\)\|", zeile)]
+    if len(teile) > 1 and not teile[0]:
+        del teile[0]
+    if len(teile) > 1 and not teile[-1]:
+        del teile[-1]
+    return teile
+
+
+def _ohne_markup(zelle) -> str:
+    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", zelle)
+    return " ".join(text.replace("*", "").replace("`", "").replace("~~", "").split())
+
+
+def bauteile_aus_text(text, eigener_name="") -> list:
+    """[(Schluessel, hat_Kennung)] je `muss`-Zeile aller Tabellen mit Spalte
+    `notwendigkeit`, ausserhalb von Code-Zaeunen und HTML-Kommentaren. Eine Kennung steht
+    so oft in der Liste wie in der Tabelle mit den meisten Zeilen dazu (Uebersicht plus
+    Detail zaehlt einmal). Namens-Zelle ist die erste nicht leere, die keine blosse Nummer
+    ist; verlinkt sie auf eine andere `BAUPLAN_*.md` als `eigener_name`, zaehlt die Zeile
+    nicht (jener Plan wird selbst geprueft)."""
+    zeilen = _sichtbare_zeilen(text)
+    teile, gezaehlt, i = [], Counter(), 0
+    selbst = eigener_name.casefold()
+    while i < len(zeilen):
+        kopf = _tabellen_zellen(zeilen[i]) if "|" in zeilen[i] else []
+        notw = next((j for j, c in enumerate(kopf)
+                     if _NOTWENDIGKEIT_RE.match(_ohne_markup(c).lower())), None)
+        trenn = zeilen[i + 1] if i + 1 < len(zeilen) else ""
+        if (notw is None or "|" not in trenn
+                or not all(re.fullmatch(r":?-+:?", c) for c in _tabellen_zellen(trenn))):
+            i += 1
+            continue
+        i += 2
+        in_tabelle = Counter()
+        while i < len(zeilen) and zeilen[i] and not zeilen[i].startswith("#"):
+            zellen = _tabellen_zellen(zeilen[i])
+            i += 1
+            if len(zellen) <= max(notw, 1):
+                continue
+            # Durchgestrichen ist abgeloest: faellt samt Inhalt weg.
+            if not _MUSS_RE.match(_ohne_markup(re.sub(r"~~.*?~~", "", zellen[notw])).lower()):
+                continue
+            gefuellt = [c for j, c in enumerate(zellen) if j != notw and _ohne_markup(c)]
+            roh = next((c for c in gefuellt if not _NUMMER_RE.fullmatch(_ohne_markup(c))),
+                       gefuellt[0] if gefuellt else "")
+            ziele = [z.replace("\\", "/").rsplit("/", 1)[-1] for z in _LINK_ZIEL_RE.findall(roh)]
+            if any(_PLAN_DATEI_RE.match(z) and z.casefold() != selbst for z in ziele):
+                continue
+            name = _ohne_markup(roh) or _OHNE_NAMEN
+            klammern = _KENNUNG_KLAMMER_RE.findall(name)
+            anfang = _KENNUNG_ANFANG_RE.match(name)
+            kennung = klammern[-1] if klammern else (anfang.group(1) if anfang else None)
+            if not kennung:
+                teile.append((name, False))
+                continue
+            kennung = kennung.rstrip(".-")
+            in_tabelle[kennung] += 1
+            if in_tabelle[kennung] > gezaehlt[kennung]:
+                gezaehlt[kennung] += 1
+                teile.append((kennung, True))
+    return teile
+
+
+def bauteil_zuwachs(alt, neu) -> tuple:
+    """(ausloesende Schluessel, Namenstausch) zwischen zwei `bauteile_aus_text`-Listen.
+    Kennungen zaehlen, wenn ihre Anzahl steigt (auch von 0); Namen ohne Kennung nur bei
+    steigender Gesamtzahl.
+    Namenstausch = (alte, neue Namen) bei anderem Namen ohne Netto-Zuwachs, sonst None."""
+    zuwachs = list(Counter(s for s, kennung in neu if kennung)
+                   - Counter(s for s, kennung in alt if kennung))
+    alte_namen = Counter(s for s, kennung in alt if not kennung)
+    neue_namen = Counter(s for s, kennung in neu if not kennung)
+    dazu = list(neue_namen - alte_namen)
+    if sum(neue_namen.values()) > sum(alte_namen.values()):
+        return zuwachs + dazu, None
+    return zuwachs, ((list(alte_namen - neue_namen), dazu) if dazu else None)
+
+
+def _feld_kodiert(text) -> str:
+    # `;` trennt die Schluessel, `·` die Felder der Zeile.
+    return str(text).replace("%", "%25").replace(";", "%3B").replace("·", "%B7")
+
+
+def _feld_gelesen(text) -> str:
+    return (text.replace("@\u200b", "@").replace("%3B", ";").replace("%B7", "·")
+            .replace("%25", "%"))
 
 
 # --------------------------------------------------------------------------- #
@@ -444,7 +617,7 @@ def _zitat(texte, leer) -> list:
 
 def baue_kommentar(*, station, pruef_kennung, fingerabdruck, plan_paare, urteile,
                    fundstelle, einwaende, antwort=(), graph_lauf=None,
-                   fuellstand=None) -> str:
+                   fuellstand=None, bauteile=None) -> str:
     """Der Kommentartext einer Station. `urteile` = [(pruefer, urteil)],
     `plan_paare` = [(repo-relativer Pfad, sha256)]. Ein Text, den der eigene
     Leser nicht lesen kann, ist ein lauter Fehler."""
@@ -460,6 +633,10 @@ def baue_kommentar(*, station, pruef_kennung, fingerabdruck, plan_paare, urteile
     zeilen.append(fuellstand_marke(fuellstand))
     zeilen.append("Fundstelle: %s" % _einzeilig(fundstelle))
     zeilen.append("Einwände:")
+    if bauteile is not None:        # auch die leere Liste steht da: "Liste vorhanden"
+        for pfad, _wert in plan_paare:
+            zeilen += _zitat(["%s %s · %s" % (BAUTEIL_MARKE, _feld_kodiert(pfad), "; ".join(
+                _feld_kodiert(s) for s in bauteile[pfad]))], "keine")
     zeilen += _zitat(einwaende, "keine")
     zeilen.append("Antwort:")
     zeilen += _zitat(antwort, "offen")
@@ -524,6 +701,18 @@ def lies_kommentar(body):
     fp = einzeln["Fingerabdruck: "][0]
     if not _HEX64_RE.match(fp) or not fp.startswith(daten["fassung"]):
         kaputt("Fingerabdruck ungültig oder passt nicht zur Fassung im Kopf")
+    # Bauteil-Liste (#5625): nur die ersten Zeilen des Blocks, je Plan-Pfad einmal -
+    # ein spaeterer Pruefer-Text mit derselben Marke bleibt ein Einwand.
+    pfade = {pfad for pfad, _wert in daten["plan_pfade"]}
+    daten["bauteile"] = {}
+    while daten["einwaende"]:
+        t = _BAUTEIL_RE.match(daten["einwaende"][0])
+        pfad = _feld_gelesen(t.group("pfad")) if t else None
+        if pfad not in pfade or pfad in daten["bauteile"]:
+            break
+        daten["bauteile"][pfad] = [_feld_gelesen(s)
+                                   for s in (t.group("liste") or "").split("; ") if s]
+        del daten["einwaende"][0]
     daten.update(fingerabdruck=fp, graph_lauf=einzeln["Graph-Lauf: "][0],
                  fuellstand=einzeln[FUELLSTAND_MARKE_PRAEFIX][0],
                  fundstelle=einzeln["Fundstelle: "][0])
@@ -701,7 +890,7 @@ def baue_kommentare(state, laeufe, *, wurzel, erwarteter_pruefwert, stream=None,
     Die Papiere werden EINMAL gelesen; entspricht ihr Fingerabdruck nicht
     `erwarteter_pruefwert`, ist das PruefZeilenFehler (nichts gesendet, keine
     Bindung)."""
-    fp, paare = plan_stand(wurzel, state.get("plan_docs"))
+    fp, paare, bauteile = plan_stand_mit_bauteilen(wurzel, state.get("plan_docs"))
     if fp != erwarteter_pruefwert:
         raise PruefZeilenFehler(
             "gelesene Plan-Fassung entspricht nicht dem gebundenen Prüfwert %s "
@@ -721,6 +910,6 @@ def baue_kommentare(state, laeufe, *, wurzel, erwarteter_pruefwert, stream=None,
             continue
         teil["fundstelle"] = teil.get("fundstelle") or graph_log or ohne_log
         kommentare.append((teil["station"], baue_kommentar(
-            fingerabdruck=fp, plan_paare=paare, graph_lauf=lauf_id,
+            fingerabdruck=fp, plan_paare=paare, bauteile=bauteile, graph_lauf=lauf_id,
             fuellstand=state.get("fuellstand"), **teil)))
     return kommentare

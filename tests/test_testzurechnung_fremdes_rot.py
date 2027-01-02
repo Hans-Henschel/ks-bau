@@ -305,6 +305,29 @@ def test_kindprozess_im_basislauf_ist_ungeklaert(tmp_path, start, _projekt):
         assert out["grund"] and out["fremd"] == []
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="cmd.exe und die WMI-Abfrage gibt es nur auf Windows")
+@pytest.mark.parametrize("fall", ["ohne_wmi", "anhang", "rest", "ordner"])
+def test_versionsabfrage_ohne_wmi_bleibt_isoliert(tmp_path, fall, _projekt):
+    if fall == "ohne_wmi":
+        # platform.node() im JUnit-Bericht ersetzt WMI dann durch cmd.exe /c "ver".
+        dateien = {"conftest.py": "import platform\n\ndef _aus(*args):\n    raise OSError('WMI aus')\n\n"
+                                  "platform._wmi_query = _aus\nplatform._uname_cache = None\n"}
+        p = _projekt(tmp_path, dateien=dateien)
+    else:
+        ordner = ("    monkeypatch.setenv('ComSpec', shutil.copy(os.environ['ComSpec'], tmp_path))\n"
+                  if fall == "ordner" else "")
+        befehl = {"anhang": "ver & echo x", "rest": '"ver" x', "ordner": "ver"}[fall]
+        test = ("import os, shutil, subprocess\n\ndef test_wert(tmp_path, monkeypatch):\n" + ordner
+                + "    subprocess.run(" + repr(befehl) + ", shell=True)\n    assert False, 'rot'\n")
+        p = _projekt(tmp_path, test=test)
+    out = _vergleich(p)
+    if fall == "ohne_wmi":
+        assert out["grund"] == "" and out["fremd"] == [ID], out["grund"]
+    else:
+        assert "Basislauf nicht isoliert" in out["grund"] and "subprocess.Popen" in out["grund"]
+        assert out["fremd"] == []
+
+
 def test_andere_aufrufstelle_zaehlt():
     # Reiner Abschnittvergleich; Integration und Nachbau bleiben in
     # test_eigenes_rot_zaehlt[anderer_fehler] echt geprueft.
