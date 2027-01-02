@@ -414,6 +414,21 @@ def test_profil_abgleich_trifft_nur_ganze_namen(aw, name, inhalt, wofuer, themen
     assert aw.ohne_profil_namen([name], inhalt, wofuer, themen) == ([name] if bleibt else [])
 
 
+@pytest.mark.parametrize("name, inhalt, wofuer, themen, bleibt", [
+    pytest.param("Notepad++", "", "Arbeit mit Notepad", [], True, id="a-plus-nur-im-bild"),
+    pytest.param("C#", "", "Arbeit mit C++", [], True, id="a-raute-nur-im-bild"),
+    pytest.param("C++", "nur Bilder", "Arbeit mit C++", [], False, id="a-ohne-beleg"),
+    pytest.param("Claude Code", "## Ton als Text\n[00:03] Heute zeige ich Cloud Code", "Claude Code", [], True,
+                 id="b-hoerfehler"),
+    pytest.param("Claude Code", "## Beschreibung\nalles in der cloud, dazu mein code", "Claude Code", [], False,
+                 id="b-woerter-getrennt"),
+    pytest.param("ComfyUI", "Konto: comfyui\n\n## Beschreibung\nNeue Version ist da", "Ideen",
+                 ["ComfyUI-Ablaeufe"], True, id="c-konto"),
+])
+def test_profil_abgleich_kennt_hoerfehler_und_konto(aw, name, inhalt, wofuer, themen, bleibt):
+    assert aw.ohne_profil_namen([name], inhalt, wofuer, themen) == ([name] if bleibt else [])
+
+
 def test_hinweis_bleibt_in_der_grenze(welt):
     ordner = welt.beitrag(A, fotos=25)
     welt.antworten[A] = huelle(antwort(bild="medium_01.jpg", unsicher="Wort " * 200))

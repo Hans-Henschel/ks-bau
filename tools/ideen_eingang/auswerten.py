@@ -92,19 +92,28 @@ def ohne_profil_namen(namen: list, inhalt: str, wofuer: str, themen: list) -> li
     Das Modell uebernahm sie aus der Anweisung, und ueber gemeinsame Namen verknuepft die Seite
     Beitraege. Grenze, bewusst: ein Profil-Name, der nur im Bild steht, faellt mit weg.
     """
-    def woerter(text) -> list:  # str(): profil.json wird von Hand gepflegt
-        return re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", str(text)).casefold())
+    wort = r"[^\W_]+"
+    genau = wort + r"(?:[+#]+(?![+#]|[^\W_]))?"  # beim Profil: "C++", "C#" und "C" sind verschieden
 
-    def glatt(text: str) -> str:  # "Claude Code" und "#claudecode" sind derselbe Name
-        return "".join(woerter(text))
+    def woerter(text, muster) -> list:  # str(): profil.json wird von Hand gepflegt
+        return re.findall(muster, unicodedata.normalize("NFKC", str(text)).casefold())
+
+    def glatt(text: str, muster: str = wort) -> str:  # "Claude Code" und "#claudecode" sind derselbe Name
+        return "".join(woerter(text, muster))
 
     # Beleg ist nur der fremde Text: unser Kopf (z. B. der Link) und die Zeitmarken zaehlen nicht
     ab = re.search(r"^## Beschreibung", inhalt, re.MULTILINE)
     text = glatt(re.sub(r"^\[\d+:\d\d\]", "", inhalt[ab.start() if ab else 0:], flags=re.MULTILINE))
+    # gemessen in 2 von 34 echten Beitraegen: die Spracherkennung hoert "Cloud Code" statt "Claude Code"
+    if "cloudcode" in text:
+        text += " claudecode"
+    # aus dem Kopf zaehlt nur das Konto: es stammt vom fremden Beitrag
+    for konto in re.findall(r"^Konto: *(.*)$", inhalt.split("\n## ", 1)[0], re.MULTILINE):
+        text += " " + glatt(konto)
     # jede Folge ganzer Profil-Woerter, zusammengezogen: "Flow" ist nicht Teil von "Workflows"
-    profil = {"".join(w[a:e]) for w in map(woerter, (wofuer, *themen))
+    profil = {"".join(w[a:e]) for w in (woerter(t, genau) for t in (wofuer, *themen))
               for a in range(len(w)) for e in range(a + 1, len(w) + 1)}
-    return [n for n in namen if glatt(n) in text or glatt(n) not in profil]
+    return [n for n in namen if glatt(n) in text or glatt(n, genau) not in profil]
 
 
 def lege_auswertung_ab(ordner: Path, felder: dict, *, neu: bool = False) -> bool:
