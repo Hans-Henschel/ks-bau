@@ -4,3 +4,7 @@
    weg (2124, 3580, 'powershell.exe', 'running', 105, 1, 21)
    weg (9036, 800, 'RuntimeBroker.exe', 'running', 11, 0, 7)
 02:29:56 cpu=84.8 frei_mb=13323 swap%=0.0 n=162 runner={'Runner.Worker.exe': (3580, 'running', 5), 'Runner.Listener.exe': (7540, 'running', 1)}
+02:30:03 cpu=99.4 frei_mb=13300 swap%=0.0 n=159 runner={'Runner.Worker.exe': (3580, 'running', 5), 'Runner.Listener.exe': (7540, 'running', 1)}
+   weg (8952, 956, 'sppsvc.exe', 'running', 17, 1, 10)
+   weg (9176, 956, 'svchost.exe', 'running', 23, 0, 8)
+   weg (7324, 9072, 'MoUsoCoreWorker.exe', 'running', 24, 0, 9)
