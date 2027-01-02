@@ -864,6 +864,16 @@ def test_kontra_station_zuwachs_nennt_genau_das_neue(tmp_path, reihe):
     _commit(r, PLAN, _plan(E1, E2, ("Spaeter (E4)", "**muss**", "offen")))
     zahl, err, _out = reihe(r, [alt])
     assert zahl == 1 and "offen: E4." in err, err
+    _commit(r, PLAN, _plan(E1, E2, E3, ("Spaeter (E4)", "muss", "offen")))
+    zahl, err, _out = reihe(r, [alt, _kontra(_plan(E3), ["E3"])])      # geprueftes E3 ist nicht offen
+    assert zahl == 1 and "offen: E4." in err, err
+
+    # Neuer Plan: nach Kontra zu E1; E2 kommt E3 dazu, genannt wird nur E3.
+    (tmp_path / "neu").mkdir()
+    r = _repo(tmp_path / "neu", {})
+    _commit(r, PLAN, _plan(E1, E2, E3))
+    zahl, err, _out = reihe(r, [_kontra(_plan(E1, E2), ["E1", "E2"])])
+    assert zahl == 1 and "offen: E3." in err, err
 
     # Plan, der nur im Merge-Commit dazukommt; origin/main ist Vorfahr von HEAD (landen rebased nicht).
     (tmp_path / "merge").mkdir()
@@ -1098,6 +1108,20 @@ def test_kontra_station_vorgaenger_und_dateiname(tmp_path, reihe, monkeypatch):
         _commit(r, neu, _plan(E1, satz=satz + " Neu.", ticket=ticket))
         zahl, err, _out = reihe(r, [_kontra(_plan(E1), ["E1"], pfad=alt)])
         assert zahl == erwartet, (ordner, err)
+
+    # Zwei Vorgaenger: netto paart Git den fremden (aehnlicher), die Kette des Zweigs den eigenen.
+    fremd = "docs/vorhaben/BAUPLAN_FREMD.md"
+    anders = "\n".join("Anderer Satz %d." % i for i in range(20))
+    (tmp_path / "zwei").mkdir()
+    r = _repo(tmp_path / "zwei", {alt: _plan(E1, satz=anders), fremd: _plan(E1, satz=satz, ticket="99")})
+    _b4._git(r, "mv", alt, neu)
+    _b4._git(r, "commit", "-m", "Umzug")
+    _b4._git(r, "rm", fremd)
+    _commit(r, neu, _plan(E1, satz=satz))
+    umzuege = ts._beispiele_verschiebungen(r, "origin/main")
+    assert list(umzuege) == [fremd, alt], umzuege                        # Aufbau: fremder zuerst
+    zahl, err, _out = reihe(r, [])
+    assert zahl == 0, err
 
     # Testdaten und Archiv sind keine Plaene; der Rueckzug aus dem Archiv wird verglichen.
     archiv = "_archive/BAUPLAN_ALT.md"
