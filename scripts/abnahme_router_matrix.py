@@ -177,6 +177,13 @@ def ask(cli: str, model: str, prompt: str, timeout: int,
             "--anlass", "abnahme",
             # W1c-E1 (#1502): Rollen-Etikett, nur Mitschrift.
             "--lauf-rolle", "abnahme"]
+    from modellkarte import ausnahme_argumente, einzweck_modelle
+    zwecke = [e["zweck"] for e in einzweck_modelle()
+              if e["cli"] == cli and e["model"] == model
+              and e["fundstelle"].startswith("scripts/abnahme_router_matrix.py:")]
+    if not zwecke:
+        raise ValueError(f"Abnahme-Zweck fehlt in Tabelle C: {cli}/{model}")
+    argv += ausnahme_argumente("abnahme", cli, model, zwecke[0])
     # Beide oder keins: eine halbe Kennung ist im Eintrag irrefuehrend.
     if set_id and welle_id:
         argv += ["--set-id", set_id, "--welle-id", welle_id]

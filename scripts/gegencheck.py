@@ -1316,7 +1316,14 @@ def waehle_pairing(key, pruefer_override=None, kandidaten_fn=None,
     gesetzte_plaetze = {}
     umgeschrieben = {}
     for platz, (o_cli, o_model) in (pruefer_override or {}).items():
-        start = model_registry.startname(o_model, aufgabe="pruefung")
+        name = o_model
+        if o_cli == "claude" and name in model_registry.CLAUDE_ALIASE:
+            import modellkarte
+            try:
+                name = modellkarte.agent_alias(name, karte=_pruefkarte(karte_fn))
+            except (modellkarte.ModellkarteError, OSError, UnicodeError) as exc:
+                raise ValueError(f"--pruefer-override: Modellkarte nicht lesbar: {exc}") from exc
+        start = model_registry.startname(name, aufgabe="pruefung")
         umgeschrieben[platz] = (o_cli, start)
         gesetzte_plaetze[(o_cli, start)] = (o_cli, o_model)
         if start != o_model:
@@ -2980,6 +2987,11 @@ def run_adapter(cli, model, prompt_file, timeout, effort=None, popen_fn=None,
     """
     if werkstueck_ordner is not None and (blind_ordner is not None or papier_ordner is not None):
         raise ValueError("Werkstueck- und Blind-/Papierordner schliessen sich aus")
+    # 4f: Der Adapter startet den vollen Claude-Namen. Vor dem Senden festhalten,
+    # damit der strenge Envelope-Vergleich einen Alias nicht fuer Kartendrift haelt.
+    if cli == "claude":
+        from modellkarte import agent_alias
+        model = agent_alias(model)
     argv = [sys.executable, str(_CLI_ADAPTER), "run",
             "--cli", cli, "--model", model,
             "--prompt-file", str(prompt_file),

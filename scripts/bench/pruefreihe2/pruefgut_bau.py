@@ -1031,6 +1031,8 @@ def adapter_lauf(modell, prompt, *, arbeit, name, workspace, pflicht_schluessel,
             "--anlass", "pruefung",
             # W1c-E1 (#1502): Rollen-Etikett, nur Mitschrift.
             "--lauf-rolle", "messung"]
+    from modellkarte import ausnahme_argumente
+    argv += ausnahme_argumente("messung", modell["cli"], modell["model"], "Pruefreihe2: Modellvergleich")
     argv += ["--effort", stufe]
     if modell["cli"] == "claude":
         argv += ["--claude-werkzeuge", "Read,Grep,Glob"]

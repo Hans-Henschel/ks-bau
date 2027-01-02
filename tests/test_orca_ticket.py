@@ -8471,13 +8471,23 @@ def test_neustart_prueft_startwerkzeug_wie_auf(neustart_welt, capsys, modus):
 # --- Befund #1123 (2026-11-29): Start-Werkzeug aus dem Feld `agent` des alten Chats ----------
 
 
-def test_neustart_werkzeug_aus_altem_chat_opencode_mit_vorgabe_modell(neustart_welt, capsys, karte):
+@pytest.mark.parametrize("zweck_fehlt", [False, True])
+def test_neustart_werkzeug_aus_altem_chat_opencode_mit_vorgabe_modell(
+        neustart_welt, capsys, karte, monkeypatch, zweck_fehlt):
     """Der alte Chat lief opencode: der Neustart startet opencode mit dem Vorgabe-Modell nach
     derselben Regel wie `auf` (`modell_aufloesen`, gemeinsam genutzt, nicht kopiert)."""
     w = neustart_welt
     from oc_v2_live_hilfen import clean_gate_copy
     clean_gate_copy(w.basis_dir / "2700")  # healthy target installation, real canary
     w.chat_agenten[0]["agent"] = "opencode"
+    if zweck_fehlt:
+        import modellkarte
+        monkeypatch.setattr(modellkarte, "einzweck_modelle", lambda: [])
+        assert ot.main(["neustart", "2700"], naht=w) == 1
+        assert "Tabelle C" in capsys.readouterr().err
+        assert orca_calls(w, "agent", "launch") == []
+        assert ot.selbst_snapshot(ot.selbst_pfad(w.ordner, "2700"))["zustand"] == "zurueckgezogen"
+        return
     assert ot.main(["neustart", "2700"], naht=w) == 0
     launch = orca_calls(w, "agent", "launch")[0]
     assert launch[launch.index("--agent") + 1] == "opencode"

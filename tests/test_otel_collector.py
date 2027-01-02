@@ -548,7 +548,7 @@ def test_langfuse_ks_bildet_die_zuordnungs_merkmale_an_die_spur():
     wird NICHT hier getippt, sondern aus dem Code abgeleitet (eine Quelle)."""
     actions = _config()["processors"]["attributes/langfuse_ks"]["actions"]
     assert spuren_backend.ZUORDNUNGS_MERKMALE, "leere Merkmal-Liste ist kein Vertrag"
-    for name in spuren_backend.ZUORDNUNGS_MERKMALE:
+    for name in (*spuren_backend.ZUORDNUNGS_MERKMALE, "wahl_grund", "freigabe_ausnahme"):
         ziel = "langfuse.trace.metadata." + name
         quelle = "langsmith.metadata." + name
         treffer = [a for a in actions

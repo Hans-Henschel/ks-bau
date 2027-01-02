@@ -990,7 +990,7 @@ def schritte_fuer(art: str, nr: int, klon: Path, basis: Path, *,
     def echo(cli, model):
         return [*python, "-c", _PONG_PRUEFER, str(klon / "scripts/cli_adapter.py"), "run",
                 "--cli", cli, "--model", model, "--prompt-file", str(basis / "pong.txt"),
-                "--anlass", "smoke", "--timeout", "0"]
+                "--anlass", "smoke", "--lauf-rolle", "smoke", "--timeout", "0"]
 
     schritte = [
         Schritt("wieder", [*python, ticket, "wieder"], cwd=str(klon)),

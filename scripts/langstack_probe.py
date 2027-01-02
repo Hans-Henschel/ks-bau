@@ -131,6 +131,7 @@ def adapter_argv(cli, modell, prompt_datei, *, rolle=None, effort=None,
     """
     set_id, welle_id = kennung if kennung is not None else (TRACE_SET_ID,
                                                              TRACE_WELLE_ID)
+    from modellkarte import ausnahme_argumente
     argv = [
         sys.executable, str(_CLI_ADAPTER), "run",
         "--cli", cli,
@@ -142,7 +143,7 @@ def adapter_argv(cli, modell, prompt_datei, *, rolle=None, effort=None,
         "--welle-id", welle_id,
         # W1c-E1 (#1502): Rollen-Etikett, nur Mitschrift.
         "--lauf-rolle", "messung",
-    ]
+    ] + ausnahme_argumente("messung", cli, modell, "Langstack-Probe")
     if rolle is not None:
         argv += ["--rolle", rolle]
     if effort is not None:

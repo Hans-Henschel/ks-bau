@@ -47,7 +47,7 @@ def _startfall(tmp_path, monkeypatch, capsys, bereich, lage):
                 if flag in argv:
                     argv = _ohne_schalter(argv, flag)
             argv += ["--fortsetzen", "go"]
-            if lage == "fortsetzen_plan_modell":
+            if lage in {"fortsetzen_plan_modell", "fortsetzen_plan_alias", "fortsetzen_plan_widerspruch"}:
                 auftrag = tmp_path / "plan_fortsetzen.md"
                 auftrag.write_text("Plan-Auftrag", encoding="utf-8")
                 if "--plan-modell" in argv:
@@ -55,7 +55,14 @@ def _startfall(tmp_path, monkeypatch, capsys, bereich, lage):
                 if "--plan-auftrag" in argv:
                     argv = _ohne_schalter(argv, "--plan-auftrag")
                 argv += ["--plan-auftrag", str(auftrag), "--plan-modell",
+                         "plan-alt" if lage == "fortsetzen_plan_alias" else
+                         "anderes-modell" if lage == "fortsetzen_plan_widerspruch" else
                          "opencode-go/deepseek-v4.1-flash"]
+                if lage == "fortsetzen_plan_alias":
+                    import model_registry
+                    original = model_registry.startname
+                    monkeypatch.setattr(model_registry, "startname", lambda m:
+                        "opencode-go/deepseek-v4.1-flash" if m == "plan-alt" else original(m))
             monkeypatch.setattr(gs, "_teil_aus_faden", lambda *a: None)
             monkeypatch.setattr(gs._gp(), "faden_steuere_stand", lambda *a: {
                 "fehler": "Lesefehler" if lage == "fortsetzen_ohne_faden" else None,
@@ -185,9 +192,14 @@ def test_start_vorflug_vor_wahl(tmp_path, monkeypatch, capsys, bereich, lage):
 
 @pytest.mark.parametrize("bereich", BEREICHE)
 @pytest.mark.parametrize("lage", ["erbe_cli", "erbe_modell", "fortsetzen_halbpaar",
-                                  "fortsetzen_ohne_faden", "fortsetzen_faden_halb", "fortsetzen_plan_modell"])
+                                  "fortsetzen_ohne_faden", "fortsetzen_faden_halb", "fortsetzen_plan_modell",
+                                  "fortsetzen_plan_alias", "fortsetzen_plan_widerspruch"])
 def test_start_erbe_und_fortsetzen(tmp_path, monkeypatch, capsys, bereich, lage):
     rc, rec, zuege, ausgabe, grund = _startfall(tmp_path, monkeypatch, capsys, bereich, lage)
+    if lage == "fortsetzen_plan_widerspruch":
+        assert rc == 2 and not rec.calls and not zuege
+        assert "widerspricht" in ausgabe.err
+        return
     if lage in {"fortsetzen_ohne_faden", "fortsetzen_faden_halb"}:
         assert rc == 2 and not rec.calls and not zuege
         assert "Faden" in ausgabe.err and "keine neue Wahl" in ausgabe.err
@@ -198,6 +210,8 @@ def test_start_erbe_und_fortsetzen(tmp_path, monkeypatch, capsys, bereich, lage)
         assert not zuege
         assert (_wert(cmd, "--build-cli"), _wert(cmd, "--build-model")) == ("opencode", "opencode-go/deepseek-v4.1-flash")
         assert _wert(cmd, "--wahl-grund") == "Fadengrund"
+        if lage == "fortsetzen_plan_alias":
+            assert _wert(cmd, "--plan-modell") == "opencode-go/deepseek-v4.1-flash", "Plan-Autor bleibt historische Herkunft"
         assert "einmalige Bau-Wahl" not in ausgabe.out
     else:
         assert len(zuege) == 1

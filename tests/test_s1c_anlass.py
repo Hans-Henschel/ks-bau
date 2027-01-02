@@ -287,7 +287,7 @@ class TestAufrufer(unittest.TestCase):
 
         with mock.patch.object(abnahme_router_matrix, "_run", _fake):
             with self.assertRaises(_Abbruch):
-                abnahme_router_matrix.ask("opencode", "m", "hi", 1,
+                abnahme_router_matrix.ask("opencode", "openai/gpt-6.1-sol", "hi", 1,
                                           set_id=None, welle_id=None)
         self.assertEqual(_argv_paar(gefangen["argv"], "--anlass"), "abnahme")
 

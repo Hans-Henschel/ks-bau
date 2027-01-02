@@ -2089,14 +2089,19 @@ def test_wiederfinden_bei_neuen_papierpfaden(welt):
 
     # Der Wahl-Grund aendert sich mit dem Kontostand: er reist mit, macht aber
     # keinen neuen Auftrag (sonst doppelter bezahlter Lauf).
-    def mit_grund(grund):
+    def mit_grund(schalter, grund):
+        # Die beiden unabhaengigen Transport-Faelle brauchen verschiedene
+        # Nutzdaten: bei gleicher Identitaet bleibt absichtlich das erste Paket.
         return v.packen([sys.executable, 'adapter.py', '--prompt-file', str(prompt),
-                         '--wahl-grund', grund], ticket_ordner=welt['ticket'])
-    erster, zweiter = mit_grund('Wahl kontra: 1 übersprungen'), mit_grund('Wahl kontra: 2 übersprungen')
-    assert erster['auftrag'] == zweiter['auftrag']
-    assert erster['fingerabdruck'] == zweiter['fingerabdruck']
-    paket = json.loads(w.lesen(welt['ticket'], erster['eingabe'], w.META + '/auftrag.json'))
-    assert paket['argv'][-2:] == ['--wahl-grund', 'Wahl kontra: 1 übersprungen']
+                         '--model', 'test/' + schalter,
+                         schalter, grund], ticket_ordner=welt['ticket'])
+    for schalter in ('--wahl-grund', '--freigabe-ausnahme'):
+        erster = mit_grund(schalter, 'Wahl kontra: 1 übersprungen')
+        zweiter = mit_grund(schalter, 'Wahl kontra: 2 übersprungen')
+        assert erster['auftrag'] == zweiter['auftrag']
+        assert erster['fingerabdruck'] == zweiter['fingerabdruck']
+        paket = json.loads(w.lesen(welt['ticket'], erster['eingabe'], w.META + '/auftrag.json'))
+        assert paket['argv'][-2:] == [schalter, 'Wahl kontra: 1 übersprungen']
 
 
 @pytest.mark.parametrize('helfer', [False, True])

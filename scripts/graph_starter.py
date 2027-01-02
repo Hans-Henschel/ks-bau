@@ -2721,6 +2721,15 @@ def _startnamen_setzen(args):
                   f"{wert} startet als {start} — {model_registry.startgrund(wert)}",
                   file=sys.stderr)
             setattr(args, feld, start)
+    if getattr(args, "fortsetzen", None) is not None:
+        plan = getattr(args, "plan_modell", None)
+        autor = getattr(args, "build_model", None)
+        if plan is not None and autor is not None and plan != autor:
+            if model_registry.startname(plan) == model_registry.startname(autor):
+                print(f"[graph-starter] Fortsetzen: --plan-modell {plan} und "
+                      f"Plan-Autor {autor} haben denselben heutigen Startnamen; "
+                      "historische Herkunft bleibt unveraendert.", file=sys.stderr)
+                args.plan_modell = autor
 
 
 def starte(args) -> int:
@@ -2769,6 +2778,7 @@ def starte(args) -> int:
             print("[graph-starter] Fortsetzen: Aufrufer-/Quittungs-Paar wird nicht "
                   "angewendet; massgeblich ist das Paar im Faden.")
         args.build_cli, args.build_model = faden_paar
+        _startnamen_setzen(args)  # Plan-Angabe gegen die historische Herkunft, nicht den Aufrufer.
         args.wahl_grund = werte.get("wahl_grund") if all(faden_paar) else None
         if all(faden_paar):
             if bau_neuwahl:

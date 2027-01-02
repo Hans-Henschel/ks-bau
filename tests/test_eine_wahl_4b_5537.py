@@ -87,6 +87,14 @@ def test_wahl_grund_erreicht_die_spur(monkeypatch, welt):
         assert grund.startswith("Wahl " + rolle + ": ")
         assert "wahl_grund" in ca.TRACE_METADATA_FELDER
     assert "--effort" in argv_liste[1]
+    assert "--freigabe-ausnahme" not in argv_liste[1], "Pruefer bekommt niemals eine Ausnahme"
+    # Der Bau reicht den ausdruecklichen Override samt Originaltext durch.
+    args = SimpleNamespace(cli="pi", model="test-a", modellwahl=None, task_file=str(prompt),
+        out_dir=str(welt.root), effort=None, timeout=None, bau_ausschluss=None,
+        wahl_bericht=None, welle_id=None, set_id=None,
+        bau_freigabe_override="Bewusster Modellvergleich")
+    assert build.cmd_build(args) == build.EX_ENVELOPE
+    assert argv_liste[-1][argv_liste[-1].index("--freigabe-ausnahme") + 1] == args.bau_freigabe_override
     assert "wahl_grund" not in ca._trace_felder(SimpleNamespace(cli="pi", model="test-a"),
                                                mit_kontingent=False)
 

@@ -54,7 +54,12 @@ def test_adapter_grenze_lehnt_direktkonto_ab(cli, modell, tmp_path, monkeypatch)
     def adapter(argv, **kwargs):
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
-            rc = cli_adapter.cmd_run(types.SimpleNamespace(cli=cli, model=modell))
+            # Die Transport-Attrappe reicht auch Rolle und Pflicht-Grund weiter;
+            # der echte Konto-Riegel bleibt hinter dem Freigabe-Riegel erreichbar.
+            rc = cli_adapter.cmd_run(types.SimpleNamespace(
+                cli=cli, model=modell,
+                lauf_rolle=argv[argv.index("--lauf-rolle") + 1],
+                freigabe_ausnahme=argv[argv.index("--freigabe-ausnahme") + 1]))
         assert argv[argv.index("--model") + 1] == modell
         return types.SimpleNamespace(returncode=rc, stdout="", stderr=err.getvalue())
 
@@ -140,7 +145,7 @@ def test_adapter_argv_default_byte_gleich_wie_vorher():
         "--timeout", str(probe.CLI_ZEITGRENZE_S), "--anlass", probe.TRACE_ANLASS,
         "--set-id", probe.TRACE_SET_ID, "--welle-id", probe.TRACE_WELLE_ID,
         # W1c-E1 (#1502): Rollen-Etikett, nur Mitschrift.
-        "--lauf-rolle", "messung"]
+        "--lauf-rolle", "messung", "--freigabe-ausnahme", "Langstack-Probe"]
 
 
 def test_adapter_argv_zusaetze_additiv():
