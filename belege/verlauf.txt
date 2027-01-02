@@ -103,3 +103,8 @@
    weg (2732, 9920, 'python.exe', 'running', 31, 0, 6)
 01:01:52 cpu=99.2 frei_mb=13178 swap%=0.0 n=161 runner={'Runner.Worker.exe': (2636, 'running', 5), 'Runner.Listener.exe': (8952, 'running', 2)}
    weg (9100, 720, 'WmiPrvSE.exe', 'running', 24, 1, 13)
+01:02:00 cpu=99.4 frei_mb=13203 swap%=0.0 n=158 runner={'Runner.Worker.exe': (2636, 'running', 5), 'Runner.Listener.exe': (8952, 'running', 2)}
+   weg (8660, 9676, 'python.exe', 'running', 4, 0, 3)
+   weg (1696, 4936, 'python.exe', 'running', 4, 0, 3)
+   weg (9676, 1696, 'python.exe', 'running', 14, 0, 3)
+   weg (8732, 8660, 'python.exe', 'running', 31, 0, 4)
