@@ -722,3 +722,7 @@
 00:59:51 4048 > tests/test_verteiler.py::test_fehlermeldung_nennt_datei_und_schritt[git]
 00:59:54 4048 < tests/test_verteiler.py::test_fehlermeldung_nennt_datei_und_schritt[git]
 00:59:54 4048 > tests/test_verteiler.py::test_fehlermeldung_nennt_datei_und_schritt[fremd]
+00:59:56 4048 < tests/test_verteiler.py::test_fehlermeldung_nennt_datei_und_schritt[fremd]
+00:59:56 4048 > tests/test_verteiler.py::test_fehlermeldung_nennt_datei_und_schritt[groesse]
+01:00:00 4048 < tests/test_verteiler.py::test_fehlermeldung_nennt_datei_und_schritt[groesse]
+01:00:00 4048 > tests/test_verteiler.py::test_fehlermeldung_nennt_datei_und_schritt[konflikt]
