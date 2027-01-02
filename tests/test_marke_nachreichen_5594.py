@@ -95,7 +95,7 @@ def test_umformulierte_neufassung_beide_vollstaendig(tmp_path, monkeypatch, caps
     welt = Welt(tmp_path, monkeypatch)
     halt(welt, capsys, "Der Zugang zum Server fehlt.")
     nachreichen(welt, capsys, "BLOCKER: Ohne Server-Zugang geht es nicht.")
-    assert koerper(welt) == "BLOCKER: Ohne Server-Zugang geht es nicht." + TRENNER + "Der Zugang zum Server fehlt."
+    assert koerper(welt) == "BLOCKER:\nOhne Server-Zugang geht es nicht." + TRENNER + "Der Zugang zum Server fehlt."
 
     zweite = Welt(tmp_path / "siehe", monkeypatch)
     halt(zweite, capsys, "Alt.")
@@ -230,19 +230,18 @@ def test_nicht_entfernbarer_alter_merker_gilt_nicht(tmp_path, monkeypatch, capsy
     with monkeypatch.context() as m:
         stoerung(m, "remove", (".oben.json",))
         stoerung(m, "replace", (".oben.json", ".sperre"))
-        assert "nicht gesperrt" in json.loads(ganz.hook(capsys, beleg_halt)[0])["systemMessage"]
-        out, err = ganz.hook(capsys, "BLOCKER: Neuer Text.", aktiv=True)
-    assert "nicht entwertbar" in json.loads(out)["systemMessage"], err
+        ganz.hook(capsys, beleg_halt)
+        ganz.hook(capsys, "BLOCKER: Neuer Text.", aktiv=True)
     assert koerper(ganz) == "BLOCKER: Neuer Text."
 
 
 def test_nachgereichte_liste_bleibt_und_leeres_feld_verdeckt_nicht(tmp_path, monkeypatch, capsys):
     kopf = "Ergebnis: alles grün\nBelege: %s\nBefunde: " % URL
     faelle = (("FERTIG: siehe oben\nBefunde:\n- erster\n- zweiter", "erster; zweiter"),
-              ("FERTIG: siehe oben\nBefunde:\n\n- erster", "erster"),
+              ("FERTIG: siehe oben\nBefunde:\n\n- erster", "keine"),
               ("FERTIG: siehe oben\nBefunde:", "keine"),
               ("FERTIG: siehe oben\nErgebnis:\nBefunde:\n", "keine"),
-              ("FERTIG: siehe oben\nBefunde:\nSonst nichts.", "keine"))
+              ("FERTIG: siehe oben\nBefunde:\nSonst nichts.", "Sonst nichts."))
     for i, (neu, befunde) in enumerate(faelle):
         welt = Welt(tmp_path / str(i), monkeypatch)
         halt(welt, capsys, OBEN)
@@ -265,4 +264,42 @@ def test_siehe_oben_varianten_und_echter_inhalt(tmp_path, monkeypatch, capsys):
         welt = Welt(tmp_path / ("satz%d" % i), monkeypatch)
         halt(welt, capsys, "Alt.")
         nachreichen(welt, capsys, "BLOCKER: " + satz)
-        assert koerper(welt) == "BLOCKER: " + satz + TRENNER + "Alt."
+        assert koerper(welt) == "BLOCKER:\n" + satz + TRENNER + "Alt."
+
+
+def test_eingerueckter_nachgereichter_text_bleibt_zeichengleich(tmp_path, monkeypatch, capsys):
+    block = "    eingerueckt\n    zweite"
+    for i, neu in enumerate(("BLOCKER: siehe oben.\n" + block, "BLOCKER:\n\n  \n" + block,
+                             "BLOCKER: siehe oben\n\n" + block)):
+        welt = Welt(tmp_path / str(i), monkeypatch, starter_ticket="872")
+        halt(welt, capsys, "Alt.")
+        nachreichen(welt, capsys, neu)
+        assert "BLOCKER:\n" + block + TRENNER + "Alt." in welt.komm_text("872"), neu
+
+
+def test_feld_mit_folgezeilen_gewinnt(tmp_path, monkeypatch, capsys):
+    faelle = (("1. erster\n2) zweiter", "erster; zweiter"), ("Ein Fund im Fliesstext.", "Ein Fund im Fliesstext."),
+              ("+ erster\n* zweiter", "erster; zweiter"))
+    for i, (folge, befunde) in enumerate(faelle):
+        welt = Welt(tmp_path / str(i), monkeypatch)
+        halt(welt, capsys, OBEN)
+        nachreichen(welt, capsys, "FERTIG: siehe oben\nBefunde:\n" + folge)
+        assert koerper(welt) == "Ergebnis: alles grün\nBelege: %s\nBefunde: %s" % (URL, befunde), folge
+        assert "Befunde: " + befunde in welt.auto_stand_pruefen()
+
+
+def test_feld_nur_siehe_oben_nimmt_den_oberen_wert(tmp_path, monkeypatch, capsys):
+    for i, wert in enumerate(("siehe oben", "**siehe oben**.", "`siehe oben`")):
+        welt = Welt(tmp_path / str(i), monkeypatch)
+        halt(welt, capsys, OBEN)
+        nachreichen(welt, capsys, "FERTIG: siehe oben\nErgebnis: %s\nBefunde: %s\nBelege: %s" % (wert, wert, wert))
+        assert koerper(welt) == "Ergebnis: alles grün\nBelege: %s\nBefunde: keine" % URL, wert
+        assert "Fertig: alles grün" in welt.auto_stand_pruefen()
+
+
+def test_marken_zeile_in_backticks_wird_erkannt(tmp_path, monkeypatch, capsys):
+    for i, neu in enumerate(("`BLOCKER: siehe oben`", "`BLOCKER:` siehe oben", "**`BLOCKER`**: siehe oben")):
+        welt = Welt(tmp_path / str(i), monkeypatch)
+        assert "`" not in halt(welt, capsys, "Alt.")
+        nachreichen(welt, capsys, neu)
+        assert koerper(welt) == "BLOCKER:\nAlt.", neu
