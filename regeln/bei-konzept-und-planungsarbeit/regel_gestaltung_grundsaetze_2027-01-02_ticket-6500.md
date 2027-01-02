@@ -24,6 +24,7 @@ Bei neuen oder geänderten Oberflächen dienen diese Grundsätze als Orientierun
 **Anwendung:** Im Regelfall leiten die Grundsätze neue Seiten, Fenster, Spielbildschirme und Änderungen daran, auch Kleinkram ohne eigenen Entwurf; Chat-Antworten haben eigene Regeln; tägliche Inhalte ohne neuen Aufbau gehören nicht dazu.
 
 **Stil je Projekt:** Die Stilkarte unter `docs/referenz/REFERENZ_Stilkarte_<projekt>.md` trägt Farben, Schrift, Maße und Bausteine aus gewählten Bildern; `regeln/vorlage_stilkarte.md` liefert das Gerüst, die Cockpit-Karte das erste Beispiel.
+Der Pfad liegt im Repo des jeweiligen Projekts; Karten privater Projekte gehören nicht in dieses öffentliche Repo.
 Sie dient Menschen und Entwurfs-Helfern, nicht einem Werkzeug als Eingabe.
 Fehlt eine Karte, entsteht sie beim ersten Entwurf im selben Auftrag aus den Bildern und der Wahl des Bauherrn, statt aus einem Fragebogen; Projekte ohne neue Oberfläche brauchen keine.
 
