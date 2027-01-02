@@ -124,3 +124,7 @@
 01:03:26 7192 > tests/test_verteiler.py::test_statusfehler_nach_dem_schieben_beendet_den_lauf[status]
 01:03:34 7192 < tests/test_verteiler.py::test_statusfehler_nach_dem_schieben_beendet_den_lauf[status]
 01:03:34 7192 > tests/test_verteiler.py::test_statusfehler_nach_dem_schieben_beendet_den_lauf[aufraeumen]
+01:03:41 7192 < tests/test_verteiler.py::test_statusfehler_nach_dem_schieben_beendet_den_lauf[aufraeumen]
+01:03:41 7192 > tests/test_verteiler.py::test_ersetzen_achtet_auf_pfadgrenze_und_schreibweise[posix]
+01:03:44 7192 < tests/test_verteiler.py::test_ersetzen_achtet_auf_pfadgrenze_und_schreibweise[posix]
+01:03:44 7192 > tests/test_verteiler.py::test_ersetzen_achtet_auf_pfadgrenze_und_schreibweise[windows]

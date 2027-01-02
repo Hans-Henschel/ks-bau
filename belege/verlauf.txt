@@ -141,3 +141,5 @@
 01:03:24 cpu=99.8 frei_mb=13367 swap%=4.4 n=153 runner={'Runner.Listener.exe': (1236, 'running', 2), 'Runner.Worker.exe': (8212, 'running', 6)}
 01:03:32 cpu=96.9 frei_mb=13523 swap%=9.6 n=152 runner={'Runner.Listener.exe': (1236, 'running', 2), 'Runner.Worker.exe': (8212, 'running', 6)}
 01:03:40 cpu=96.8 frei_mb=13719 swap%=16.0 n=156 runner={'Runner.Listener.exe': (1236, 'running', 2), 'Runner.Worker.exe': (8212, 'running', 6)}
+01:03:47 cpu=99.0 frei_mb=13739 swap%=16.8 n=152 runner={'Runner.Listener.exe': (1236, 'running', 2), 'Runner.Worker.exe': (8212, 'running', 6)}
+   weg (1732, 5208, 'sh.exe', 'running', 11, 0, 7)
