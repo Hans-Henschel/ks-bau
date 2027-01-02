@@ -952,6 +952,21 @@ def test_nachweis_gekuerzte_argumentliste_belegt_keinen_start(tmp_path):
     assert aufrufe == [["python3", klon + "/scripts/nachzug.py", "--start"]] and gekuerzt == 2
 
 
+def test_melder_ausfall_in_absturz_marken(tmp_path, monkeypatch, capsys):
+    """Audit c9dd552ca193. Gefangen: der Regel-Melder faengt seinen Fehler selbst und endet mit 0; ohne Marke bliebe
+    der Messlauf gruen, obwohl keine Regel ankam."""
+    import importlib.util
+    import io
+    spec = importlib.util.spec_from_file_location("disziplin_melder_b7", ROOT / "scripts" / "hooks" / "disziplin_melder.py")
+    kern = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(kern)
+    monkeypatch.delenv("KS_SELBSTLAUF_STILL", raising=False)
+    monkeypatch.setattr(kern, "TITEL_DATEI", tmp_path / "fehlt.txt")
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b'{"prompt": "Frage"}'), encoding="utf-8"))
+    assert kern.main() == 0
+    assert a2.absturz_marke(capsys.readouterr().err) == "disziplin_melder: Ausfall"
+
+
 def test_messlauf_beispiel_eingabe_traegt_cwd_und_vormerkung_fehler_ist_absturz(tmp_path, monkeypatch, capsys):
     """R7-Fund (Plan E7-6: „einer **passenden Ereignis-Eingabe je Hook-Art**“). Gefangen: die Beispiel-Eingabe trug kein
     `cwd`; `absender_vormerker.py` (Pflichtfeld `daten['cwd']`) brach ab, fing den Fehler selbst, schrieb

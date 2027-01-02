@@ -79,7 +79,8 @@ def test_melder_setzt_keinen_titel(melder, monkeypatch, capsys):
 
 # T6109 E4: Projekt-Eintrag und Anlasser `disziplin_melder.sh`. Echte bash, alle Ordner unter tmp_path.
 PROJEKT_ZEILE = (
-    'f="$KS_SYSTEM_ORT/Bau_System.fremd/ks-bau/_haupt/scripts/hooks/disziplin_melder.sh"; '
+    'f="$KS_SYSTEM_ORT/ks-bau/_haupt/scripts/hooks/disziplin_melder.sh"; '
+    '[ -f "$f" ] || f="$KS_SYSTEM_ORT/Bau_System.fremd/ks-bau/_haupt/scripts/hooks/disziplin_melder.sh"; '
     '[ -f "$f" ] || f="$CLAUDE_PROJECT_DIR/scripts/hooks/disziplin_melder.sh"; [ ! -f "$f" ] || bash "$f"')
 
 
@@ -162,3 +163,23 @@ def test_projekt_zeile_ohne_variable_und_ohne_skript_exit_0(tmp_path):
     aus = _sh(["-c", zeile], leer, CLAUDE_PROJECT_DIR=projekt.as_posix(), KS_SYSTEM_ORT=str(tmp_path / "ort"))
     # Skript aus dem Klon, Titel-Datei neben dem Skript.
     assert "AUS-DEM-KLON" in aus and "AUS-DEM-PROJEKT" not in aus
+
+
+def test_feste_zeile_neuer_ort_zuerst_dann_alter(tmp_path):
+    # Faengt: die Zeile kennt nur einen Klon-Ort, nimmt bei beiden den alten, oder scheitert ohne jedes Skript.
+    zeile = _projekt_eintraege()[0][3]["command"]
+    leer = tmp_path / "leer"
+    leer.mkdir()
+    projekt = _regel_ordner(tmp_path / "projekt", "1. AUS-DEM-PROJEKT", skripte=True)
+    neu, alt = ("ks-bau", "_haupt"), ("Bau_System.fremd", "ks-bau", "_haupt")
+    for name, orte, soll in (("neu", (neu,), "AUS-NEU"), ("alt", (alt,), "AUS-ALT"),
+                             ("beide", (neu, alt), "AUS-NEU"), ("keiner", (), "AUS-DEM-PROJEKT")):
+        ort = tmp_path / name
+        ort.mkdir()
+        for teile in orte:
+            _regel_ordner(ort.joinpath(*teile), "1. AUS-NEU" if teile == neu else "1. AUS-ALT", skripte=True)
+        aus = _sh(["-c", zeile], leer, CLAUDE_PROJECT_DIR=projekt.as_posix(), KS_SYSTEM_ORT=str(ort))
+        assert soll in aus and aus.count("1. AUS-") == 1, (name, aus)
+    nichts = tmp_path / "nichts"
+    nichts.mkdir()
+    assert _sh(["-c", zeile], leer, CLAUDE_PROJECT_DIR=leer.as_posix(), KS_SYSTEM_ORT=str(nichts)) == ""

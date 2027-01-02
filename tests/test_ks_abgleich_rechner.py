@@ -2014,6 +2014,8 @@ class _HakenWelt:
             monkeypatch.setenv(name, str(basis / "heim"))
         monkeypatch.setenv("APPDATA", str(basis / "appdata"))
         monkeypatch.setenv("KS_FREMD_ABLAGE", str(basis / "fremd"))
+        for name in ("KS_SYSTEM_ORT", "KS_MAIN_ROOT", "MAIN_ROOT"):
+            monkeypatch.delenv(name, raising=False)
         for name in ("codex_user_einstieg.py", "absender_marke_adapter.py"):
             _schreibe_json(self.klon / "scripts" / "hooks" / name, "Attrappe")
         self.zeile = {"id": "haken:codex", "soll": "vorhanden", "ort": self.system.as_posix(),
@@ -2593,7 +2595,8 @@ def test_soll_claude_zeilen_und_projekt_eintrag_zusammen(tmp_path, monkeypatch):
     assert fehler == []
     zeilen = [z for z in soll["schichten"]["verbund"]["haken"] if z["id"].startswith("haken:claude-")]
     assert [(z["id"], z["ort"]) for z in zeilen] == [("haken:claude-papier", ".claude/settings.json"),
-                                                    ("haken:claude-code", "werkzeug:.claude/settings.json")]
+                                                    ("haken:claude-code", "werkzeug:.claude/settings.json"),
+                                                    ("haken:claude-persoenlich", "claude_dateien")]
     echt = json.loads((WURZEL / ".claude" / "settings.json").read_text(encoding="utf-8"))
     papier = tmp_path / "papier"
     monkeypatch.setattr(wurzeln, "systemorte", lambda: types.SimpleNamespace(hauptordner=str(papier)))
@@ -2602,15 +2605,183 @@ def test_soll_claude_zeilen_und_projekt_eintrag_zusammen(tmp_path, monkeypatch):
     for ordner in (papier, welt.klon):
         _schreibe_json(ordner / "scripts" / "hooks" / "disziplin_melder.sh", "Attrappe")
         _schreibe_json(ordner / ".claude" / "settings.json", echt)
-    assert [e["ist"] for e in kar.sammle(fragen, wurzel=WURZEL)] == ["vorhanden", "vorhanden"]
+    (eintrag,) = [h for g in echt["hooks"]["UserPromptSubmit"] for h in g["hooks"] if "disziplin_melder" in h["command"]]
+    _schreibe_json(welt.benutzer.parent.parent / ".claude" / "settings.json",
+                   {"hooks": {"UserPromptSubmit": [{"hooks": [eintrag]}]}})
+    assert [e["ist"] for e in kar.sammle(fragen, wurzel=WURZEL)] == ["vorhanden"] * 3
     haken = next(h for g in echt["hooks"]["UserPromptSubmit"] for h in g["hooks"]
                  if "disziplin_melder" in h["command"])
     haken["command"] = haken["command"].replace('|| bash "$f"', '||  bash  -x "$f"')
     _schreibe_json(welt.klon / ".claude" / "settings.json", echt)
-    assert [e["ist"] for e in kar.sammle(fragen, wurzel=WURZEL)] == ["vorhanden", "anders: disziplin_melder (Wortlaut)"]
+    assert [e["ist"] for e in kar.sammle(fragen, wurzel=WURZEL)] == [
+        "vorhanden", "anders: disziplin_melder (Wortlaut)", "vorhanden"]
     projekt = tmp_path / "projekt"
     _claude_ordner(projekt, "anderes.sh")
     datei = kar.SOLL_DATEI
     monkeypatch.setattr(kar, "WURZEL", projekt)
     assert [(f.art, f.id) for f in kar.lade_soll(datei, RECHNER)[1]] == [
-        ("haken", "haken:claude-papier"), ("haken", "haken:claude-code")]
+        ("haken", "haken:claude-papier"), ("haken", "haken:claude-code"), ("haken", "haken:claude-persoenlich")]
+
+
+# --------------------------------------------------------------------------- #
+# T6109 E6: Klon am neuen oder alten Ort, persoenliche Claude-Dateien. Alles unter tmp_path.
+# --------------------------------------------------------------------------- #
+def _melder_eintrag():
+    daten = json.loads((WURZEL / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    (eintrag,) = [h for g in daten["hooks"]["UserPromptSubmit"] for h in g["hooks"] if "disziplin_melder" in h["command"]]
+    return eintrag
+
+
+def _mitgesendet(fragen, capsys):
+    """Fuehrt den Quelltext des Fern-Wegs aus und liefert seine Ist-Zeilen."""
+    exec(kar.sammler_quelltext(fragen), {})
+    (zeile,) = [z for z in capsys.readouterr().out.splitlines() if z.startswith("KS_ABGLEICH_IST ")]
+    return json.loads(zeile[len("KS_ABGLEICH_IST "):])
+
+
+def test_klon_ort_ohne_ticket_sitzung_beide_orte(tmp_path, monkeypatch, capsys):
+    # Faengt: der mitgesendete Sammler laedt ticket_sitzung (fern ohne psutil: "nicht messbar"), findet den
+    # umgezogenen Klon oder Hauptordner nicht, oder erwartet die Haken am falschen Ort.
+    welt = _HakenWelt(tmp_path, monkeypatch)
+    monkeypatch.setattr(sys, "path", list(sys.path))                  # der Quelltext traegt scripts/ ein
+    monkeypatch.setitem(sys.modules, "ticket_sitzung", None)          # Attrappe: jeder Import bricht ab
+    ort = tmp_path.resolve() / "ort"
+    ort.mkdir()
+    for name in ("KS_FREMD_ABLAGE", "KS_WORKTREES_ROOT", "KS_TICKET_WORKTREES"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("KS_SYSTEM_ORT", str(ort))
+    echt = json.loads((WURZEL / ".claude" / "settings.json").read_text(encoding="utf-8"))
+
+    def klon(ordner, einstellungen=True):
+        (ordner / ".git").mkdir(parents=True)
+        for name in ("codex_user_einstieg.py", "absender_marke_adapter.py", "disziplin_melder.sh"):
+            _schreibe_json(ordner / "scripts" / "hooks" / name, "Attrappe")
+        if einstellungen:
+            _schreibe_json(ordner / ".claude" / "settings.json", echt)
+        return ordner
+
+    fragen, vorab = kar.fragen_aus_soll(_haken_soll(
+        welt.zeile, _claude_zeile("haken:claude-papier", ".claude/settings.json"),
+        _claude_zeile("haken:claude-code", "werkzeug:.claude/settings.json")), "x")
+    assert vorab == {}
+
+    def haken_auf(ordner):
+        _schreibe_json(welt.system, {"hooks": kar.ks_gruppen(
+            (ordner / "scripts" / "hooks" / "codex_user_einstieg.py").as_posix())})
+
+    def ist():
+        return [e["ist"] for e in _mitgesendet(fragen, capsys)]
+
+    alt = klon(ort / "Bau_System.fremd" / "ks-bau" / "_haupt")
+    klon(ort / "Bau_System")
+    haken_auf(alt)
+    assert ist() == ["vorhanden"] * 3
+    neu = klon(ort / "ks-bau" / "_haupt", einstellungen=False)
+    klon(ort / "kalter-stern" / "_haupt", einstellungen=False)
+    codex, papier, code = ist()                                       # neuer Ort gewinnt
+    assert codex.startswith("anders: ") and "gate (Ort)" in codex
+    assert papier == code == "fehlt: disziplin_melder (Datei fehlt)"
+    haken_auf(neu)
+    assert ist()[0] == "vorhanden"
+    (neu / "scripts" / "hooks" / "absender_marke_adapter.py").unlink()
+    assert ist()[0] == "anders: marke (Skript fehlt)"
+
+
+def test_zeile_nicht_gemessen_unterordner():
+    # Faengt: der Schlusssatz sagt weiter nur, dass im Unterordner Haken fehlen, und verschweigt den Regel-Weg.
+    assert kar.ZEILE_NICHT_GEMESSEN.endswith(
+        "Claude-Start im Unterordner: die anderen Projekt-Haken laufen dort nicht, "
+        "die Regeln kommen über die persönliche Datei")
+
+
+def _persoenlich_welt(tmp_path, monkeypatch):
+    welt = _HakenWelt(tmp_path, monkeypatch)
+    basis = tmp_path.resolve()
+    fragen, vorab = kar.fragen_aus_soll(_haken_soll(_claude_zeile("haken:claude-persoenlich", "claude_dateien")), "x")
+    assert vorab == {}
+    benutzer = basis / "heim" / ".claude" / "settings.json"
+
+    def profil(name):
+        return basis / "appdata" / "orca" / "claude-profiles" / name / "home" / "settings.json"
+
+    return welt, fragen, benutzer, profil
+
+
+def _einstellungen(*befehle, ereignis="UserPromptSubmit"):
+    eintrag = _melder_eintrag()
+    return {"hooks": {ereignis: [{"hooks": [dict(eintrag, command=b) for b in befehle]}]}}
+
+
+def _fern_persoenlich(ist):
+    zid = "haken:claude-persoenlich"
+    return kar._fern_ist_form([{"id": zid, "ist": ist, "lage": "gemessen", "hinweis": None}],
+                              {zid: ["disziplin_melder"]}, {zid})
+
+
+def test_persoenliche_zeile_fehlt_oder_anders(tmp_path, monkeypatch, capsys):
+    # Faengt: eine persoenliche Datei ohne, mit abweichendem oder doppeltem Eintrag gilt als gleich; ein Profil
+    # wird uebersehen; unlesbar oder gesperrt wird zu "fehlt"; der Fern-Weg verwirft die neuen Formen.
+    import claude_haken_einrichten
+    _, fragen, benutzer, profil = _persoenlich_welt(tmp_path, monkeypatch)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    zeile = _melder_eintrag()["command"]
+
+    def ist():
+        (e,) = kar.sammle(fragen, wurzel=WURZEL)
+        assert _mitgesendet(fragen, capsys) == [e]                     # fern derselbe Wert
+        if e["ist"] is not None:
+            assert _fern_persoenlich(e["ist"]) is not None, e["ist"]
+        return e["ist"]
+
+    assert ist() == "Claude-Benutzer: fehlt: disziplin_melder (Datei fehlt)"
+    _schreibe_json(benutzer, {"model": "m"})
+    assert ist() == "Claude-Benutzer: fehlt: disziplin_melder"
+    _schreibe_json(benutzer, _einstellungen(zeile))
+    assert ist() == "vorhanden"
+    benutzer.write_bytes(b"\xef\xbb\xbf" + benutzer.read_bytes())
+    assert ist() == "vorhanden"
+    for daten, grund in ((_einstellungen(zeile + " "), "(Wortlaut)"), (_einstellungen(zeile, zeile), "(doppelt)"),
+                         (_einstellungen(zeile, ereignis="Stop"), "(Ort)")):
+        _schreibe_json(benutzer, daten)
+        assert ist() == "Claude-Benutzer: anders: disziplin_melder " + grund
+    _schreibe_json(benutzer, _einstellungen(zeile))
+    profil("a").parent.mkdir(parents=True)                              # ohne Einstellungs-Datei: zaehlt nicht
+    assert ist() == "vorhanden"
+    _schreibe_json(profil("b"), {})
+    assert ist() == "Orca-Profil: fehlt: disziplin_melder"
+    _schreibe_json(profil("c"), _einstellungen(zeile + " "))
+    assert ist() == ("Orca-Profil 1: fehlt: disziplin_melder; "
+                     "Orca-Profil 2: anders: disziplin_melder (Wortlaut)")
+    profil("c").write_text("{kaputt", encoding="utf-8")
+    assert ist() is None
+    profil("c").write_text("{}", encoding="utf-8")
+
+    def gesperrt(pfad):
+        raise PermissionError(str(pfad))
+
+    monkeypatch.setattr(claude_haken_einrichten, "_vorhanden", gesperrt)
+    (e,) = kar.sammle(fragen, wurzel=WURZEL)
+    assert (e["ist"], e["lage"]) == (None, "nicht_messbar")
+
+
+def test_persoenliche_zeile_ohne_inhalt_und_kennung(tmp_path, monkeypatch, capsys):
+    # Faengt: Befehlstext, Datei-Inhalt, Profil-Kennung oder Pfad in Ergebnis oder Ausgabe; fern kommt Fremdtext durch.
+    _, fragen, benutzer, profil = _persoenlich_welt(tmp_path, monkeypatch)
+    zeile = _melder_eintrag()["command"]
+    _schreibe_json(benutzer, dict(_einstellungen(zeile + " --token GEHEIM-HAKEN"), env={"A": "GEHEIM-HAKEN"}))
+    _schreibe_json(profil("kennung-7f3a9"), _einstellungen("bash GEHEIM-HAKEN/scripts/hooks/disziplin_melder.sh"))
+    ergebnis = kar.sammle(fragen, wurzel=WURZEL)
+    aus = capsys.readouterr()
+    text = json.dumps(ergebnis) + aus.out + aus.err
+    assert ergebnis[0]["ist"] == ("Claude-Benutzer: anders: disziplin_melder (Wortlaut); "
+                                  "Orca-Profil: anders: disziplin_melder (Wortlaut)")
+    for verboten in ("GEHEIM", "kennung-7f3a9", "CLAUDE_PROJECT_DIR", tmp_path.name):
+        assert verboten not in text, verboten
+    for schlecht in ("fehlt: disziplin_melder", "Claude-Benutzer: fehlt: GEHEIM",
+                     "Orca-Profil kennung: fehlt: disziplin_melder", "Orca-Profil 0: fehlt: disziplin_melder",
+                     "Claude-Benutzer 2: fehlt: disziplin_melder", "Claude-Benutzer: anders: disziplin_melder (GEHEIM)",
+                     "vorhanden; GEHEIM", "Claude-Benutzer: anders: Haken abgeschaltet"):
+        assert _fern_persoenlich(schlecht) is None, schlecht
+    # Die neuen Formen gelten nur fuer die persoenliche Zeile.
+    assert kar._fern_ist_form([{"id": "haken:codex", "ist": "Orca-Profil: fehlt: gate", "lage": "gemessen",
+                                "hinweis": None}], {"haken:codex": HAKEN_NAMEN}) is None
