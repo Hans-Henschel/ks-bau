@@ -596,6 +596,31 @@ def test_abp2_entfallene_abnahme_wird_vor_der_uebersicht_gemeldet(gh, capsys):
         assert any(wort in n for n in gh.nachrichten)
 
 
+@pytest.mark.parametrize("fall", ["andere_bilanz", "anderes_wort", "auf_der_zielseite"])
+def test_abp2_zweite_abnahme_wird_beim_zusammenfuehren_gemeldet(gh, capsys, fall):
+    # Fehler: beim Zusammenfuehren verschwindet die zweite, abweichende Abnahme still.
+    gh.ticket(20, "Erfundener Planer")
+    assert ab.main(["text", "20", "--text", "Kopf"]) == 0
+    assert eintragen(5) == 0 and abnehmen(5, wort="Wort alt") == 0
+    alt = gh.seite().bilanzen[5].wort
+    gh.ohne_inhalt.add("10.md")                  # waehrend 10.md unlesbar ist, entsteht die zweite Abnahme
+    if fall != "anderes_wort":
+        gh.stand(gh.tickets[5], "FERTIG: zweite Fassung", kennung=2)
+    assert eintragen(5, seite=20) == 0 and abnehmen(5, wort="Wort neu") == 0
+    gh.ohne_inhalt.clear()
+    neu = gh.seite(20).bilanzen[5].wort
+    # Ziel 10: die abweichende, aeltere Abnahme liegt auf der Zielseite selbst.
+    ziel = 10 if fall == "auf_der_zielseite" else 20
+    gh.nachrichten.clear()
+    capsys.readouterr()
+    assert eintragen(5, "--umziehen", seite=ziel) == 0
+    aus = capsys.readouterr().out
+    assert "Abnahme von #5 (10.md) entfällt" in aus and alt in aus and neu not in aus
+    assert any(alt in n for n in gh.nachrichten)
+    assert gh.seite(ziel).bilanzen[5].wort == neu
+    assert gh.seite(30 - ziel).zeile(5) is None
+
+
 def test_abp2_ticket_steht_nur_auf_einer_seite(gh, capsys):
     gh.ticket(20, "Erfundener Planer")
     gh.ticket(30, "Erfundene Kaputte")

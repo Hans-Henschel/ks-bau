@@ -683,6 +683,9 @@ def befehl_eintragen(a):
         if gleich:
             # Wortgleich, auch unter neuem Kommentar: die Abnahme gilt weiter, Link und Zeit ziehen nach.
             n, z, b = gleich
+            # Jede andere Abnahme mit abweichender Bilanz oder anderem Wort faellt beim Zusammenfuehren weg: laut.
+            zurueck.update((m, ("zweite, abweichende Abnahme", c.wort)) for m, _, c in abgenommen
+                           if (c.text, c.wort) != (b.text, b.wort))
             abnahme.append("bleibt" if b.url == bilanz.url else "nachgezogen")
             if n == a.seite:
                 b.url, b.zeit = bilanz.url, bilanz.zeit

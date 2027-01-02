@@ -16467,3 +16467,59 @@ def test_ab3_geschlossen_unter_planer_aus_braucht_o1(tmp_path, monkeypatch, caps
                 if e[0] not in ("protokoll", "marke", "board") and e[:3] != ("gh", "issue", "comment")]
     assert geraeumt == [] and (welt.target.is_dir() if ordner else welt.branch), welt.effects
     assert "Kern-Einbau" in ausgabe.out + ausgabe.err
+
+
+@pytest.mark.parametrize("fall", ["kein_eltern", "anderer_fehler", "andere_404"])
+def test_abp2_ende_ohne_eltern_folgt_der_tafel(tmp_path, monkeypatch, capsys, fall):
+    """Fehler: die 404 von `/parent` wird im `ende`-Weg zum Abbruch. Echte `Naht`-Bindung (`gh`, `gebunden`,
+    `ticket_sitzung._gh`); Attrappe ist nur der gh-Prozess."""
+    import welle_merge
+    b, welt = _ab3_welt(tmp_path, monkeypatch)
+    nr = 7006
+    welt.ticket(nr, None, bilanz=b.CHAT)
+    welt.kommentar(b.TAFEL, "Halte-Tafel: abschluss=aus\nWortlaut Hans: „x“\nFundort: Chat")
+    welt.eintragen(nr, b.PLANER)
+    antwort = {
+        "kein_eltern": (1, '{"message":"No parent issue found","documentation_url":"https://docs.github.com/rest/'
+                           'issues/sub-issues#get-parent-issue","status":"404"}',
+                        "gh: No parent issue found (HTTP 404)\n"),
+        "anderer_fehler": (1, "", "gh: Server Error (HTTP 502)\n"),
+        "andere_404": (1, '{"message":"Not Found","status":"404"}', "gh: Not Found (HTTP 404)\n"),
+    }[fall]
+    echt, rest, gefragt = welt.gh_prozess, welt._rest, []
+
+    def gh_prozess(args, eingabe=None):
+        if args[0] == "api" and args[1].endswith("/issues/%d/parent" % nr):
+            gefragt.append(args[1])
+            return antwort
+        return echt(args, eingabe)
+
+    def ohne_feld(nummer):                   # GitHub laesst das Feld bei Tickets ohne Eltern weg
+        daten = rest(nummer)
+        if daten["parent_issue_url"] is None:
+            del daten["parent_issue_url"]
+        return daten
+
+    def run(args, **kw):
+        assert args[0] == "gh-attrappe", args
+        code, aus, fehler = welt.gh_prozess(args[1:])
+        return SimpleNamespace(returncode=code, stdout=aus, stderr=fehler)
+
+    monkeypatch.setattr(welt, "gh_prozess", gh_prozess)
+    monkeypatch.setattr(welt, "_rest", ohne_feld)
+    monkeypatch.setattr(welt, "gh", ot.Naht.gh.__get__(welt))
+    welt._gh_original = welt.legacy._gh
+    monkeypatch.setattr(welt.legacy, "subprocess", SimpleNamespace(**{**vars(subprocess), "run": run}))
+    monkeypatch.setattr(welle_merge, "_gh_befehl", lambda: ["gh-attrappe"])
+    capsys.readouterr()
+
+    code = welt.ende(nr)
+
+    fehler = capsys.readouterr().err
+    assert gefragt, fehler
+    if fall == "kein_eltern":
+        assert code == 0, fehler
+        assert welt.zustand(nr) == "CLOSED"
+    else:
+        assert code == 1 and welt.unberuehrt(nr), (code, welt.schreibungen, fehler)
+        assert "issues/7006/parent" in fehler and "nichts geschlossen" in fehler
