@@ -632,3 +632,7 @@
 02:33:28 8148 > tests/test_verteiler.py::test_halbes_uebernehmen_ohne_auftrag_in_der_liste[vorhanden-uebernehmen]
 02:33:33 8148 < tests/test_verteiler.py::test_halbes_uebernehmen_ohne_auftrag_in_der_liste[vorhanden-uebernehmen]
 02:33:33 8148 > tests/test_verteiler.py::test_halbes_uebernehmen_ohne_auftrag_in_der_liste[fehlt-vertreten]
+02:33:39 8148 < tests/test_verteiler.py::test_halbes_uebernehmen_ohne_auftrag_in_der_liste[fehlt-vertreten]
+02:33:39 8148 > tests/test_verteiler.py::test_halbes_uebernehmen_ohne_auftrag_in_der_liste[fehlt-uebernehmen]
+02:33:45 8148 < tests/test_verteiler.py::test_halbes_uebernehmen_ohne_auftrag_in_der_liste[fehlt-uebernehmen]
+02:33:45 8148 > tests/test_verteiler.py::test_halbes_uebernehmen_ohne_auftrag_in_der_liste[netzfehler-vertreten]

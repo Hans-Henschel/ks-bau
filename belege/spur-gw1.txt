@@ -812,3 +812,5 @@
 02:33:34 9084 > tests/test_verteiler.py::test_atomare_akten_wiederholen_windows_sperren
 02:33:36 9084 < tests/test_verteiler.py::test_atomare_akten_wiederholen_windows_sperren
 02:33:36 9084 > tests/test_verteiler.py::test_git_repo_im_ignorierten_ordner_sperrt_das_packen_nicht[runtime]
+02:33:42 9084 < tests/test_verteiler.py::test_git_repo_im_ignorierten_ordner_sperrt_das_packen_nicht[runtime]
+02:33:42 9084 > tests/test_verteiler.py::test_git_repo_im_ignorierten_ordner_sperrt_das_packen_nicht[verschachtelt]

@@ -246,3 +246,5 @@
 02:33:33 10224 > tests/test_verteiler.py::test_unveraenderte_dateien_werden_nicht_gelesen
 02:33:38 10224 < tests/test_verteiler.py::test_unveraenderte_dateien_werden_nicht_gelesen
 02:33:38 10224 > tests/test_verteiler.py::test_aenderung_am_unveraenderten_bestand_ist_konflikt
+02:33:44 10224 < tests/test_verteiler.py::test_aenderung_am_unveraenderten_bestand_ist_konflikt
+02:33:44 10224 > tests/test_verteiler.py::test_halbes_uebernehmen_mit_loeschung[False]

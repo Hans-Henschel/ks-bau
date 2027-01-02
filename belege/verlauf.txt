@@ -119,3 +119,6 @@
    weg (6896, 796, 'WmiPrvSE.exe', 'running', 19, 0, 6)
 02:33:38 cpu=99.1 frei_mb=12759 swap%=9.3 n=161 runner={'Runner.Worker.exe': (1768, 'running', 3), 'Runner.Listener.exe': (2664, 'running', 1)}
    weg (1712, 796, 'RuntimeBroker.exe', 'running', 11, 0, 7)
+02:33:46 cpu=99.1 frei_mb=12730 swap%=9.0 n=159 runner={'Runner.Worker.exe': (1768, 'running', 4), 'Runner.Listener.exe': (2664, 'running', 1)}
+   weg (7332, 5796, 'git-receive-pack.exe', 'running', 10, 0, 4)
+   weg (5796, 6688, 'sh.exe', 'running', 11, 0, 7)
