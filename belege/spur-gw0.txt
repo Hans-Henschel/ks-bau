@@ -584,3 +584,7 @@
 02:31:06 4732 > tests/test_verteiler.py::test_packen_frischt_den_echten_index_nicht_auf[True]
 02:31:08 4732 < tests/test_verteiler.py::test_packen_frischt_den_echten_index_nicht_auf[True]
 02:31:08 4732 > tests/test_verteiler.py::test_programmstarts_ohne_sichtbares_fenster
+02:31:12 4732 < tests/test_verteiler.py::test_programmstarts_ohne_sichtbares_fenster
+02:31:12 4732 > tests/test_verteiler.py::test_rundlauf_neu_geloescht_umlaut
+02:31:17 4732 < tests/test_verteiler.py::test_rundlauf_neu_geloescht_umlaut
+02:31:17 4732 > tests/test_verteiler.py::test_unveraenderter_crlf_checkout_ist_kein_konflikt

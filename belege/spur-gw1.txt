@@ -764,3 +764,5 @@
 02:31:04 10236 > tests/test_verteiler.py::test_blinder_ordner_liegt_ausserhalb_von_git
 02:31:10 10236 < tests/test_verteiler.py::test_blinder_ordner_liegt_ausserhalb_von_git
 02:31:10 10236 > tests/test_verteiler.py::test_unveraenderte_eingabe_kommt_nicht_zurueck[False]
+02:31:14 10236 < tests/test_verteiler.py::test_unveraenderte_eingabe_kommt_nicht_zurueck[False]
+02:31:14 10236 > tests/test_verteiler.py::test_unveraenderte_eingabe_kommt_nicht_zurueck[True]
