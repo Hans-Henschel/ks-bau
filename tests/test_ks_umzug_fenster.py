@@ -124,8 +124,9 @@ class Rechner:
         self.pid_datei = SAMMLER_PID
         self.sperre = False
         self.liste = ["erste Liste"]
-        self.schalter = {}              # Projekt -> Wort vor dem Umzug (sonst das passende)
-        self.schalter_danach = {}       # Projekt -> Wort von `pruefen` (sonst das passende)
+        # Der Schalter haengt nicht am Ort der Grundkopie: ohne Vorgabe steht er immer auf "neu".
+        self.schalter = {}              # Projekt -> Wort in Schritt 1
+        self.schalter_danach = {}       # Projekt -> Wort von `pruefen`
         self.ordner_namen = ["4611", "7", "8", "9"]
 
     def cwd(self):
@@ -142,7 +143,7 @@ class Rechner:
         return list(self.gruende.get(umzug.projekt, []))
 
     def lage(self, projekt):
-        return self.schalter.get(projekt) or ("alt" if orte(self.welt)[projekt][1].exists() else "neu")
+        return self.schalter.get(projekt, "neu")
 
     def ordner(self, haupt):
         return [str(self.welt.dach / n) for n in self.ordner_namen]
@@ -178,8 +179,7 @@ class Rechner:
             ziel.parent.mkdir(parents=True, exist_ok=True)
             os.rename(quelle, ziel)
         if name == "ks_struktur_migration" and args[0] == "pruefen":
-            return 0, "\n".join("%s: %s (x)" % (p, self.schalter_danach.get(p) or ("neu" if n.exists() else "alt"))
-                                for p, (_, n) in orte(self.welt).items())
+            return 0, "\n".join("%s: %s (x)" % (p, self.schalter_danach.get(p, "neu")) for p in orte(self.welt))
         if name == "otel_collector":
             self.sammler_da = args[0] != "stop"
         if name == "link_fuer_hans":
@@ -270,11 +270,33 @@ def test_zweiter_start_nach_abbruch_setzt_fort(umgebung, capsys):
     assert r.aussen.aktiv and r.gelaufen("herzschlag_umstellen")
 
 
-@pytest.mark.parametrize("lage", ["rot", "uebersprungen", "abgebrochen", "ohne ordner", "vorher gesperrt",
-                                  "vorher aus", "keine aufgabe"])
-def test_herzschlag_geht_nach_jeder_m1_lage_an(umgebung, capsys, lage):
+@pytest.mark.parametrize("gescheitert", ["ks-bau", "kalter-stern"], ids=["vor-dem-ersten", "nach-dem-ersten"])
+def test_rueckweg_nach_halbem_umzug_kommt_ans_ende(umgebung, gescheitert):
     lege_an(umgebung)
     r = Rechner(umgebung)
+    r.rot = {("ks_struktur_migration", gescheitert)}
+    assert uf.main([], naht=r) == 1
+    assert not r.aussen.aktiv and not r.sammler_da
+
+    r.rot, r.antworten = set(), ["ja"]
+    assert uf.main(["--zurueck"], naht=r) == 0
+    assert all(alt.is_dir() and not neu.exists() for alt, neu in orte(umgebung).values())
+    assert r.aussen.aktiv and not r.sperre and r.sammler_da
+    assert not sicherung(umgebung, "umzug_fenster.json").exists()
+
+
+@pytest.mark.parametrize("lage", ["rot", "uebersprungen", "abgebrochen", "ohne ordner", "vorher gesperrt",
+                                  "vorher aus", "keine aufgabe", "kein herzschlag"])
+def test_herzschlag_geht_nach_jeder_m1_lage_an(umgebung, monkeypatch, capsys, lage):
+    lege_an(umgebung)
+    r = Rechner(umgebung)
+    if lage == "kein herzschlag":           # und kein Sammler: dann braucht es auch LF_BASIC nicht
+        monkeypatch.delenv("LF_BASIC")
+        r.aussen.vorhanden, r.aussen.prozesse_da, r.sammler_da = False, [], False
+        assert uf.main([], naht=r) == 0
+        assert not r.gelaufen("herzschlag_dauer") and not r.gelaufen("herzschlag_umstellen")
+        assert "LF_BASIC" not in capsys.readouterr().out
+        return
     r.aussen.laeuft = 2
     r.antworten = ["ja", "nein" if lage == "uebersprungen" else ""]
     r.rot = {("ks_umzugs_probe", "probe")} if lage == "rot" else set()
@@ -369,15 +391,21 @@ def test_schlussmeldung_nennt_nur_bestaetigten_herzschlag(umgebung, capsys):
     r.rot = {("herzschlag_umstellen", None)}
 
     assert uf.main([], naht=r) == 1
-    assert not capsys.readouterr().out.splitlines()[-1].startswith("Herzschlag: an.")
+    assert capsys.readouterr().out.splitlines()[-1].startswith("Herzschlag: AUS")
     assert not r.aussen.aktiv                   # zeigte sonst auf den verschwundenen Ordner
 
-    r.rot, r.antworten = set(), ["ja", "nein"]
+    # Ein zweiter Start ohne "ja": die Schlussmeldung nennt den offenen Lauf samt Befehl zum Weiterfuehren.
+    r.rot, r.antworten = set(), ["nein"]
+    assert uf.main([], naht=r) == 2
+    assert "ks_umzug_fenster.py" in capsys.readouterr().out.splitlines()[-1]
+
+    r.antworten = ["ja", "nein"]
     assert uf.main([], naht=r) == 0
     assert capsys.readouterr().out.splitlines()[-1].startswith("Herzschlag: an.")
     assert r.aussen.aktiv
 
 
+@pytest.mark.timeout(60)                        # haengt `kind`, endet der Lauf rot statt nie
 def test_abbruch_der_probe_beendet_ihre_unterprogramme(tmp_path, monkeypatch):
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     marke = tmp_path / "zu_ende_gelaufen"

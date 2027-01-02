@@ -285,7 +285,7 @@ class Fenster:
         """Herzschlag (samt Nachzug und Terminal) und Sammler: sie haelt das Skript selbst an."""
         pids = set(self.sammler())
         eintraege = {pid: (name, eltern) for pid, name, eltern in self.n.prozesse()}
-        for pid, _, befehl in self.herzschlag()[0].a.prozesse()[0]:
+        for pid, _, befehl in self.n.aussen.prozesse()[0]:
             if not (hu._herzschlag_art(befehl) or hu._ist_nachzug(befehl)):
                 continue
             pids.add(pid)
@@ -326,14 +326,14 @@ class Fenster:
         eigene, gruende = self.eigene_pids(), []
         for projekt in (CODE, PAPIER):
             u = self.umzug(projekt)
+            # Der Schalter sagt nur, wo NEUE Ticket-Ordner entstehen: der Rueckweg braucht ihn nicht.
+            wort = "neu" if self.zurueck else self.n.lage(projekt)
+            if wort != "neu":
+                liste.append('Der Schalter für neue Ticket-Ordner von %s steht auf "%s" statt "neu". Zuerst: '
+                             'python "%s" umstellen --projekt %s --ja-echt'
+                             % (projekt, wort, Path(self.n.skripte) / "ks_struktur_migration.py", projekt))
             if u.steht != u.quelle or u.baeume_offen:
                 continue                    # schon am Ziel oder halb: `umbenennen` setzt selbst fort
-            wort = self.n.lage(projekt)
-            if wort != self.nach:
-                liste.append('Der Schalter für neue Ticket-Ordner von %s steht auf "%s" statt "%s". Zuerst: '
-                             'python "%s" %s --projekt %s --ja-echt'
-                             % (projekt, wort, self.nach, Path(self.n.skripte) / "ks_struktur_migration.py",
-                                "zurueck" if self.zurueck else "umstellen", projekt))
             gruende += self.n.messe(u, self.bekannt())
         eigene |= self.eigene_pids()        # die Messung dauert; ein neuer Takt ist auch "eigen"
         for grund in dict.fromkeys(gruende):
@@ -344,7 +344,7 @@ class Fenster:
         liste += ["Ein Sammler läuft, den dieses Skript nicht anhalten kann (Nummer %d). Bitte beenden." % pid
                   for pid in self.sammler() if pid != datei]
         liste += ["Codex läuft noch (Nummer %d). Bitte beenden." % pid for pid in self.codex()]
-        if not os.environ.get("LF_BASIC", "").strip():
+        if not os.environ.get("LF_BASIC", "").strip() and (self.sammler() or self.vorzustand().get("sammler")):
             self.sag("ACHTUNG: Die Einstellung LF_BASIC fehlt in diesem Fenster. Der Sammler lässt sich ohne "
                      "sie nicht wieder einschalten.")
         if liste:
@@ -355,6 +355,12 @@ class Fenster:
         return True
 
     # --- Schritte 2 bis 4 ---
+    def vorzustand(self):
+        """Der gesicherte Vorzustand eines noch offenen Laufs, sonst leer."""
+        if not self.vorzustand_datei.exists():
+            return {}
+        return json.loads(self.vorzustand_datei.read_text(encoding="utf-8"))
+
     def sichern(self):
         self.sag("Schritt 2: Ich speichere die Liste aus Orca und den jetzigen Zustand.")
         if not self.orca_datei.exists():
@@ -369,7 +375,7 @@ class Fenster:
                      "gesperrt": self.n.gesperrt(), "laeuft": bool(werkzeug.herzschlag_prozesse()[0]),
                      "sammler": bool(self.sammler()), "linkdienst": self.linkdienst()}
             sm.schreib_json(str(self.vorzustand_datei), stand, "umzug_fenster")
-        self.vor = json.loads(self.vorzustand_datei.read_text(encoding="utf-8"))
+        self.vor = self.vorzustand()
 
     def herzschlag_aus(self):
         werkzeug, xml = self.herzschlag()
@@ -419,10 +425,13 @@ class Fenster:
                 rc, aus = self.lauf(argv)
             if rc != 0:
                 raise Halt("Der Projektordner %s ist nicht fertig umgezogen. Oben steht der Grund." % projekt)
+        if self.zurueck:                    # Massstab sind Platte und Journal, nicht der Schalter
+            if not all(self.umzug(p).fertig for p in reihe):
+                raise Halt("Nicht beide Projektordner stehen fertig am alten Ort.")
+            return
         rc, aus = self.lauf([sys.executable, str(Path(self.n.skripte) / "ks_struktur_migration.py"), "pruefen"])
-        if rc != 0 or not all(re.search(r"^%s: %s\b" % (p, self.nach), aus, re.M) for p in (CODE, PAPIER)):
-            raise Halt("Die Prüfung nach dem Umzug ist nicht in Ordnung: für beide Projekte muss \"%s\" stehen."
-                       % self.nach)
+        if rc != 0 or not all(re.search(r"^%s: neu\b" % p, aus, re.M) for p in (CODE, PAPIER)):
+            raise Halt('Die Prüfung nach dem Umzug ist nicht in Ordnung: für beide Projekte muss "neu" stehen.')
 
     # --- Schritte 7 bis 11 ---
     def codex_haken(self):
@@ -468,6 +477,10 @@ class Fenster:
         """Umgestellt wird nur, was vorher lief (Aufgabe an, Sperre frei); "an" heisst nur Exit 0 von
         `herzschlag_umstellen.py`. Jeder andere Vorzustand wird nur wiederhergestellt."""
         aufgabe, gesperrt = self.vor["aufgabe"], self.vor["gesperrt"]
+        if aufgabe == "keine" and not self.vor["laeuft"]:
+            self.sag("Schritt 9: Auf diesem Rechner gibt es keinen Herzschlag. Übersprungen.")
+            self.herz = "nicht eingerichtet"
+            return
         umstellen = aufgabe == "an" and not gesperrt
         self.sag("Schritt 9: Ich %s." % ("schalte den Herzschlag wieder ein" if umstellen
                                          else "stelle den Herzschlag so ein wie vorher"))
@@ -483,6 +496,8 @@ class Fenster:
             finally:
                 if not fertig:
                     self.schalte(hu.AUFGABE, False)
+                    self.herz = ("AUS (die Windows-Aufgabe ist jetzt ausgeschaltet; was die Ausgabe darüber zu "
+                                 "ihr sagt, ist überholt)")
             self.herz = "an"
             return
         if aufgabe != "keine":
@@ -554,13 +569,27 @@ class Fenster:
             "umzug_fenster_%s.json" % datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")))
         return 0
 
+    def befehl(self, zurueck):
+        return 'python "%s"%s' % (Path(self.n.skripte) / "ks_umzug_fenster.py", " --zurueck" if zurueck else "")
+
     def zustand(self):
-        """Das Ergebnis des Herzschlags und ob der Sammler laeuft."""
+        """Das Ergebnis des Herzschlags und ob der Sammler laeuft. Hat dieser Lauf den Herzschlag nicht
+        angefasst, liegt aber ein offener Vorzustand, wird wirklich gelesen."""
         try:
             sammler = "an" if self.sammler() else "AUS"
         except Exception:  # noqa: BLE001 - die Schlussmeldung darf nicht scheitern
             sammler = "unbekannt"
-        return "Herzschlag: %s. Sammler: %s." % (self.herz, sammler)
+        herz, offen = self.herz, ""
+        if herz == "unverändert" and self.vorzustand_datei.exists():
+            try:
+                xml = self.herzschlag()[1]
+                aufgabe = "nicht eingerichtet" if xml is None else "an" if hu._aktiv(hu._baum(xml)) else "AUS"
+                herz = "Aufgabe %s, Sperre %s" % (aufgabe, "AN" if self.n.gesperrt() else "aus")
+            except Exception:  # noqa: BLE001 - die Schlussmeldung darf nicht scheitern
+                herz = "nicht lesbar"
+            offen = (" Ein Lauf wurde abgebrochen: Was vorher lief und jetzt aus oder gesperrt ist, ist es noch "
+                     "von ihm. Weiter: %s" % self.befehl(self.zurueck))
+        return "Herzschlag: %s. Sammler: %s.%s" % (herz, sammler, offen)
 
     def halt_melden(self, grund):
         self.sag("ANGEHALTEN: %s" % grund)
@@ -570,10 +599,8 @@ class Fenster:
             except Exception:  # noqa: BLE001 - die Schlussmeldung darf nicht scheitern
                 wo = "unklar"
             self.sag("Projektordner %s: %s." % (projekt, wo))
-        aufruf = 'python "%s"' % (Path(self.n.skripte) / "ks_umzug_fenster.py")
-        hin, her = aufruf, aufruf + " --zurueck"
-        self.sag("Weiter:  %s" % (her if self.zurueck else hin))
-        self.sag("Zurück:  %s" % (hin if self.zurueck else her))
+        self.sag("Weiter:  %s" % self.befehl(self.zurueck))
+        self.sag("Zurück:  %s" % self.befehl(not self.zurueck))
 
 
 def main(argv=None, naht=None) -> int:
